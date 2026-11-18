@@ -312,7 +312,7 @@ const DatabaseConfig: React.FC<DatabaseConfigProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                             <label className={labelClass}>Host</label>
-                            <input ref={autoFocusRef} type="text" value={data.rootHost}
+                            <input ref={autoFocusRef} type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={data.rootHost}
                                 onChange={e => onChange({ ...data, rootHost: e.target.value })}
                                 placeholder="localhost" className={inputClass} />
                         </div>
@@ -325,7 +325,7 @@ const DatabaseConfig: React.FC<DatabaseConfigProps> = ({
                         </div>
                         <div>
                             <label className={labelClass}>Superuser Username</label>
-                            <input type="text" value={data.rootUsername}
+                            <input type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={data.rootUsername}
                                 onChange={e => onChange({ ...data, rootUsername: e.target.value })}
                                 placeholder="postgres" className={inputClass} />
                         </div>
@@ -366,25 +366,25 @@ const DatabaseConfig: React.FC<DatabaseConfigProps> = ({
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3">
                             <div>
                                 <label className={labelClass}>App Database Name</label>
-                                <input type="text" value={data.appDatabase}
+                                <input type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={data.appDatabase}
                                     onChange={e => onChange({ ...data, appDatabase: e.target.value })}
                                     className={inputClass} />
                             </div>
                             <div>
                                 <label className={labelClass}>App DB Username</label>
-                                <input type="text" value={data.appUsername}
+                                <input type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={data.appUsername}
                                     onChange={e => onChange({ ...data, appUsername: e.target.value })}
                                     className={inputClass} />
                             </div>
                             <div>
                                 <label className={labelClass}>Audit Database Name</label>
-                                <input type="text" value={data.auditDatabase}
+                                <input type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={data.auditDatabase}
                                     onChange={e => onChange({ ...data, auditDatabase: e.target.value })}
                                     className={inputClass} />
                             </div>
                             <div>
                                 <label className={labelClass}>Audit DB Username</label>
-                                <input type="text" value={data.auditUsername}
+                                <input type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={data.auditUsername}
                                     onChange={e => onChange({ ...data, auditUsername: e.target.value })}
                                     className={inputClass} />
                             </div>

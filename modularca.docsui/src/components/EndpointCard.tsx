@@ -99,7 +99,7 @@ export default function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
                                 Request Body
                             </h4>
                             <div className="overflow-x-auto">
-                                <table className="w-full text-sm">
+                                <table className="stack-table w-full text-sm">
                                     <thead>
                                         <tr className="text-left text-ink-muted border-b border-line">
                                             <th className="pb-2 pr-4 font-medium">Field</th>
@@ -117,10 +117,10 @@ export default function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
                                                 <td className="py-2 pr-4 font-mono text-ink">
                                                     {field.name}
                                                 </td>
-                                                <td className="py-2 pr-4 text-ink-muted">
+                                                <td data-label="Type" className="py-2 pr-4 text-ink-muted">
                                                     {field.type}
                                                 </td>
-                                                <td className="py-2 pr-4">
+                                                <td data-label="Required" className="py-2 pr-4">
                                                     {field.required ? (
                                                         <span className="text-crit font-medium">Yes</span>
                                                     ) : (
@@ -145,7 +145,7 @@ export default function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
                                 Query Parameters
                             </h4>
                             <div className="overflow-x-auto">
-                                <table className="w-full text-sm">
+                                <table className="stack-table w-full text-sm">
                                     <thead>
                                         <tr className="text-left text-ink-muted border-b border-line">
                                             <th className="pb-2 pr-4 font-medium">Parameter</th>
@@ -162,7 +162,7 @@ export default function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
                                                 <td className="py-2 pr-4 font-mono text-ink">
                                                     {param.name}
                                                 </td>
-                                                <td className="py-2 pr-4 text-ink-muted">
+                                                <td data-label="Type" className="py-2 pr-4 text-ink-muted">
                                                     {param.type}
                                                 </td>
                                                 <td className="py-2 text-ink-muted">
@@ -183,7 +183,7 @@ export default function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
                                 Headers
                             </h4>
                             <div className="overflow-x-auto">
-                                <table className="w-full text-sm">
+                                <table className="stack-table w-full text-sm">
                                     <thead>
                                         <tr className="text-left text-ink-muted border-b border-line">
                                             <th className="pb-2 pr-4 font-medium">Header</th>
@@ -200,7 +200,7 @@ export default function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
                                                 <td className="py-2 pr-4 font-mono text-ink">
                                                     {header.name}
                                                 </td>
-                                                <td className="py-2 pr-4 text-ink-muted">
+                                                <td data-label="Type" className="py-2 pr-4 text-ink-muted">
                                                     {header.type}
                                                 </td>
                                                 <td className="py-2 text-ink-muted">

@@ -153,7 +153,7 @@ public sealed class VocabularyTests
         new("modularca.adminui/src/pages/CaManagement.tsx", Reason.Legacy, Text: "RENAMED_CA_COLUMNS = { tenant: 'space' }"),
         new("modularca.adminui/src/pages/CaManagement.tsx", Reason.Legacy, Text: "keyed 'tenant'"),
         new("modularca.adminui/src/pages/msaeRefusals.ts", Reason.Legacy, Text: "'WrongTenant'"),
-        new("modularca.docsui/src/App.tsx", Reason.Legacy, Text: "/architecture/tenant-model"),
+        new("modularca.docsui/src/content/reader.tsx", Reason.Legacy, Text: "/architecture/tenant-model"),
         new("modularca.docsui/src/pages/AdminUiGuide.tsx", Reason.Legacy, Text: "old /admin/tenants paths"),
         new("modularca.docsui/src/data/endpoints/admin/audit/audit.ts", Reason.Legacy, Text: "Replaces tenantId, which is refused with 400"),
         new("modularca.docsui/src/data/endpoints/admin/ca-and-certs/certificates.ts", Reason.Legacy, Text: "The pre-0.4.0 tenantId is refused (400)"),

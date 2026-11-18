@@ -147,7 +147,7 @@ const CaInformation: React.FC = () => {
 
     const columns: DataTableColumn<CaCertificate>[] = [
         {
-            key: 'status', header: 'Status', defaultWidth: 110, truncate: false,
+            key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false,
             exportValue: (c) => caStatus(c),
             render: (c) => {
                 const s = caStatus(c);
@@ -155,7 +155,7 @@ const CaInformation: React.FC = () => {
             },
         },
         {
-            key: 'type', header: 'Type', defaultWidth: 120, truncate: false,
+            key: 'type', header: 'Type', card: 'fact', defaultWidth: 120, truncate: false,
             exportValue: (c) => caType(c),
             render: (c) => (
                 <span className="px-2 py-0.5 text-xs rounded bg-sunken text-ink-muted border border-line-strong">
@@ -164,7 +164,7 @@ const CaInformation: React.FC = () => {
             ),
         },
         {
-            key: 'name', header: 'Common Name', defaultWidth: 280,
+            key: 'name', header: 'Common Name', card: 'title', defaultWidth: 280,
             exportValue: (c) => parseCn(c.subjectDN),
             render: (c) => <span className="text-sm text-ink truncate">{parseCn(c.subjectDN)}</span>,
         },
@@ -179,7 +179,7 @@ const CaInformation: React.FC = () => {
             },
         },
         {
-            key: 'expires', header: 'Expires', defaultWidth: 210, truncate: false,
+            key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 210, truncate: false,
             exportValue: (c) => formatDate(c.notAfter),
             render: (c) => {
                 const s = caStatus(c);
@@ -262,6 +262,8 @@ const CaInformation: React.FC = () => {
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <h1 className="text-xl font-semibold text-ink">Trusted CAs</h1>
 
+            {/* A plain wrapper for the crash course to point at; the table inside is laid out as before. */}
+            <div data-tour="trusted-cas-table">
             <DataTable<CaCertificate>
                 tableId="trusted-cas"
                 title="Trusted CAs"
@@ -274,6 +276,7 @@ const CaInformation: React.FC = () => {
                 exportFileName="trusted-cas"
                 renderExpanded={renderExpanded}
             />
+            </div>
         </div>
     );
 };

@@ -245,7 +245,7 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
             onClick={handleClose}
         >
             <div
-                className="bg-raised border border-line rounded-lg shadow-xl w-full max-w-2xl mx-4 max-h-[90vh] flex flex-col"
+                className="dialog-panel bg-raised border border-line rounded-lg shadow-xl w-full max-w-2xl mx-4 max-h-[90vh] flex flex-col"
                 onClick={(e) => e.stopPropagation()}
             >
                 {/* Header */}

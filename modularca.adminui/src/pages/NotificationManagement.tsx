@@ -236,7 +236,7 @@ const NotificationManagement: React.FC = () => {
             {/* Single-row Edit modal */}
             {editTarget && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4" onClick={() => setEditTarget(null)}>
-                    <div className="bg-raised border border-line rounded-xl shadow-2xl w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
+                    <div className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
                         <div className="px-6 py-4 border-b border-line flex items-center justify-between">
                             <h3 className="text-lg font-bold text-ink">Edit Notification</h3>
                             <button onClick={() => setEditTarget(null)} className="text-ink-muted hover:text-ink text-xl leading-none">×</button>

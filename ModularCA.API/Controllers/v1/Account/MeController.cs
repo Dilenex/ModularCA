@@ -325,5 +325,73 @@ namespace ModularCA.API.Controllers.v1.Account
             await _db.SaveChangesAsync();
             return NoContent();
         }
+
+        /// <summary>
+        /// Issues the caller a documentation ticket and sets it as a cookie. The caller is
+        /// authenticated the normal way, by Bearer token; the ticket exists because a browser's
+        /// own script loads carry no <c>Authorization</c> header, so the gated documentation files
+        /// need something the browser sends by itself.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The cookie is HttpOnly, Secure, SameSite=Strict, host-only and sent on <c>/docs</c>
+        /// alone. It lives as long as an access token does (<c>JWT.ExpirationMinutes</c>, held
+        /// between 1 and 60 minutes), and the documentation app asks again before it runs out.
+        /// It carries the account id, the account's documentation audiences
+        /// (<see cref="ModularCA.Auth.Docs.DocsAudiences.Derive"/>) and the expiry, protected with
+        /// the instance's Data Protection key ring.
+        /// </para>
+        /// <para>
+        /// <b>The ticket authorizes nothing but GETs of documentation files.</b> Only
+        /// <see cref="ModularCA.API.Middleware.DocsContentGateMiddleware"/> reads it; no API
+        /// endpoint accepts it, this one included.
+        /// </para>
+        /// <para>
+        /// <see cref="ModularCA.Shared.Modes.ModeOperation.Manage"/>: it uses a mutating verb but
+        /// changes nothing on the instance, and reading the documentation must work in every
+        /// mode, DR mode above all.
+        /// </para>
+        /// </remarks>
+        /// <param name="tickets">Issues the ticket.</param>
+        /// <param name="config">The instance configuration, for the access-token lifetime.</param>
+        /// <returns>The audiences the ticket carries and when it expires; the ticket itself is only in the cookie.</returns>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
+        [HttpPost("docs-session")]
+        public async Task<IActionResult> PostDocsSession(
+            [FromServices] ModularCA.Auth.Docs.DocsTicketProtector tickets,
+            [FromServices] ModularCA.Shared.Models.Config.SystemConfig config)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+                return Unauthorized();
+
+            var userId = _currentUser.User.Id;
+            var audiences = ModularCA.Auth.Docs.DocsAudiences.Derive(
+                await _groupAuth.GetEffectiveCapabilitiesAsync(userId),
+                await _groupAuth.IsSystemAdminAsync(userId));
+
+            var lifetime = TimeSpan.FromMinutes(Math.Clamp(config.JWT.ExpirationMinutes, 1, 60));
+            var (ticket, value) = tickets.Issue(userId, audiences, lifetime);
+            Response.Cookies.Append(ModularCA.Auth.Docs.DocsTicketProtector.CookieName, value,
+                ModularCA.Auth.Docs.DocsTicketProtector.CookieOptions(ticket.ExpiresUtc));
+            Response.Headers.CacheControl = "no-store";
+
+            return Ok(new { audiences = ticket.Audiences, expiresAt = ticket.ExpiresUtc });
+        }
+
+        /// <summary>
+        /// Clears the caller's documentation ticket cookie. Signing out
+        /// (<c>POST /api/v1/auth/logout</c>) clears it as well; this is for a client that wants
+        /// the documentation closed without ending the session.
+        /// <see cref="ModularCA.Shared.Modes.ModeOperation.Manage"/>: it changes nothing on the instance.
+        /// </summary>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
+        [HttpDelete("docs-session")]
+        public IActionResult DeleteDocsSession()
+        {
+            Response.Cookies.Delete(ModularCA.Auth.Docs.DocsTicketProtector.CookieName,
+                ModularCA.Auth.Docs.DocsTicketProtector.CookieOptions());
+            return NoContent();
+        }
     }
 }

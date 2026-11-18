@@ -57,17 +57,17 @@ const CertificateRequests: React.FC = () => {
 
     const columns: DataTableColumn<CertRequest>[] = [
         {
-            key: 'status', header: 'Status', defaultWidth: 110, truncate: false,
+            key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false,
             exportValue: (r) => r.status,
             render: (r) => <StatusBadge status={statusType(r.status)} label={r.status} />,
         },
         {
-            key: 'subject', header: 'Subject', defaultWidth: 280,
+            key: 'subject', header: 'Subject', card: 'title', defaultWidth: 280,
             exportValue: (r) => r.subjectDN || '(no subject)',
             render: (r) => <span className="text-sm text-ink truncate">{r.subjectDN || '(no subject)'}</span>,
         },
         {
-            key: 'issued', header: 'Issued Serial', defaultWidth: 180,
+            key: 'issued', header: 'Issued Serial', card: 'fact', defaultWidth: 180,
             exportValue: (r) => r.issuedCertificateSerial || '',
             render: (r) => r.issuedCertificateSerial
                 ? <span className="data-mono text-ok truncate">{displaySerial(r.issuedCertificateSerial)}</span>
@@ -85,7 +85,7 @@ const CertificateRequests: React.FC = () => {
                     : <span className="text-xs text-ink-muted">-</span>,
         },
         {
-            key: 'submitted', header: 'Submitted', defaultWidth: 200, truncate: false,
+            key: 'submitted', header: 'Submitted', card: 'fact', defaultWidth: 200, truncate: false,
             exportValue: (r) => formatDate(r.submittedAt),
             render: (r) => <span className="text-xs text-ink-muted whitespace-nowrap">{formatDate(r.submittedAt)}</span>,
         },

@@ -22,7 +22,7 @@ export function useKindTabs(canUse: { x509: boolean; ssh: boolean }): { tabs: Ki
 export const KindTabStrip: React.FC<{ tabs: readonly KindTab[]; active: KindTab | null; onChange: (tab: KindTab) => void }> = ({ tabs, active, onChange }) => {
     if (!tabs.includes('SSH')) return null;
     return (
-        <div className="flex gap-1 border-b border-line overflow-x-auto">
+        <div className="tab-strip">
             {tabs.map((tab) => (
                 <button key={tab} type="button" onClick={() => onChange(tab)}
                     className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 whitespace-nowrap ${active === tab

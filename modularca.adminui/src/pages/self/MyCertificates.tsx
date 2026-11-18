@@ -1,3 +1,4 @@
+import { WalkthroughButton } from '../../components/tour/WalkthroughButton';
 import React, { useState, useEffect } from 'react';
 import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
@@ -243,7 +244,7 @@ const MyX509Certificates: React.FC = () => {
 
     const columns: DataTableColumn<any>[] = [
         {
-            key: 'status', header: 'Status', defaultWidth: 110, truncate: false,
+            key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false,
             exportValue: (c) => certStatus(c),
             render: (c) => {
                 const s = certStatus(c);
@@ -251,17 +252,17 @@ const MyX509Certificates: React.FC = () => {
             },
         },
         {
-            key: 'subject', header: 'Subject', defaultWidth: 280,
+            key: 'subject', header: 'Subject', card: 'title', defaultWidth: 280,
             exportValue: (c) => c.subjectDN || c.serialNumber,
             render: (c) => <span className="text-sm text-ink truncate">{c.subjectDN || c.serialNumber}</span>,
         },
         {
-            key: 'algorithm', header: 'Algorithm', defaultWidth: 150,
+            key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 150,
             exportValue: (c) => `${c.keyAlgorithm || ''} ${c.keySize || ''}`.trim(),
             render: (c) => <span className="text-xs text-ink-muted">{c.keyAlgorithm || '-'} {c.keySize || ''}</span>,
         },
         {
-            key: 'expires', header: 'Expires', defaultWidth: 210, minWidth: 120, truncate: false,
+            key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 210, minWidth: 120, truncate: false,
             exportValue: (c) => formatDate(c.notAfter),
             render: (c) => {
                 const now = new Date();
@@ -367,7 +368,7 @@ const MyX509Certificates: React.FC = () => {
     return (
         <div className="space-y-4 sm:space-y-6">
             {/* Filter */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div data-tour="my-certificates-filters" className="flex flex-wrap items-center gap-2">
                 <select value={ownership} onChange={(e) => setOwnership(e.target.value as 'mine' | 'viewable')} className={inputClass}
                     aria-label="Which certificates to list">
                     <option value="mine">My certificates</option>
@@ -382,6 +383,8 @@ const MyX509Certificates: React.FC = () => {
                 </select>
             </div>
 
+            {/* A plain wrapper for the tours to point at; the table inside is laid out as before. */}
+            <div data-tour="my-certificates-table">
             <DataTable<any>
                 tableId="my-certificates"
                 title="Certificates"
@@ -394,11 +397,12 @@ const MyX509Certificates: React.FC = () => {
                 exportFileName="my-certificates"
                 renderExpanded={renderExpanded}
             />
+            </div>
 
             {/* PFX Export Modal */}
             {pfxTarget && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !pfxLoading && setPfxTarget(null)}>
-                    <div className="bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-sm mx-4 space-y-4" onClick={(e) => e.stopPropagation()}>
+                    <div className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-sm mx-4 space-y-4" onClick={(e) => e.stopPropagation()}>
                         <h3 className="text-lg font-bold text-ink">Export PFX</h3>
                         <p className="text-sm text-ink-muted">Enter a password to protect the PFX file:</p>
                         <input type="password" value={pfxPassword} onChange={e => setPfxPassword(e.target.value)}
@@ -421,7 +425,7 @@ const MyX509Certificates: React.FC = () => {
             {/* Revocation Modal */}
             {revokeTarget && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !revokeLoading && setRevokeTarget(null)}>
-                    <div className="bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-sm mx-4 space-y-4" onClick={(e) => e.stopPropagation()}>
+                    <div className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-sm mx-4 space-y-4" onClick={(e) => e.stopPropagation()}>
                         <h3 className="text-lg font-bold text-ink">Revoke Certificate</h3>
                         <div className="bg-crit-soft border border-crit/40 rounded p-3">
                             <p className="text-xs text-crit">
@@ -459,7 +463,7 @@ const MyX509Certificates: React.FC = () => {
             {/* Renewal Modal */}
             {renewTarget && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !renewLoading && setRenewTarget(null)}>
-                    <div className="bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-sm mx-4 space-y-4" onClick={(e) => e.stopPropagation()}>
+                    <div className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-sm mx-4 space-y-4" onClick={(e) => e.stopPropagation()}>
                         <h3 className="text-lg font-bold text-ink">Renew Certificate</h3>
                         <p className="text-sm text-ink-muted">
                             This submits a new certificate request reusing the same subject, SANs, and profile as the
@@ -498,9 +502,12 @@ const MyCertificates: React.FC = () => {
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <div className="flex items-center justify-between">
                 <h1 className="text-xl font-semibold text-ink">My Certificates</h1>
-                <Link to={active === 'SSH' ? SELF_SSH_REQUEST_PATH : SELF_REQUEST_PATH} className="px-4 py-2 text-sm font-medium bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors">
-                    Request New
-                </Link>
+                <span className="flex items-center gap-2 flex-wrap">
+                    {active === 'X.509' && <WalkthroughButton tourId="self-certificates" />}
+                    <Link data-tour="my-certificates-request-new" to={active === 'SSH' ? SELF_SSH_REQUEST_PATH : SELF_REQUEST_PATH} className="px-4 py-2 text-sm font-medium bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors">
+                        Request New
+                    </Link>
+                </span>
             </div>
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
             {active === 'X.509' && <MyX509Certificates />}

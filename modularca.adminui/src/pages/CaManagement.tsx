@@ -22,7 +22,8 @@ import { DataTable, DataTableColumn } from '@shared/components/DataTable';
 import { NewButton } from '@shared/components/NewButton';
 import { caKey } from './CaDetail';
 import { Capabilities, StepUpOps } from '@shared/generated';
-import { FieldHint, inputClass, labelClass } from '@shared/components/forms';
+import { FieldHint, InfoButton, InfoField, InfoPanel, inputClass, labelClass } from '@shared/components/forms';
+import { NEW_CA_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import { CEREMONY_UNKNOWN_HINT, INSTANCE_SCOPE, ceremonyRequiredFor, createCaButtonLabel } from './caCreation';
 import { CA_RSA_FLOOR_HINT, CA_RSA_KEY_SIZES } from './tighterDefaults';
 import { validityNotes } from './caRenewal';
@@ -42,6 +43,17 @@ const isPostQuantum = (alg: string) => alg.startsWith('ML-DSA') || alg.startsWit
 function formatDate(d: string | null) {
     if (!d) return '-';
     return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+/**
+ * Whether a CA can be the parent of a new intermediate, as far as the list tells: a root, and not
+ * the system signing CA, which signs keystore entries only. An intermediate's certificate carries
+ * path length 0, so a CA under it would not be trusted. The server refuses both; leaving them out
+ * of the list spares the failed attempt.
+ */
+function maySignCa(ca: any): boolean {
+    const type = (ca.type || ca.caType || '').toLowerCase();
+    return type.includes('root') && (ca.label || '').toLowerCase() !== 'system-signing-ca';
 }
 
 function caTypeBadge(ca: any): { status: 'active' | 'pending' | 'disabled'; label: string } {
@@ -108,6 +120,11 @@ const X509Authorities: React.FC = () => {
     // The create was refused because nobody else could approve its ceremony; shown with next steps.
     const [createRefusal, setCreateRefusal] = useState<CeremonyRefusal | null>(null);
     const [createSuccess, setCreateSuccess] = useState<string | null>(null);
+    // The two explanations that belong to a row of buttons and not to a labelled field.
+    const [caTypeInfoOpen, setCaTypeInfoOpen] = useState(false);
+    const caTypeInfoId = React.useId();
+    const [ceremonyInfoOpen, setCeremonyInfoOpen] = useState(false);
+    const ceremonyInfoId = React.useId();
 
     // Name constraints, as typed rows; sent as List<string> of TYPE:value.
     const [nameConstraints, setNameConstraints] = useState<NameConstraintsValue>({ permitted: [], excluded: [] });
@@ -225,8 +242,8 @@ const X509Authorities: React.FC = () => {
      * space's own CAs and any CA they hold ca.manage on. Mirrors CaCreationAccess on the server.
      */
     const parentKey = (ca: any) => ca.id || ca.certificateId || ca.name;
-    const parentCandidates = allCasFlat.filter((ca) =>
-        managesAllSpaces || (!!formSpace && ca.spaceId === formSpace) || can(capabilities, Capabilities.CaManage, ca.id));
+    const parentCandidates = allCasFlat.filter((ca) => maySignCa(ca)
+        && (managesAllSpaces || (!!formSpace && ca.spaceId === formSpace) || can(capabilities, Capabilities.CaManage, ca.id)));
 
     // Keyed on WHICH CAs are candidates, not how many (see reconcileParent).
     const parentCandidateKeys: string[] = parentCandidates.map(parentKey);
@@ -331,12 +348,12 @@ const X509Authorities: React.FC = () => {
 
 
     const caColumns: DataTableColumn<any>[] = [
-        { key: 'type', header: 'Type', defaultWidth: 130, truncate: false, exportValue: (ca) => caTypeBadge(ca).label, render: (ca) => { const b = caTypeBadge(ca); return <Tag label={b.label} />; } },
-        { key: 'name', header: 'Name', defaultWidth: 240, minWidth: 160, truncate: false, exportValue: (ca) => ca.name || ca.subjectDN, render: (ca) => <span className="text-ink truncate">{ca.name || ca.subjectDN}</span> },
+        { key: 'type', header: 'Type', card: 'fact', defaultWidth: 130, truncate: false, exportValue: (ca) => caTypeBadge(ca).label, render: (ca) => { const b = caTypeBadge(ca); return <Tag label={b.label} />; } },
+        { key: 'name', header: 'Name', card: 'title', defaultWidth: 240, minWidth: 160, truncate: false, exportValue: (ca) => ca.name || ca.subjectDN, render: (ca) => <span className="text-ink truncate">{ca.name || ca.subjectDN}</span> },
         { key: 'space', header: 'Space', defaultWidth: 140, exportValue: (ca) => ca.spaceName || '', render: (ca) => <span className="text-xs text-ink-muted truncate">{ca.spaceName || '-'}</span> },
         // Wire name is `isEnabled` (AdminCaController projects ca.IsEnabled). Reading `ca.enabled`
         // meant `undefined !== false` — every CA, including disabled ones, rendered as Enabled.
-        { key: 'status', header: 'Status', defaultWidth: 110, truncate: false, exportValue: (ca) => (ca.isEnabled ? 'Enabled' : 'Disabled'), render: (ca) => <StatusBadge status={ca.isEnabled ? 'enabled' : 'disabled'} label={ca.isEnabled ? 'Enabled' : 'Disabled'} /> },
+        { key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false, exportValue: (ca) => (ca.isEnabled ? 'Enabled' : 'Disabled'), render: (ca) => <StatusBadge status={ca.isEnabled ? 'enabled' : 'disabled'} label={ca.isEnabled ? 'Enabled' : 'Disabled'} /> },
         { key: 'ocsp', header: 'OCSP', defaultWidth: 110, truncate: false,
             exportValue: (ca) => ocspStatus(ca.ocspResponder)?.label ?? '',
             render: (ca) => {
@@ -346,7 +363,7 @@ const X509Authorities: React.FC = () => {
                     : <span className="text-xs text-ink-muted">-</span>;
             } },
         { key: 'children', header: 'Children', defaultWidth: 90, exportValue: (ca) => (ca.children?.length || 0), render: (ca) => <span className="text-xs text-ink-muted">{ca.children?.length || 0}</span> },
-        { key: 'expires', header: 'Expires', defaultWidth: 160, exportValue: (ca) => formatDate(ca.certificate?.notAfter || ca.notAfter), render: (ca) => <span className="text-xs text-ink-muted">{formatDate(ca.certificate?.notAfter || ca.notAfter)}</span> },
+        { key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 160, exportValue: (ca) => formatDate(ca.certificate?.notAfter || ca.notAfter), render: (ca) => <span className="text-xs text-ink-muted">{formatDate(ca.certificate?.notAfter || ca.notAfter)}</span> },
     ];
 
     return (
@@ -360,40 +377,42 @@ const X509Authorities: React.FC = () => {
                     <div className="p-4 border-t border-line space-y-4">
                         {spacesError && <InlineNotice notice={spacesError} />}
                         {/* Space Selector */}
-                        <div>
-                            <label className={labelClass}>Space *</label>
-                            <select value={formSpace} onChange={(e) => setFormSpace(e.target.value)} className={inputClass}>
+                        <InfoField label="Space *" name={NEW_CA_FIELD_EXPLANATIONS.space.title} htmlFor="new-ca-space" info={NEW_CA_FIELD_EXPLANATIONS.space.text}>
+                            <select id="new-ca-space" value={formSpace} onChange={(e) => setFormSpace(e.target.value)} className={inputClass}>
                                 <option value="">-- Select Space --</option>
                                 {managesAllSpaces && <option value={INSTANCE_SCOPE}>Instance (no space)</option>}
                                 {creatableSpaces.map(t => (
                                     <option key={t.id} value={t.id}>{t.name}</option>
                                 ))}
                             </select>
-                        </div>
+                        </InfoField>
 
-                        {/* CA Type Toggle */}
-                        <div className="flex gap-2">
-                            {isSystemAdmin && (
-                            <button
-                                onClick={() => { setFormCaType('root'); setFormValidityYears('25'); }}
-                                className={`px-4 py-1.5 text-xs font-semibold rounded transition-colors ${formCaType === 'root' ? 'bg-accent text-on-accent' : 'bg-sunken text-ink-muted hover:bg-hover'}`}
-                            >
-                                Root CA
-                            </button>
-                            )}
-                            <button
-                                onClick={() => { setFormCaType('intermediate'); setFormValidityYears('10'); }}
-                                className={`px-4 py-1.5 text-xs font-semibold rounded transition-colors ${formCaType === 'intermediate' ? 'bg-accent text-on-accent' : 'bg-sunken text-ink-muted hover:bg-hover'}`}
-                            >
-                                Intermediate CA
-                            </button>
+                        {/* CA Type Toggle: one (i) for the pair, its explanation under the row. */}
+                        <div>
+                            <div className="flex items-center gap-2">
+                                {isSystemAdmin && (
+                                <button
+                                    onClick={() => { setFormCaType('root'); setFormValidityYears('25'); }}
+                                    className={`px-4 py-1.5 text-xs font-semibold rounded transition-colors ${formCaType === 'root' ? 'bg-accent text-on-accent' : 'bg-sunken text-ink-muted hover:bg-hover'}`}
+                                >
+                                    Root CA
+                                </button>
+                                )}
+                                <button
+                                    onClick={() => { setFormCaType('intermediate'); setFormValidityYears('10'); }}
+                                    className={`px-4 py-1.5 text-xs font-semibold rounded transition-colors ${formCaType === 'intermediate' ? 'bg-accent text-on-accent' : 'bg-sunken text-ink-muted hover:bg-hover'}`}
+                                >
+                                    Intermediate CA
+                                </button>
+                                <InfoButton name={NEW_CA_FIELD_EXPLANATIONS.caType.title} open={caTypeInfoOpen} onToggle={setCaTypeInfoOpen} panelId={caTypeInfoId} />
+                            </div>
+                            <InfoPanel id={caTypeInfoId} open={caTypeInfoOpen}>{NEW_CA_FIELD_EXPLANATIONS.caType.text}</InfoPanel>
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                            <div>
-                                <label className={labelClass}>Common Name *</label>
-                                <input type="text" value={formCN} onChange={(e) => setFormCN(e.target.value)} placeholder={formCaType === 'root' ? 'My Root CA' : 'My Intermediate CA'} className={inputClass} />
-                            </div>
+                            <InfoField label="Common Name *" name={NEW_CA_FIELD_EXPLANATIONS.commonName.title} htmlFor="new-ca-common-name" info={NEW_CA_FIELD_EXPLANATIONS.commonName.text}>
+                                <input id="new-ca-common-name" type="text" value={formCN} onChange={(e) => setFormCN(e.target.value)} placeholder={formCaType === 'root' ? 'My Root CA' : 'My Intermediate CA'} className={inputClass} />
+                            </InfoField>
                             <div>
                                 <label className={labelClass}>Organization</label>
                                 <input type="text" value={formOrg} onChange={(e) => setFormOrg(e.target.value)} placeholder="Acme Corp" className={inputClass} />
@@ -414,9 +433,8 @@ const X509Authorities: React.FC = () => {
                                 <label className={labelClass}>Country</label>
                                 <input type="text" value={formC} onChange={(e) => setFormC(e.target.value)} placeholder="US" maxLength={2} className={inputClass} />
                             </div>
-                            <div>
-                                <label className={labelClass}>Key Algorithm</label>
-                                <select value={formKeyAlg} onChange={(e) => {
+                            <InfoField label="Key Algorithm" htmlFor="new-ca-key-algorithm" info={NEW_CA_FIELD_EXPLANATIONS.keyAlgorithm.text}>
+                                <select id="new-ca-key-algorithm" value={formKeyAlg} onChange={(e) => {
                                     // The size list changes with the algorithm, so the size follows it.
                                     setFormKeyAlg(e.target.value);
                                     if (e.target.value === 'RSA') setFormKeySize(CA_RSA_KEY_SIZES[0].value);
@@ -436,11 +454,10 @@ const X509Authorities: React.FC = () => {
                                         ? 'ML-DSA and SLH-DSA are post-quantum signature schemes. Almost nothing validates them yet: browsers, operating-system trust stores, TLS stacks and most PKI tooling will reject or fail to parse certificates this CA signs. Use them for a lab or a dedicated PQ hierarchy, not for a CA anything in production has to trust.'
                                         : 'RSA and ECDSA are validated everywhere; Ed25519 and Ed448 by most current software. ML-DSA and SLH-DSA are post-quantum and almost nothing validates them yet.'}
                                 </FieldHint>
-                            </div>
+                            </InfoField>
                             {formKeyAlg !== 'Ed25519' && formKeyAlg !== 'Ed448' && !formKeyAlg.startsWith('ML-DSA') && !formKeyAlg.startsWith('SLH-DSA') && (
-                            <div>
-                                <label className={labelClass}>Key Size</label>
-                                <select value={formKeySize} onChange={(e) => setFormKeySize(e.target.value)} className={inputClass}>
+                            <InfoField label="Key Size" htmlFor="new-ca-key-size" info={NEW_CA_FIELD_EXPLANATIONS.keySize.text}>
+                                <select id="new-ca-key-size" value={formKeySize} onChange={(e) => setFormKeySize(e.target.value)} className={inputClass}>
                                     {formKeyAlg === 'RSA' ? (
                                         CA_RSA_KEY_SIZES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)
                                     ) : (
@@ -457,11 +474,10 @@ const X509Authorities: React.FC = () => {
                                         ⚠ High-compute RSA — key generation may take 30+ seconds.
                                     </p>
                                 )}
-                            </div>
+                            </InfoField>
                             )}
-                            <div>
-                                <label className={labelClass}>Validity (Years)</label>
-                                <input type="text" inputMode="numeric" value={formValidityYears} onChange={(e) => setFormValidityYears(e.target.value.replace(/\D/g, ''))} className={inputClass} aria-describedby="ca-validity-hint" />
+                            <InfoField label="Validity (Years)" name={NEW_CA_FIELD_EXPLANATIONS.validity.title} htmlFor="new-ca-validity" info={NEW_CA_FIELD_EXPLANATIONS.validity.text}>
+                                <input id="new-ca-validity" type="text" inputMode="numeric" value={formValidityYears} onChange={(e) => setFormValidityYears(e.target.value.replace(/\D/g, ''))} className={inputClass} aria-describedby="ca-validity-hint" />
                                 {outlivesParent && parentNotAfter ? (
                                     <FieldHint id="ca-validity-hint" tone="warn">
                                         Longer than the parent has left: {selectedParent?.name || selectedParent?.subjectDN || 'the parent CA'} expires {formatDate(parentNotAfter)}, about {parentYearsLeft!.toFixed(1)} years from now. A CA certificate cannot be trusted past its issuer's expiry, so the effective life would be capped there (or the request refused). Shorten the validity or renew the parent first.
@@ -472,15 +488,13 @@ const X509Authorities: React.FC = () => {
                                 {validityNotes(formCaType !== 'intermediate', requestedYears).map((note) => (
                                     <FieldHint key={note.reason} tone={note.severity === 'warning' ? 'warn' : 'info'}>{note.message}</FieldHint>
                                 ))}
-                            </div>
-                            <div>
-                                <label className={labelClass}>Label (optional, auto-generated from CN if empty)</label>
-                                <input type="text" value={formLabel} onChange={(e) => setFormLabel(e.target.value)} placeholder="my-intermediate-ca" className={inputClass} />
-                            </div>
+                            </InfoField>
+                            <InfoField label="Label (permanent; made from the common name if empty)" name={NEW_CA_FIELD_EXPLANATIONS.label.title} htmlFor="new-ca-label" info={NEW_CA_FIELD_EXPLANATIONS.label.text}>
+                                <input id="new-ca-label" type="text" value={formLabel} onChange={(e) => setFormLabel(e.target.value)} placeholder="my-intermediate-ca" className={inputClass} />
+                            </InfoField>
                             {formCaType === 'intermediate' && (
-                                <div>
-                                    <label className={labelClass}>Parent CA *</label>
-                                    <select value={formParentCa} onChange={(e) => setFormParentCa(e.target.value)} className={inputClass}>
+                                <InfoField label="Parent CA *" name={NEW_CA_FIELD_EXPLANATIONS.parentCa.title} htmlFor="new-ca-parent" info={NEW_CA_FIELD_EXPLANATIONS.parentCa.text}>
+                                    <select id="new-ca-parent" value={formParentCa} onChange={(e) => setFormParentCa(e.target.value)} className={inputClass}>
                                         {parentCandidates.length === 0 && <option value="">{formSpace ? 'No CA you may sign under in this space' : 'Select a space first'}</option>}
                                         {parentCandidates.map((ca) => {
                                             const id = parentKey(ca);
@@ -491,7 +505,7 @@ const X509Authorities: React.FC = () => {
                                             );
                                         })}
                                     </select>
-                                </div>
+                                </InfoField>
                             )}
                             <div>
                                 <label className={labelClass}>CA Certificate Profile</label>
@@ -533,16 +547,23 @@ const X509Authorities: React.FC = () => {
                                 onChange={setNameConstraints} disabled={createLoading} />
                         </div>
 
-                        <div className="flex items-center gap-4 flex-wrap">
-                            <button
-                                onClick={handleCreateCa}
-                                disabled={createLoading || !formCN.trim() || !formSpace || nameConstraintsInvalid}
-                                className="px-6 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                            >
-                                {createCaButtonLabel(formCaType, targetCeremony, createLoading)}
-                            </button>
-                            {formSpace && targetCeremony === null && <FieldHint>{CEREMONY_UNKNOWN_HINT}</FieldHint>}
-                            {nameConstraintsInvalid && <FieldHint tone="warn">Fix the name constraints marked above to continue.</FieldHint>}
+                        {/* The (i) beside the button says what a key ceremony is; its explanation opens under the row. */}
+                        <div>
+                            <div className="flex items-center gap-4 flex-wrap">
+                                <span className="inline-flex items-center gap-1">
+                                    <button
+                                        onClick={handleCreateCa}
+                                        disabled={createLoading || !formCN.trim() || !formSpace || nameConstraintsInvalid}
+                                        className="px-6 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                                    >
+                                        {createCaButtonLabel(formCaType, targetCeremony, createLoading)}
+                                    </button>
+                                    <InfoButton name={NEW_CA_FIELD_EXPLANATIONS.keyCeremony.title} open={ceremonyInfoOpen} onToggle={setCeremonyInfoOpen} panelId={ceremonyInfoId} />
+                                </span>
+                                {formSpace && targetCeremony === null && <FieldHint>{CEREMONY_UNKNOWN_HINT}</FieldHint>}
+                                {nameConstraintsInvalid && <FieldHint tone="warn">Fix the name constraints marked above to continue.</FieldHint>}
+                            </div>
+                            <InfoPanel id={ceremonyInfoId} open={ceremonyInfoOpen}>{NEW_CA_FIELD_EXPLANATIONS.keyCeremony.text}</InfoPanel>
                         </div>
 
                         {createRefusal && <CeremonyRefusalNotice refusal={createRefusal} />}
@@ -560,6 +581,8 @@ const X509Authorities: React.FC = () => {
             </div>
             )}
 
+            {/* A plain wrapper for the crash course to point at; the table inside is laid out as before. */}
+            <div data-tour="authorities-table">
             <DataTable<any>
                 tableId="ca-list"
                 renamedColumns={RENAMED_CA_COLUMNS}
@@ -580,6 +603,7 @@ const X509Authorities: React.FC = () => {
                 drawerTitle={(ca) => ca.name || ca.subjectDN}
                 detailPath={(ca) => `/authorities/manage/${encodeURIComponent(caKey(ca))}`}
             />
+            </div>
 
         </div>
     );

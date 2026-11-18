@@ -221,7 +221,7 @@ const GlobalSearch: React.FC = () => {
                             aria-selected={i === active}
                             onMouseDown={(e) => { e.preventDefault(); go(line.path); }}
                             onMouseEnter={() => setActive(i)}
-                            className={`px-3 py-2 cursor-pointer flex items-center gap-3 min-w-0 ${i === active ? 'bg-accent-soft' : ''}`}
+                            className={`px-3 py-2 max-md:py-3 cursor-pointer flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1.5 min-w-0 ${i === active ? 'bg-accent-soft' : ''}`}
                         >
                             <span className="flex-shrink-0 min-w-0">
                                 <span className="text-ink">{line.title}</span>

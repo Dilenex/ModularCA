@@ -316,7 +316,7 @@ const Whitelists: React.FC = () => {
             {/* Create/Edit Modal */}
             {showModal && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4">
-                    <div className="bg-raised border border-line rounded-xl shadow-2xl w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto">
+                    <div className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto">
                         <div className="px-6 py-4 border-b border-line flex items-center justify-between">
                             <h3 className="text-lg font-bold text-ink">{editingId ? 'Edit Whitelist' : 'New Whitelist'}</h3>
                             <button onClick={closeModal} className="text-ink-muted hover:text-ink transition-colors" title="Close">

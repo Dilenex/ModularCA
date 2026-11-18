@@ -161,7 +161,7 @@ const Welcome: React.FC<WelcomeProps> = ({ onNext, setupToken, onSetupTokenChang
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 sm:gap-4">
                         <input
                             ref={autoFocusToken}
-                            type="text"
+                            type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" aria-label="Setup token"
                             value={setupToken}
                             onChange={e => { onSetupTokenChange(e.target.value); setTokenValidated(false); setTokenError(null); }}
                             placeholder="Paste setup token from console"

@@ -30,7 +30,7 @@ const TemporaryPasswordModal: React.FC<TemporaryPasswordModalProps> = ({ passwor
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim">
             <div role="dialog" aria-modal="true" aria-labelledby={titleId}
-                className="bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-md mx-4 space-y-4">
+                className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-md mx-4 space-y-4">
                 <h3 id={titleId} className="text-lg font-bold text-ink">Temporary password</h3>
                 <p className="text-sm text-ink-muted">
                     {username ? <>The password of <span className="font-semibold">{username}</span> was reset. </> : 'The password was reset. '}

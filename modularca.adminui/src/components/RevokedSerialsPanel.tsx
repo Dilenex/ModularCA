@@ -157,7 +157,7 @@ const RevokedSerialsPanel: React.FC<{ caId: string; caName: string }> = ({ caId,
 
             {dialog && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !busy && setDialog(null)}>
-                    <div className="bg-raised border border-line rounded-lg shadow-xl w-full max-w-lg mx-4" role="dialog" aria-modal="true"
+                    <div className="dialog-panel bg-raised border border-line rounded-lg shadow-xl w-full max-w-lg mx-4" role="dialog" aria-modal="true"
                         aria-label={dialog === 'serial' ? 'Revoke a serial' : 'Adopt a certificate'} onClick={(e) => e.stopPropagation()}>
                         <div className="px-6 py-4 border-b border-line">
                             <h2 className="text-lg font-semibold text-ink">{dialog === 'serial' ? 'Revoke a serial without its certificate' : 'Adopt a certificate'}</h2>

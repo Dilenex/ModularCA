@@ -454,7 +454,7 @@ const CertificateRequestDetail: React.FC = () => {
                 {/* Reject modal */}
                 {rejectOpen && (
                     <div className="fixed inset-0 bg-scrim flex items-center justify-center z-[60]" onClick={() => busy !== 'reject' && setRejectOpen(false)}>
-                        <div className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
+                        <div className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                             <div className="px-5 py-4 border-b border-line"><h3 className="text-sm font-semibold text-ink">Reject Certificate Request</h3></div>
                             <div className="px-5 py-4 space-y-4">
                                 <div className="text-xs text-ink-muted">Rejecting request for <span className="text-ink font-medium">{csr.subjectName || csr.subject}</span></div>
@@ -483,7 +483,7 @@ const CertificateRequestDetail: React.FC = () => {
                 {/* Cancel modal */}
                 {cancelOpen && (
                     <div className="fixed inset-0 bg-scrim flex items-center justify-center z-[60]" onClick={() => busy !== 'cancel' && setCancelOpen(false)}>
-                        <div className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
+                        <div className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                             <div className="px-5 py-4 border-b border-line"><h3 className="text-sm font-semibold text-ink">Cancel Certificate Request</h3></div>
                             <div className="px-5 py-4 space-y-4">
                                 <div className="text-xs text-ink-muted">Cancelling request for <span className="text-ink font-medium">{csr.subjectName || csr.subject}</span></div>

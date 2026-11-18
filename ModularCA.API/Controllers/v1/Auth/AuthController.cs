@@ -1107,6 +1107,8 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// is also stored in the distributed cache so the
         /// <see cref="Middleware.TokenRevocationMiddleware"/> rejects it by itself. Audited as
         /// <see cref="AuditActionType.UserLogout"/> with the number of refresh tokens revoked.
+        /// The browser's documentation ticket cookie is cleared with the session; a ticket on
+        /// another device runs out by itself within an access token's lifetime.
         /// </summary>
         [Authorize]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
@@ -1161,6 +1163,10 @@ namespace ModularCA.API.Controllers.v1.Auth
             await _audit.LogAsync(AuditActionType.UserLogout, userId, username, sourceIp: sourceIp,
                 details: new { allSessions = true, refreshTokensRevoked = ended.Sum(e => e.RefreshTokensRevoked) });
             MetricsService.AuthTokenRevocationsTotal.Inc();
+
+            // The documentation ticket goes with the session it was issued under.
+            Response.Cookies.Delete(ModularCA.Auth.Docs.DocsTicketProtector.CookieName,
+                ModularCA.Auth.Docs.DocsTicketProtector.CookieOptions());
 
             return Ok(new { message = "Logged out successfully" });
         }

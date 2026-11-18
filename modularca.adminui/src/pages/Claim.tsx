@@ -35,10 +35,10 @@ const Claim: React.FC = () => {
     };
 
     return (
-        <div className="flex justify-center items-center min-h-screen bg-ground">
+        <div className="flex justify-center items-center min-h-screen bg-ground px-4 py-6">
             <form
                 onSubmit={handleSubmit}
-                className="bg-raised p-8 rounded-lg w-full max-w-md space-y-6 border border-line"
+                className="bg-raised p-5 sm:p-8 rounded-lg w-full max-w-md space-y-6 border border-line"
             >
                 <h2 className="text-2xl font-semibold text-center text-ink">Claim your account</h2>
                 <p className="text-sm text-ink-muted text-center">

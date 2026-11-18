@@ -33,6 +33,9 @@ import {
     toneDotClass, toneTextClass, type LifecycleHealthItem,
 } from './certLifecycle';
 import { periodText } from '@shared/periodText';
+import { TourHeading } from '../components/tour/WalkthroughButton';
+import { CrashCourseButton, CrashCourseOffer } from '../components/tour/TourOffer';
+import { ADMIN_CRASH_COURSE } from '../tours/tourDefinitions';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -377,7 +380,11 @@ const Dashboard: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Dashboard</h1>
+            <TourHeading title="Dashboard" tourId="admin-dashboard">
+                <CrashCourseButton tourId={ADMIN_CRASH_COURSE} />
+            </TourHeading>
+
+            <CrashCourseOffer tourId={ADMIN_CRASH_COURSE} />
 
             {administrators?.outgrown && (
                 <div className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn">
@@ -390,7 +397,7 @@ const Dashboard: React.FC = () => {
             )}
 
             {/* System Health Indicators */}
-            <div className="bg-raised border border-line rounded-lg overflow-hidden">
+            <div data-tour="dashboard-health" className="bg-raised border border-line rounded-lg overflow-hidden">
                 <div className="px-4 py-3 border-b border-line">
                     <h3 className="text-sm font-semibold text-ink">System Health</h3>
                 </div>
@@ -421,7 +428,7 @@ const Dashboard: React.FC = () => {
             </div>
 
             {/* Stats Row */}
-            <div className="grid grid-cols-2 md:grid-cols-4 2xl:grid-cols-7 gap-4">
+            <div data-tour="dashboard-stats" className="grid grid-cols-2 md:grid-cols-4 2xl:grid-cols-7 gap-4">
                 <Link to="/certificates" className={statLinkClass}>
                     <div className={statLabelClass}>Total Certs</div>
                     <div className={statValueClass}>{stat(summary?.total)}</div>
@@ -468,7 +475,7 @@ const Dashboard: React.FC = () => {
             </div>
 
             {/* Needs attention: recently expired or soon expiring, with no replacement */}
-            <div className="bg-raised border border-line rounded-lg overflow-hidden">
+            <div data-tour="dashboard-attention" className="bg-raised border border-line rounded-lg overflow-hidden">
                 <div className="flex items-center justify-between px-4 py-3 border-b border-line">
                     <h3 className="text-sm font-semibold text-ink">Needs attention</h3>
                     {summary && summary.attentionTotal > attention.length && (
@@ -563,7 +570,7 @@ const Dashboard: React.FC = () => {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
                 <div className="space-y-6">
                     {/* CA Overview */}
-                    <div className="bg-raised border border-line rounded-lg overflow-hidden">
+                    <div data-tour="dashboard-cas" className="bg-raised border border-line rounded-lg overflow-hidden">
                         <div className="flex items-center justify-between px-4 py-3 border-b border-line">
                             <h3 className="text-sm font-semibold text-ink">CA Overview</h3>
                             <button
@@ -716,7 +723,8 @@ const Dashboard: React.FC = () => {
                     />
                 </div>
                 <div className="space-y-6">
-                    {/* Recent Audit Logs */}
+                    {/* Recent Audit Logs. The wrapper is what the dashboard walkthrough points at. */}
+                    <div data-tour="dashboard-activity">
                     <DataCard
                         key={`activity-${currentScope}`}
                         title="Recent Activity"
@@ -757,6 +765,7 @@ const Dashboard: React.FC = () => {
                             </div>
                         )}
                     />
+                    </div>
 
                     {/* Pending CSRs */}
                     <DataCard

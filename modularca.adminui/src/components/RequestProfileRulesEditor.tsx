@@ -112,7 +112,7 @@ const PasteRulesDialog: React.FC<{
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
             <div role="dialog" aria-modal="true" aria-labelledby={titleId}
-                className="bg-raised border border-line rounded-lg shadow-2xl p-5 w-full max-w-2xl mx-4 space-y-3 max-h-[90vh] overflow-y-auto">
+                className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl p-5 w-full max-w-2xl mx-4 space-y-3 max-h-[90vh] overflow-y-auto">
                 <h3 id={titleId} className="text-base font-semibold text-ink">Paste request profile rules</h3>
                 <p className="text-xs text-ink-muted">
                     An object with <code className="data-mono">subjectDnRules</code> and <code className="data-mono">sanRules</code>, as

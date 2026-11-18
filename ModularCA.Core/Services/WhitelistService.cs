@@ -315,11 +315,10 @@ public class WhitelistService : IWhitelistService
         // public deployments don't expose the admin console to the internet.
         if (StartsWith(path, "/api/v1/admin/") || StartsWith(path, "/admin/")
             || Equals(path, "/api/v1/admin") || Equals(path, "/admin")
-            // The documentation SPA is meant for signed-in users, but a browser navigation
-            // carries no bearer token, so the server cannot gate its static files on a session;
-            // DocsAuthMiddleware can only refuse a request that volunteers an invalid header.
-            // Classifying it with the admin surface gives it the admin rule's reach, internal-only
-            // by default, which is the honest scope for a page that describes every admin endpoint.
+            // The documentation is for signed-in accounts: its shell is served to anyone and its
+            // content files only to a documentation ticket (DocsContentGateMiddleware).
+            // Classifying it with the admin surface also gives it the admin rule's reach,
+            // internal-only by default.
             || StartsWith(path, "/docs/") || Equals(path, "/docs"))
         {
             return new PathBucket(WhitelistScope.Admin, null, null, false);

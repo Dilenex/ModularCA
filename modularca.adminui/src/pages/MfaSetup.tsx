@@ -322,7 +322,7 @@ const MfaSetup: React.FC = () => {
                                     inputMode="numeric"
                                     pattern="[0-9]*"
                                     maxLength={6}
-                                    autoComplete="off"
+                                    autoComplete="one-time-code"
                                     className="w-full bg-raised border border-line-strong text-ink rounded px-3 py-2 mt-1 focus:border-accent focus:outline-none text-center text-lg tracking-widest"
                                     value={totpCode}
                                     onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}

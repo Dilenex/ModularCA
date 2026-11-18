@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import { can, canUseSshTab } from '../authz';
 import { CERT_REQUEST } from '../gates';
 import { SshSignTab } from './SshCertificates';
+import { TourHeading } from '../components/tour/WalkthroughButton';
 
 /**
  * The admin Issue Certificate page: the shared request form against the admin API.
@@ -54,7 +55,7 @@ const IssueCertificate: React.FC = () => {
     const canUseCa = useCallback((caId: string) => can(capabilities, Capabilities.CertRevoke, caId), [capabilities]);
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Request Certificate</h1>
+            <TourHeading title="Request Certificate" tourId={active === 'X.509' ? 'admin-request' : null} />
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
             {active === 'X.509' && <CertificateRequestForm mode="admin" endpoints={ADMIN_ENDPOINTS} requestsPath="/certificates/requests" embedded canUseCa={canUseCa} />}
             {active === 'SSH' && <SshSignTab scope={scope} />}

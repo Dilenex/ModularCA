@@ -40,7 +40,7 @@ export const Drawer: React.FC<DrawerProps> = ({ open, onClose, title, widthClass
                 role="dialog" aria-modal="true">
                 <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-line">
                     <div className="text-sm font-semibold text-ink min-w-0 truncate">{title}</div>
-                    <button onClick={onClose} title="Close" className="text-ink-muted hover:text-ink text-xl leading-none px-1">×</button>
+                    <button type="button" onClick={onClose} title="Close" aria-label="Close" className="text-ink-muted hover:text-ink text-xl leading-none px-1">×</button>
                 </div>
                 <div className="flex-1 overflow-y-auto p-4">{children}</div>
                 {footer && <div className="border-t border-line p-3">{footer}</div>}

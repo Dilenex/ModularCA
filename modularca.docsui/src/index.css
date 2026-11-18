@@ -20,3 +20,52 @@
    same thing; only the slide is dropped. Declared here rather than as a `motion-reduce:` utility
    on the component, because this hand-written class would otherwise win on source order. */
 @media (prefers-reduced-motion: reduce) { .animate-slide-in { animation: none; } }
+
+/* Reading the documentation on a phone (below Tailwind's md). The page itself must never scroll
+   sideways, so whatever is wider than the screen scrolls within itself:
+
+   - a code block or a diagram keeps its lines whole and scrolls;
+   - a table in the prose scrolls as one piece, with its columns as the page wrote them;
+   - a long path or identifier in a sentence may break anywhere, as nothing else can shorten it.
+
+   The API reference's field tables (EndpointCard, `stack-table`) do not scroll: each row becomes
+   a short block, the field name first, then its type and whether it is required, each under its
+   column's name, then the description at the full width of the card. The column headings stay in
+   the document for a screen reader and leave the screen. */
+@media (width < 48rem) {
+    main pre {
+        max-width: 100%;
+        overflow-x: auto;
+    }
+    main table:not(.stack-table) {
+        display: block;
+        max-width: 100%;
+        overflow-x: auto;
+    }
+    main :not(pre) > code {
+        overflow-wrap: anywhere;
+    }
+
+    .stack-table, .stack-table tbody, .stack-table tr, .stack-table td {
+        display: block;
+    }
+    .stack-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    .stack-table tr {
+        padding-block: 0.5rem;
+    }
+    .stack-table td {
+        padding: 0.125rem 0;
+        overflow-wrap: anywhere;
+    }
+    .stack-table td[data-label]::before {
+        content: attr(data-label) ': ';
+        color: var(--ink-faint);
+    }
+}

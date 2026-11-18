@@ -357,7 +357,7 @@ export const MySecurity: React.FC<{ embedded?: boolean }> = ({ embedded = false 
                         <form onSubmit={handleTotpVerify} className="space-y-3">
                             <div>
                                 <label className="block text-xs text-ink-muted mb-1">Verification Code</label>
-                                <input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={6}
+                                <input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={6} autoComplete="one-time-code"
                                     className="w-full bg-raised border border-line-strong text-ink rounded px-3 py-2 focus:border-accent focus:outline-none text-center text-lg tracking-widest"
                                     value={totpCode} onChange={e => setTotpCode(e.target.value.replace(/\D/g, ''))}
                                     placeholder="000000" autoFocus required />
@@ -494,7 +494,7 @@ export const MySecurity: React.FC<{ embedded?: boolean }> = ({ embedded = false 
             {/* TOTP Confirmation Modal */}
             {totpModalOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={closeTotpModal}>
-                    <div className="bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-sm mx-4 space-y-4" onClick={(e) => e.stopPropagation()}>
+                    <div className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-sm mx-4 space-y-4" onClick={(e) => e.stopPropagation()}>
                         <h3 className="text-lg font-bold text-ink">{totpModalTitle}</h3>
                         <p className="text-sm text-ink-muted">Enter your TOTP code to confirm:</p>
                         <input type="password" inputMode="numeric" maxLength={6} value={totpModalCode}
@@ -591,15 +591,15 @@ const ChangePasswordSection: React.FC<{
                 <form onSubmit={handleChange} className="space-y-3">
                     <div>
                         <label className="block text-xs text-ink-muted mb-1">Current Password</label>
-                        <input type="password" required value={oldPassword} onChange={e => setOldPassword(e.target.value)} className={inputClass} />
+                        <input type="password" autoComplete="current-password" required value={oldPassword} onChange={e => setOldPassword(e.target.value)} className={inputClass} />
                     </div>
                     <div>
                         <label className="block text-xs text-ink-muted mb-1">New Password</label>
-                        <input type="password" required minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} className={inputClass} />
+                        <input type="password" autoComplete="new-password" required minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} className={inputClass} />
                     </div>
                     <div>
                         <label className="block text-xs text-ink-muted mb-1">Confirm New Password</label>
-                        <input type="password" required value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)}
+                        <input type="password" autoComplete="new-password" required value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)}
                             className={`${inputClass} ${confirmPassword && confirmPassword !== newPassword ? 'border-crit' : ''}`} />
                         {confirmPassword && confirmPassword !== newPassword && (
                             <p className="text-xs text-crit mt-1">Passwords do not match</p>

@@ -69,7 +69,7 @@ const AdminAccount: React.FC<AdminAccountProps> = ({ data, onChange }) => {
                     <input
                         ref={autoFocusRef}
                         id="username"
-                        type="text"
+                        type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                         required
                         value={data.username}
                         onChange={e => onChange({ ...data, username: e.target.value })}

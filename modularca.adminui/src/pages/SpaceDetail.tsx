@@ -309,8 +309,8 @@ const SpaceDetail: React.FC = () => {
                     {cas.length === 0 ? (
                         <div className="py-3 text-xs text-ink-muted text-center border border-line rounded-lg">No CAs in this space</div>
                     ) : (
-                        <div className="border border-line rounded-lg overflow-hidden">
-                            <div className="px-3 py-2 border-b border-line grid grid-cols-[1fr_70px_70px_70px_150px_70px_70px] gap-2 text-[10px] text-ink-muted font-semibold uppercase tracking-wide bg-sunken">
+                        <div className="border border-line rounded-lg overflow-x-auto">
+                            <div className="px-3 py-2 max-md:min-w-[700px] border-b border-line grid grid-cols-[1fr_70px_70px_70px_150px_70px_70px] gap-2 text-[10px] text-ink-muted font-semibold uppercase tracking-wide bg-sunken">
                                 <span>CA</span><span>Max</span><span>Issued</span><span>Left</span><span>Usage</span><span>Pend</span><span>Max Pend</span>
                             </div>
                             {cas.map((ca) => (

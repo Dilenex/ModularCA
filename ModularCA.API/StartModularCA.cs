@@ -1716,6 +1716,10 @@ else
 }
 
 builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
+// The documentation ticket: protected with the key ring above under its own purpose. It is read
+// only by DocsContentGateMiddleware and authorizes nothing but GETs of documentation files.
+builder.Services.AddSingleton(sp => new ModularCA.Auth.Docs.DocsTicketProtector(
+    sp.GetRequiredService<IDataProtectionProvider>()));
 // DPoP proof-of-possession validation for refresh-token binding (theft defense without IP pinning).
 builder.Services.AddScoped<ModularCA.Auth.Services.IDpopProofService, ModularCA.Auth.Services.DpopProofService>();
 builder.Services.AddScoped<IPasswordPolicyService, PasswordPolicyService>();
@@ -3622,6 +3626,15 @@ if (controlActive)
 // Pairs with install.sh, which now clears wwwroot on upgrade so a superseded chunk is not left
 // on disk to be served even if something does ask for it.
 if (controlActive)
+{
+    // The documentation's content files (wwwroot/docs/content) are static files too, and are not
+    // for everyone: the gate answers for them before the static files can. It needs no
+    // authentication middleware, because it reads the documentation ticket itself.
+    app.UseMiddleware<ModularCA.API.Middleware.DocsContentGateMiddleware>(
+        Path.Combine(webRoot, "docs", "content", ModularCA.Auth.Docs.DocsContentManifest.FileName));
+}
+
+if (controlActive)
 app.UseStaticFiles(new StaticFileOptions
 {
     OnPrepareResponse = ctx =>
@@ -3631,6 +3644,13 @@ app.UseStaticFiles(new StaticFileOptions
         if (ctx.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
         {
             headers.CacheControl = "no-cache, must-revalidate";
+        }
+        else if (ModularCA.Auth.Docs.DocsContentGate.IsContentPath(ctx.Context.Request.Path.Value))
+        {
+            // A gated documentation file: the reader's browser may keep it but must ask again
+            // each time, so the gate sees every use, and no shared cache may keep it at all.
+            headers.CacheControl = "private, no-cache";
+            headers.Vary = "Cookie";
         }
         else if (ctx.Context.Request.Path.Value?.Contains("/assets/", StringComparison.OrdinalIgnoreCase) == true)
         {
@@ -3657,8 +3677,6 @@ app.UseMiddleware<ModularCA.API.Middleware.ReservedCaLabelGuardMiddleware>(); //
 app.UseMiddleware<ModularCA.API.Middleware.ProtocolFeatureGateMiddleware>(); // Gate protocol endpoints by feature flag
 app.UseMiddleware<ModularCA.API.Middleware.JwtIpBindingMiddleware>();
 app.UseMiddleware<ModularCA.API.Middleware.MfaEnrollmentMiddleware>();
-if (controlActive)
-    app.UseMiddleware<ModularCA.API.Middleware.DocsAuthMiddleware>();
 
 // Root path: permanently redirect to the public landing UI, where the control role serves it.
 if (controlActive)
@@ -3844,15 +3862,14 @@ app.MapFallback(context =>
         indexPath = Path.Combine(webRoot, "setup", "index.html");
     else if (path.StartsWith("/docs"))
     {
-        // Require authentication for docs SPA — if a Bearer token was sent and validated, allow access.
-        // Browser page loads without a Bearer header are allowed through so the SPA can boot and
-        // perform its own client-side auth check (redirecting to /login if no token in localStorage).
-        var authHeader = context.Request.Headers.Authorization.ToString();
-        var hasBearerHeader = !string.IsNullOrEmpty(authHeader) &&
-                              authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase);
-        if (hasBearerHeader && context.User?.Identity?.IsAuthenticated != true)
+        // The documentation shell: it holds no documentation text and is served to anyone. It
+        // checks the session, asks for the documentation ticket and loads the gated content
+        // files, which DocsContentGateMiddleware answers for. A content or asset path that
+        // reaches here named a file that does not exist; it is a 404, never the shell.
+        if (ModularCA.Auth.Docs.DocsContentGate.IsContentPath(path)
+            || path.StartsWith("/docs/assets/", StringComparison.OrdinalIgnoreCase))
         {
-            context.Response.Redirect($"/login?returnUrl={Uri.EscapeDataString(path)}");
+            context.Response.StatusCode = 404;
             return Task.CompletedTask;
         }
         indexPath = Path.Combine(webRoot, "docs", "index.html");

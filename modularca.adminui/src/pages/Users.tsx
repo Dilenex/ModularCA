@@ -91,9 +91,9 @@ const Users: React.FC = () => {
     };
 
     const columns: DataTableColumn<any>[] = [
-        { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (u) => userStatus(u).label, render: (u) => <StatusBadge status={userStatus(u).status} /> },
-        { key: 'username', header: 'Username', defaultWidth: 180, minWidth: 120, truncate: false, exportValue: (u) => u.username, render: (u) => <span className="text-ink font-medium truncate">{u.username}</span> },
-        { key: 'email', header: 'Email', defaultWidth: 220, exportValue: (u) => u.email || '', render: (u) => <span className="text-xs text-ink-muted truncate">{u.email}</span> },
+        { key: 'status', header: 'Status', card: 'status', defaultWidth: 100, truncate: false, exportValue: (u) => userStatus(u).label, render: (u) => <StatusBadge status={userStatus(u).status} /> },
+        { key: 'username', header: 'Username', card: 'title', defaultWidth: 180, minWidth: 120, truncate: false, exportValue: (u) => u.username, render: (u) => <span className="text-ink font-medium truncate">{u.username}</span> },
+        { key: 'email', header: 'Email', card: 'fact', defaultWidth: 220, exportValue: (u) => u.email || '', render: (u) => <span className="text-xs text-ink-muted truncate">{u.email}</span> },
         {
             key: 'groups', header: 'Groups', defaultWidth: 240, minWidth: 140, truncate: false,
             exportValue: (u) => (u.groups || []).map((g: any) => g.displayName || g.groupName).join(', '),
@@ -106,7 +106,7 @@ const Users: React.FC = () => {
                 </span>
             ),
         },
-        { key: 'lastLogin', header: 'Last Login', defaultWidth: 160, exportValue: (u) => formatDate(u.lastLogin || u.lastLoginAt), render: (u) => <span className="text-xs text-ink-muted">{formatDate(u.lastLogin || u.lastLoginAt)}</span> },
+        { key: 'lastLogin', header: 'Last Login', card: 'fact', defaultWidth: 160, exportValue: (u) => formatDate(u.lastLogin || u.lastLoginAt), render: (u) => <span className="text-xs text-ink-muted">{formatDate(u.lastLogin || u.lastLoginAt)}</span> },
     ];
 
     const drawer = (u: any) => {

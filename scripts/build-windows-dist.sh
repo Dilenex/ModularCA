@@ -128,6 +128,9 @@ for required in "ModularCA.API${EXE_EXT}" "ModularCA.Keystore.Unlocker${EXE_EXT}
                 wwwroot/setup/index.html wwwroot/docs/index.html; do
     [[ -e "$STAGE/$required" ]] || { echo "MISSING from payload: $required" >&2; exit 1; }
 done
+# The documentation ships as a shell plus gated content; see the same check in build-linux-dist.sh.
+node modularca.docsui/build/check-content-split.mjs "$STAGE/wwwroot/docs" \
+    || { echo "The documentation in the payload is not split into shell and gated content." >&2; exit 1; }
 
 # The payload is self-contained: the .NET runtime inside it is the one the SDK on THIS machine
 # carries, whatever versions the project files name. A build made with an older SDK therefore

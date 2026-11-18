@@ -23,7 +23,7 @@ const Layout: React.FC = () => {
         <div className="min-h-screen bg-ground text-ink flex flex-col">
             {/* Header */}
             <header className="bg-raised border-b border-line">
-                <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
+                <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between">
                     <Link to="/" className="flex items-center gap-3">
                         <div className="w-8 h-8 bg-accent rounded-lg flex items-center justify-center font-bold text-sm text-on-accent">CA</div>
                         <div>
@@ -64,7 +64,11 @@ const Layout: React.FC = () => {
                             )}
                         </button>
                         <button
+                            type="button"
                             onClick={() => setMenuOpen(!menuOpen)}
+                            aria-label="Menu"
+                            aria-expanded={menuOpen}
+                            aria-controls="public-menu"
                             className="md:hidden p-1.5 rounded-md text-ink-muted hover:bg-hover"
                         >
                             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -76,13 +80,13 @@ const Layout: React.FC = () => {
             </header>
 
             {menuOpen && (
-                <div className="md:hidden border-b border-line bg-raised">
+                <div id="public-menu" className="md:hidden border-b border-line bg-raised">
                     <div className="max-w-6xl mx-auto px-4 py-2 flex flex-col space-y-1">
                         {navItems.map((item) => {
                             const active = item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path);
                             return (
                                 <Link key={item.path} to={item.path} onClick={() => setMenuOpen(false)}
-                                    className={`px-3 py-2 rounded text-sm transition-colors ${active ? 'bg-accent-soft text-accent-ink font-medium' : 'text-ink-muted hover:text-ink hover:bg-hover'}`}>
+                                    className={`px-3 py-3 rounded text-sm transition-colors ${active ? 'bg-accent-soft text-accent-ink font-medium' : 'text-ink-muted hover:text-ink hover:bg-hover'}`}>
                                     {item.name}
                                 </Link>
                             );

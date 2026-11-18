@@ -30,8 +30,8 @@ const MfaVerify: React.FC = () => {
     // If there is no MFA state, redirect back to login
     if (!state?.mfaToken) {
         return (
-            <div className="flex justify-center items-center min-h-screen bg-ground">
-                <div className="bg-raised p-8 rounded-lg shadow-lg w-full max-w-md border border-line text-center space-y-4">
+            <div className="flex justify-center items-center min-h-screen bg-ground px-4 py-6">
+                <div className="bg-raised p-5 sm:p-8 rounded-lg shadow-lg w-full max-w-md border border-line text-center space-y-4">
                     <p className="text-ink">MFA session expired or missing.</p>
                     <Link
                         to="/login"
@@ -205,8 +205,8 @@ const MfaVerify: React.FC = () => {
     };
 
     return (
-        <div className="flex justify-center items-center min-h-screen bg-ground">
-            <div className="bg-raised p-8 rounded-lg shadow-lg w-full max-w-md space-y-6 border border-line">
+        <div className="flex justify-center items-center min-h-screen bg-ground px-4 py-6">
+            <div className="bg-raised p-5 sm:p-8 rounded-lg shadow-lg w-full max-w-md space-y-6 border border-line">
                 <h2 className="text-2xl font-semibold text-center text-ink">
                     Two-Factor Authentication
                 </h2>

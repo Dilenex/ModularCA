@@ -189,16 +189,16 @@ public sealed class TypedSigningEndToEndTests
         Assert.True(delegated.Build(new SigningServiceSignatureFactory(w.Signer, new KeyRef(root.CmpSigningCertificateId!.Value), delegatedAlgorithm,
             SigningContext.ForCa("e2e-cmp", SigningPurpose.Cmp, root.Id, root.SpaceId))).Verify(new Asn1VerifierFactoryProvider(cmpSigner.GetPublicKey())));
 
-        // An intermediate cannot certify a further CA: its path length is zero, and the signer holds it to that.
-        var ex = await Assert.ThrowsAsync<SigningRefusedException>(() => IntermediateAsync(w, intermediate, "Too Deep", w.SpaceId, ceremonyId: null));
-        Assert.Equal(SigningRefusalReason.PurposeNotPermitted, ex.Reason);
+        // An intermediate cannot certify a further CA: its path length is zero. The creation service
+        // says so before it asks the signer for anything; the signer holds a CA to its path length
+        // too, which SigningServiceContractTests covers.
+        var ex = await Assert.ThrowsAsync<ModularCA.Shared.Errors.ConfigurationValidationException>(
+            () => IntermediateAsync(w, intermediate, "Too Deep", w.SpaceId, ceremonyId: null));
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.ParentCaCannotSignCa, ex.Code);
 
-        // Nothing the real flows asked for was refused, apart from that one certificate.
+        // Nothing the real flows asked the signer for was refused.
         using var audit = w.World.OpenDb();
-        var refusedRow = Assert.Single(audit.SignerAudit.Where(r => r.Outcome == SignerAuditEntity.RefusedOutcome).ToList());
-        Assert.Equal("Sign", refusedRow.Operation);
-        Assert.Equal(nameof(SigningPurpose.Certificate), refusedRow.Purpose);
-        Assert.Equal(intermediate.Id, refusedRow.CaId);
+        Assert.Empty(audit.SignerAudit.Where(r => r.Outcome == SignerAuditEntity.RefusedOutcome).ToList());
     }
 
     [Fact]

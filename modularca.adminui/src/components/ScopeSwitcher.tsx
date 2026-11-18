@@ -44,14 +44,14 @@ const ScopeSwitcher: React.FC = () => {
     };
 
     return (
-        <label className="flex items-center gap-1.5 text-xs text-ink-muted min-w-0" title={`Scope: ${scopeLabel(scope)}`}>
+        <label className="flex items-center gap-1.5 text-xs text-ink-muted min-w-0 max-lg:flex-1" title={`Scope: ${scopeLabel(scope)}`}>
             <span className="hidden md:inline label-caps">Scope</span>
             <select
                 id="scope-switcher"
                 aria-label="Scope"
                 value={value}
                 onChange={(e) => choose(e.target.value)}
-                className="max-w-[16rem] px-2 py-1 text-xs font-medium rounded bg-raised border border-line-strong text-ink hover:bg-hover focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent"
+                className="max-w-[16rem] max-lg:max-w-none max-lg:w-full min-w-0 px-2 py-1 text-xs font-medium rounded bg-raised border border-line-strong text-ink hover:bg-hover focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent"
             >
                 {canScopeToAll && <option value={ALL_VALUE}>All CAs</option>}
                 {spaces.map(t => (

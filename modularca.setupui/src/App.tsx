@@ -479,7 +479,8 @@ const WizardContent: React.FC = () => {
                 {/* Step indicator — shown for Organization through Review */}
                 {showIndicator && (
                     <div className="mb-6 sm:mb-10">
-                        <div className="flex items-center justify-center overflow-x-auto pb-2">
+                        {/* The row keeps its width and is centered when it fits; when it does not, it scrolls from its first step. Centering the overflow itself would put the first steps out of reach. */}
+                        <div className="overflow-x-auto pb-2"><div className="flex items-center w-max mx-auto p-1">
                             {indicatorLabels.map((label, i) => {
                                 const actualStep = i + indicatorStepOffset;
                                 const isCompleted = actualStep < step;
@@ -527,12 +528,12 @@ const WizardContent: React.FC = () => {
                                     </React.Fragment>
                                 );
                             })}
-                        </div>
+                        </div></div>
                     </div>
                 )}
 
                 {/* Card */}
-                <div className="bg-raised border border-line rounded-lg p-6 sm:p-8">
+                <div className="bg-raised border border-line rounded-lg p-4 sm:p-8">
                     {renderStep()}
                 </div>
 

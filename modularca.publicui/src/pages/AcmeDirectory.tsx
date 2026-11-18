@@ -134,9 +134,9 @@ const AcmeDirectory: React.FC = () => {
                     <h2 className="text-sm font-semibold text-ink mb-3">Endpoints</h2>
                     <div className="space-y-2">
                         {Object.entries(directory).filter(([k]) => k !== 'meta').map(([key, url]) => (
-                            <div key={key} className="flex items-center justify-between py-1 border-b border-line last:border-b-0">
+                            <div key={key} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-x-4 py-1 border-b border-line last:border-b-0">
                                 <span className="text-ink-muted data-mono">{key}</span>
-                                <span className="text-ink data-mono">{String(url)}</span>
+                                <span className="text-ink data-mono break-all">{String(url)}</span>
                             </div>
                         ))}
                     </div>

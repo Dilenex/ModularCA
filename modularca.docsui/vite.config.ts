@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { execSync } from 'node:child_process';
+import { docsContentSplit } from './build/contentSplit.ts';
 
 // Version provenance — single source of truth is the repo-root VERSION file (also read by the .NET
 // Directory.Build.props). Injected as compile-time constants; typed in src/vite-env.d.ts. Bump ./VERSION only.
@@ -28,7 +29,9 @@ const sharedCommon = resolve(process.cwd(), '..', 'shared', 'common', 'src');
 const sharedAuth = resolve(process.cwd(), '..', 'shared', 'authenticated', 'src');
 
 export default defineConfig({
-  plugins: [react()],
+  // docsContentSplit: the pages and the API reference are gated content files under content/,
+  // apart from the shell that anyone may load; the build fails if that split does not hold.
+  plugins: [react(), docsContentSplit()],
   resolve: {
     alias: {
         '@shared': sharedCommon,

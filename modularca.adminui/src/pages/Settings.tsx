@@ -2021,7 +2021,7 @@ const Settings: React.FC = () => {
             <h1 className="text-xl font-semibold text-ink">Settings</h1>
 
             {/* Tabs */}
-            <div className="flex gap-1 border-b border-line">
+            <div className="tab-strip">
                 {TABS.map((tab) => (
                     <button
                         key={tab}

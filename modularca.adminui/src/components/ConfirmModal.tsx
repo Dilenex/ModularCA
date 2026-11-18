@@ -68,7 +68,7 @@ const ConfirmModal: React.FC<ConfirmModalProps> = ({ isOpen, title, message, con
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget && !loading) onCancel(); }}>
             <div role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={messageId}
-                className="bg-raised border border-line rounded-lg shadow-2xl p-5 w-full max-w-sm mx-4 space-y-4">
+                className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl p-5 w-full max-w-sm mx-4 space-y-4">
                 <h3 id={titleId} className="text-base font-semibold text-ink">{title}</h3>
                 <div id={messageId} className="text-sm text-ink-muted">{message}</div>
                 <div className="flex justify-end gap-3">

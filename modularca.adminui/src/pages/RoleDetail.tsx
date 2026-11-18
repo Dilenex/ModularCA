@@ -239,15 +239,15 @@ const RoleDetail: React.FC = () => {
                                         <Tag label={category} />
                                         <span className="text-[10px] text-ink-muted">({caps.length})</span>
                                     </div>
-                                    <div className="bg-sunken border border-line rounded overflow-hidden">
-                                        <div className="px-3 py-1 border-b border-line grid grid-cols-[1fr_120px_120px_70px] gap-2 text-[10px] text-ink-muted font-semibold">
+                                    <div className="bg-sunken border border-line rounded overflow-x-auto">
+                                        <div className="px-3 py-1 border-b border-line max-md:min-w-[520px] grid grid-cols-[1fr_120px_120px_70px] gap-2 text-[10px] text-ink-muted font-semibold">
                                             <span>Capability</span>
                                             <span>Resource Type</span>
                                             <span>Resource ID</span>
                                             <span></span>
                                         </div>
                                         {caps.map((cap) => (
-                                            <div key={`${cap.capability}|${cap.resourceType || ''}|${cap.resourceId || ''}`} className="px-3 py-1.5 border-b border-line last:border-b-0 grid grid-cols-[1fr_120px_120px_70px] gap-2 items-center">
+                                            <div key={`${cap.capability}|${cap.resourceType || ''}|${cap.resourceId || ''}`} className="px-3 py-1.5 border-b border-line last:border-b-0 max-md:min-w-[520px] grid grid-cols-[1fr_120px_120px_70px] gap-2 items-center">
                                                 <span className="text-ink data-mono truncate">{cap.capability}</span>
                                                 <span className="text-xs text-ink-muted">{cap.resourceType || '-'}</span>
                                                 <span className="text-ink-muted data-mono truncate">{cap.resourceId || '-'}</span>
@@ -268,15 +268,15 @@ const RoleDetail: React.FC = () => {
                                         <Tag label={category} />
                                         <span className="text-[10px] text-ink-muted">({caps.length})</span>
                                     </div>
-                                    <div className="bg-sunken border border-line rounded overflow-hidden">
-                                        <div className="px-3 py-1 border-b border-line grid grid-cols-[1fr_120px_120px_70px] gap-2 text-[10px] text-ink-muted font-semibold">
+                                    <div className="bg-sunken border border-line rounded overflow-x-auto">
+                                        <div className="px-3 py-1 border-b border-line max-md:min-w-[520px] grid grid-cols-[1fr_120px_120px_70px] gap-2 text-[10px] text-ink-muted font-semibold">
                                             <span>Capability</span>
                                             <span>Resource Type</span>
                                             <span>Resource ID</span>
                                             <span></span>
                                         </div>
                                         {caps.map((cap) => (
-                                            <div key={`${cap.capability}|${cap.resourceType || ''}|${cap.resourceId || ''}`} className="px-3 py-1.5 border-b border-line last:border-b-0 grid grid-cols-[1fr_120px_120px_70px] gap-2 items-center">
+                                            <div key={`${cap.capability}|${cap.resourceType || ''}|${cap.resourceId || ''}`} className="px-3 py-1.5 border-b border-line last:border-b-0 max-md:min-w-[520px] grid grid-cols-[1fr_120px_120px_70px] gap-2 items-center">
                                                 <span className="text-ink data-mono truncate">{cap.capability}</span>
                                                 <span className="text-xs text-ink-muted">{cap.resourceType || '-'}</span>
                                                 <span className="text-ink-muted data-mono truncate">{cap.resourceId || '-'}</span>

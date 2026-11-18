@@ -567,7 +567,7 @@ const Distribution: React.FC = () => {
         <div className="p-3 sm:p-6 space-y-6">
             <h1 className="text-xl font-semibold text-ink">CA Distribution</h1>
 
-            <div className="flex gap-1 border-b border-line">
+            <div className="tab-strip">
                 {tabs.map((t) => (
                     <button key={t.key} onClick={() => selectTab(t.key)}
                         className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === t.key

@@ -201,7 +201,7 @@ export default function DataCard<T>({
                     onClick={() => { if (!actionLoading) { setConfirmingAction(null); setModalItem(null); } }}
                 >
                     <div
-                        className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-lg mx-4 max-h-[80vh] overflow-y-auto"
+                        className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl w-full max-w-lg mx-4 max-h-[80vh] overflow-y-auto"
                         onClick={(e) => e.stopPropagation()}
                     >
                         {/* Modal header */}

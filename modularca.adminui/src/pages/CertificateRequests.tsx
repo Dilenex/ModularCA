@@ -228,11 +228,11 @@ const CertificateRequests: React.FC = () => {
         title: (c) => c.subjectName || c.subject || 'Certificate Request',
         status: (c) => { const st = csrStatus(c); return { label: csrStatusLabel(c), tone: st === 'active' ? 'ok' : st === 'revoked' ? 'bad' : st === 'pending' ? 'warn' : 'neutral' }; },
         columns: [
-            { key: 'status', header: 'Status', defaultWidth: 180, minWidth: 120, truncate: false, exportValue: (c) => csrStatusLabel(c), render: (c) => <StatusBadge status={csrStatus(c)} label={csrStatusLabel(c)} /> },
-            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, exportValue: (c) => c.subjectName || c.subject || '', render: (c) => <span className="text-sm text-ink truncate">{c.subjectName || c.subject}</span> },
-            { key: 'algorithm', header: 'Algorithm', defaultWidth: 110, sortable: true, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted">{c.keyAlgorithm}</span> },
+            { key: 'status', header: 'Status', card: 'status', defaultWidth: 180, minWidth: 120, truncate: false, exportValue: (c) => csrStatusLabel(c), render: (c) => <StatusBadge status={csrStatus(c)} label={csrStatusLabel(c)} /> },
+            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectName || c.subject || '', render: (c) => <span className="text-sm text-ink truncate">{c.subjectName || c.subject}</span> },
+            { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 110, sortable: true, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted">{c.keyAlgorithm}</span> },
             { key: 'size', header: 'Size', defaultWidth: 80, exportValue: (c) => (c.keySize ?? ''), render: (c) => <span className="text-xs text-ink-muted">{c.keySize}</span> },
-            { key: 'submitted', header: 'Submitted', defaultWidth: 160, sortable: true, sortValue: (c) => c.submittedAt ? new Date(c.submittedAt) : null, exportValue: (c) => formatDate(c.submittedAt), render: (c) => <span className="text-xs text-ink-muted">{formatDate(c.submittedAt)}</span> },
+            { key: 'submitted', header: 'Submitted', card: 'fact', defaultWidth: 160, sortable: true, sortValue: (c) => c.submittedAt ? new Date(c.submittedAt) : null, exportValue: (c) => formatDate(c.submittedAt), render: (c) => <span className="text-xs text-ink-muted">{formatDate(c.submittedAt)}</span> },
         ],
         sections: [
             { fields: [
@@ -289,7 +289,7 @@ const CertificateRequests: React.FC = () => {
             {/* Bulk approve / deny — one message for the whole batch */}
             {bulk && (
                 <div className="fixed inset-0 bg-scrim flex items-center justify-center z-[60]" onClick={() => !bulkBusy && setBulk(null)}>
-                    <div className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
+                    <div className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                         <div className="px-5 py-4 border-b border-line">
                             <h3 className="text-sm font-semibold text-ink">
                                 {bulk.type === 'approve' ? 'Approve' : bulk.type === 'deny' ? 'Deny' : 'Issue'} {bulk.rows.length} {bulk.type === 'issue' ? 'certificate' : 'request'}{bulk.rows.length === 1 ? '' : 's'}

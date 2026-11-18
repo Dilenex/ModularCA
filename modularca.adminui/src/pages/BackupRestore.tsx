@@ -89,9 +89,15 @@ const CreateBackupSection: React.FC<{ onBackupCreated: () => void }> = ({ onBack
                     <li>Application database (certificates, profiles, users, feature flags)</li>
                     <li>Audit database (all audit logs)</li>
                     <li>Keystores (CA private keys -- encrypted)</li>
-                    <li>Configuration files (config.yaml, keystore.yaml)</li>
+                    <li>Configuration files (config.yaml)</li>
                     <li>SSH CA keys, inside the signer's SSH keystore (ssh-ca.keystore)</li>
-                    <li>API TLS certificate (api-tls.pfx)</li>
+                </ul>
+                {/* What the archive leaves out, by BackupSecretDenylist. The list above once named two of these as included. */}
+                <p className="font-medium text-ink mt-3 mb-2">Not in the backup, so keep them off this host yourself:</p>
+                <ul className="space-y-1 list-disc list-inside text-ink-muted">
+                    <li>The backup key (backup.key) or the backup password: a restore needs it</li>
+                    <li>The keystore passphrases (keystore.yaml): a restore needs them</li>
+                    <li>The database credentials (db.yaml) and the web certificate's key (api-tls.pfx)</li>
                 </ul>
             </div>
 

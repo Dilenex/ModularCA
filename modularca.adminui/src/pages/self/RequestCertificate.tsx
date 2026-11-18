@@ -1,3 +1,4 @@
+import { TourHeading } from '../../components/tour/WalkthroughButton';
 import React from 'react';
 import { CertificateRequestForm, type CertificateRequestEndpoints } from '../../components/CertificateRequestForm';
 import { KindTabStrip, useKindTabs } from '../../components/KindTabs';
@@ -36,7 +37,7 @@ const RequestCertificate: React.FC = () => {
     const { tabs, active, setActive } = useKindTabs({ x509: true, ssh: canUseSshTab(capabilities, 'selfRequest') });
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Request Certificate</h1>
+            <TourHeading title="Request Certificate" tourId={active === 'X.509' ? 'self-request' : null} />
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
             {active === 'X.509' && <CertificateRequestForm mode="user" endpoints={USER_ENDPOINTS} requestsPath="/requests" embedded />}
             {active === 'SSH' && <MySshRequestTab />}

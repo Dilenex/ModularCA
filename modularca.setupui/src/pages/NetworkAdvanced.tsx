@@ -74,7 +74,7 @@ const NetworkAdvanced: React.FC<NetworkAdvancedProps> = ({ data, onChange }) => 
                     <input
                         ref={autoFocusRef}
                         id="publicDomain"
-                        type="text"
+                        type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                         value={data.publicDomain}
                         onChange={e => {
                             let v = e.target.value;
@@ -138,7 +138,7 @@ const NetworkAdvanced: React.FC<NetworkAdvancedProps> = ({ data, onChange }) => 
                         </label>
                         <input
                             id="listenAddress"
-                            type="text"
+                            type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                             value={data.listenAddress}
                             onChange={e => onChange({ ...data, listenAddress: e.target.value })}
                             placeholder="0.0.0.0"
@@ -177,7 +177,7 @@ const NetworkAdvanced: React.FC<NetworkAdvancedProps> = ({ data, onChange }) => 
                                 </label>
                                 <input
                                     id="mtlsAuthSubdomain"
-                                    type="text"
+                                    type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                                     value={data.mtlsAuthSubdomain}
                                     onChange={e => onChange({ ...data, mtlsAuthSubdomain: e.target.value })}
                                     placeholder="mtls"
@@ -248,7 +248,7 @@ const NetworkAdvanced: React.FC<NetworkAdvancedProps> = ({ data, onChange }) => 
                         </label>
                         <input
                             id="backupOutputPath"
-                            type="text"
+                            type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                             value={data.backupOutputPath}
                             onChange={e => onChange({ ...data, backupOutputPath: e.target.value })}
                             placeholder="backups"

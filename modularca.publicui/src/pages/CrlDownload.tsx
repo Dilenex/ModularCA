@@ -35,11 +35,11 @@ const CrlDownload: React.FC = () => {
                     const id = ca.serialNumber || ca.serial || ca.id;
                     return (
                         <div key={id} className="bg-raised border border-line rounded-lg p-5">
-                            <div className="flex items-center justify-between">
-                                <div>
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="min-w-0 [overflow-wrap:anywhere]">
                                     <h3 className="text-sm font-semibold text-ink">{ca.subjectDN || ca.name}</h3>
                                     <p className="text-xs text-ink-muted mt-1">
-                                        Serial: <span className="font-mono">{id}</span>
+                                        Serial: <span className="font-mono break-all">{id}</span>
                                     </p>
                                     {ca.lastCrlGenerated && (
                                         <p className="text-xs text-ink-muted mt-0.5">
@@ -47,18 +47,18 @@ const CrlDownload: React.FC = () => {
                                         </p>
                                     )}
                                 </div>
-                                <div className="flex gap-2">
+                                <div className="flex flex-wrap gap-2">
                                     {/* No `download` attr: let the server's Content-Disposition
                                         supply the CN-based filename, matching the cert downloads. */}
                                     <a
                                         href={`/crl/${id}`}
-                                        className="px-3 py-1.5 text-xs bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors"
+                                        className="tap-target px-3 py-1.5 text-xs bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors"
                                     >
                                         Full CRL
                                     </a>
                                     <a
                                         href={`/crl/${id}/delta`}
-                                        className="px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors"
+                                        className="tap-target px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors"
                                     >
                                         Delta CRL
                                     </a>

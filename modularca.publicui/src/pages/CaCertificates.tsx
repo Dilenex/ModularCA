@@ -63,13 +63,15 @@ const CaCertificates: React.FC = () => {
                     return (
                         <div key={id} className="bg-raised border border-line rounded-lg overflow-hidden">
                             <button
+                                type="button"
                                 onClick={() => setExpanded(isExpanded ? null : id)}
-                                className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-hover bg-sunken transition-colors"
+                                aria-expanded={isExpanded}
+                                className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-hover bg-sunken transition-colors"
                             >
-                                <div>
+                                <div className="min-w-0 [overflow-wrap:anywhere]">
                                     <h3 className="text-sm font-semibold text-ink">{ca.subjectDN || ca.name}</h3>
                                     <p className="text-xs text-ink-muted mt-1">
-                                        Serial: <span className="font-mono">{id}</span>
+                                        Serial: <span className="font-mono break-all">{id}</span>
                                         {ca.notAfter && <> &middot; Valid until {formatDate(ca.notAfter)}</>}
                                     </p>
                                 </div>
@@ -77,13 +79,13 @@ const CaCertificates: React.FC = () => {
                             </button>
                             {isExpanded && (
                                 <div className="px-5 pb-4 border-t border-line pt-3 space-y-3">
-                                    <div className="grid grid-cols-2 gap-2 text-xs">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs [overflow-wrap:anywhere]">
                                         <div><span className="text-ink-muted">Issuer:</span> <span className="text-ink">{ca.issuerDN || ca.issuer || '-'}</span></div>
                                         <div><span className="text-ink-muted">Not Before:</span> <span className="text-ink">{formatDate(ca.notBefore)}</span></div>
                                         <div><span className="text-ink-muted">Not After:</span> <span className="text-ink">{formatDate(ca.notAfter)}</span></div>
                                         <div><span className="text-ink-muted">Algorithm:</span> <span className="text-ink">{[ca.keyAlgorithm, ca.keySize].filter(Boolean).join(' ') || ca.signatureAlgorithm || '-'}</span></div>
                                     </div>
-                                    <div className="flex gap-2">
+                                    <div className="flex flex-wrap gap-2">
                                         <button
                                             onClick={async () => {
                                                 try {

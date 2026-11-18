@@ -1,3 +1,4 @@
+import { TourHeading } from '../components/tour/WalkthroughButton';
 import React, { useState, useEffect } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
@@ -734,14 +735,15 @@ const SystemHealth: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">System Health</h1>
-            <HealthCheckCard />
+            <TourHeading title="System Health" tourId="admin-health" />
+            {/* The plain wrappers are what the page's walkthrough points at. */}
+            <div data-tour="health-checks"><HealthCheckCard /></div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-                <OcspRespondersCard hierarchy={hierarchy} />
+                <div data-tour="health-ocsp"><OcspRespondersCard hierarchy={hierarchy} /></div>
                 <ProtocolFindingsCard hierarchy={hierarchy} />
             </div>
-            <SecurityBaselineCard hierarchy={hierarchy} />
-            <DrStatusCard />
+            <div data-tour="health-baseline"><SecurityBaselineCard hierarchy={hierarchy} /></div>
+            <div data-tour="health-dr"><DrStatusCard /></div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <SystemStatusCard />
                 <CertStatsCard />

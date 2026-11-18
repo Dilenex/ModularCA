@@ -602,6 +602,16 @@ namespace ModularCA.API.Controllers.v1.Admin
             if (utcNow < parentCa.Certificate.NotBefore || utcNow > parentCa.Certificate.NotAfter)
                 return BadRequest(new { error = "Parent CA is outside its validity and cannot sign an intermediate." });
 
+            // An intermediate carries path length 0 and cannot sign another CA. The signer
+            // refuses that certificate, but only once a ceremony has been approved and a key
+            // generated; this says so first. A certificate that cannot be read here is left to
+            // the creation service, which reads it again and refuses with its own reason.
+            Org.BouncyCastle.X509.X509Certificate? parentBc = null;
+            try { parentBc = CertificateUtil.ParseFromPem(parentCa.Certificate.Pem); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+            if (parentBc != null && !CaCreationService.MaySignSubordinateCa(parentBc))
+                return BadRequest(new { error = CaCreationService.ParentCannotSignCaMessage(parentCa.Name), code = ErrorCodes.ParentCaCannotSignCa });
+
             // The System Signing CA signs keystore entries only — never sub-CAs or
             // end-entity certs. Refuse to let it parent a new CA.
             if (string.Equals(parentCa.Label, "system-signing-ca", StringComparison.OrdinalIgnoreCase))

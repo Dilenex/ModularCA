@@ -215,7 +215,7 @@ const TrustAnchors: React.FC = () => {
 
     const columns: DataTableColumn<TrustAnchor>[] = useMemo(() => [
         {
-            key: 'labelSubject', header: 'Label / Subject', defaultWidth: 280, minWidth: 180, truncate: false,
+            key: 'labelSubject', header: 'Label / Subject', card: 'title', defaultWidth: 280, minWidth: 180, truncate: false,
             exportValue: (a) => a.label || a.subjectDN,
             render: (a) => (
                 <div className="min-w-0">
@@ -224,10 +224,10 @@ const TrustAnchors: React.FC = () => {
                 </div>
             ),
         },
-        { key: 'issuer', header: 'Issuer', defaultWidth: 220, exportValue: (a) => a.issuer,
+        { key: 'issuer', header: 'Issuer', card: 'fact', defaultWidth: 220, exportValue: (a) => a.issuer,
             render: (a) => <span className="data-mono text-ink">{a.issuer}</span> },
-        { key: 'expiry', header: 'Expiry', defaultWidth: 160, exportValue: (a) => a.notAfter, render: (a) => formatDate(a.notAfter) },
-        { key: 'status', header: 'Status', defaultWidth: 110, truncate: false, exportValue: (a) => (a.isEnabled ? 'Enabled' : 'Disabled'),
+        { key: 'expiry', header: 'Expiry', card: 'fact', defaultWidth: 160, exportValue: (a) => a.notAfter, render: (a) => formatDate(a.notAfter) },
+        { key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false, exportValue: (a) => (a.isEnabled ? 'Enabled' : 'Disabled'),
             render: (a) => <StatusBadge status={a.isEnabled ? 'enabled' : 'disabled'} /> },
         { key: 'importedBy', header: 'Imported By', defaultWidth: 150, exportValue: (a) => a.importedByUsername, render: (a) => a.importedByUsername || '-' },
     ], []);

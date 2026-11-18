@@ -4,6 +4,7 @@ import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
 import { StepUpMfaProvider } from './components/StepUpMfaContext';
+import { TourProvider } from './components/tour/TourProvider';
 import { ThemeProvider } from '@shared/context/ThemeContext';
 import { TablePrefsProvider } from '@shared/context/TablePrefsContext';
 import { AuthClientProvider } from '@shared-auth/api/AuthClientContext';
@@ -212,6 +213,8 @@ const App: React.FC = () => {
                                         <ProtectedRoute>
                                             <ScopeProvider>
                                             <StepUpMfaProvider>
+                                            {/* Inside the router and the scope it reads, around the layout it draws over. */}
+                                            <TourProvider>
                                                 <Layout>
                                                     <Suspense fallback={<PageLoader />}>
                                                         {PORTAL === 'user' ? <UserRoutes /> : (
@@ -328,6 +331,7 @@ const App: React.FC = () => {
                                                         )}
                                                     </Suspense>
                                                 </Layout>
+                                            </TourProvider>
                                             </StepUpMfaProvider>
                                             </ScopeProvider>
                                         </ProtectedRoute>

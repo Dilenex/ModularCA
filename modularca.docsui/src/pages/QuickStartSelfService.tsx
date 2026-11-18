@@ -1,0 +1,241 @@
+import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { Step, StepList, CodeBlock, Notice, Code, Ui, ConsoleLink, proseLinkClass } from '../components/DocBlocks';
+
+const CSR_COMMAND = `openssl req -new -newkey rsa:2048 -nodes \\
+  -keyout <host.example.com>.key -out <host.example.com>.csr \\
+  -subj "/CN=<host.example.com>" \\
+  -addext "subjectAltName=DNS:<host.example.com>"`;
+
+const FINGERPRINT_COMMAND = 'openssl x509 -noout -fingerprint -sha256 -in file.pem';
+
+function DocLink({ to, children }: { to: string; children: ReactNode }) {
+    return <Link to={to} className={proseLinkClass}>{children}</Link>;
+}
+
+/**
+ * The Quick Start for a person with no administrative role, who uses the self-service side of the
+ * console (`/user`). Every label is written as the console shows it; the page sources are under
+ * `modularca.adminui/src/pages/self/` and the shared request form.
+ */
+export default function QuickStartSelfService() {
+    return (
+        <div className="max-w-4xl mx-auto">
+            <h1 className="text-2xl font-semibold text-ink mb-4">Quick Start: self-service</h1>
+            <p className="text-ink-muted mb-4">
+                For a person who requests and uses certificates and has no administrative role. These seven steps,
+                in order, take you from your first sign-in to a certificate you have installed, and on to renewing
+                and revoking it. Each step says what to do, where in the console, and what you see when it worked.
+            </p>
+            <div className="mb-10">
+                <Notice>
+                    The console asks for your second factor again before two actions on this page: revoking a
+                    certificate, and downloading a private key the CA generated for you.
+                </Notice>
+            </div>
+
+            <StepList>
+                <Step number={1} title="Sign in, and set up a second factor if you are asked to" id="sign-in">
+                    <p>
+                        Sign in with the account your administrator gave you. If the account still needs a second
+                        factor, the console sends you to the{' '}
+                        <ConsoleLink to="/mfa-setup">second-factor setup page</ConsoleLink>, titled{' '}
+                        <Ui>Multi-Factor Authentication Setup Required</Ui>, before anything else.
+                    </p>
+                    <ul className="list-disc pl-5 space-y-1">
+                        <li>
+                            Under <Ui>Authenticator App (TOTP)</Ui>, select <Ui>Set up Authenticator App</Ui>, scan the
+                            QR code and enter the code your app shows.
+                        </li>
+                        <li>
+                            Or, where the page offers <Ui>Security Key (WebAuthn)</Ui>, select{' '}
+                            <Ui>Register Security Key</Ui>.
+                        </li>
+                    </ul>
+                    <p>
+                        The authenticator app path shows one-time recovery codes once. Save them, then select{' '}
+                        <Ui>I have saved my recovery codes — continue to login</Ui> and sign in again with your new
+                        factor.
+                    </p>
+                    <p>
+                        <Ui>It worked when</Ui> the sign-in ends on the{' '}
+                        <ConsoleLink to="/user/dashboard">Dashboard</ConsoleLink>, which greets you with{' '}
+                        <Ui>Welcome</Ui> and shows the cards <Ui>Active Certificates</Ui>, <Ui>Expiring</Ui> and{' '}
+                        <Ui>Revoked</Ui>.
+                    </p>
+                </Step>
+
+                <Step number={2} title="Request a certificate" id="request">
+                    <p>
+                        Open <ConsoleLink to="/user/request">Request Certificate</ConsoleLink>. The form has three
+                        parts.
+                    </p>
+                    <ol className="list-decimal pl-5 space-y-2">
+                        <li>
+                            <Ui>Step 1: CA and Profiles</Ui>. Choose the <Ui>Certificate Authority</Ui>, then a{' '}
+                            <Ui>Request Profile</Ui>, a <Ui>Signing Profile</Ui> and a <Ui>Certificate Profile</Ui>.
+                            When there is only one CA you can request from, it is already filled in. The card{' '}
+                            <Ui>What These Profiles Allow</Ui> shows the rules your request is held to. A{' '}
+                            <Ui>Requires Approval</Ui> badge means the request will wait for an administrator.
+                        </li>
+                        <li>
+                            <Ui>Step 2: Key</Ui>. Choose one of <Ui>Paste CSR</Ui>, <Ui>Upload CSR File</Ui> or{' '}
+                            <Ui>Generate Key Pair</Ui> (both ways are described below).
+                        </li>
+                        <li>
+                            <Ui>Step 3: Certificate Fields</Ui>. Check the <Ui>Subject DN</Ui> and the{' '}
+                            <Ui>Subject Alternative Names</Ui>. With a CSR they are filled in from it; add a name with{' '}
+                            <Ui>+ Add SAN</Ui>. The card reads <Ui>All checks passed</Ui> when the fields fit the
+                            profiles.
+                        </li>
+                    </ol>
+                    <p>
+                        <Ui>With a CSR.</Ui> Make the key and the certificate signing request on the machine that
+                        will use the certificate, so the private key never leaves it:
+                    </p>
+                    <CodeBlock label="Command that makes a private key and a certificate signing request">{CSR_COMMAND}</CodeBlock>
+                    <p>
+                        Paste the contents of the <Code>.csr</Code> file under <Ui>Paste CSR</Ui>, or choose the file
+                        under <Ui>Upload CSR File</Ui>, then select <Ui>Request Certificate</Ui>.
+                    </p>
+                    <p>
+                        <Ui>With Generate Key Pair.</Ui> Choose a <Ui>Key Algorithm</Ui> and a <Ui>Key Size</Ui> or{' '}
+                        <Ui>Curve</Ui> from the ones your profiles accept, fill in the certificate fields, and select{' '}
+                        <Ui>Generate Key &amp; Request Certificate</Ui>. The CA generates the private key and holds
+                        it only until the certificate is issued and you download it (step 3).
+                    </p>
+                    <p>
+                        <Ui>It worked when</Ui> the form is replaced by a confirmation: &ldquo;Your certificate request
+                        has been submitted and is being processed&rdquo;, or, for a request that needs approval,
+                        &ldquo;Your certificate request has been submitted and will be reviewed by an
+                        administrator&rdquo;. Select <Ui>View My Requests</Ui> to follow it.
+                    </p>
+                </Step>
+
+                <Step number={3} title="Follow the request" id="status">
+                    <p>
+                        Open <ConsoleLink to="/user/requests">Request Status</ConsoleLink> (the page is titled{' '}
+                        <Ui>My Requests</Ui>). The <Ui>Requests</Ui> table has one row for each request, with its{' '}
+                        <Ui>Status</Ui>, <Ui>Subject</Ui>, <Ui>Issued Serial</Ui> and the date it was{' '}
+                        <Ui>Submitted</Ui>. The{' '}
+                        <ConsoleLink to="/user/dashboard">Dashboard</ConsoleLink> lists the latest five under{' '}
+                        <Ui>Recent Requests</Ui>.
+                    </p>
+                    <p>
+                        Some requests wait for an administrator to approve them, and stay pending until one does.
+                        There is nothing for you to do meanwhile. A row that was turned down opens to &ldquo;This
+                        request was rejected by an administrator&rdquo;.
+                    </p>
+                    <p>
+                        <Ui>It is issued when</Ui> the row shows a serial number under <Ui>Issued Serial</Ui>. Select
+                        the row and follow <Ui>View in My Certificates</Ui>.
+                    </p>
+                    <p>
+                        If you chose <Ui>Generate Key Pair</Ui>, the <Ui>Private Key</Ui> column reads{' '}
+                        <Ui>Held by the CA</Ui> until the certificate is issued, then <Ui>Ready to download</Ui>.
+                        Select the row, enter a <Ui>PKCS#12 password</Ui> of at least 8 characters twice, and select{' '}
+                        <Ui>Download certificate and key (.pfx)</Ui>. The console asks for your second factor first.
+                    </p>
+                    <Notice tone="warn">
+                        The private key can be downloaded once. The CA deletes its copy the moment the file is
+                        delivered, and the column then reads <Ui>Delivered</Ui>. Keep the <Code>.pfx</Code> file and
+                        its password.
+                    </Notice>
+                </Step>
+
+                <Step number={4} title="Download the certificate" id="download">
+                    <p>
+                        Open <ConsoleLink to="/user/certificates">My Certificates</ConsoleLink>. The{' '}
+                        <Ui>Certificates</Ui> table lists yours with <Ui>Status</Ui>, <Ui>Subject</Ui>,{' '}
+                        <Ui>Algorithm</Ui> and <Ui>Expires</Ui>. Select a row to see its details and the download
+                        buttons:
+                    </p>
+                    <ul className="list-disc pl-5 space-y-1">
+                        <li><Ui>PEM</Ui>: the certificate as text, saved as a <Code>.pem</Code> file.</li>
+                        <li><Ui>DER</Ui>: the same certificate in binary, saved as a <Code>.cer</Code> file.</li>
+                        <li>
+                            <Ui>Full Chain</Ui>: the certificate together with the CA certificates above it, saved as
+                            a <Code>-fullchain.pem</Code> file. Most servers want this one.
+                        </li>
+                    </ul>
+                    <p>
+                        <Ui>It worked when</Ui> the row&rsquo;s status reads <Ui>Active</Ui> and the file is in your
+                        downloads. If you made a CSR, the private key that goes with the certificate is the{' '}
+                        <Code>.key</Code> file from step 2, still on the machine where you made it.
+                    </p>
+                </Step>
+
+                <Step number={5} title="Install the CA, after comparing its fingerprint" id="trust">
+                    <p>
+                        A machine trusts your certificate only if it trusts the CA that issued it. Open{' '}
+                        <ConsoleLink to="/user/authorities">Trusted CAs</ConsoleLink>. The table lists each CA
+                        certificate with its <Ui>Type</Ui> (&ldquo;Root&rdquo; or &ldquo;Intermediate&rdquo;),{' '}
+                        <Ui>Common Name</Ui>, <Ui>SHA-256 Fingerprint</Ui> and <Ui>Expires</Ui>.
+                    </p>
+                    <p>
+                        Select the root CA&rsquo;s row and download it with <Ui>PEM</Ui> or <Ui>DER</Ui>;{' '}
+                        <Ui>Trust Chain</Ui> saves the CA together with the ones above it. Before you install the
+                        file, compare its fingerprint with the value your administrator published through another
+                        channel. The row shows the <Ui>SHA-256 fingerprint</Ui> with a <Ui>Copy</Ui> button, and this
+                        command prints the fingerprint of the file you downloaded:
+                    </p>
+                    <CodeBlock label="Command that prints the SHA-256 fingerprint of a downloaded certificate">{FINGERPRINT_COMMAND}</CodeBlock>
+                    <p>
+                        <Ui>It is safe to install when</Ui> the three values agree: the one on the page, the one the
+                        command prints, and the one your administrator published. Then add the file to the trust
+                        store of the machine or application that has to trust your certificate.
+                    </p>
+                </Step>
+
+                <Step number={6} title="Renew, and revoke" id="renew-revoke">
+                    <p>
+                        Both are on <ConsoleLink to="/user/certificates">My Certificates</ConsoleLink>, in the
+                        details of a certificate&rsquo;s row. The{' '}
+                        <ConsoleLink to="/user/dashboard">Dashboard</ConsoleLink> lists the certificates that are
+                        about to run out under <Ui>Expiring Soon</Ui>.
+                    </p>
+                    <p>
+                        <Ui>Renew.</Ui> Select <Ui>Renew</Ui>, then <Ui>Submit Renewal</Ui>. This submits a new
+                        request with the same subject, names and profile as the certificate; you are not asked for
+                        anything else, and the existing certificate is left unchanged.{' '}
+                        <Ui>It worked when</Ui> the console says &ldquo;Renewal request submitted&rdquo; and takes
+                        you to your requests. Depending on the profile, the new request may wait for an
+                        administrator&rsquo;s approval, as in step 3.
+                    </p>
+                    <p>
+                        <Ui>Revoke.</Ui> Revoke a certificate when its private key may have been exposed or it is no
+                        longer needed. Select <Ui>Revoke</Ui>, choose a <Ui>Reason</Ui> (such as{' '}
+                        <Ui>Key compromise</Ui> or <Ui>Superseded (replaced)</Ui>), and confirm with <Ui>Revoke</Ui>.
+                        The console asks for your second factor. <Ui>It worked when</Ui> the console says
+                        &ldquo;Certificate revoked&rdquo; and the row&rsquo;s status reads <Ui>Revoked</Ui>.
+                    </p>
+                    <Notice tone="warn">
+                        Revocation is permanent and cannot be undone. The certificate stops being trusted once the
+                        next certificate revocation list is published.
+                    </Notice>
+                </Step>
+
+                <Step number={7} title="Let the console show you around" id="tours">
+                    <p>
+                        On the <ConsoleLink to="/user/dashboard">Dashboard</ConsoleLink>, <Ui>Crash course</Ui> visits
+                        the pages used most: the dashboard, <Ui>Request Certificate</Ui>, <Ui>My Certificates</Ui> and{' '}
+                        <Ui>Trusted CAs</Ui>. The first time you sign in, the dashboard offers it in a card titled{' '}
+                        <Ui>New to ModularCA?</Ui>; after that the button stays on the dashboard.
+                    </p>
+                    <p>
+                        <Ui>Walkthrough</Ui>, beside the heading of{' '}
+                        <ConsoleLink to="/user/request">Request Certificate</ConsoleLink> and{' '}
+                        <ConsoleLink to="/user/certificates">My Certificates</ConsoleLink>, points at the parts of
+                        that page in turn and says what each is for.
+                    </p>
+                    <p>Neither changes anything: a tour points and never acts.</p>
+                    <p>
+                        More: the <DocLink to="/ui/user">User UI guide</DocLink>, and{' '}
+                        <DocLink to="/architecture/certificate-issuance">Certificate Issuance</DocLink> for how a
+                        request becomes a certificate.
+                    </p>
+                </Step>
+            </StepList>
+        </div>
+    );
+}

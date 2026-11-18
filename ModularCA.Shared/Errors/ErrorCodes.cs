@@ -153,6 +153,14 @@ public static class ErrorCodes
     /// </summary>
     public const string RequestProfileRefused = "MCA-CFG-022";
 
+    /// <summary>
+    /// The CA chosen as the parent of a new intermediate may not sign another CA: its own
+    /// certificate is not a CA certificate, or limits the chain below it to end-entity
+    /// certificates (path length 0), as every intermediate this product creates does. Raised
+    /// before a ceremony is opened or a key generated; the signer refuses the same certificate.
+    /// </summary>
+    public const string ParentCaCannotSignCa = "MCA-CFG-023";
+
     // ---- RES: missing resource, or collision with existing state ---------------------------
 
     /// <summary>A resource the request named does not exist or is not of the required kind.</summary>

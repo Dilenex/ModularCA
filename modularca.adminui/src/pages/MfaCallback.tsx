@@ -67,7 +67,7 @@ const MfaCallback: React.FC = () => {
     if (showDisclaimer) {
         return (
             <div className="flex justify-center items-center min-h-screen bg-ground px-4">
-                <div className="bg-raised p-8 rounded-lg shadow-lg w-full max-w-md border border-line space-y-5">
+                <div className="bg-raised p-5 sm:p-8 rounded-lg shadow-lg w-full max-w-md border border-line space-y-5">
                     <div className="text-center">
                         <div className="text-ok text-lg font-semibold">Authenticated with Client Certificate</div>
                     </div>
@@ -109,7 +109,7 @@ const MfaCallback: React.FC = () => {
     }
 
     return (
-        <div className="flex justify-center items-center min-h-screen bg-ground">
+        <div className="flex justify-center items-center min-h-screen bg-ground px-4 py-6">
             <div className="text-center space-y-3">
                 <div className="text-ink text-lg">Completing authentication...</div>
                 <div className="text-ink-muted text-sm">You will be redirected shortly.</div>

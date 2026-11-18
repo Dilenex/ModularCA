@@ -217,6 +217,12 @@ for required in ModularCA.API ModularCA.Keystore.Unlocker LICENSE THIRD-PARTY-NO
                 deploy/modularca.service deploy/modularca-signer.service; do
     [[ -e "$STAGE/$required" ]] || { echo "MISSING from payload: $required" >&2; exit 1; }
 done
+# The documentation is a shell anyone may load plus content files the server serves only to a
+# documentation ticket. The docs build already fails when that split does not hold; this checks
+# the copy that ships: every content file listed in the manifest, no documentation text outside
+# wwwroot/docs/content.
+node modularca.docsui/build/check-content-split.mjs "$STAGE/wwwroot/docs" \
+    || { echo "The documentation in the payload is not split into shell and gated content." >&2; exit 1; }
 # The bundled password blocklist is published by ModularCA.API (a content file of ModularCA.Auth)
 # and read from beside the binaries. One carrying no entries would switch the check off silently.
 grep -qv -e '^#' -e '^[[:space:]]*$' "$STAGE/password-blocklist/bundled-blocklist.txt" || {

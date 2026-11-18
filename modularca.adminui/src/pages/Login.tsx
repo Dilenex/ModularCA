@@ -159,11 +159,11 @@ const Login: React.FC = () => {
     };
 
     return (
-        <div className="flex justify-center items-center min-h-screen bg-ground">
+        <div className="flex justify-center items-center min-h-screen bg-ground px-4 py-6">
             {!showPasswordChange ? (
                 <form
                     onSubmit={handleLogin}
-                    className="bg-raised p-8 rounded-lg w-full max-w-md space-y-6 border border-line"
+                    className="bg-raised p-5 sm:p-8 rounded-lg w-full max-w-md space-y-6 border border-line"
                 >
                     <h2 className="text-2xl font-semibold text-center text-ink">ModularCA</h2>
 
@@ -177,6 +177,9 @@ const Login: React.FC = () => {
                             name="username"
                             type="text"
                             autoComplete="username"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
                             className="w-full bg-raised border border-line-strong text-ink rounded px-3 py-2 mt-1 focus:border-accent focus:outline-none"
                             value={username}
                             onChange={e => setUsername(e.target.value)}
@@ -235,7 +238,7 @@ const Login: React.FC = () => {
             ) : (
                 <form
                     onSubmit={handlePasswordChange}
-                    className="bg-raised p-8 rounded-lg w-full max-w-md space-y-6 border border-line"
+                    className="bg-raised p-5 sm:p-8 rounded-lg w-full max-w-md space-y-6 border border-line"
                 >
                     <h2 className="text-2xl font-semibold text-center text-ink">Password Change Required</h2>
                     <p className="text-sm text-ink-muted text-center">

@@ -7,7 +7,8 @@ import { apiGet, apiPost } from '../api/client';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { validateAgainstProfileClient } from '@shared/validation/profileValidation';
 import { looksLikeHostname } from '@shared/hostname';
-import { inputClass, labelClass, FieldHint } from '@shared/components/forms';
+import { inputClass, labelClass, FieldHint, InfoButton, InfoField, InfoPanel } from '@shared/components/forms';
+import { REQUEST_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import type { ServerKeyOptions, ValidityCeilingPreflight } from '@shared/generated';
 import { describeCeiling, exceedsCeiling, toDatetimeLocalValue } from '../pages/validityCeiling';
 import { chooseAlgorithm, findOption, groupRefusals, offeredAlgorithms, offeredSizes, requestKeySize, settleKeyChoice, type KeyChoice } from '../pages/keyOptions';
@@ -383,6 +384,9 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
 
     // CSR input
     const [tab, setTab] = useState<'paste' | 'upload' | 'generate'>('paste');
+    // Which of the three key options has its explanation open under the row; one at a time.
+    const [keyInfo, setKeyInfo] = useState<'keyPaste' | 'keyUpload' | 'keyGenerate' | null>(null);
+    const keyInfoId = React.useId();
     const [csrPem, setCsrPem] = useState('');
     const [fileName, setFileName] = useState('');
 
@@ -974,17 +978,17 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
 
             {/* Step 1: the profiles on the left, what they impose on the right */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 items-start">
-            <div className={CARD}>
+            <div data-tour="request-profiles" className={CARD}>
                 <div className={CARD_HEAD}>
                     <h3 className={CARD_TITLE}>Step 1: CA and Profiles</h3>
                     <p className="text-xs text-ink-muted mt-1">The CA issues the certificate and decides which profiles can be used. The request profile sets the rules for the names. The signing profile and the certificate profile decide which keys are accepted.</p>
                 </div>
                 <div className="p-4 space-y-3">
                     <div className="space-y-4">
-                        <div>
+                        <div data-tour="request-field-ca">
+                            <InfoField label="Certificate Authority" htmlFor={offeredCas.length === 1 ? undefined : 'request-ca'} info={REQUEST_FIELD_EXPLANATIONS.ca.text}>
                             {offeredCas.length === 1 ? (
                                 <>
-                                    <span className={labelClass}>Certificate Authority</span>
                                     <p id="request-ca" className="py-2 text-sm text-ink">{offeredCas[0].name}</p>
                                     <FieldHint className="mt-1">
                                         {scope.kind === 'ca' ? 'The console is scoped to this CA.'
@@ -994,7 +998,6 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 </>
                             ) : (
                                 <>
-                                    <label htmlFor="request-ca" className={labelClass}>Certificate Authority</label>
                                     <select
                                         id="request-ca"
                                         value={selectedCa}
@@ -1023,9 +1026,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                     )}
                                 </>
                             )}
+                            </InfoField>
                         </div>
-                        <div>
-                            <label htmlFor="request-profile" className={labelClass}>Request Profile</label>
+                        <div data-tour="request-field-request-profile">
+                            <InfoField label="Request Profile" htmlFor="request-profile" info={REQUEST_FIELD_EXPLANATIONS.requestProfile.text}>
                             <select
                                 id="request-profile"
                                 value={selectedRequestProfile}
@@ -1040,9 +1044,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                     </option>
                                 ))}
                             </select>
+                            </InfoField>
                         </div>
-                        <div>
-                            <label htmlFor="signing-profile" className={labelClass}>Signing Profile</label>
+                        <div data-tour="request-field-signing-profile">
+                            <InfoField label="Signing Profile" htmlFor="signing-profile" info={REQUEST_FIELD_EXPLANATIONS.signingProfile.text}>
                             <select
                                 id="signing-profile"
                                 value={selectedSigningProfile}
@@ -1058,9 +1063,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 ))}
                             </select>
                             <FieldHint className="mt-1">The signing profiles of the chosen CA.</FieldHint>
+                            </InfoField>
                         </div>
-                        <div>
-                            <label htmlFor="cert-profile" className={labelClass}>Certificate Profile</label>
+                        <div data-tour="request-field-cert-profile">
+                            <InfoField label="Certificate Profile" htmlFor="cert-profile" info={REQUEST_FIELD_EXPLANATIONS.certProfile.text}>
                             <select
                                 id="cert-profile"
                                 value={selectedCertProfile}
@@ -1076,6 +1082,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                             {!offersEveryCertProfile && (
                                 <FieldHint className="mt-1">The ones the request profile allows and the CA can issue under.</FieldHint>
                             )}
+                            </InfoField>
                         </div>
                     </div>
                     {selectedProfileObj?.requireApproval && (
@@ -1103,7 +1110,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     )}
                 </div>
             </div>
-            <div className={CARD}>
+            <div data-tour="request-allowed" className={CARD}>
                 <div className={CARD_HEAD}>
                     <h3 className={CARD_TITLE}>What These Profiles Allow</h3>
                     <p className="text-xs text-ink-muted mt-1">The server holds the request to these at submission, approval and issuance.</p>
@@ -1122,21 +1129,34 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             </div>
 
             {/* Step 2: the key, in a CSR made elsewhere or generated by the CA */}
-            <div className={CARD}>
+            <div data-tour="request-key" className={CARD}>
                 <div className={CARD_HEAD}>
                     <h3 className={CARD_TITLE}>Step 2: Key</h3>
                 </div>
                 <div className="p-4 space-y-4">
-                    <div className="flex gap-2">
-                        <button onClick={() => setTab('paste')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'paste' ? TAB_ACTIVE : TAB_IDLE}`}>
-                            Paste CSR
-                        </button>
-                        <button onClick={() => setTab('upload')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'upload' ? TAB_ACTIVE : TAB_IDLE}`}>
-                            Upload CSR File
-                        </button>
-                        <button onClick={() => setTab('generate')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'generate' ? TAB_ACTIVE : TAB_IDLE}`}>
-                            Generate Key Pair
-                        </button>
+                    {/* Each option has its own (i); one explanation at a time opens under the row. */}
+                    <div>
+                        <div className="flex flex-wrap gap-x-3 gap-y-2">
+                            <span className="inline-flex items-center gap-1">
+                                <button data-tour="request-key-paste" onClick={() => setTab('paste')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'paste' ? TAB_ACTIVE : TAB_IDLE}`}>
+                                    Paste CSR
+                                </button>
+                                <InfoButton name={REQUEST_FIELD_EXPLANATIONS.keyPaste.title} open={keyInfo === 'keyPaste'} onToggle={(open) => setKeyInfo(open ? 'keyPaste' : null)} panelId={keyInfoId} />
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                                <button data-tour="request-key-upload" onClick={() => setTab('upload')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'upload' ? TAB_ACTIVE : TAB_IDLE}`}>
+                                    Upload CSR File
+                                </button>
+                                <InfoButton name={REQUEST_FIELD_EXPLANATIONS.keyUpload.title} open={keyInfo === 'keyUpload'} onToggle={(open) => setKeyInfo(open ? 'keyUpload' : null)} panelId={keyInfoId} />
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                                <button data-tour="request-key-generate" onClick={() => setTab('generate')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'generate' ? TAB_ACTIVE : TAB_IDLE}`}>
+                                    Generate Key Pair
+                                </button>
+                                <InfoButton name={REQUEST_FIELD_EXPLANATIONS.keyGenerate.title} open={keyInfo === 'keyGenerate'} onToggle={(open) => setKeyInfo(open ? 'keyGenerate' : null)} panelId={keyInfoId} />
+                            </span>
+                        </div>
+                        <InfoPanel id={keyInfoId} open={keyInfo !== null}>{keyInfo && REQUEST_FIELD_EXPLANATIONS[keyInfo].text}</InfoPanel>
                     </div>
 
                     {tab === 'paste' && (
@@ -1457,7 +1477,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             )}
 
             {/* Submit */}
-            <div className="flex flex-wrap items-center gap-4">
+            <div data-tour="request-submit" className="flex flex-wrap items-center gap-4">
                 <button
                     onClick={handleSubmit}
                     disabled={!canSubmit}

@@ -51,7 +51,7 @@ const LoginBanner: React.FC = () => {
 
     if (loading) {
         return (
-            <div className="flex justify-center items-center min-h-screen bg-ground">
+            <div className="flex justify-center items-center min-h-screen bg-ground px-4 py-6">
                 <div className="w-6 h-6 border-2 border-accent border-t-transparent rounded-full animate-spin" />
             </div>
         );
@@ -60,7 +60,7 @@ const LoginBanner: React.FC = () => {
     if (declined) {
         return (
             <div className="flex justify-center items-center min-h-screen bg-ground px-4">
-                <div className="bg-raised p-8 rounded-lg shadow-lg w-full max-w-lg border border-line text-center space-y-4">
+                <div className="bg-raised p-5 sm:p-8 rounded-lg shadow-lg w-full max-w-lg border border-line text-center space-y-4">
                     <h2 className="text-xl font-semibold text-ink">Access Denied</h2>
                     <p className="text-sm text-ink">
                         You have declined the system use notification. Close this browser tab to terminate the session.

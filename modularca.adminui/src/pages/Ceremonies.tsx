@@ -508,7 +508,7 @@ const Ceremonies: React.FC = () => {
             : 'bg-raised text-ink border-line hover:bg-hover'}`;
 
     const columns: DataTableColumn<any>[] = [
-        { key: 'description', header: 'Description', defaultWidth: 300, minWidth: 200, exportValue: (c) => c.description || c.operationType,
+        { key: 'description', header: 'Description', card: 'title', defaultWidth: 300, minWidth: 200, exportValue: (c) => c.description || c.operationType,
             render: (c) => {
                 const { text, warnings } = splitDescription(c);
                 return (
@@ -522,11 +522,11 @@ const Ceremonies: React.FC = () => {
             } },
         { key: 'type', header: 'Type', defaultWidth: 130, truncate: false, exportValue: (c) => FAMILY_META[ceremonyFamily(c)].label,
             render: (c) => <span className={`inline-block px-2 py-0.5 text-[10px] font-semibold rounded border w-fit ${FAMILY_META[ceremonyFamily(c)].cls}`}>{FAMILY_META[ceremonyFamily(c)].label}</span> },
-        { key: 'status', header: 'Status', defaultWidth: 120, truncate: false, exportValue: (c) => c.status,
+        { key: 'status', header: 'Status', card: 'status', defaultWidth: 120, truncate: false, exportValue: (c) => c.status,
             render: (c) => <StatusBadge status={ceremonyBadgeStatus(c.status)} label={c.status === 'Cancelled' ? 'Canceled' : c.status} /> },
-        { key: 'approvals', header: 'Approvals', defaultWidth: 100, align: 'right', headerTitle: APPROVALS_HINT, exportValue: (c) => `${c.currentApprovals ?? 0}/${c.requiredApprovals ?? '-'}`,
+        { key: 'approvals', header: 'Approvals', card: 'fact', defaultWidth: 100, align: 'right', headerTitle: APPROVALS_HINT, exportValue: (c) => `${c.currentApprovals ?? 0}/${c.requiredApprovals ?? '-'}`,
             render: (c) => <span className="text-ink-muted" title={APPROVALS_HINT}>{c.currentApprovals ?? 0} / {c.requiredApprovals ?? '-'}</span> },
-        { key: 'initiator', header: 'Initiator', defaultWidth: 140, exportValue: (c) => c.initiatedByUsername || '',
+        { key: 'initiator', header: 'Initiator', card: 'fact', defaultWidth: 140, exportValue: (c) => c.initiatedByUsername || '',
             render: (c) => c.initiatedByUsername || '-' },
         { key: 'created', header: 'Created', defaultWidth: 150, exportValue: (c) => c.createdAt, render: (c) => formatDate(c.createdAt) },
     ];

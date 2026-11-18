@@ -1,3 +1,4 @@
+import { WalkthroughButton } from '../components/tour/WalkthroughButton';
 import React, { useEffect, useState } from 'react';
 import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
@@ -151,8 +152,11 @@ const CaDetail: React.FC = () => {
             status={<span className="flex items-center gap-2"><Tag label={typeBadge.label} /><StatusBadge status={enabled ? 'enabled' : 'disabled'} label={enabled ? 'Enabled' : 'Disabled'} /></span>}
             subtitle={ca.label ? <span className="font-mono">{ca.label}</span> : undefined}
             backTo="/authorities/manage"
+            // The plain data-tour wrappers in the body are what this walkthrough points at.
+            actions={<WalkthroughButton tourId="admin-ca-detail" />}
         >
             {() => (<>
+                <div data-tour="ca-information">
                 <DetailSection title="CA Information">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                         <DetailField label="Label" value={ca.label} mono />
@@ -178,8 +182,10 @@ const CaDetail: React.FC = () => {
                         />
                     ))}
                 </DetailSection>
+                </div>
 
                 {cryptoperiodRows(ca.cryptoperiod).length > 0 && (
+                    <div data-tour="ca-lifetime">
                     <DetailSection title="Key and Certificate Lifetime">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                             {cryptoperiodRows(ca.cryptoperiod).map((row) => (
@@ -192,8 +198,10 @@ const CaDetail: React.FC = () => {
                             When these raise a notice is set under <Link to="/settings?tab=Security" className="text-accent-ink underline">CA Lifecycle Notices in Settings</Link>. A notice is information: it stops nothing.
                         </p>
                     </DetailSection>
+                    </div>
                 )}
 
+                <div data-tour="ca-certificate">
                 <DetailSection title="Certificate Details">
                     {!cert ? (
                         <div className="text-xs text-ink-muted">No certificate data available</div>
@@ -212,11 +220,14 @@ const CaDetail: React.FC = () => {
                         </div>
                     )}
                 </DetailSection>
+                </div>
 
                 {cert && (
+                    <div data-tour="ca-renewal">
                     <DetailSection title="Certificate History and Renewal">
                         <CaCertificateRenewal ca={ca} onRenewed={() => setReload((n) => n + 1)} />
                     </DetailSection>
+                    </div>
                 )}
 
                 {ca.protocolConfigs && ca.protocolConfigs.length > 0 && (
@@ -309,6 +320,7 @@ const CaDetail: React.FC = () => {
                     <InfrastructureProfiles caId={ca.id} />
                 </DetailSection>
 
+                <div data-tour="ca-infrastructure">
                 <DetailSection title="Infrastructure Certificates">
                     <div className="space-y-3">
                         <p className="text-xs text-ink-muted max-w-3xl">
@@ -418,6 +430,7 @@ const CaDetail: React.FC = () => {
                         )}
                     </div>
                 </DetailSection>
+                </div>
 
 
                 {/* Revocation of what this CA does not hold. Only an X.509 CA with a certificate has

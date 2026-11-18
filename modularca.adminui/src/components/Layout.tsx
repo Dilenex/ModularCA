@@ -15,6 +15,7 @@ import { switchBadge } from './BadgeSwitcher';
 import { useStepUp } from './StepUpMfaContext';
 import { APP_VERSION, fetchServerVersion, isVersionDrift, type ServerVersion } from '../version';
 import { SourceNotice } from '@shared/components/SourceNotice';
+import { useNarrowScreen } from '@shared/hooks/useNarrowScreen';
 import type { InstanceModeStatus } from '@shared/generated';
 import { apiGet } from '../api/client';
 import { SYSTEM_ADMIN } from '../gates';
@@ -31,6 +32,15 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const { allows, scope, linkScope } = useScope();
     const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
     const [sidebarOpen, setSidebarOpen] = useState(false);
+    const narrow = useNarrowScreen();
+
+    // The navigation overlay of a narrow screen closes on Escape, as every other overlay does.
+    useEffect(() => {
+        if (!sidebarOpen) return;
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setSidebarOpen(false); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [sidebarOpen]);
 
     // Deploy-drift detection: the UI bundle and the API both stamp their version from the same
     // repo-root VERSION file, so a mismatch means they were deployed from different builds — which can
@@ -115,6 +125,23 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                     <h2 className="text-base font-semibold tracking-tight text-ink">ModularCA</h2>
                     <p className="text-xs text-ink-muted">{PORTAL_LABEL}</p>
                 </Link>
+                <span className="flex items-center gap-0.5">
+                {/* The documentation is a separate app under /docs/, so this is a plain link and
+                    not a route. It opens beside the console, which is how a guide is read. */}
+                <a
+                    href="/docs/"
+                    target="_blank"
+                    rel="noopener"
+                    className="p-1.5 rounded hover:bg-hover transition-colors text-ink-muted"
+                    title="Documentation (opens in a new tab)"
+                    aria-label="Documentation (opens in a new tab)"
+                >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        {/* An open book: two pages meeting at the spine. */}
+                        <path d="M12 6.5C10.4 5.2 8.2 4.5 5 4.5H3v14h2c3.2 0 5.4.7 7 2 1.6-1.3 3.8-2 7-2h2v-14h-2c-3.2 0-5.4.7-7 2z" />
+                        <path d="M12 6.5v14" />
+                    </svg>
+                </a>
                 <button
                     onClick={toggleTheme}
                     className="p-1.5 rounded hover:bg-hover transition-colors text-ink-muted"
@@ -126,6 +153,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                         <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeWidth="2" d="M21 12.79A9 9 0 1111.21 3a7 7 0 009.79 9.79z"/></svg>
                     )}
                 </button>
+                </span>
             </div>
 
             <div className="flex-1 py-2 overflow-y-auto">
@@ -148,7 +176,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                                         <li key={item.path}>
                                             <Link
                                                 to={item.path}
-                                                className={`flex items-center gap-2 px-3 py-1.5 rounded text-sm border-l-2 transition-colors ${
+                                                className={`flex items-center gap-2 px-3 py-1.5 max-lg:py-3 rounded text-sm border-l-2 transition-colors ${
                                                     isActive
                                                         ? 'bg-accent-soft text-accent-ink font-medium border-accent'
                                                         : 'text-ink-muted border-transparent hover:bg-hover hover:text-ink'
@@ -196,8 +224,22 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         </nav>
     );
 
+    // AGPL section 13 source offer. In the content column rather than the sidebar:
+    // sidebarContent is rendered twice (desktop rail and mobile overlay), so a copy
+    // there appears twice in the DOM. The legally load-bearing copy is publicui's,
+    // which is the surface an unauthenticated remote user can reach — this one is
+    // here because operators are remote users too.
+    // Pinned under the page on a wide screen. On a phone it wraps to two lines, and pinned it
+    // would hold that height on every page; there it is the last thing in the page's own scroll,
+    // where it is still on every page. One copy is rendered, in one place or the other.
+    const sourceFooter = (
+        <footer className={narrow ? 'mt-4 border-t border-line bg-raised px-4 py-3' : 'flex-shrink-0 border-t border-line bg-raised px-4 py-2'}>
+            <SourceNotice version={__APP_VERSION__} commit={__APP_COMMIT__} />
+        </footer>
+    );
+
     return (
-        <div className="flex h-screen bg-ground overflow-hidden">
+        <div className="flex h-screen supports-[height:100dvh]:h-dvh bg-ground overflow-hidden">
             {/* Desktop sidebar */}
             <div className="hidden lg:block flex-shrink-0">
                 {sidebarContent}
@@ -206,15 +248,15 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
             {/* Mobile sidebar overlay */}
             {sidebarOpen && (
                 <div className="fixed inset-0 z-40 lg:hidden">
-                    <div className="absolute inset-0 bg-scrim" onClick={() => setSidebarOpen(false)} />
-                    <div className="relative w-56 h-full z-50">
+                    <div className="absolute inset-0 bg-scrim" onClick={() => setSidebarOpen(false)} aria-hidden="true" />
+                    <div id="mobile-navigation" className="relative w-56 h-full z-50">
                         {sidebarContent}
                     </div>
                 </div>
             )}
 
             <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-                <TopBar onOpenSidebar={() => setSidebarOpen(true)} />
+                <TopBar onOpenSidebar={() => setSidebarOpen(true)} sidebarOpen={sidebarOpen} />
                 {/* Instance mode banner: stands for as long as the instance is restricted, in maintenance or in DR mode. */}
                 {modeBanner && (
                     <div
@@ -310,19 +352,17 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
 
                 {/* Explicit landmark + id so a future skip-to-content link
-                    can target the main region. */}
-                <main id="content" role="main" className="flex-1 overflow-y-auto bg-ground">{children}</main>
+                    can target the main region. Focusable from script, not by Tab: a tour that
+                    ends on another page than it began returns focus here. `relative` keeps
+                    visually hidden text (`sr-only`, absolutely positioned) inside this scroll
+                    region; placed against the page instead, it would make the window scroll. */}
+                <main id="content" role="main" tabIndex={-1} className="relative flex-1 overflow-y-auto bg-ground outline-none">
+                    {children}
+                    {narrow && sourceFooter}
+                </main>
                 {/* The live audit tail reads admin audit endpoints; self-service users cannot. */}
                 {PORTAL === 'admin' && <LogPanel />}
-
-                {/* AGPL section 13 source offer. In the content column rather than the sidebar:
-                    sidebarContent is rendered twice (desktop rail and mobile overlay), so a copy
-                    there appears twice in the DOM. The legally load-bearing copy is publicui's,
-                    which is the surface an unauthenticated remote user can reach — this one is
-                    here because operators are remote users too. */}
-                <footer className="flex-shrink-0 border-t border-line bg-raised px-4 py-2">
-                    <SourceNotice version={__APP_VERSION__} commit={__APP_COMMIT__} />
-                </footer>
+                {!narrow && sourceFooter}
             </div>
         </div>
     );

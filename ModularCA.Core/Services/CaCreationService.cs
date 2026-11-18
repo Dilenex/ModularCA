@@ -360,6 +360,25 @@ public class CaCreationService(
     }
 
     /// <summary>
+    /// Whether the CA certificate <paramref name="caCertificate"/> may sign the certificate of
+    /// another CA: it is a CA certificate, and its basic constraints either carry no path length or
+    /// one of at least 1. An intermediate this product creates carries path length 0, so it signs
+    /// end-entity certificates only. The signer holds a CA to its path length and refuses the
+    /// certificate of a CA under one; this is the same rule asked before a ceremony is opened or a
+    /// key generated, so the refusal names the reason and leaves nothing behind.
+    /// </summary>
+    /// <param name="caCertificate">The would-be parent's own certificate.</param>
+    public static bool MaySignSubordinateCa(X509Certificate caCertificate)
+        // BouncyCastle: -1 when not a CA, int.MaxValue for a CA without a path length, else the path length.
+        => caCertificate.GetBasicConstraints() > 0;
+
+    /// <summary>What a caller is told when <see cref="MaySignSubordinateCa"/> refuses the parent named <paramref name="parentName"/>.</summary>
+    /// <param name="parentName">The parent CA's name.</param>
+    public static string ParentCannotSignCaMessage(string? parentName)
+        => $"The CA '{parentName}' cannot sign another CA: its certificate allows only end-entity certificates under it "
+         + "(path length 0). Choose a root CA as the parent.";
+
+    /// <summary>
     /// Creates a new intermediate CA signed by the specified parent CA. Generates a key pair,
     /// builds the CA certificate signed by the parent, stores it in DB and keystore,
     /// creates the CertificateAuthorityEntity, seeds protocol configs, and registers at runtime.
@@ -395,6 +414,8 @@ public class CaCreationService(
             throw new ConfigurationValidationException(
                 $"The parent CA '{parentCa.Name}' is disabled or deleted and cannot sign an intermediate.", ErrorCodes.IssuingCaDisabled);
         await IssuingCaGuard.EnsureUsableAsync(db, parentCert, parentBcCert, requireAuthority: true, DateTime.UtcNow);
+        if (!MaySignSubordinateCa(parentBcCert))
+            throw new ConfigurationValidationException(ParentCannotSignCaMessage(parentCa.Name), ErrorCodes.ParentCaCannotSignCa);
         if (!await SignerHoldsKeyAsync(parentCa, parentCert.CertificateId))
             throw new InvalidOperationException("Parent CA private key not found in keystore");
 

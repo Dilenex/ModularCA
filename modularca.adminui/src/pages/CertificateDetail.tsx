@@ -496,7 +496,7 @@ const CertificateDetail: React.FC = () => {
                 {/* Revoke modal */}
                 {revokeOpen && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !revokeLoading && setRevokeOpen(false)}>
-                        <div className="bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
+                        <div className="dialog-panel bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                             <div className="px-6 py-4 border-b border-line"><h2 className="text-lg font-semibold text-ink">Revoke Certificate</h2></div>
                             <div className="px-6 py-4 space-y-4">
                                 <div className="space-y-1"><div className="text-xs text-ink-muted">Serial Number</div><div className="data-mono text-ink break-all">{displaySerial(cert.serialNumber)}</div></div>
@@ -543,7 +543,7 @@ const CertificateDetail: React.FC = () => {
                 {/* Release-hold modal, for a CA certificate: the release reaches every certificate of the CA over the key */}
                 {liftOpen && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !holdBusy && setLiftOpen(false)}>
-                        <div className="bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
+                        <div className="dialog-panel bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                             <div className="px-6 py-4 border-b border-line"><h2 className="text-lg font-semibold text-ink">Release Hold</h2></div>
                             <div className="px-6 py-4 space-y-3">
                                 <p className="text-sm text-ink">Release the hold on this CA certificate? It is valid again from the next CRL and OCSP update.</p>
@@ -575,7 +575,7 @@ const CertificateDetail: React.FC = () => {
                 {/* Retire modal */}
                 {retireOpen && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !handlingBusy && setRetireOpen(false)}>
-                        <div role="dialog" aria-labelledby="retire-title" className="bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
+                        <div role="dialog" aria-labelledby="retire-title" className="dialog-panel bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                             <div className="px-6 py-4 border-b border-line"><h2 id="retire-title" className="text-lg font-semibold text-ink">Retire Certificate</h2></div>
                             <div className="px-6 py-4 space-y-4">
                                 <div className="space-y-1"><div className="text-xs text-ink-muted">Subject</div><div className="text-sm text-ink break-all">{cert.subjectDN}</div></div>

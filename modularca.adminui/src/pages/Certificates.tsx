@@ -1,3 +1,4 @@
+import { TourHeading } from '../components/tour/WalkthroughButton';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
@@ -337,11 +338,11 @@ const X509Certificates: React.FC = () => {
         title: (c) => (c.subjectDN || '').match(/CN=([^,]+)/)?.[1] || c.serialNumber,
         status: (c) => { const st = certStatus(c); return { label: st, tone: st === 'active' ? 'ok' : st === 'revoked' ? 'bad' : st === 'expired' ? (c.replaced ? 'neutral' : 'warn') : 'neutral' }; },
         columns: [
-            { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (c) => certStatus(c), render: (c) => <StatusChip cert={c} /> },
-            { key: 'serial', header: 'Serial', defaultWidth: 180, sortable: true, exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate">{displaySerial(c.serialNumber)}</span> },
-            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, exportValue: (c) => c.subjectDN, render: (c) => <span className="text-sm text-ink truncate">{c.subjectDN}</span> },
+            { key: 'status', header: 'Status', card: 'status', defaultWidth: 100, truncate: false, exportValue: (c) => certStatus(c), render: (c) => <StatusChip cert={c} /> },
+            { key: 'serial', header: 'Serial', defaultWidth: 180, sortable: true, card: 'fact', exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate">{displaySerial(c.serialNumber)}</span> },
+            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectDN, render: (c) => <span className="text-sm text-ink truncate">{c.subjectDN}</span> },
             { key: 'keyAlg', header: 'Key Alg', defaultWidth: 110, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted">{c.keyAlgorithm || '-'}</span> },
-            { key: 'notAfter', header: 'Expires', defaultWidth: 240, minWidth: 140, sortable: true, truncate: false, exportValue: (c) => formatDate(c.notAfter), render: (c) => <ExpiryCell cert={c} /> },
+            { key: 'notAfter', header: 'Expires', card: 'fact', defaultWidth: 240, minWidth: 140, sortable: true, truncate: false, exportValue: (c) => formatDate(c.notAfter), render: (c) => <ExpiryCell cert={c} /> },
         ],
         sections: [
             { fields: [
@@ -400,7 +401,8 @@ const X509Certificates: React.FC = () => {
 
     return (
         <div className="space-y-4 sm:space-y-6">
-            {/* Search and filters */}
+            {/* Search and filters. The wrapper is what the page's walkthrough points at. */}
+            <div data-tour="certificates-filters">
             <FilterBar>
                 <FilterField label="Search" grow>
                     <input type="text" placeholder="Subject, serial, SAN or issuer" value={search} onChange={(e) => setSearch(e.target.value)} className={filterControlClass} />
@@ -435,6 +437,7 @@ const X509Certificates: React.FC = () => {
                     {showAdvanced ? 'Fewer filters' : 'More filters'}{advancedActive ? ' •' : ''}
                 </button>
             </FilterBar>
+            </div>
 
             {/* The rest of the filters. The issuing CA is offered only while the scope does not already name one. */}
             {showAdvanced && (
@@ -483,6 +486,8 @@ const X509Certificates: React.FC = () => {
 
             <SavedViews tableId="certificates" current={currentView} onApply={applyView} />
 
+            {/* A plain wrapper for the walkthrough to point at; the table inside is laid out as before. */}
+            <div data-tour="certificates-table">
             <DataTable<any>
                 tableId="certificates"
                 title="All Certificates"
@@ -513,11 +518,12 @@ const X509Certificates: React.FC = () => {
                 pageSizeOptions={PAGE_SIZES}
                 onPageSizeChange={(n) => setQ({ pageSize: String(n), page: '1' })}
             />
+            </div>
 
             {/* Bulk revoke — one reason, one step-up prompt */}
             {revokeOpen && (
                 <div className="fixed inset-0 z-[60] flex items-center justify-center bg-scrim" onClick={() => !revokeBusy && setRevokeOpen(false)}>
-                    <div className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
+                    <div className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                         <div className="px-6 py-4 border-b border-line">
                             <h3 className="text-sm font-semibold text-ink">Revoke {revokeSerials.length} certificate{revokeSerials.length === 1 ? '' : 's'}</h3>
                         </div>
@@ -555,7 +561,7 @@ const Certificates: React.FC = () => {
     const { tabs, active, setActive } = useKindTabs({ x509: allows(CERT_VIEW), ssh: canUseSshTab(capabilities, 'certificates') });
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Certificates</h1>
+            <TourHeading title="Certificates" tourId={active === 'X.509' ? 'admin-certificates' : null} />
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
             {active === 'X.509' && <X509Certificates />}
             {active === 'SSH' && <SshCertificatesTab scope={scope} />}

@@ -186,7 +186,7 @@ export const StepUpMfaModal: React.FC<StepUpMfaModalProps> = ({
                 onClick={handleCancel}
             />
 
-            <div className="relative bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4 p-6 space-y-5">
+            <div className="dialog-panel relative bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4 p-5 sm:p-6 space-y-5">
                 <div className="text-center">
                     <h3 className="text-lg font-semibold text-ink">
                         Step-Up Verification Required
@@ -245,6 +245,7 @@ export const StepUpMfaModal: React.FC<StepUpMfaModalProps> = ({
                                 inputMode="numeric"
                                 pattern="[0-9]*"
                                 maxLength={6}
+                                autoComplete="one-time-code"
                                 className="w-full bg-raised border border-line-strong text-ink rounded px-3 py-3 focus:border-accent focus:outline-none text-center text-2xl tracking-widest"
                                 value={code}
                                 onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}

@@ -1,192 +1,96 @@
-﻿import { useState, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Link, Navigate, useLocation } from 'react-router-dom';
-import { ScrollToTop } from '@shared/components/ScrollToTop';
-import TitleManager from './components/TitleManager';
+﻿import { lazy, Suspense, useEffect, useState } from 'react';
 import ErrorBoundary from './components/ErrorBoundary';
-import { ThemeProvider, useTheme } from '@shared/context/ThemeContext';
-import { ToastProvider } from './context/ToastContext';
-import Overview from './pages/Overview';
-import SetupGuide from './pages/SetupGuide';
-import AdminUiGuide from './pages/AdminUiGuide';
-import UserUiGuide from './pages/UserUiGuide';
-import PublicUiGuide from './pages/PublicUiGuide';
-import SetupUiGuide from './pages/SetupUiGuide';
-import AuthFlowDiagram from './pages/AuthFlowDiagram';
-import CertIssuanceFlow from './pages/CertIssuanceFlow';
-import CaHierarchyDiagram from './pages/CaHierarchyDiagram';
-import SpaceModelDiagram from './pages/SpaceModelDiagram';
-import ConfigLifecycle from './pages/ConfigLifecycle';
-import ApiCategoryPage from './pages/ApiCategoryPage';
+import { ThemeProvider } from '@shared/context/ThemeContext';
 import { SourceNotice } from '@shared/components/SourceNotice';
 import { createAuthClient } from '@shared-auth/api/createClient';
 import { isApiError } from '@shared-auth/api/problem';
-import { createSessionGate } from './sessionGate';
+import { createSessionGate, type VerifyResult } from './sessionGate';
+import { createDocsSession } from './docsSession';
+
+/**
+ * The shell. This file and everything it imports statically is served to anyone, signed in or
+ * not, so it holds NO documentation: no page text, no API reference data, no navigation labels.
+ * It checks the session, asks the server for a documentation ticket, and only then loads the
+ * reader (`./content/reader`), which like every page is a content file the server serves to a
+ * valid ticket alone. The build fails if documentation text ends up in the shell
+ * (`build/check-content-split.mjs`).
+ */
 
 function loginUrl(): string {
     return `/login?returnUrl=${encodeURIComponent(window.location.pathname + window.location.search)}`;
 }
 
-const authClient = createAuthClient({ basename: '/docs', loginPath: loginUrl });
+const authClient = createAuthClient({ basename: '/docs', loginPath: loginUrl, mfaSetupPath: '/mfa-setup' });
 
 /**
- * Server-verified gate. 200 and 403 (MFA setup pending, IP policy) may read the docs; a 401 is
- * handled by the shared client (refresh, then sign-out and redirect); anything else is retryable
- * and leaves the stored session alone.
+ * The dev server serves every source file to the developer running it, so there is nothing to
+ * gate and no API behind it: a dev session reads as all four audiences, or as the comma-separated
+ * list in VITE_DOCS_AUDIENCES to see the docs as another account would. `import.meta.env.DEV` is
+ * a build-time constant; none of this is in a production bundle.
  */
-async function verifySession(): Promise<'ok' | 'redirecting' | 'error'> {
-    if (!authClient.getToken()) {
+const DEV_AUDIENCES: string[] | null = import.meta.env.DEV
+    ? String(import.meta.env.VITE_DOCS_AUDIENCES ?? 'administrator,operator,auditor,requester')
+        .split(',').map((a) => a.trim()).filter(Boolean)
+    : null;
+
+const docsSession = createDocsSession({
+    request: () => DEV_AUDIENCES
+        ? Promise.resolve({ audiences: DEV_AUDIENCES, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() })
+        : authClient.apiPost<{ audiences: string[]; expiresAt: string }>('/api/v1/me/docs-session', undefined, { toast: false }),
+});
+
+/** Why the last check failed, for the message: the server was not reached, or it refused. */
+let lastFailure: 'unreachable' | 'refused' = 'unreachable';
+
+/**
+ * Server-verified gate, and the ticket in one request: asking for the documentation ticket proves
+ * the session and sets the cookie the content files need. A 401 is handled by the shared client
+ * (refresh, then sign-out and redirect), as is an account that still has to set up its second
+ * factor (redirect to the setup page); anything else is retryable and leaves the stored session
+ * alone.
+ */
+async function verifySession(): Promise<VerifyResult> {
+    if (!DEV_AUDIENCES && !authClient.getToken()) {
         window.location.href = loginUrl();
         return 'redirecting';
     }
     try {
-        await authClient.apiBlob('/api/v1/me', { toast: false });
+        await docsSession.renew();
         return 'ok';
     } catch (e) {
-        if (isApiError(e) && e.status === 403) return 'ok';
-        if (!authClient.getToken()) return 'redirecting';
+        if (!DEV_AUDIENCES && !authClient.getToken()) return 'redirecting';
+        if (e instanceof Error && e.message === 'MFA setup required') return 'redirecting';
+        lastFailure = isApiError(e) && e.status === 403 ? 'refused' : 'unreachable';
         return 'error';
     }
 }
 
 const sessionGate = createSessionGate({
-    hasToken: () => !!authClient.getToken(),
+    hasToken: () => !!DEV_AUDIENCES || !!authClient.getToken(),
     verify: verifySession,
     redirectToLogin: () => { window.location.href = loginUrl(); },
 });
 
-interface NavItem {
-    label: string;
-    to: string;
+/** Before a content load: a ticket good for it, or a new one when a load has just failed. */
+function ensureTicket(force?: boolean): Promise<void> {
+    return (force ? docsSession.renew() : docsSession.ensure()).then(() => undefined);
 }
 
-interface NavSection {
-    title: string;
-    items: NavItem[];
-}
+/** The reader: layout, navigation and routes. A gated content file, loaded once a ticket is held. */
+const Reader = lazy(() => import('./content/reader'));
 
-const navSections: NavSection[] = [
-    {
-        title: 'Getting Started',
-        items: [
-            { label: 'Overview', to: '/overview' },
-            { label: 'Setup Guide', to: '/setup-guide' },
-        ],
-    },
-    {
-        title: 'API Reference',
-        items: [
-            { label: 'Authentication', to: '/api/authentication' },
-            { label: 'Certificates', to: '/api/certificates' },
-            { label: 'Certificate Requests', to: '/api/certificate-requests' },
-            { label: 'CA Management', to: '/api/ca-management' },
-            { label: 'SSH CA', to: '/api/ssh-ca' },
-            { label: 'Profiles', to: '/api/profiles' },
-            { label: 'Groups & Permissions', to: '/api/groups-permissions' },
-            { label: 'Users & Accounts', to: '/api/users-accounts' },
-            { label: 'Audit & Compliance', to: '/api/audit-compliance' },
-            { label: 'Protocols', to: '/api/protocols' },
-            { label: 'Integration', to: '/api/integration' },
-            { label: 'System', to: '/api/system' },
-            { label: 'Setup', to: '/api/setup' },
-        ],
-    },
-    {
-        title: 'UI Guide',
-        items: [
-            { label: 'Admin UI', to: '/ui/admin' },
-            { label: 'User UI', to: '/ui/user' },
-            { label: 'Public UI', to: '/ui/public' },
-            { label: 'Setup UI', to: '/ui/setup' },
-        ],
-    },
-    {
-        title: 'Architecture',
-        items: [
-            { label: 'Auth Flow', to: '/architecture/auth-flow' },
-            { label: 'Certificate Issuance', to: '/architecture/certificate-issuance' },
-            { label: 'CA Hierarchy', to: '/architecture/ca-hierarchy' },
-            { label: 'Space Model', to: '/architecture/space-model' },
-            { label: 'Config Lifecycle', to: '/architecture/config-lifecycle' },
-        ],
-    },
-];
-
-function NavSectionGroup({ section, collapsed, onToggle, onNavigate }: {
-    section: NavSection;
-    collapsed: boolean;
-    onToggle: () => void;
-    onNavigate: () => void;
-}) {
-    const location = useLocation();
-
+function Centered({ children }: { children: React.ReactNode }) {
     return (
-        <div className="mb-1">
-            <button
-                onClick={onToggle}
-                className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold uppercase tracking-wider text-ink-muted hover:text-ink transition-colors"
-            >
-                {section.title}
-                <svg
-                    className={`w-3.5 h-3.5 transition-transform ${collapsed ? '' : 'rotate-90'}`}
-                    fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                >
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                </svg>
-            </button>
-            {!collapsed && (
-                <ul className="mt-0.5 space-y-0.5">
-                    {section.items.map((item) => {
-                        const active = location.pathname === item.to;
-                        return (
-                            <li key={item.to}>
-                                <Link
-                                    to={item.to}
-                                    onClick={onNavigate}
-                                    className={`block px-3 py-1.5 pl-6 text-sm rounded-md transition-colors ${
-                                        active
-                                            ? 'bg-accent-soft text-accent-ink font-medium'
-                                            : 'text-ink hover:bg-hover hover:text-ink'
-                                    }`}
-                                >
-                                    {item.label}
-                                </Link>
-                            </li>
-                        );
-                    })}
-                </ul>
-            )}
+        <div className="flex h-screen items-center justify-center bg-ground text-sm text-ink-muted">
+            {children}
         </div>
     );
 }
 
-function ApiIndex() {
-    const section = navSections.find((s) => s.title === 'API Reference')!;
-    return (
-        <div className="max-w-4xl mx-auto">
-            <h1 className="text-2xl font-semibold text-ink mb-6">API Reference</h1>
-            <ul className="grid gap-2 sm:grid-cols-2">
-                {section.items.map((item) => (
-                    <li key={item.to}>
-                        <Link
-                            to={item.to}
-                            className="block px-4 py-3 rounded-lg border border-line bg-raised text-ink hover:border-accent hover:text-accent-hover transition-colors"
-                        >
-                            {item.label}
-                        </Link>
-                    </li>
-                ))}
-            </ul>
-        </div>
-    );
-}
-
-function AppShell() {
-    const { theme, toggleTheme } = useTheme();
-    const [sidebarOpen, setSidebarOpen] = useState(false);
-    const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+function Shell() {
     const [authState, setAuthState] = useState<'checking' | 'ok' | 'error'>('checking');
     const [authAttempt, setAuthAttempt] = useState(0);
-    const location = useLocation();
+    const [audiences, setAudiences] = useState<string[]>([]);
 
     useEffect(() => {
         let cancelled = false;
@@ -200,16 +104,27 @@ function AppShell() {
 
     useEffect(() => sessionGate.watch(window, document), []);
 
+    // A renewed ticket can carry different audiences (a role was granted or taken away).
     useEffect(() => {
-        if (authState === 'ok') sessionGate.onNavigate();
-    }, [location.pathname, location.search, authState]);
+        const apply = (ticket: { audiences: string[] }) => setAudiences((previous) =>
+            previous.length === ticket.audiences.length && previous.every((a, i) => a === ticket.audiences[i])
+                ? previous
+                : ticket.audiences);
+        const held = docsSession.current();
+        if (held) apply(held);
+        return docsSession.subscribe(apply);
+    }, []);
 
     if (authState !== 'ok') {
         return (
-            <div className="flex h-screen items-center justify-center bg-ground text-sm text-ink-muted">
+            <Centered>
                 {authState === 'checking' ? 'Checking your session...' : (
                     <div className="text-center">
-                        <p className="mb-3">Could not reach the server to verify your session.</p>
+                        <p className="mb-3">
+                            {lastFailure === 'refused'
+                                ? 'The server did not open the documentation for this session.'
+                                : 'Could not reach the server to verify your session.'}
+                        </p>
                         <button
                             onClick={() => setAuthAttempt((n) => n + 1)}
                             className="px-3 py-1.5 rounded-md bg-accent text-on-accent hover:bg-accent-hover"
@@ -218,129 +133,22 @@ function AppShell() {
                         </button>
                     </div>
                 )}
-            </div>
+            </Centered>
         );
     }
 
-    const toggleSection = (title: string) => {
-        setCollapsedSections(prev => ({ ...prev, [title]: !prev[title] }));
-    };
-
-    const closeSidebar = () => setSidebarOpen(false);
-
-    const sidebar = (
-        <aside className="flex flex-col h-full bg-raised border-r border-line">
-            {/* Header */}
-            <div className="flex items-center justify-between px-4 py-4 border-b border-line">
-                <Link to="/overview" onClick={closeSidebar} className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-md bg-accent flex items-center justify-center">
-                        <svg className="w-4 h-4 text-on-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                        </svg>
-                    </div>
-                    <span className="text-base font-bold text-ink">ModularCA Docs</span>
-                </Link>
-                <button
-                    onClick={toggleTheme}
-                    className="p-1.5 rounded-md text-ink-muted hover:bg-hover transition-colors"
-                    title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-                >
-                    {theme === 'dark' ? (
-                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
-                        </svg>
-                    ) : (
-                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
-                        </svg>
-                    )}
-                </button>
-            </div>
-
-            {/* Navigation */}
-            <nav className="flex-1 overflow-y-auto py-3 px-2">
-                {navSections.map((section) => (
-                    <NavSectionGroup
-                        key={section.title}
-                        section={section}
-                        collapsed={!!collapsedSections[section.title]}
-                        onToggle={() => toggleSection(section.title)}
-                        onNavigate={closeSidebar}
-                    />
-                ))}
-            </nav>
-        </aside>
-    );
-
     return (
-        <div className="flex h-screen overflow-hidden bg-ground">
-            {/* Desktop sidebar */}
-            <div className="hidden lg:block w-60 flex-shrink-0">
-                {sidebar}
-            </div>
-
-            {/* Mobile overlay */}
-            {sidebarOpen && (
-                <div className="fixed inset-0 z-40 lg:hidden">
-                    <div className="absolute inset-0 bg-scrim" onClick={closeSidebar} />
-                    <div className="relative w-60 h-full z-50">
-                        {sidebar}
-                    </div>
-                </div>
-            )}
-
-            {/* Main content */}
-            <div className="flex-1 flex flex-col min-w-0">
-                {/* Mobile header */}
-                <header className="lg:hidden flex items-center gap-3 px-4 py-3 bg-raised border-b border-line">
-                    <button
-                        onClick={() => setSidebarOpen(true)}
-                        className="p-1.5 rounded-md text-ink-muted hover:bg-hover"
-                    >
-                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-                        </svg>
-                    </button>
-                    <span className="text-base font-bold text-ink">ModularCA Docs</span>
-                </header>
-
-                {/* Page content */}
-                <main className="flex-1 overflow-y-auto p-6 lg:p-10">
-                    <Routes>
-                        <Route path="/overview" element={<Overview />} />
-                        <Route path="/setup-guide" element={<SetupGuide />} />
-
-                        {/* API Reference */}
-                        <Route path="/api" element={<ApiIndex />} />
-                        <Route path="/api/:category" element={<ApiCategoryPage />} />
-
-                        {/* UI Guide */}
-                        <Route path="/ui/admin" element={<AdminUiGuide />} />
-                        <Route path="/ui/user" element={<UserUiGuide />} />
-                        <Route path="/ui/public" element={<PublicUiGuide />} />
-                        <Route path="/ui/setup" element={<SetupUiGuide />} />
-
-                        {/* Architecture */}
-                        <Route path="/architecture/auth-flow" element={<AuthFlowDiagram />} />
-                        <Route path="/architecture/certificate-issuance" element={<CertIssuanceFlow />} />
-                        <Route path="/architecture/ca-hierarchy" element={<CaHierarchyDiagram />} />
-                        <Route path="/architecture/space-model" element={<SpaceModelDiagram />} />
-                        {/* Renamed in 0.4.0; remove this redirect in 0.5. */}
-                        <Route path="/architecture/tenant-model" element={<Navigate to="/architecture/space-model" replace />} />
-                        <Route path="/architecture/config-lifecycle" element={<ConfigLifecycle />} />
-
-                        {/* Default redirect */}
-                        <Route path="*" element={<Navigate to="/overview" replace />} />
-                    </Routes>
-                </main>
-            </div>
-
-            {/* AGPL section 13 source offer — see SourceNotice. Served same-origin with the
-                rest of the product, so docs readers are remote users of it too. */}
-            <footer className="border-t border-line py-4 px-4">
-                <SourceNotice version={__APP_VERSION__} commit={__APP_COMMIT__} />
-            </footer>
-        </div>
+        <Suspense fallback={<Centered>Loading...</Centered>}>
+            <Reader
+                audiences={audiences}
+                ensureTicket={ensureTicket}
+                onNavigate={sessionGate.onNavigate}
+                /* AGPL section 13 source offer — see SourceNotice. Served same-origin with the
+                   rest of the product, so docs readers are remote users of it too. The reader
+                   places it inside the content column, under the page. */
+                footer={<SourceNotice version={__APP_VERSION__} commit={__APP_COMMIT__} />}
+            />
+        </Suspense>
     );
 }
 
@@ -348,13 +156,7 @@ export default function App() {
     return (
         <ErrorBoundary>
             <ThemeProvider>
-                <ToastProvider>
-                    <BrowserRouter basename="/docs">
-                        <ScrollToTop />
-                        <TitleManager />
-                        <AppShell />
-                    </BrowserRouter>
-                </ToastProvider>
+                <Shell />
             </ThemeProvider>
         </ErrorBoundary>
     );

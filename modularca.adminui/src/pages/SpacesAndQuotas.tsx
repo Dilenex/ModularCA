@@ -94,7 +94,7 @@ export const CaQuotaRow: React.FC<{
     const pct = usagePercent(issued, liveMax);
 
     return (
-        <div className="px-3 py-2 grid grid-cols-[1fr_70px_70px_70px_150px_70px_70px] gap-2 items-center border-b border-line last:border-b-0 text-xs">
+        <div className="px-3 py-2 max-md:min-w-[700px] grid grid-cols-[1fr_70px_70px_70px_150px_70px_70px] gap-2 items-center border-b border-line last:border-b-0 text-xs">
             <div className="min-w-0">
                 <span className="text-ink truncate block">{ca.label || ca.name}</span>
                 <span className="text-[10px] text-ink-muted">{ca.type}{ca.isSshCa ? ' · SSH' : ''}{!ca.isEnabled ? ' · disabled' : ''}</span>
@@ -303,7 +303,7 @@ const SpacesAndQuotas: React.FC = () => {
                     </div>
                     {instance.certificateAuthorities.length === 0 ? (
                         <div className="px-4 py-2 text-xs text-ink-muted">No instance CAs.</div>
-                    ) : instance.certificateAuthorities.map((ca) => <CaQuotaRow key={ca.id} ca={ca} readOnly />)}
+                    ) : <div className="overflow-x-auto">{instance.certificateAuthorities.map((ca) => <CaQuotaRow key={ca.id} ca={ca} readOnly />)}</div>}
                     <div id={INSTANCE_REALMS_ANCHOR} className="scroll-mt-4 px-4 py-3 border-t border-line">
                         <KerberosRealmsPanel spaceId={null} spaceName="Instance" caLabels={instance.certificateAuthorities.filter((c) => !c.isSshCa && c.label).map((c) => c.label!)} />
                     </div>

@@ -23,6 +23,8 @@ import { sortRows } from '../tableSort';
 import { findRows } from '../tableFind';
 import { tableColumnTracks } from '../tableTracks';
 import type { SortSpec } from '../tableQuery';
+import { cardLayout, sortFromOptionValue, sortOptionValue, type CardRole } from '../tableCard';
+import { useNarrowScreen } from '../hooks/useNarrowScreen';
 
 /* ── public API ───────────────────────────────────────────────────────────── */
 export interface DataTableColumn<Row> {
@@ -62,6 +64,13 @@ export interface DataTableColumn<Row> {
     sortable?: boolean;
     /** Value to sort by client-side. Falls back to `exportValue`. Ignored when the parent sorts (onSortChange). */
     sortValue?: (row: Row) => string | number | boolean | Date | null | undefined;
+    /**
+     * This column's part in the row's card on a narrow screen (tableCard.ts): `title` is the
+     * card's heading, `status` the badge beside it, `fact` a labelled line underneath (mark one
+     * or two). Unmarked columns are behind the card's "All fields" button. A table that marks no
+     * column at all gets its first columns. Has no effect on the table itself.
+     */
+    card?: CardRole;
 }
 
 export interface DataTableBulkAction<Row> {
@@ -162,6 +171,13 @@ export interface DataTableProps<Row> {
 
 interface Prefs { widths: Record<string, number>; hidden: string[]; autoRefresh?: boolean; }
 
+/**
+ * A cell is written for a fixed-width column and usually truncates itself to one line. As a
+ * card's heading, or in its field list, the same cell has the card's width and may wrap, so
+ * a long subject or path is read whole.
+ */
+const CARD_WRAP = '[overflow-wrap:anywhere] [&_.truncate]:whitespace-normal [&_.truncate]:overflow-visible';
+
 /** Stable empty set so controlled selection has a constant identity when no keys are passed. */
 const EMPTY_SET: Set<string> = new Set();
 
@@ -185,9 +201,9 @@ export function DataTable<Row>({
     const [internalSort, setInternalSort] = useState<SortSpec | null>(sortProp ?? null);
     const sort = onSortChange ? (sortProp ?? null) : internalSort;
     const sortedRows = useMemo(() => (onSortChange ? rows : sortRows(rows, columns, sort)), [rows, columns, sort, onSortChange]);
+    const applySort = (next: SortSpec | null) => { if (onSortChange) onSortChange(next); else setInternalSort(next); };
     const toggleSort = (key: string) => {
-        const next: SortSpec | null = !sort || sort.key !== key ? { key, dir: 'asc' } : sort.dir === 'asc' ? { key, dir: 'desc' } : null;
-        if (onSortChange) onSortChange(next); else setInternalSort(next);
+        applySort(!sort || sort.key !== key ? { key, dir: 'asc' } : sort.dir === 'asc' ? { key, dir: 'desc' } : null);
     };
 
     /* paging (server mode): shown when the parent owns the page */
@@ -200,6 +216,14 @@ export function DataTable<Row>({
     const [storedPrefs, setPrefs] = useTablePrefs<Prefs>(`table:${tableId}`, { widths: {}, hidden: [] });
     const prefs = useMemo(() => renameColumnKeys(storedPrefs, renamedColumns), [storedPrefs, renamedColumns]);
     const prefsRef = useRef(prefs); prefsRef.current = prefs;
+
+    /* narrow screens: each row is a card (tableCard.ts), not a grid row. One or the other is
+       rendered, never both, so a control and its state exist once. */
+    const narrow = useNarrowScreen();
+    const card = useMemo(() => cardLayout(columns, prefs.hidden), [columns, prefs.hidden]);
+    const sortableCols = useMemo(() => columns.filter((c) => c.sortable), [columns]);
+    const [fieldsKey, setFieldsKey] = useState<string | null>(null);
+    const cardId = React.useId();
 
     const visibleCols = useMemo(() => columns.filter((c) => !prefs.hidden.includes(c.key)), [columns, prefs.hidden]);
 
@@ -244,7 +268,8 @@ export function DataTable<Row>({
     const allSelected = allKeys.length > 0 && allKeys.every((k) => selected.has(k));
     const someSelected = selected.size > 0 && !allSelected;
     const selectAllRef = useRef<HTMLInputElement>(null);
-    useEffect(() => { if (selectAllRef.current) selectAllRef.current.indeterminate = someSelected && !allMatchingSelected; }, [someSelected, allMatchingSelected]);
+    // `narrow` is a dependency because the checkbox is a different element in each presentation.
+    useEffect(() => { if (selectAllRef.current) selectAllRef.current.indeterminate = someSelected && !allMatchingSelected; }, [someSelected, allMatchingSelected, narrow]);
 
     const toggleAll = () => {
         const next = new Set(selected);
@@ -386,7 +411,7 @@ export function DataTable<Row>({
             {/* header, first line: what the table is, and the tools for looking at it */}
             <div className="px-3 py-2 border-b border-line flex items-center justify-between gap-2 flex-wrap">
                 <h3 className="text-sm font-semibold text-ink min-h-[28px] flex items-center gap-1">{title}<span className="text-ink-muted font-normal">({narrowed ? `${rows.length} of ${loadedRows.length}` : (totalCount ?? rows.length)})</span></h3>
-                <div className="flex items-center gap-2">
+                <div data-tour="table-tools" className="flex items-center gap-2 max-md:flex-wrap max-md:gap-y-3">
                     {onRefresh && (
                         <>
                             <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted cursor-pointer select-none"
@@ -404,8 +429,26 @@ export function DataTable<Row>({
                     {findable && (
                         <input type="search" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Find in this table"
                             aria-label={title ? `Find in ${title}` : 'Find in this table'}
-                            className="w-48 px-2.5 py-1 text-xs bg-raised border border-line-strong rounded text-ink placeholder-ink-faint focus:outline-none focus:border-accent" />
+                            className="w-48 max-md:w-auto max-md:flex-1 max-md:min-w-0 px-2.5 py-1 text-xs bg-raised border border-line-strong rounded text-ink placeholder-ink-faint focus:outline-none focus:border-accent" />
                     )}
+                    {/* Cards have no header row to click: the sortable columns are a picker. */}
+                    {narrow && sortableCols.length > 0 && (
+                        <select aria-label="Sort by" value={sortOptionValue(sort)}
+                            onChange={(e) => applySort(sortFromOptionValue(e.target.value))}
+                            className="max-w-[12rem] px-2 py-1 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent">
+                            <option value="">Sort: as listed</option>
+                            {sortableCols.map((c) => (
+                                <React.Fragment key={c.key}>
+                                    <option value={sortOptionValue({ key: c.key, dir: 'asc' })}>{c.header}, ascending</option>
+                                    <option value={sortOptionValue({ key: c.key, dir: 'desc' })}>{c.header}, descending</option>
+                                </React.Fragment>
+                            ))}
+                        </select>
+                    )}
+                    {/* The Columns menu lays out the table. A card's fields are the table's choice,
+                        so a narrow screen has no menu; a column hidden on a wide screen stays out
+                        of a card's "All fields". */}
+                    {!narrow && (
                     <div className="relative">
                         <button onClick={() => setMenuOpen((o) => !o)}
                             className="px-2.5 py-1 text-xs rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors inline-flex items-center gap-1">
@@ -432,6 +475,7 @@ export function DataTable<Row>({
                             </>
                         )}
                     </div>
+                    )}
                     {!disableExport && (
                         <button onClick={onExport ?? exportCsv} disabled={exporting}
                             className="px-2.5 py-1 text-xs rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors disabled:opacity-50"
@@ -444,8 +488,16 @@ export function DataTable<Row>({
 
             {/* header, second line: what can be done with the ticked rows, and "+ New" at the right */}
             {(selectable || toolbarAction) && (
-                <div className="px-3 py-1.5 border-b border-line flex items-center gap-2 flex-wrap min-h-[36px]">
+                <div data-tour="table-selection" className="px-3 py-1.5 border-b border-line flex items-center gap-2 flex-wrap min-h-[36px]">
                     {selectable && (<>
+                    {/* Cards have no header row: its select-all checkbox is here instead. */}
+                    {narrow && !busy && !error && rows.length > 0 && (
+                        <label className="inline-flex items-center gap-2 text-xs text-ink cursor-pointer select-none">
+                            <input ref={selectAllRef} type="checkbox" checked={allSelected} onChange={toggleAll}
+                                className="h-3.5 w-3.5 rounded border-line-strong accent-accent" />
+                            Select all
+                        </label>
+                    )}
                     <span className={`text-xs w-24 shrink-0 ${selected.size > 0 ? 'font-semibold text-ink' : 'text-ink-muted'}`}>
                         {selected.size > 0 ? `${selectionCount} selected` : 'None selected'}
                     </span>
@@ -501,8 +553,104 @@ export function DataTable<Row>({
                 </div>
             )}
 
+            {/* cards: the same rows on a narrow screen. A tap opens what a click on the row opens;
+                the chevron is the same action as a real button, for a keyboard and a screen reader. */}
+            {narrow && !busy && !error && rows.length > 0 && (
+                <ul data-table-cards className="divide-y divide-line" aria-busy={!!loading}>
+                    {sortedRows.map((r, i) => {
+                        const k = rowKey(r);
+                        const isSel = selected.has(k);
+                        const isExp = expandedKey === k;
+                        const fieldsOpen = fieldsKey === k;
+                        const titleId = `${cardId}-title-${i}`;
+                        const fieldsId = `${cardId}-fields-${i}`;
+                        // Same order as the grid row: the caller's handler, the drawer, the accordion, the page.
+                        const expandsInPlace = !onRowOpen && !renderDrawer && expandable;
+                        const open = () => {
+                            if (onRowOpen) onRowOpen(r);
+                            else if (renderDrawer) setDrawerRow(r);
+                            else if (expandable) setExpandedKey((cur) => (cur === k ? null : k));
+                            else if (detailPath) navigate(detailPath(r));
+                        };
+                        const onCardClick = hasRowOpen
+                            ? (e: React.MouseEvent) => {
+                                if ((e.target as HTMLElement).closest('button,input,a,select,textarea,label')) return;
+                                open();
+                            }
+                            : undefined;
+                        return (
+                            <li key={k} onClick={onCardClick}
+                                className={`px-3 py-3 tabular-nums ${hasRowOpen ? 'cursor-pointer' : ''} ${isSel ? 'bg-accent-soft' : isExp ? 'bg-sunken' : ''}`}>
+                                <div className="flex items-start gap-1">
+                                    {selectable && (
+                                        <span className="shrink-0 w-9">
+                                            {(!rowSelectable || rowSelectable(r)) && (
+                                                <label className="-m-3 p-3 inline-flex cursor-pointer">
+                                                    <input type="checkbox" checked={isSel} onChange={() => toggleRow(k)}
+                                                        aria-label="Select" aria-describedby={titleId}
+                                                        className="h-3.5 w-3.5 rounded border-line-strong accent-accent" />
+                                                </label>
+                                            )}
+                                        </span>
+                                    )}
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div id={titleId} className={`min-w-0 text-sm font-medium text-ink ${CARD_WRAP}`}>
+                                                {card.title ? card.title.render(r) : null}
+                                            </div>
+                                            {card.status && <div className="shrink-0">{card.status.render(r)}</div>}
+                                        </div>
+                                        {card.facts.length > 0 && (
+                                            <dl className="mt-1.5 space-y-1">
+                                                {card.facts.map((c) => (
+                                                    <div key={c.key} className="flex items-baseline gap-2 min-w-0">
+                                                        <dt className="label-caps shrink-0">{c.header}</dt>
+                                                        <dd className="min-w-0 flex-1 text-sm text-ink truncate">{c.render(r)}</dd>
+                                                    </div>
+                                                ))}
+                                            </dl>
+                                        )}
+                                        {card.rest.length > 0 && (
+                                            <button type="button" aria-expanded={fieldsOpen} aria-controls={fieldsId}
+                                                onClick={() => setFieldsKey(fieldsOpen ? null : k)}
+                                                className="mt-2 inline-flex items-center gap-1 text-xs text-accent-ink hover:underline">
+                                                {fieldsOpen ? 'Fewer fields' : 'All fields'}
+                                                <Chevron direction={fieldsOpen ? 'up' : 'down'} className="w-2.5 h-2.5" />
+                                            </button>
+                                        )}
+                                        {fieldsOpen && (
+                                            <dl id={fieldsId} className="mt-2 space-y-2">
+                                                {card.rest.map((c) => (
+                                                    <div key={c.key} className="min-w-0">
+                                                        <dt className="label-caps">{c.header}</dt>
+                                                        <dd className={`min-w-0 text-sm text-ink ${CARD_WRAP}`}>{c.render(r)}</dd>
+                                                    </div>
+                                                ))}
+                                            </dl>
+                                        )}
+                                    </div>
+                                    {hasRowOpen && (
+                                        <button type="button" onClick={open}
+                                            aria-label={expandsInPlace ? 'Details' : 'Open'} aria-describedby={titleId}
+                                            aria-expanded={expandsInPlace ? isExp : undefined}
+                                            className="shrink-0 -my-1 -mr-2 p-3 rounded text-ink-faint hover:bg-hover">
+                                            <Chevron {...(expandsInPlace ? { open: isExp } : { direction: 'right' as const })} className="w-3 h-3" />
+                                        </button>
+                                    )}
+                                </div>
+                                {isExp && renderExpanded && (
+                                    <div className="mt-3 -mx-3 -mb-3 border-t border-line bg-sunken px-3 py-3 cursor-auto">
+                                        {renderExpanded(r)}
+                                    </div>
+                                )}
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
+
             {/* grid */}
-            {!busy && !error && rows.length > 0 && (
+            {!narrow && !busy && !error && rows.length > 0 && (
                 <div className="overflow-x-auto" aria-busy={!!loading}>
                     {/* header */}
                     <div className="grid items-center border-b border-line bg-sunken" style={{ gridTemplateColumns: gridTemplate, minWidth: tableMinWidth }}>

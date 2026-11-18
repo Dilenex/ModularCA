@@ -66,15 +66,15 @@ const networkBadge = (log: any) =>
 /// </summary>
 export function buildColumns(tab: Tab): DataTableColumn<any>[] {
     const cat = tabCategory(tab);
-    const timeCol: DataTableColumn<any> = { key: 'timestamp', header: 'Timestamp', defaultWidth: 170, minWidth: 140, sortable: tab === 'General', sortValue: (l) => (l.timestamp ? new Date(l.timestamp) : null), exportValue: (l) => formatDate(l.timestamp), render: (l) => <span className="text-xs text-ink-muted">{formatDate(l.timestamp)}</span> };
+    const timeCol: DataTableColumn<any> = { key: 'timestamp', header: 'Timestamp', card: 'fact', defaultWidth: 170, minWidth: 140, sortable: tab === 'General', sortValue: (l) => (l.timestamp ? new Date(l.timestamp) : null), exportValue: (l) => formatDate(l.timestamp), render: (l) => <span className="text-xs text-ink-muted">{formatDate(l.timestamp)}</span> };
 
     if (cat === 'network') {
         return [
             timeCol,
-            { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (l) => (l.blocked ? 'BLOCKED' : String(l.statusCode ?? '')), render: networkBadge },
-            { key: 'sourceIp', header: 'Source IP', defaultWidth: 130, exportValue: (l) => l.sourceIp || '', render: (l) => <span className={`data-mono ${l.blocked ? 'text-crit' : 'text-ink'}`}>{l.sourceIp}</span> },
+            { key: 'status', header: 'Status', card: 'status', defaultWidth: 100, truncate: false, exportValue: (l) => (l.blocked ? 'BLOCKED' : String(l.statusCode ?? '')), render: networkBadge },
+            { key: 'sourceIp', header: 'Source IP', card: 'fact', defaultWidth: 130, exportValue: (l) => l.sourceIp || '', render: (l) => <span className={`data-mono ${l.blocked ? 'text-crit' : 'text-ink'}`}>{l.sourceIp}</span> },
             { key: 'method', header: 'Method', defaultWidth: 90, exportValue: (l) => l.httpMethod || '', render: (l) => <span className="text-xs text-ink-muted font-medium">{l.httpMethod}</span> },
-            { key: 'path', header: 'Request Path', defaultWidth: 220, exportValue: (l) => l.requestPath || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.requestPath}</span> },
+            { key: 'path', header: 'Request Path', card: 'title', defaultWidth: 220, exportValue: (l) => l.requestPath || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.requestPath}</span> },
             { key: 'protocol', header: 'Protocol', defaultWidth: 100, truncate: false, exportValue: (l) => l.protocol || '', render: (l) => l.protocol ? <Tag label={l.protocol} /> : <span className="text-xs text-ink-muted">-</span> },
             { key: 'caLabel', header: 'CA', defaultWidth: 120, exportValue: (l) => l.caLabel || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.caLabel || '-'}</span> },
         ];
@@ -84,12 +84,12 @@ export function buildColumns(tab: Tab): DataTableColumn<any>[] {
         // ACME identifies subjects by domain (identifiers), not Subject DN — which is empty
         // for everything but issuance. Swap in an Identifiers column so ACME rows are legible.
         const subjectOrIdentifiers: DataTableColumn<any> = tab === 'ACME'
-            ? { key: 'identifiers', header: 'Identifiers', defaultWidth: 240, exportValue: (l) => formatIdentifiers(l.identifiers) || l.subjectDN || '', render: (l) => { const v = formatIdentifiers(l.identifiers) || l.subjectDN; return <span className="text-xs text-ink-muted truncate">{v || '-'}</span>; } }
-            : { key: 'subjectDN', header: 'Subject DN', defaultWidth: 220, exportValue: (l) => l.subjectDN || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.subjectDN || '-'}</span> };
+            ? { key: 'identifiers', header: 'Identifiers', card: 'fact', defaultWidth: 240, exportValue: (l) => formatIdentifiers(l.identifiers) || l.subjectDN || '', render: (l) => { const v = formatIdentifiers(l.identifiers) || l.subjectDN; return <span className="text-xs text-ink-muted truncate">{v || '-'}</span>; } }
+            : { key: 'subjectDN', header: 'Subject DN', card: 'fact', defaultWidth: 220, exportValue: (l) => l.subjectDN || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.subjectDN || '-'}</span> };
         return [
             timeCol,
-            { key: 'status', header: 'Status', defaultWidth: 90, truncate: false, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
-            { key: 'operation', header: 'Operation', defaultWidth: 170, exportValue: (l) => l.operation || l.messageType || '', render: (l) => <span className="text-xs text-ink">{l.operation || l.messageType || '-'}</span> },
+            { key: 'status', header: 'Status', card: 'status', defaultWidth: 90, truncate: false, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
+            { key: 'operation', header: 'Operation', card: 'title', defaultWidth: 170, exportValue: (l) => l.operation || l.messageType || '', render: (l) => <span className="text-xs text-ink">{l.operation || l.messageType || '-'}</span> },
             subjectOrIdentifiers,
             { key: 'serial', header: 'Serial', defaultWidth: 140, exportValue: (l) => l.certificateSerial || '', render: (l) => <span className="data-mono text-ink-muted truncate">{l.certificateSerial || '-'}</span> },
             { key: 'caLabel', header: 'CA', defaultWidth: 120, exportValue: (l) => l.caLabel || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.caLabel || '-'}</span> },
@@ -111,9 +111,9 @@ export function buildColumns(tab: Tab): DataTableColumn<any>[] {
     // general (app)
     return [
         timeCol,
-        { key: 'success', header: 'Status', defaultWidth: 90, truncate: false, sortable: true, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
-        { key: 'actorUsername', header: 'Actor', defaultWidth: 150, sortable: true, exportValue: (l) => l.actorUsername || 'system', render: (l) => <span className="text-xs text-accent-ink truncate">{l.actorUsername || 'system'}</span> },
-        { key: 'actionType', header: 'Action', defaultWidth: 190, sortable: true, exportValue: (l) => l.actionType || '', render: (l) => <span className="text-xs text-ink truncate">{l.actionType}</span> },
+        { key: 'success', header: 'Status', card: 'status', defaultWidth: 90, truncate: false, sortable: true, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
+        { key: 'actorUsername', header: 'Actor', card: 'fact', defaultWidth: 150, sortable: true, exportValue: (l) => l.actorUsername || 'system', render: (l) => <span className="text-xs text-accent-ink truncate">{l.actorUsername || 'system'}</span> },
+        { key: 'actionType', header: 'Action', card: 'title', defaultWidth: 190, sortable: true, exportValue: (l) => l.actionType || '', render: (l) => <span className="text-xs text-ink truncate">{l.actionType}</span> },
         { key: 'target', header: 'Target', defaultWidth: 180, exportValue: (l) => `${l.targetEntityType || ''}${l.targetEntityId ? ` #${l.targetEntityId}` : ''}`, render: (l) => <span className="text-xs text-ink-muted truncate">{l.targetEntityType} {l.targetEntityId ? `#${String(l.targetEntityId).substring(0, 8)}` : ''}</span> },
         { key: 'sourceIp', header: 'Source IP', defaultWidth: 130, exportValue: (l) => l.sourceIp || '', render: (l) => <span className="data-mono text-ink-muted">{l.sourceIp || '-'}</span> },
     ];
@@ -292,7 +292,7 @@ const AuditLogs: React.FC = () => {
             <h1 className="text-xl font-semibold text-ink">Audit Logs</h1>
 
             {/* Tabs */}
-            <div className="flex gap-1 border-b border-line">
+            <div className="tab-strip">
                 {TABS.map((tab) => (
                     <button
                         key={tab}
