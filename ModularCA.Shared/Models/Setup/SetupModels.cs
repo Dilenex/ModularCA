@@ -344,6 +344,13 @@ public class SetupDefaultsResponse
     public SetupRootCa DefaultRootCa { get; set; } = new();
     public SetupFeatures DefaultFeatures { get; set; } = new();
     public SetupWebTlsCertificate DefaultWebTlsCertificate { get; set; } = new();
+
+    /// <summary>
+    /// The root key algorithms whose chains this host cannot check (<c>Ed25519</c>,
+    /// <c>Ed448</c>): with such a root, certificate sign-in and mTLS refuse every certificate
+    /// under it. Empty when the host checks both.
+    /// </summary>
+    public List<string> UnverifiableChainAlgorithms { get; set; } = new();
 }
 
 /// <summary>

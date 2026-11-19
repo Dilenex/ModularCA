@@ -506,7 +506,10 @@ public static class BootstrapProfileSeeder
     /// so the multi-CA routing infrastructure works out of the box after bootstrap.
     /// <paramref name="acmeAllowPrivateAddressValidation"/> is the setup answer for a CA whose
     /// ACME clients sit on a private network: true lets its http-01 validator reach private
-    /// addresses, and is written to the bootstrap audit log.
+    /// addresses, and is written to the bootstrap audit log. A protocol that cannot run on the
+    /// CA's key starts switched off, as it does on a CA created later: SCEP on a key that is not
+    /// RSA (<see cref="ModularCA.Shared.Enrollment.ProtocolCompatibility"/>). A key that cannot
+    /// be read switches nothing off.
     /// </summary>
     public static void SeedProtocolConfigs(ModularCADbContext db, CertificateAuthorityEntity ca,
         SigningProfileEntity signingProfile, CertProfileEntity certProfile,
@@ -514,6 +517,10 @@ public static class BootstrapProfileSeeder
         bool acmeAllowPrivateAddressValidation = false)
     {
         var protocols = new[] { "ACME", "EST", "SCEP", "CMP", "MSAE", "OCSP" };
+        var caKeyAlgorithm = ModularCA.Shared.Enrollment.ProtocolCompatibility.KeyAlgorithmOf(
+            ca.Certificate ?? (ca.CertificateId is Guid certificateId
+                ? db.Certificates.FirstOrDefault(c => c.CertificateId == certificateId)
+                : null));
         foreach (var protocol in protocols)
         {
             Guid? requestProfileId = null;
@@ -535,7 +542,7 @@ public static class BootstrapProfileSeeder
             {
                 CaId = ca.Id,
                 Protocol = protocol,
-                IsEnabled = true,
+                IsEnabled = ModularCA.Shared.Enrollment.ProtocolCompatibility.RefusalForEnabling(protocol, caKeyAlgorithm) == null,
                 SigningProfileId = signingProfile.Id,
                 CertProfileId = certProfile.Id,
                 RequestProfileId = requestProfileId,

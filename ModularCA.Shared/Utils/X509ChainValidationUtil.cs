@@ -93,9 +93,11 @@ public static class X509ChainValidationUtil
     /// </para>
     /// <para>
     /// On failure, <paramref name="chainErrors"/> carries the joined <see cref="X509ChainStatus"/>
-    /// text for the caller's audit record. Chains are disposed via <c>using</c>:
-    /// <see cref="X509Chain"/> holds native handles and undisposed instances leak them under
-    /// sustained protocol traffic.
+    /// text for the caller's audit record, or, when the chain engine could not build the chain at
+    /// all, the reason <see cref="PlatformChainBuild.TryBuild"/> gives: on Windows a certificate
+    /// signed with Ed25519 or Ed448 is refused that way, since the engine cannot verify it. Chains
+    /// are disposed via <c>using</c>: <see cref="X509Chain"/> holds native handles and undisposed
+    /// instances leak them under sustained protocol traffic.
     /// </para>
     /// </summary>
     /// <param name="leafCert">The certificate whose issuance is being proven.</param>
@@ -172,7 +174,14 @@ public static class X509ChainValidationUtil
         chain.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
         chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
 
-        var built = chain.Build(leafCert);
+        // A chain the engine cannot build at all (Windows, for a certificate signed with Ed25519
+        // or Ed448) is a refusal with that reason, not an exception out of the validator.
+        var built = PlatformChainBuild.TryBuild(chain, leafCert, out var engineFailure);
+        if (engineFailure != null)
+        {
+            chainErrors = engineFailure;
+            return false;
+        }
         var terminal = chain.ChainElements.Count > 0
             ? chain.ChainElements[^1].Certificate
             : null;
@@ -290,7 +299,15 @@ public static class X509ChainValidationUtil
         chain.ChainPolicy.RevocationMode = X509RevocationMode.Online;
         chain.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
         chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
-        chain.Build(leafCert);
+        PlatformChainBuild.TryBuild(chain, leafCert, out var engineFailure);
+        if (engineFailure != null)
+        {
+            // Issuance was proven on the chain that stops at the anchor, so this is a chain the
+            // engine cannot build because of something above the anchor. Revocation was required
+            // and cannot be established on it.
+            chainErrors = engineFailure;
+            return CompletedChainRevocation.Refused;
+        }
 
         var elements = chain.ChainElements;
         var chainFlags = Flags(chain.ChainStatus);

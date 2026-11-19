@@ -52,9 +52,12 @@ internal static class PostgresCaFixture
         => new(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connection).Options);
 
     /// <summary>Adds a space, a self-signed CA in it and one CRL configuration that also names a delta interval.</summary>
-    public static async Task<SeededCa> SeedCaAsync(ModularCADbContext db, string label)
+    public static Task<SeededCa> SeedCaAsync(ModularCADbContext db, string label)
+        => SeedCaAsync(db, label, TestCaMaterial.CreateCa($"CN={label}, O=ModularCA"));
+
+    /// <summary><see cref="SeedCaAsync(ModularCADbContext, string)"/> with the CA's material given, for a CA whose key is not RSA.</summary>
+    public static async Task<SeededCa> SeedCaAsync(ModularCADbContext db, string label, TestCaMaterial ca)
     {
-        var ca = TestCaMaterial.CreateCa($"CN={label}, O=ModularCA");
         var seeded = new SeededCa(ca, Guid.NewGuid(), Guid.NewGuid());
         var spaceId = Guid.NewGuid();
         db.Spaces.Add(new SpaceEntity { Id = spaceId, Name = label, Slug = label });

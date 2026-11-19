@@ -3,7 +3,7 @@ import { actionButton } from '@shared/components/actionButtons';
 import { useNarrowScreen } from '@shared/hooks/useNarrowScreen';
 import {
     RELATION_SHORT, caSummary, curveEmphasis, curvePath, curveStyle, groupScrollTop, groupSize, isBoxInView, isEnabledState, isGroupStart,
-    nextOrderBy, orderForProtocol, pageScrollTop, positionLine, relationState, relationsOf, selectionAnnouncement, splitPinned,
+    nextOrderBy, orderForProtocol, pageScrollTop, pinsSelected, positionLine, relationState, relationsOf, selectionAnnouncement,
     systemServes, usageCount, viewWindow, withSelected,
     type Box, type Emphasis, type MapCa, type RelationState,
 } from './protocolMapModel';
@@ -13,12 +13,20 @@ import {
  *
  * On a wide screen: the CAs in a column on the left, the protocols on the right, and a curve
  * from a CA to each protocol it has enabled. On a narrow one: a list, each CA with its protocols
- * as chips, and no curves.
+ * as chips, and no curves. Above that list is a row of the protocols themselves: tapping one
+ * selects the protocol with no CA, which is how its defaults for new CAs are reached there, as
+ * pressing a protocol's node is on a wide screen. The defaults open right under the row.
  *
  * The drawing is decoration. Its svg element is hidden from assistive technology; every CA and every
  * protocol is a button, each CA's button says its protocols and their states in words, and the
  * line under the heading is a polite status that says what the selection is. A relationship's
  * state is told by line style and by words, never by color alone.
+ *
+ * Selecting a CA does not move it: its row grows a little where it is. Only when the column is
+ * moved to another group, or a filter leaves the CA out, is it repeated above the column, so the
+ * selection stays in sight. What does move is animated: the rows when the column is reordered by
+ * a protocol, and the curves, which follow the nodes frame by frame while anything moves. A
+ * reader who asked for less motion gets each change at once.
  *
  * The CA column is an ordinary scrolling element with CSS scroll snapping, a group at a time.
  * Nothing here listens for the mouse wheel or scrolls the page: the curves are measured again
@@ -52,16 +60,28 @@ interface Geometry {
     key: string;
     cas: Record<string, Box>;
     protocols: Record<string, Box>;
+    /** The CAs whose row is in view. The copy above the column is not a row. */
+    inView: string[];
     scrollTop: number;
     rowHeight: number;
     viewHeight: number;
 }
 
-const NO_GEOMETRY: Geometry = { key: '', cas: {}, protocols: {}, scrollTop: 0, rowHeight: 0, viewHeight: 0 };
+const NO_GEOMETRY: Geometry = { key: '', cas: {}, protocols: {}, inView: [], scrollTop: 0, rowHeight: 0, viewHeight: 0 };
+
+/** How long the curves follow the nodes after something starts to move: longer than every transition here. */
+const FOLLOW_MS = 320;
+/** How long a reordered row takes to reach its place. */
+const REORDER_MS = 260;
+
+/** Whether the reader asked the system for less motion. */
+const lessMotion = (): boolean => typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const EMPHASIS_CLASS: Record<Emphasis, string> = { overview: 'opacity-40', strong: 'opacity-100', faded: 'opacity-15' };
 
-const nodeBase = 'w-full h-full flex items-center gap-2 px-3 rounded border text-left text-sm motion-safe:transition-colors';
+const nodeBase = 'w-full h-full flex items-center gap-2 px-3 rounded border text-left text-sm motion-safe:transition motion-safe:duration-200';
+/** The selected CA's row, grown a little where it stands. */
+const nodePopped = 'relative z-10 scale-105 shadow-md';
 const nodePlain = 'bg-raised border-line-strong text-ink hover:bg-hover';
 const nodeDimmed = 'bg-raised border-line text-ink-muted hover:bg-hover';
 const nodeSelected = 'bg-accent-soft border-accent text-ink font-semibold';
@@ -97,8 +117,9 @@ const ProtocolMap: React.FC<ProtocolMapProps> = (props) => {
                     {narrow ? <ProtocolList {...props} /> : <ProtocolDiagram {...props} />}
                 </div>
             </section>
-            {/* On a narrow screen the settings open inside the selected CA's row instead. */}
-            {!(narrow && selectedCa) && props.settings}
+            {/* On a narrow screen the settings open inside the selected CA's row instead, and a
+                protocol's defaults under the row of protocols. */}
+            {!(narrow && (selectedCa || selectedProtocol)) && props.settings}
         </>
     );
 };
@@ -120,7 +141,10 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
     const wantedOrder = nextOrderBy(orderBy, selectedCaId, selectedProtocol);
     if (wantedOrder !== orderBy) setOrderBy(wantedOrder);
 
-    const { pinned, rest } = splitPinned(orderForProtocol(cas, wantedOrder, systemProtocols), selectedCa);
+    // Selecting a CA leaves the column as it is. The CA is repeated above the column only while
+    // its own row is out of view.
+    const ordered = orderForProtocol(cas, wantedOrder, systemProtocols);
+    const pinned = selectedCa && pinsSelected(selectedCaId, geometry.inView, geometry.key !== '') ? selectedCa : null;
 
     /* ─── Where the nodes are ─── */
 
@@ -137,17 +161,26 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
         };
         const view = scroller ? boxOf(scroller) : null;
         const caBoxes: Record<string, Box> = {};
-        map.querySelectorAll<HTMLElement>('[data-map-ca]').forEach((el) => {
+        const inView: string[] = [];
+        // A curve is drawn only to a CA whose row is in view...
+        for (const el of map.querySelectorAll<HTMLElement>('[data-map-ca]:not([data-map-pinned])')) {
             const box = boxOf(el);
-            // A curve is drawn only to a CA in view, and to the pinned one.
-            if (el.hasAttribute('data-map-pinned') || (view && isBoxInView(box, view))) caBoxes[el.dataset.mapCa ?? ''] = box;
-        });
+            if (!view || !isBoxInView(box, view)) continue;
+            caBoxes[el.dataset.mapCa ?? ''] = box;
+            inView.push(el.dataset.mapCa ?? '');
+        }
+        // ...and to the copy above the column, which is there when the selected CA's row is not.
+        for (const el of map.querySelectorAll<HTMLElement>('[data-map-pinned]')) {
+            const id = el.dataset.mapCa ?? '';
+            if (!(id in caBoxes)) caBoxes[id] = boxOf(el);
+        }
         const protocolBoxes: Record<string, Box> = {};
         map.querySelectorAll<HTMLElement>('[data-map-protocol]').forEach((el) => { protocolBoxes[el.dataset.mapProtocol ?? ''] = boxOf(el); });
         const row = scroller?.querySelector('li');
         const next = {
             cas: caBoxes,
             protocols: protocolBoxes,
+            inView,
             scrollTop: scroller ? Math.round(scroller.scrollTop) : 0,
             rowHeight: row ? row.getBoundingClientRect().height : 0,
             viewHeight: scroller ? scroller.clientHeight : 0,
@@ -171,8 +204,26 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
             observer?.disconnect();
             window.removeEventListener('resize', measure);
             cancelAnimationFrame(frame.current);
+            cancelAnimationFrame(followFrame.current);
         };
     }, [measure]);
+
+    /** Measures on every frame for a while, so the curves stay on nodes that are moving. */
+    const followFrame = useRef(0);
+    const followUntil = useRef(0);
+    const follow = useCallback(() => {
+        followUntil.current = performance.now() + FOLLOW_MS;
+        cancelAnimationFrame(followFrame.current);
+        const tick = () => {
+            measure();
+            if (performance.now() < followUntil.current) followFrame.current = requestAnimationFrame(tick);
+        };
+        followFrame.current = requestAnimationFrame(tick);
+    }, [measure]);
+
+    // The selected row grows, and the copy above the column fades in: both move a curve's end.
+    const pinnedId = pinned?.id ?? '';
+    useEffect(() => { follow(); }, [selectedCaId, pinnedId, follow]);
 
     /** The column scrolled: follow it with the curves, once per frame. */
     const onColumnScroll = () => {
@@ -183,9 +234,9 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
     /* ─── Paging and focus ─── */
 
     const perGroup = groupSize(geometry.viewHeight, geometry.rowHeight);
-    const view = viewWindow(geometry.scrollTop, geometry.rowHeight, geometry.viewHeight, rest.length);
-    const previousTop = pageScrollTop(geometry.scrollTop, geometry.rowHeight, geometry.viewHeight, rest.length, -1);
-    const nextTop = pageScrollTop(geometry.scrollTop, geometry.rowHeight, geometry.viewHeight, rest.length, 1);
+    const view = viewWindow(geometry.scrollTop, geometry.rowHeight, geometry.viewHeight, ordered.length);
+    const previousTop = pageScrollTop(geometry.scrollTop, geometry.rowHeight, geometry.viewHeight, ordered.length, -1);
+    const nextTop = pageScrollTop(geometry.scrollTop, geometry.rowHeight, geometry.viewHeight, ordered.length, 1);
 
     /** Moves by a group; the stylesheet makes it glide, or jump for a reader who asked for less motion. */
     const page = (top: number | null) => { if (top !== null) scrollerRef.current?.scrollTo({ top }); };
@@ -200,16 +251,46 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
     // A new order starts from its top, where the CAs that use the protocol are.
     useLayoutEffect(() => { scrollerRef.current?.scrollTo({ top: 0, behavior: 'instant' }); }, [wantedOrder]);
 
-    // Selecting a CA moves its button to the pinned place, and deselecting moves it back: the
-    // button that was pressed is gone either way, so focus follows the CA to where it now is.
+    // A reordered column: each row slides from where it was to where it now is. Where the rows
+    // were is noted after every render, in the column's own coordinates.
+    const rowTops = useRef(new Map<string, number>());
+    const slidFor = useRef(wantedOrder);
+    useLayoutEffect(() => {
+        const scroller = scrollerRef.current;
+        if (!scroller) return;
+        const origin = scroller.getBoundingClientRect().top;
+        const height = scroller.clientHeight;
+        const now = new Map<string, number>();
+        const rows = scroller.querySelectorAll<HTMLElement>('li[data-map-row]');
+        for (const row of rows) now.set(row.dataset.mapRow ?? '', row.getBoundingClientRect().top - origin);
+        if (slidFor.current !== wantedOrder) {
+            slidFor.current = wantedOrder;
+            if (!lessMotion()) {
+                for (const row of rows) {
+                    const to = now.get(row.dataset.mapRow ?? '');
+                    const from = rowTops.current.get(row.dataset.mapRow ?? '');
+                    if (to === undefined || from === undefined || from === to || typeof row.animate !== 'function') continue;
+                    // A row that neither leaves nor enters the part in view has nothing to show.
+                    const seen = (top: number) => top > -row.offsetHeight && top < height;
+                    if (!seen(from) && !seen(to)) continue;
+                    row.animate([{ transform: `translateY(${from - to}px)` }, { transform: 'none' }], { duration: REORDER_MS, easing: 'ease-out' });
+                }
+                follow();
+            }
+        }
+        rowTops.current = now;
+    });
+
+    // Pressing the copy above the column deselects its CA, and the copy is gone: the column
+    // turns to the CA's own row, and focus goes there.
     const refocus = useRef<string | null>(null);
-    const restRef = useRef(rest);
-    restRef.current = rest;
+    const orderedRef = useRef(ordered);
+    orderedRef.current = ordered;
     useLayoutEffect(() => {
         const id = refocus.current;
         refocus.current = null;
         if (id === null) return;
-        const index = restRef.current.findIndex((ca) => ca.id === id);
+        const index = orderedRef.current.findIndex((ca) => ca.id === id);
         if (index >= 0) showGroupOf(index);
         const buttons = mapRef.current?.querySelectorAll<HTMLElement>('[data-map-ca]') ?? [];
         for (const button of buttons) {
@@ -217,8 +298,9 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
         }
     }, [selectedCaId]);
 
-    const pressCa = (ca: MapCa) => {
-        refocus.current = ca.id;
+    /** Selects a CA, or deselects the selected one. A row stays where it is and keeps focus. */
+    const pressCa = (ca: MapCa, fromPin: boolean) => {
+        if (fromPin) refocus.current = ca.id;
         onSelectCa(ca.id === selectedCaId ? '' : ca.id);
     };
 
@@ -237,10 +319,10 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
                 data-map-ca={ca.id}
                 data-map-pinned={index === null ? '' : undefined}
                 aria-pressed={selected}
-                onClick={() => pressCa(ca)}
+                onClick={() => pressCa(ca, index === null)}
                 // Reached with the keyboard: show the whole group of the row, as the snapping would.
                 onFocus={index === null ? undefined : (e) => { if (e.currentTarget.matches(':focus-visible')) showGroupOf(index); }}
-                className={`${nodeBase} ${selected ? nodeSelected : dimmed ? nodeDimmed : nodePlain}`}
+                className={`${nodeBase} ${selected ? nodeSelected : dimmed ? nodeDimmed : nodePlain} ${selected && index !== null ? nodePopped : ''}`}
             >
                 <span className="min-w-0 flex-1">
                     <span className="block truncate">{ca.name}</span>
@@ -297,7 +379,8 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
     /* ─── The curves ─── */
 
     const curves: { key: string; emphasis: Emphasis; node: React.ReactNode }[] = [];
-    for (const ca of pinned ? [pinned, ...rest] : rest) {
+    // The copy above the column stands for a CA a filter left out of the rows, too.
+    for (const ca of pinned && !ordered.some((row) => row.id === pinned.id) ? [pinned, ...ordered] : ordered) {
         const from = geometry.cas[ca.id];
         if (!from) continue;
         for (const { protocol, state } of relationsOf(ca, protocols, systemProtocols)) {
@@ -331,37 +414,38 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
         <div className="space-y-3">
             {/* Before the column in reading and focus order: where the column is, and the way to move it without a wheel. */}
             <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-ink-muted">{positionLine(view, rest.length)}{pinned ? ', and the selected CA above them' : ''}</span>
+                <span className="text-xs text-ink-muted">{positionLine(view, ordered.length)}{pinned ? ', and the selected CA above them' : ''}</span>
                 <button type="button" onClick={() => page(previousTop)} disabled={previousTop === null} aria-label="Previous group of CAs" className={actionButton}>Previous</button>
                 <button type="button" onClick={() => page(nextTop)} disabled={nextTop === null} aria-label="Next group of CAs" className={actionButton}>Next</button>
             </div>
 
-            <div ref={mapRef} className="relative flex items-stretch">
+            {/* Capped and packed left: on a very wide window the curves would otherwise cross a mostly empty map. */}
+            <div ref={mapRef} className="relative flex items-stretch max-w-[73.5rem]">
                 {/* Decoration only: every fact it shows is in the buttons' text. */}
                 <svg aria-hidden="true" focusable="false" className="absolute inset-0 w-full h-full pointer-events-none overflow-visible">
                     {curves.map((c) => c.node)}
                 </svg>
 
                 <div role="group" aria-label="Certificate authorities" className="w-[45%] max-w-sm min-w-0 flex flex-col">
-                    {/* The selected CA stays here while the others scroll beneath it. */}
-                    <div className="h-11 py-0.5">
-                        {pinned
-                            ? caButton(pinned, null)
-                            : <p className="h-full flex items-center px-3 rounded border border-dashed border-line text-xs text-ink-muted">No CA selected</p>}
+                    {/* The selected CA is repeated here while its own row is out of view. The
+                        place is kept when empty, so nothing below it shifts. */}
+                    <div className="h-11 px-2.5 py-1 mb-1">
+                        {pinned && <div key={pinned.id} className="protocol-map-pin h-full">{caButton(pinned, null)}</div>}
                     </div>
                     {/* An ordinary scrolling element that snaps to groups. `dir` puts its scroll bar
                         on the left, out of the way of the curves; the list inside reads left to right. */}
                     <div ref={scrollerRef} dir="rtl" onScroll={onColumnScroll}
                         className="protocol-map-scroll h-[22rem] overflow-y-auto snap-y snap-mandatory [scrollbar-width:thin]">
                         <ul dir="ltr">
-                            {rest.map((ca, index) => (
-                                <li key={ca.id} className={`h-11 py-0.5 ${isGroupStart(index, perGroup) ? 'snap-start' : ''}`}>
+                            {/* The padding is the room a selected row grows into. */}
+                            {ordered.map((ca, index) => (
+                                <li key={ca.id} data-map-row={ca.id} className={`h-11 px-2.5 py-1 ${isGroupStart(index, perGroup) ? 'snap-start' : ''}`}>
                                     {caButton(ca, index)}
                                 </li>
                             ))}
                         </ul>
-                        {rest.length === 0 && (
-                            <p dir="ltr" className="px-3 py-2 text-xs text-ink-muted">{pinned ? 'No other CA matches the space and filter.' : 'No CA matches the space and filter.'}</p>
+                        {ordered.length === 0 && (
+                            <p dir="ltr" className="px-3 py-2 text-xs text-ink-muted">No CA matches the space and filter.</p>
                         )}
                     </div>
                 </div>
@@ -397,10 +481,47 @@ const CHIP_CLASS: Record<RelationState, string> = {
     unreported: 'border-dashed border-line-strong text-ink-muted',
 };
 
-const ProtocolList: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocols, systemProtocols, selectedProtocol, onSelectCa, onOpen, settings }) => {
-    const rows = withSelected(cas, selectedCa);
-    if (rows.length === 0) return <p className="text-xs text-ink-muted">No CA matches the space and filter.</p>;
+const ProtocolList: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocols, systemProtocols, selectedProtocol, onSelectCa, onSelectProtocol, onOpen, settings }) => {
+    // Ordered as the wide column is: the CAs that use a protocol selected alone come first, and
+    // the order holds when a CA is then picked from it, so the list does not move under the finger.
+    const [orderBy, setOrderBy] = useState<string | null>(null);
+    const wantedOrder = nextOrderBy(orderBy, selectedCa?.id ?? '', selectedProtocol);
+    if (wantedOrder !== orderBy) setOrderBy(wantedOrder);
+    const rows = withSelected(orderForProtocol(cas, wantedOrder, systemProtocols), selectedCa);
+    // A protocol with no CA: its defaults for new CAs. Pressing it again closes them.
+    const defaultsOpen = (protocol: string) => !selectedCa && selectedProtocol === protocol;
+    const pressProtocol = (protocol: string) => {
+        if (defaultsOpen(protocol)) { onSelectProtocol(null); return; }
+        if (selectedCa) onSelectCa('');
+        onSelectProtocol(protocol);
+    };
     return (
+        <>
+        <div data-protocol-defaults-row="" className="space-y-2">
+            <p id="protocol-defaults-row-label" className="text-xs text-ink-muted">For new CAs: tap a protocol to set what it starts with.</p>
+            <ul aria-labelledby="protocol-defaults-row-label" className="flex flex-wrap gap-2">
+                {protocols.map((protocol) => {
+                    const served = systemServes(protocol, systemProtocols);
+                    const count = usageCount(cas, protocol, systemProtocols);
+                    return (
+                        <li key={protocol}>
+                            <button
+                                type="button"
+                                aria-pressed={defaultsOpen(protocol)}
+                                onClick={() => pressProtocol(protocol)}
+                                className={`min-h-11 px-3 inline-flex items-center gap-1 rounded border text-sm ${defaultsOpen(protocol) ? nodeSelected : nodePlain}`}
+                            >
+                                {!served && <WarnMark />}
+                                <span>{protocol}</span>
+                                <span className="text-[11px] font-normal text-ink-muted">{served ? `${count} ${plural(count)}` : 'Off instance-wide'}</span>
+                            </button>
+                        </li>
+                    );
+                })}
+            </ul>
+            {!selectedCa && selectedProtocol && <div className="space-y-3 pt-1">{settings}</div>}
+        </div>
+        {rows.length === 0 ? <p className="text-xs text-ink-muted">No CA matches the space and filter.</p> : (
         <ul data-protocol-list="" className="divide-y divide-line">
             {rows.map((ca) => {
                 const selected = ca.id === selectedCa?.id;
@@ -437,6 +558,8 @@ const ProtocolList: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocols, 
                 );
             })}
         </ul>
+        )}
+        </>
     );
 };
 

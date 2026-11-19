@@ -151,6 +151,7 @@ public sealed class SpaceFenceGuardTests
         ["AdminWhitelistController.GetAll"] = "SpaceFence.Allows on the CA; global rules need instance scope",
         ["AdminOidController.GetAll"] = "not scoped: the catalog of key usage OIDs is one list for the instance, public identifiers that belong to no CA or space",
         ["AdminWhitelistController.GetById"] = "SpaceFence.Allows on the CA; global rules need instance scope",
+        ["AdminProtocolDefaultsController.Get"] = "RefuseAsync: system administrator, or ca.manage in the space asked for; another space's defaults are a 403",
         ["AdminProtocolConfigController.GetSystemProtocols"] = "no rows: the names of the protocols switched on instance-wide by their feature flags",
         ["UserAcmeController.List"] = "SpaceFence.Predicate on the CA's space (cert.request)",
         ["UserCaController.GetCaChain"] = "CallerCanSeeCaCertAsync and SpaceFence.Allows per parent",

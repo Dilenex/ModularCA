@@ -3,8 +3,8 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     NO_SPACE, RELATION_LONG, RELATION_SHORT, caSummary, curveEmphasis, curvePath, curveStyle, filterCas, groupScrollTop, groupSize, inSpace,
-    isBoxInView, isGroupStart, nextOrderBy, orderForProtocol, pageScrollTop, positionLine, relationState, relationsOf, selectionAnnouncement,
-    spaceOptions, splitPinned, systemServes, toMapCa, usageCount, usageLine, viewWindow, withSelected,
+    isBoxInView, isGroupStart, nextOrderBy, orderForProtocol, pageScrollTop, pinsSelected, positionLine, relationState, relationsOf,
+    selectionAnnouncement, spaceOptions, systemServes, toMapCa, usageCount, usageLine, viewWindow, withSelected,
     type MapCa, type RelationState,
 } from '@adminui/pages/protocolMapModel';
 
@@ -178,16 +178,16 @@ describe('the CA column', () => {
         expect(nextOrderBy('SCEP', '', 'ACME')).toBe('ACME');
     });
 
-    it('takes the selected CA out of the scrolling rows, to pin it', () => {
-        const { pinned, rest } = splitPinned(cas, cas[2]);
-        expect(pinned?.id).toBe('3');
-        expect(rest.map((c) => c.id)).toEqual(['1', '2', '4']);
-        expect(splitPinned(cas, null)).toEqual({ pinned: null, rest: cas });
+    it('repeats the selected CA above the column only while its own row is out of view', () => {
+        expect(pinsSelected('3', ['1', '2', '3'], true)).toBe(false); // selected where it stands
+        expect(pinsSelected('3', ['5', '6'], true)).toBe(true); // the column moved to another group
+        expect(pinsSelected('3', [], true)).toBe(true); // a filter left it out
+        expect(pinsSelected('', ['1'], true)).toBe(false);
+        expect(pinsSelected('3', [], false)).toBe(false); // nothing measured yet
     });
 
-    it('pins a selected CA the filters left out, and keeps it in the narrow list', () => {
+    it('keeps a selected CA the filters left out in the narrow list', () => {
         const filtered = filterCas(cas, 's2', '');
-        expect(splitPinned(filtered, cas[0]).rest.map((c) => c.id)).toEqual(['2']);
         expect(withSelected(filtered, cas[0]).map((c) => c.id)).toEqual(['1', '2']);
         expect(withSelected(filtered, cas[1])).toBe(filtered);
         expect(withSelected(filtered, null)).toBe(filtered);
@@ -296,7 +296,7 @@ describe('what is announced when the selection changes', () => {
 
     it('names the protocol and how many CAs use it', () => {
         expect(selectionAnnouncement({ ...args, ca: null, protocol: 'SCEP' })).toBe(
-            'SCEP selected. 1 of 3 CAs uses SCEP; they are listed first. Select a CA to open its SCEP settings.');
+            "SCEP selected. 1 of 3 CAs uses SCEP; they are listed first. Its defaults for new CAs are below; select a CA to open that CA's SCEP settings.");
     });
 
     it('says the settings are open, or why they are not', () => {
@@ -357,7 +357,7 @@ describe('the map component', () => {
 
     it('makes every CA a button that says whether it is selected, and its protocols in words', () => {
         const caButtons = buttons.filter((tag) => tag.includes('data-map-ca={ca.id}'));
-        expect(caButtons).toHaveLength(1); // one definition serves the pinned place and the rows
+        expect(caButtons).toHaveLength(1); // one definition serves the rows and the copy above them
         expect(caButtons[0]).toContain('type="button"');
         expect(caButtons[0]).toContain('aria-pressed={selected}');
         // The words are inside the button, visually hidden, in both layouts.
@@ -424,8 +424,12 @@ describe('the map component', () => {
         expect(diagram).toContain('getBoundingClientRect()');
     });
 
+    it('caps the width of the drawing, so the curves stay short on a very wide window', () => {
+        expect(diagram).toContain('<div ref={mapRef} className="relative flex items-stretch max-w-[73.5rem]">');
+    });
+
     it('has previous and next buttons beside the position line, each with a name', () => {
-        expect(diagram).toContain('{positionLine(view, rest.length)}');
+        expect(diagram).toContain('{positionLine(view, ordered.length)}');
         expect(buttons.some((tag) => tag.includes('aria-label="Previous group of CAs"') && tag.includes('disabled={previousTop === null}'))).toBe(true);
         expect(buttons.some((tag) => tag.includes('aria-label="Next group of CAs"') && tag.includes('disabled={nextTop === null}'))).toBe(true);
         // Before the columns, so focus goes pager, CAs, protocols, then the settings.
@@ -442,14 +446,58 @@ describe('the map component', () => {
         expect(diagram).toContain('<svg');
         // The settings open inside the selected CA's row there, and nowhere else.
         expect(list).toContain('{selected && <div className="space-y-3 pt-1">{settings}</div>}');
-        expect(map).toContain('{!(narrow && selectedCa) && props.settings}');
+        expect(map).toContain('{!(narrow && (selectedCa || selectedProtocol)) && props.settings}');
     });
 
-    it('drops its transitions for a reader who asked for less motion', () => {
+    it('has a row of protocols on a narrow screen that opens a protocol\'s defaults for new CAs', () => {
+        expect(list).toContain('<div data-protocol-defaults-row=""');
+        expect(list).toContain('<ul aria-labelledby="protocol-defaults-row-label"');
+        // Pressing one selects the protocol with no CA, and pressing it again closes it.
+        expect(list).toMatch(/const pressProtocol = \(protocol: string\) => \{\s*if \(defaultsOpen\(protocol\)\) \{ onSelectProtocol\(null\); return; \}\s*if \(selectedCa\) onSelectCa\(''\);\s*onSelectProtocol\(protocol\);/);
+        expect(list).toContain('aria-pressed={defaultsOpen(protocol)}');
+        // The defaults open under the row, above the CAs, and the row is there with no CA listed.
+        expect(list).toContain('{!selectedCa && selectedProtocol && <div className="space-y-3 pt-1">{settings}</div>}');
+        expect(list.indexOf('data-protocol-defaults-row')).toBeLessThan(list.indexOf('No CA matches the space and filter.'));
+        // The CAs that use the protocol come first there too, as the status line says.
+        expect(list).toContain('const rows = withSelected(orderForProtocol(cas, wantedOrder, systemProtocols), selectedCa);');
+        expect(list).toContain("const wantedOrder = nextOrderBy(orderBy, selectedCa?.id ?? '', selectedProtocol);");
+        // A touch target of 44 px, and words for a protocol that is off instance-wide.
+        expect(list).toContain('min-h-11 px-3');
+        expect(list).toContain("served ? `${count} ${plural(count)}` : 'Off instance-wide'");
+    });
+
+    it('leaves a selected CA where it is, grown a little, and never reorders the column for it', () => {
+        // Every CA is a row, the selected one too, in the order the protocol gives.
+        expect(diagram).toContain('const ordered = orderForProtocol(cas, wantedOrder, systemProtocols);');
+        expect(diagram).toContain('{ordered.map((ca, index) => (');
+        expect(map).toContain("const nodePopped = 'relative z-10 scale-105 shadow-md';");
+        expect(diagram).toContain("${selected && index !== null ? nodePopped : ''}");
+        // The row and its neighbors have room to grow into, so nothing is clipped by the column.
+        expect(diagram).toContain('data-map-row={ca.id} className={`h-11 px-2.5 py-1 ');
+    });
+
+    it('repeats the selected CA above the column only while its row is out of view, in a place that is always kept', () => {
+        expect(diagram).toContain("const pinned = selectedCa && pinsSelected(selectedCaId, geometry.inView, geometry.key !== '') ? selectedCa : null;");
+        expect(diagram).toContain("'[data-map-ca]:not([data-map-pinned])'");
+        expect(diagram).toContain('{pinned && <div key={pinned.id} className="protocol-map-pin h-full">{caButton(pinned, null)}</div>}');
+        // Pressing the copy deselects, and focus follows the CA to its row.
+        expect(diagram).toContain('if (fromPin) refocus.current = ca.id;');
+    });
+
+    it('keeps the curves on nodes that are moving, and slides the rows of a reordered column', () => {
+        expect(diagram).toMatch(/const follow = useCallback\(\(\) => \{[\s\S]*?\}, \[measure\]\);/);
+        expect(diagram).toContain('useEffect(() => { follow(); }, [selectedCaId, pinnedId, follow]);');
+        expect(diagram).toContain("row.animate([{ transform: `translateY(${from - to}px)` }, { transform: 'none' }], { duration: REORDER_MS, easing: 'ease-out' });");
+    });
+
+    it('drops its motion for a reader who asked for less', () => {
         const css = read('modularca.adminui/src/index.css');
-        expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.protocol-map-curve \{ transition: none; \}\s*\.protocol-map-scroll \{ scroll-behavior: auto; \}\s*\}/);
+        expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.protocol-map-curve \{ transition: none; \}\s*\.protocol-map-scroll \{ scroll-behavior: auto; \}\s*\.protocol-map-pin \{ animation: none; \}\s*\}/);
         expect(map).not.toMatch(/(?<!motion-safe:)transition-/);
+        expect(map).toContain("motion-safe:transition motion-safe:duration-200'");
         expect(map).not.toContain("behavior: 'smooth'");
+        // The rows of a reordered column are not slid for such a reader.
+        expect(diagram).toMatch(/if \(!lessMotion\(\)\) \{\s*for \(const row of rows\)/);
     });
 
     it('keeps each explanation to 20 to 40 words, in American English', () => {
@@ -473,6 +521,8 @@ describe('the page around the map', () => {
         expect(page).toContain('await apiPutWithMfa(`/api/v1/admin/protocol-configs/${caId}/${protocol}`, updates, requireStepUp, StepUpOps.UpdateProtocolConfig, caId);');
         expect(page).toContain('const caId = saveTarget(configState, formCaId);');
         expect(page.split('apiPut').length - 1).toBe(3); // the import of two names, and the one call
+        // The defaults of a protocol selected alone are saved by their own component, to their own endpoint.
+        expect(page).not.toContain('protocol-defaults');
     });
 
     it('reads every CA\'s protocols from the hierarchy it already loads, with no request per CA for the map', () => {
@@ -496,6 +546,12 @@ describe('the page around the map', () => {
     it('follows the top-bar scope: a CA selects it, a space sets the Space dropdown', () => {
         expect(page).toContain("if (scopeCaId) { dispatchConfig({ type: 'select', caId: scopeCaId }); setExpandedProtocol(null); }");
         expect(page).toContain("useEffect(() => { setSpaceFilter(scopeSpaceId ?? ''); }, [scopeSpaceId]);");
+    });
+
+    it('lets the heading of a protocol card wrap on a narrow screen, with each warning kept whole', () => {
+        expect(page).toContain('className="w-full px-4 py-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-left hover:bg-hover bg-sunken transition-colors"');
+        expect(page).toContain('<span className="text-xs font-medium text-warn whitespace-nowrap">Cannot run on this CA</span>');
+        expect(page).toContain('<span className="text-xs text-ink-muted ml-auto min-w-0 truncate">Signing: {config.signingProfileName}</span>');
     });
 
     it('opens on the overview: no CA is selected for the reader', () => {

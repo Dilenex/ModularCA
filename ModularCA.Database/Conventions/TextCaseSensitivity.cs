@@ -116,6 +116,7 @@ public static class TextCaseSensitivity
         // Protocol names held as text. A second row spelled "acme" would be a complete, editable
         // protocol configuration that nothing ever reads.
         new(typeof(CaProtocolConfigEntity), nameof(CaProtocolConfigEntity.Protocol)),
+        new(typeof(ProtocolDefaultEntity), nameof(ProtocolDefaultEntity.Protocol)),
         new(typeof(WhitelistEntity), nameof(WhitelistEntity.Protocol)),
 
         // Replay keys. Folding case can only ever reject more replays, never fewer, so the

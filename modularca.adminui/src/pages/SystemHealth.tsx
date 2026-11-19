@@ -13,7 +13,7 @@ import { StepUpOps } from '@shared/generated';
 import type { CertificateLifecycleSummaryModel } from '@shared/generated';
 import { Link } from 'react-router-dom';
 import { OCSP_REFUSED_CONSEQUENCE, ocspRows, ocspStatus, type CaOcspRow } from './ocspReadiness';
-import { protocolFindings, type ProtocolFinding } from './protocolAdvisories';
+import { protocolFindings, systemProfileFindings, type ProtocolFinding } from './protocolAdvisories';
 import { sshKeyReadiness } from './sshKeyCustody';
 import { sshCaKeyPath } from './sshPlaces';
 import { caKeyFindings, sessionMaximumAdvice, type CaKeyFinding, type PasswordPolicyGuidance } from './tighterDefaults';
@@ -428,13 +428,15 @@ const OcspRespondersCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ hi
 /* ─── Enrollment Protocols Card ─── */
 const ProtocolFindingsCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ hierarchy }) => {
     const findings: Fetched<ProtocolFinding[]> | null = hierarchy && (hierarchy.ok ? { ok: true, value: protocolFindings(hierarchy.value) } : hierarchy);
+    // Protocols that run, but issue under a profile the system keeps for its own certificates.
+    const systemProfiles = hierarchy?.ok ? systemProfileFindings(hierarchy.value) : [];
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
             <h2 className="text-sm font-semibold text-ink mb-3">Enrollment Protocols</h2>
             {!findings && <div className="text-sm text-ink-muted">Loading...</div>}
             {findings && !findings.ok && <Unavailable what="protocol configurations" error={findings.error} />}
-            {findings?.ok && findings.value.length === 0 && <div className="text-sm text-ink-muted">Every enabled protocol can run on its CA.</div>}
+            {findings?.ok && findings.value.length === 0 && <div className={`text-sm text-ink-muted ${systemProfiles.length > 0 ? 'mb-3' : ''}`}>Every enabled protocol can run on its CA.</div>}
             {findings?.ok && findings.value.length > 0 && (
                 <div className="space-y-2">
                     <p className="text-xs text-crit max-w-3xl">
@@ -446,6 +448,21 @@ const ProtocolFindingsCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ 
                             <span className="text-ink font-semibold">{f.protocol}</span>
                             <Link to={`/authorities/manage/${encodeURIComponent(f.caId)}`} className="text-ink hover:underline">{f.caName}</Link>
                             <span className="text-ink-muted">{f.advisory.message}</span>
+                        </div>
+                    ))}
+                </div>
+            )}
+            {systemProfiles.length > 0 && (
+                <div className={`space-y-2 ${findings?.ok && findings.value.length > 0 ? 'mt-4' : ''}`}>
+                    <p className="text-xs text-warn max-w-3xl">
+                        These protocols issue under a profile the system keeps for its own certificates, which a CA created after setup by an earlier build took by mistake. Choose a profile for end-entity certificates for each under <Link to="/authorities/protocols" className="underline hover:no-underline">Protocol Configuration</Link>.
+                    </p>
+                    {systemProfiles.map((f) => (
+                        <div key={`${f.caId}-${f.protocol}-system-profile`} className="flex items-baseline gap-2 text-xs flex-wrap">
+                            <StatusBadge status="held" label="System profile" />
+                            <span className="text-ink font-semibold">{f.protocol}</span>
+                            <Link to={`/authorities/manage/${encodeURIComponent(f.caId)}`} className="text-ink hover:underline">{f.caName}</Link>
+                            <span className="text-ink-muted">{f.profileName}</span>
                         </div>
                     ))}
                 </div>

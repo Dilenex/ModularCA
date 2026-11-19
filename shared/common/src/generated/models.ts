@@ -1522,6 +1522,7 @@ export interface SetupDefaultsResponse {
     defaultRootCa: SetupRootCa;
     defaultFeatures: SetupFeatures;
     defaultWebTlsCertificate: SetupWebTlsCertificate;
+    unverifiableChainAlgorithms: string[];
 }
 
 /** From `ModularCA.Shared/Models/Setup/SetupModels.cs`. */

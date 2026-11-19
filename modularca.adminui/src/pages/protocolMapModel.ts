@@ -186,10 +186,13 @@ export function nextOrderBy(previous: string | null, selectedCaId: string, selec
     return previous === selectedProtocol ? previous : null;
 }
 
-/** The selected CA, kept at the top, and the CAs that scroll beneath it. */
-export function splitPinned(cas: MapCa[], selected: MapCa | null): { pinned: MapCa | null; rest: MapCa[] } {
-    if (!selected) return { pinned: null, rest: cas };
-    return { pinned: selected, rest: cas.filter((ca) => ca.id !== selected.id) };
+/**
+ * Whether the selected CA is shown a second time above the column. Selecting a CA never moves
+ * its row; the copy appears only once that row is out of view, because the column was moved to
+ * another group or a filter left the CA out. Never before the column has been measured.
+ */
+export function pinsSelected(selectedCaId: string, rowsInView: readonly string[], measured: boolean): boolean {
+    return !!selectedCaId && measured && !rowsInView.includes(selectedCaId);
 }
 
 /** The list a phone shows: the filtered CAs, with the selected one kept in even when a filter would drop it. */
@@ -318,7 +321,7 @@ export function selectionAnnouncement(args: {
     }
     if (ca) return `${ca.name} selected. ${caSummary(ca, protocols, systemProtocols)} Select a protocol to open its settings.`;
     if (protocol) {
-        return `${protocol} selected. ${usageLine(usageCount(listed, protocol, systemProtocols), listed.length, protocol, systemServes(protocol, systemProtocols))} Select a CA to open its ${protocol} settings.`;
+        return `${protocol} selected. ${usageLine(usageCount(listed, protocol, systemProtocols), listed.length, protocol, systemServes(protocol, systemProtocols))} Its defaults for new CAs are below; select a CA to open that CA's ${protocol} settings.`;
     }
     return 'Nothing is selected: the map shows the protocols of every CA listed.';
 }

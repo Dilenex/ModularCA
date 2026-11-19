@@ -9,7 +9,8 @@ namespace ModularCA.Core.Services;
 /// parsed <see cref="JsonNode"/> tree and replaces the value of any property whose name matches
 /// a sensitive pattern (case-insensitive substring match against <see cref="SensitiveNameTokens"/>)
 /// with the literal string <c>"***"</c>. A <c>true</c> or <c>false</c> value is kept: it cannot
-/// carry a secret.
+/// carry a secret. So is the value of a property in <see cref="DescriptiveNames"/>, which says
+/// what kind of key something is and never holds one.
 ///
 /// This is unconditionally applied regardless of caller diligence — the controller-level
 /// allowlist projection (used by <c>AdminConfigController.UpdateEmail</c> / <c>UpdateLdapAuth</c>)
@@ -38,6 +39,29 @@ public static class AuditJsonScrubber
         "pin",
         "passphrase",
         "credential",
+    };
+
+    /// <summary>
+    /// Property names that contain a sensitive token and are kept all the same, matched whole and
+    /// without regard to case: each describes a key (its algorithm, size, type or usages) and is
+    /// public in every certificate. Kept only when the value is a string, a number or an array of
+    /// those; an object under such a name is scrubbed like any other. A name is added here one at
+    /// a time, never by pattern.
+    /// </summary>
+    private static readonly HashSet<string> DescriptiveNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "KeyAlgorithm", "KeySize", "KeyType", "KeyAlgorithms", "KeySizes",
+        "KeyUsage", "KeyUsages", "ExtendedKeyUsage", "ExtendedKeyUsages",
+        "AllowedKeyAlgorithms", "AllowedKeySizes",
+    };
+
+    /// <summary>Whether a value under a <see cref="DescriptiveNames"/> name is plain enough to keep.</summary>
+    private static bool IsPlain(JsonNode? node) => node switch
+    {
+        null => true,
+        JsonValue value => value.GetValueKind() is JsonValueKind.String or JsonValueKind.Number,
+        JsonArray array => array.All(item => item is null or JsonValue),
+        _ => false,
     };
 
     /// <summary>
@@ -104,6 +128,9 @@ public static class AuditJsonScrubber
                             // A switch such as RequireKeyCeremony holds no secret, and blanking
                             // it loses what a policy change changed.
                             if (existing is JsonValue flag && flag.GetValueKind() is JsonValueKind.True or JsonValueKind.False)
+                                continue;
+                            // What kind of key it is, not the key.
+                            if (DescriptiveNames.Contains(key) && IsPlain(existing))
                                 continue;
                             // Preserve null as null (a null secret is still "nothing to leak").
                             obj[key] = existing == null ? null : JsonValue.Create("***");

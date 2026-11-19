@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAutoFocus } from '../hooks/useAutoFocus';
 import { SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SHA2_VARIANTS, isHighComputeSlhDsa } from '@shared/slhDsa';
 
@@ -18,6 +18,8 @@ export interface RootCaData {
 interface RootCaConfigProps {
     data: RootCaData;
     orgName: string;
+    /** Sent as X-Setup-Token when asking the server which chains it cannot check. */
+    setupToken?: string;
     onChange: (data: RootCaData) => void;
 }
 
@@ -31,8 +33,31 @@ const keySizeOptions: Record<KeyAlgorithm, string[]> = {
     'SLH-DSA': [...SLH_DSA_SHA2_VARIANTS],
 };
 
-const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, onChange }) => {
+const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, onChange }) => {
     const autoFocusRef = useAutoFocus<HTMLInputElement>();
+
+    // The root key algorithms whose chains this server cannot check (GET /setup/defaults).
+    // Empty until the answer arrives and when it does not: no warning is shown on a guess.
+    const [unverifiable, setUnverifiable] = useState<string[]>([]);
+    useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            try {
+                const res = await fetch('/api/v1/setup/defaults', {
+                    headers: setupToken ? { 'X-Setup-Token': setupToken } : {},
+                    signal: AbortSignal.timeout(5000),
+                });
+                if (!res.ok) return;
+                const body = await res.json();
+                const list = body?.unverifiableChainAlgorithms;
+                if (!cancelled && Array.isArray(list)) setUnverifiable(list.filter((x: unknown): x is string => typeof x === 'string'));
+            } catch {
+                // Offline or refused: the browser warning below still stands.
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [setupToken]);
+    const chainUnverifiable = unverifiable.some(a => a.toLowerCase() === data.keyAlgorithm.toLowerCase());
     // The org-name -> common-name auto-fill lives in App, where the wizard state lives. It ran
     // here as a mount effect, and this component unmounts whenever the step changes: revisiting
     // the step re-ran it, and its `endsWith(' Root CA')` guard matched almost any real CA name,
@@ -162,6 +187,11 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, onChange }) 
                         {(data.keyAlgorithm === 'Ed25519' || data.keyAlgorithm === 'ML-DSA' || data.keyAlgorithm === 'SLH-DSA') && (
                             <p className="text-xs text-warn mt-2">
                                 ⚠ Firefox, Chrome, and Safari reject this algorithm as a root trust anchor ({data.keyAlgorithm === 'Ed25519' ? 'SEC_ERROR_UNSUPPORTED_KEYALG on import' : 'no browser has shipped support yet'}). Pick <strong>ECDSA</strong> or <strong>RSA</strong> if end users will install this Root CA into their browser trust store.
+                            </p>
+                        )}
+                        {chainUnverifiable && (
+                            <p id="rootChainWarning" role="note" className="text-xs text-warn mt-2">
+                                ⚠ This server cannot check a certificate signed with {data.keyAlgorithm}. With this root, certificate sign-in and mTLS refuse every certificate issued under it. Pick <strong>ECDSA</strong> or <strong>RSA</strong> to use them.
                             </p>
                         )}
                     </div>

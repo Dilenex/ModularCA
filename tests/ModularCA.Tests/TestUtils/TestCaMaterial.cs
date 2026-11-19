@@ -60,8 +60,18 @@ internal sealed class TestCaMaterial
 
     /// <summary>Creates a self-signed CA with keyCertSign + cRLSign, as a real root would carry.</summary>
     public static TestCaMaterial CreateCa(string subjectDn = "CN=Test OCSP CA, O=ModularCA")
+        => CreateCa(subjectDn, GenerateRsa());
+
+    /// <summary>
+    /// The algorithm a test CA signs with: PKCS#1 v1.5 with SHA-256 for the RSA keys these CAs
+    /// have always had, and otherwise the one the key type signs with in the product.
+    /// </summary>
+    private static string SignatureAlgorithmFor(AsymmetricKeyParameter key)
+        => key is RsaKeyParameters ? "SHA256WITHRSA" : ModularCA.Shared.Utils.KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(key);
+
+    /// <summary>Creates a self-signed CA over <paramref name="keyPair"/>, for the tests of a CA whose key is not RSA.</summary>
+    public static TestCaMaterial CreateCa(string subjectDn, AsymmetricCipherKeyPair keyPair)
     {
-        var keyPair = GenerateRsa();
         var dn = new X509Name(subjectDn);
 
         var gen = new X509V3CertificateGenerator();
@@ -79,7 +89,7 @@ internal sealed class TestCaMaterial
         gen.AddExtension(X509Extensions.SubjectKeyIdentifier, false,
             X509ExtensionUtilities.CreateSubjectKeyIdentifier(spki));
 
-        var cert = gen.Generate(new Asn1SignatureFactory("SHA256WITHRSA", keyPair.Private, new SecureRandom()));
+        var cert = gen.Generate(new Asn1SignatureFactory(SignatureAlgorithmFor(keyPair.Private), keyPair.Private, new SecureRandom()));
         return new TestCaMaterial(cert, keyPair);
     }
 
@@ -105,7 +115,7 @@ internal sealed class TestCaMaterial
         gen.SetPublicKey(subjectPublicKey);
         gen.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(isCa));
 
-        return gen.Generate(new Asn1SignatureFactory("SHA256WITHRSA", KeyPair.Private, new SecureRandom()));
+        return gen.Generate(new Asn1SignatureFactory(SignatureAlgorithmFor(KeyPair.Private), KeyPair.Private, new SecureRandom()));
     }
 
     /// <summary>Wraps this CA as the signer the responder will find in the keystore.</summary>

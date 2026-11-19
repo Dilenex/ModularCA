@@ -70,6 +70,8 @@ public partial class ModularCADbContext : DbContext
 
     // Per-CA Protocol Configuration
     public DbSet<CaProtocolConfigEntity> CaProtocolConfigs { get; set; }
+    /// <summary>What each protocol starts with on a new CA, for the instance and for a space.</summary>
+    public DbSet<ProtocolDefaultEntity> ProtocolDefaults { get; set; }
 
     // ACME Protocol
     public DbSet<AcmeAccountEntity> AcmeAccounts { get; set; }
@@ -563,6 +565,23 @@ public partial class ModularCADbContext : DbContext
             entity.HasOne(e => e.RequestProfile)
                   .WithMany()
                   .HasForeignKey(e => e.RequestProfileId)
+                  .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<ProtocolDefaultEntity>(entity =>
+        {
+            // One row for a protocol in a space, and one for the instance. Two indexes, because
+            // a unique index treats every null space as different from every other.
+            entity.HasIndex(e => new { e.SpaceId, e.Protocol }).IsUnique().HasFilter("\"SpaceId\" IS NOT NULL");
+            entity.HasIndex(e => e.Protocol).IsUnique().HasFilter("\"SpaceId\" IS NULL")
+                  .HasDatabaseName("IX_ProtocolDefaults_Protocol_Instance");
+            entity.HasOne(e => e.Space)
+                  .WithMany()
+                  .HasForeignKey(e => e.SpaceId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(e => e.CertProfile)
+                  .WithMany()
+                  .HasForeignKey(e => e.CertProfileId)
                   .OnDelete(DeleteBehavior.SetNull);
         });
 

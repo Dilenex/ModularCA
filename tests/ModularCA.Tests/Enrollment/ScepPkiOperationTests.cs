@@ -921,4 +921,101 @@ public class ScepPkiOperationTests
     // (CaId, TransactionId) that detects a replayed PKCSReq, and EF Core's in-memory provider
     // does not enforce unique indexes, so a second identical request is simply inserted and
     // nothing is refused. Covering it needs the MySQL integration project.
+
+    // ── Ed25519 and Ed448 ───────────────────────────────────────────────────────────────────
+
+    /// <summary>Replaces the harness CA's certificate with a self-signed one over a key of <paramref name="algorithm"/>.</summary>
+    private static void MakeCaKey(Harness h, string algorithm)
+    {
+        var material = TestCaMaterial.CreateCa($"CN=Lab {algorithm} CA", KeyAlgorithmPolicy.GenerateKeyPair(algorithm, ""));
+        var row = h.Db.Certificates.Single(c => c.IsCA);
+        row.Pem = CertificateUtil.ConvertDerToPem(material.Certificate.GetEncoded(), "CERTIFICATE");
+        row.RawCertificate = material.Certificate.GetEncoded();
+        h.Db.SaveChanges();
+    }
+
+    /// <summary>
+    /// SCEP at a CA whose key is Ed25519 or Ed448 is refused before the message is read, with
+    /// the reason and the CA's algorithm by name: an EdDSA key signs and cannot be the recipient
+    /// of the RSA key transport a SCEP client envelopes its request with.
+    /// </summary>
+    [Theory]
+    [InlineData("Ed25519")]
+    [InlineData("Ed448")]
+    public async Task Every_scep_operation_at_an_eddsa_ca_is_refused_with_the_reason(string curve)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        var message = Message(h.Ca, key, SelfSigned(key, "CN=printer11.lab.test"), "19", "tx-ed", Csr(key, "CN=printer11.lab.test"));
+        MakeCaKey(h, curve);
+
+        Assert.Equal(curve, ProtocolCompatibility.KeyAlgorithmOf(h.Db.Certificates.Single(c => c.IsCA)));
+        Assert.NotNull(ProtocolCompatibility.RefusalForEnabling("SCEP", curve));
+        foreach (var operation in new Func<Task>[]
+                 {
+                     () => h.Service.PkiOperationAsync(message, "lab", "10.0.0.5"),
+                     () => h.Service.GetCaCertAsync("lab", "10.0.0.5"),
+                     () => h.Service.GetCaCapsAsync("lab", "10.0.0.5"),
+                 })
+        {
+            var refusal = await Assert.ThrowsAsync<ProtocolIncompatibleException>(operation);
+            Assert.Equal(ProtocolCompatibility.ScepRequiresRsaKey, refusal.Advisory.Reason);
+            Assert.Contains($"its key is {curve}", refusal.Message);
+        }
+        Assert.Empty(h.Db.CertificateRequests);
+        Assert.Empty(h.Db.ScepTransactions);
+    }
+
+    /// <summary>
+    /// A device whose own key is Ed25519 enrolls at an RSA CA: it signs the PKCSReq with a
+    /// self-signed Ed25519 certificate (SHA-512, RFC 8419) and its PKCS#10 with the same key,
+    /// and envelopes the request to the CA's RSA key. The CertRep is a signed, unencrypted
+    /// certs-only message, so the device needs no decryption key and is answered SUCCESS.
+    /// (An Ed448 device is not shown: BouncyCastle cannot build the CMS SignedData such a
+    /// device would send, see <c>EdDsaTimestampLimitTests</c>.)
+    /// </summary>
+    [Fact]
+    public async Task A_device_with_an_ed25519_key_enrolls_at_an_rsa_ca()
+    {
+        var h = Build(requireApproval: false);
+        var key = KeyAlgorithmPolicy.GenerateKeyPair("Ed25519", "");
+        const string subject = "CN=sensor1.lab.test";
+        var certGen = new X509V3CertificateGenerator();
+        certGen.SetSerialNumber(BigInteger.ValueOf(7));
+        certGen.SetIssuerDN(new X509Name(subject));
+        certGen.SetSubjectDN(new X509Name(subject));
+        certGen.SetNotBefore(DateTime.UtcNow.AddDays(-1));
+        certGen.SetNotAfter(DateTime.UtcNow.AddDays(1));
+        certGen.SetPublicKey(key.Public);
+        var signerCert = certGen.Generate(new Asn1SignatureFactory("Ed25519", key.Private, new SecureRandom()));
+        var csr = new Pkcs10CertificationRequest("Ed25519", new X509Name(subject), key.Public, null, key.Private).GetDerEncoded();
+
+        var env = new CmsEnvelopedDataGenerator();
+        env.AddKeyTransRecipient(h.Ca.Certificate);
+        var content = env.Generate(new CmsProcessableByteArray(csr), new DerObjectIdentifier(CmsEnvelopedGenerator.Aes256Cbc)).GetEncoded();
+        var nonce = new byte[16];
+        new SecureRandom().NextBytes(nonce);
+        var attrs = new Asn1EncodableVector
+        {
+            new CmsAttribute(IdMessageType, new DerSet(new DerPrintableString("19"))),
+            new CmsAttribute(IdTransactionId, new DerSet(new DerPrintableString("tx-ed25519-device"))),
+            new CmsAttribute(IdSenderNonce, new DerSet(new DerOctetString(nonce))),
+        };
+        var gen = new CmsSignedDataGenerator();
+        gen.AddSignerInfoGenerator(new SignerInfoGeneratorBuilder()
+            .WithSignedAttributeGenerator(new DefaultSignedAttributeTableGenerator(new Org.BouncyCastle.Asn1.Cms.AttributeTable(attrs)))
+            .Build(new Asn1SignatureFactory("Ed25519", key.Private), signerCert));
+        gen.AddCertificates(Org.BouncyCastle.Utilities.Collections.CollectionUtilities.CreateStore(new List<X509Certificate> { signerCert }));
+        var message = gen.Generate(new CmsProcessableByteArray(content), encapsulate: true).GetEncoded();
+
+        var response = await h.Service.PkiOperationAsync(message, "lab", "10.0.0.5");
+
+        var (status, failInfo, certs) = Read(response);
+        Assert.True(status == "0", $"pkiStatus {status}, failInfo {failInfo}: {string.Join(" | ", h.Audit.Entries.Select(e => e.Error))}");
+        Assert.NotEmpty(certs);
+        var request = Assert.Single(h.Db.CertificateRequests);
+        Assert.Equal("Ed25519", request.KeyAlgorithm);
+        Assert.Equal("Ed25519", request.SignatureAlgorithm);
+        Assert.Equal("Issued", Assert.Single(h.Db.ScepTransactions).Status);
+    }
 }

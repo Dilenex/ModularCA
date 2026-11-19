@@ -32,6 +32,9 @@ public static class SystemCertProfiles
         [MainCa] = "a new CA certificate is issued from it when no CA profile is chosen",
     };
 
+    /// <summary>The names of the profiles found by name.</summary>
+    public static IReadOnlyCollection<string> Names => Purposes.Keys;
+
     /// <summary>Whether <paramref name="name"/> is one of the profiles found by name.</summary>
     public static bool IsNameBound(string? name) => name != null && Purposes.ContainsKey(name);
 

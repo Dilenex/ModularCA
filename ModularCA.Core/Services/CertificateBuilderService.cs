@@ -90,9 +90,28 @@ namespace ModularCA.Core.Services
                 subjectAlternativeNames, caCertificateId, signingProfile, isCa, allowWildcardSans, additionalExtensions);
         }
 
+        /// <summary>id-kp-timeStamping, the one extended key usage a timestamp authority's certificate carries.</summary>
+        internal const string TimeStampingEkuOid = "1.3.6.1.5.5.7.3.8";
+
+        /// <summary>
+        /// Whether the ExtendedKeyUsage extension of a certificate with <paramref name="extendedOids"/>
+        /// is written critical: when the signing profile says so
+        /// (<see cref="SigningProfileEntity.ExtendedKeyUsageCritical"/>), and always when the one
+        /// usage is id-kp-timeStamping. RFC 3161 section 2.3 requires a timestamp authority's
+        /// certificate to carry exactly that usage in a critical extension, and the token generator
+        /// refuses a certificate that does not, so a CA created at run time, whose signing profile
+        /// leaves the flag off, issued itself a TSA certificate its TSA could not sign with.
+        /// </summary>
+        /// <param name="extendedOids">The extended key usage OIDs the certificate will carry.</param>
+        /// <param name="signingProfile">The signing profile the certificate is issued under, when there is one.</param>
+        internal static bool ExtendedKeyUsageIsCritical(IReadOnlyList<string> extendedOids, SigningProfileEntity? signingProfile)
+            => (signingProfile?.ExtendedKeyUsageCritical ?? false)
+               || (extendedOids.Count == 1 && extendedOids[0] == TimeStampingEkuOid);
+
         /// <summary>
         /// Builds and signs an X.509 certificate with whatever <paramref name="signerFor"/> returns
-        /// for the algorithm the issuer key signs with. This is the seam for a CA whose key the
+        /// for the algorithm the issuer key signs with. The ExtendedKeyUsage extension is critical
+        /// as <see cref="ExtendedKeyUsageIsCritical"/> decides. This is the seam for a CA whose key the
         /// signer does not hold yet: CA creation issues the infrastructure certificates of a new
         /// root before the root is registered, and passes a factory over the key it just
         /// generated. It goes away when CA creation generates keys inside the signer; every other
@@ -296,7 +315,7 @@ namespace ModularCA.Core.Services
             if (extendedOids.Count != 0)
             {
                 var usages = extendedOids.Select(u => new DerObjectIdentifier(u)).ToList();
-                var ekuCritical = signingProfile?.ExtendedKeyUsageCritical ?? false;
+                var ekuCritical = ExtendedKeyUsageIsCritical(extendedOids, signingProfile);
                 certGen.AddExtension(X509Extensions.ExtendedKeyUsage, ekuCritical, new ExtendedKeyUsage(usages));
                 hasOcspSigningEku = extendedOids.Contains("1.3.6.1.5.5.7.3.9");
             }

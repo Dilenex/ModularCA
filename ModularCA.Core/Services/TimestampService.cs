@@ -48,6 +48,17 @@ public class TimestampService : ITimestampService
     private readonly SystemConfig _config;
 
     /// <summary>
+    /// What a request is refused with when the TSA certificate's key is Ed448. A timestamp token
+    /// is a CMS SignedData, and RFC 8419 section 3.1 requires an Ed448 SignerInfo to use the
+    /// SHAKE256 digest with a 512-bit output, which the CMS generator of the BouncyCastle
+    /// version in use cannot compute. A CA takes its TSA key from its own key family
+    /// (<see cref="CaCreationService.InfrastructureKeyFor"/>), so this is the TSA of an Ed448 CA.
+    /// </summary>
+    public const string Ed448TokenRefusal =
+        "This timestamp authority's key is Ed448, and timestamp tokens cannot be signed with Ed448 on this server. "
+        + "Use the timestamp authority of a CA with an RSA, ECDSA or Ed25519 key.";
+
+    /// <summary>
     /// Constructs the service over the database, the signer that holds the TSA key, and the
     /// configuration whose <see cref="TsaConfig.PolicyOid"/> names the TSA policy, read per request.
     /// </summary>
@@ -64,7 +75,8 @@ public class TimestampService : ITimestampService
     /// <see cref="TsaConfig.PolicyOid"/>. Refused with status rejection: an undecodable request
     /// (systemFailure), a SHA-1 or unknown imprint algorithm (badAlg), a reqPolicy other than the
     /// TSA policy (unacceptedPolicy, RFC 3161 section 2.4.2), a policy setting that is not an
-    /// object identifier, and a CA with no usable TSA signer (systemFailure).
+    /// object identifier, a CA with no usable TSA signer, and a TSA whose key is Ed448
+    /// (<see cref="Ed448TokenRefusal"/>; systemFailure for both).
     /// </summary>
     public async Task<byte[]> ProcessTimestampRequestAsync(byte[] tsqBytes, string? caLabel = null)
     {
@@ -105,6 +117,14 @@ public class TimestampService : ITimestampService
         if (tsaCert == null || tsaKey == null || signingContext == null)
         {
             return BuildRejection("No TSA signer available");
+        }
+
+        if (tsaCert.GetPublicKey() is Ed448PublicKeyParameters)
+        {
+            // Asked before the signer is, so nothing is signed and the cause is named once here
+            // instead of surfacing as "Digest OID not recognised" from inside the token generator.
+            _logger.LogError("TSA: {Reason} (CA {CaLabel})", Ed448TokenRefusal, caLabel ?? "default");
+            return BuildRejection(Ed448TokenRefusal);
         }
 
         try

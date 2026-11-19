@@ -24,6 +24,12 @@ public sealed record CaKeyAdvisory(string Reason, string Message, string Severit
     public const string Critical = "critical";
 }
 
+/// <summary>One CA as a link of its chain, for <see cref="CaKeyPolicy.EdDsaInChain"/>.</summary>
+/// <param name="KeyAlgorithm">The CA's key algorithm as <c>CertificateUtil</c> names it, or null when unread.</param>
+/// <param name="SignatureAlgorithm">The algorithm its own certificate is signed with, or null when unread.</param>
+/// <param name="ParentCaId">The CA above it, or null for a root.</param>
+public sealed record CaChainLink(string? KeyAlgorithm, string? SignatureAlgorithm, Guid? ParentCaId);
+
 /// <summary>
 /// The rule for the key of a certificate authority, X.509 or SSH, on top of
 /// <see cref="KeyAlgorithmPolicy"/>: a NEW CA's RSA key must be at least
@@ -45,6 +51,57 @@ public static class CaKeyPolicy
 
     /// <summary>The advisory code for an existing CA whose RSA key is under <see cref="MinRsaBitsForNewCa"/> bits.</summary>
     public const string RsaKeyBelow3072 = "CaRsaKeyBelow3072";
+
+    /// <summary>
+    /// The advisory code for a CA with an Ed25519 or Ed448 signature in its chain on a host whose
+    /// chain engine cannot check one (<see cref="PlatformChainBuild.Verifies"/>).
+    /// </summary>
+    public const string ChainNotVerifiedHere = "CaChainNotVerifiedHere";
+
+    /// <summary>
+    /// The Ed25519 or Ed448 algorithm in the chain of the CA <paramref name="caId"/>: its own
+    /// key, which signs what it issues, the signature on its certificate, or either of those on
+    /// a CA above it in <paramref name="links"/>. Null when there is none. A parent that is not
+    /// in <paramref name="links"/> ends the walk; the signature it put on its child still counts.
+    /// </summary>
+    /// <param name="caId">The CA to start from.</param>
+    /// <param name="links">Each known CA's key algorithm, certificate signature algorithm and parent.</param>
+    public static string? EdDsaInChain(Guid caId, IReadOnlyDictionary<Guid, CaChainLink> links)
+    {
+        ArgumentNullException.ThrowIfNull(links);
+        var seen = new HashSet<Guid>();
+        Guid? current = caId;
+        while (current is Guid id && seen.Add(id) && links.TryGetValue(id, out var link))
+        {
+            if (PlatformChainBuild.IsEdDsa(link.KeyAlgorithm)) return Canonical(link.KeyAlgorithm!);
+            if (PlatformChainBuild.IsEdDsa(link.SignatureAlgorithm)) return Canonical(link.SignatureAlgorithm!);
+            current = link.ParentCaId;
+        }
+        return null;
+
+        static string Canonical(string name) => name.Trim().Equals("Ed448", StringComparison.OrdinalIgnoreCase) ? "Ed448" : "Ed25519";
+    }
+
+    /// <summary>
+    /// What an operator should know about a CA whose chain carries an Ed25519 or Ed448 signature
+    /// (<see cref="EdDsaInChain"/>): one notice when this host cannot check such a chain, so the
+    /// certificates the CA issues are refused wherever the server validates a client certificate.
+    /// Empty when <paramref name="edDsaAlgorithm"/> is null or the host checks it.
+    /// </summary>
+    /// <param name="edDsaAlgorithm"><c>Ed25519</c>, <c>Ed448</c> or null.</param>
+    /// <param name="verifies">Whether the host checks the algorithm; <see cref="PlatformChainBuild.Verifies"/> when null.</param>
+    public static IReadOnlyList<CaKeyAdvisory> ChainAdvisories(string? edDsaAlgorithm, Func<string, bool>? verifies = null)
+    {
+        if (edDsaAlgorithm == null || (verifies ?? (name => PlatformChainBuild.Verifies(name)))(edDsaAlgorithm)) return [];
+        return
+        [
+            new CaKeyAdvisory(ChainNotVerifiedHere,
+                $"This server cannot check a certificate signed with {edDsaAlgorithm}. Certificate sign-in, mTLS, EST re-enrollment "
+                + "and SCEP renewal refuse the certificates this CA issues. Issuance, revocation lists and OCSP are not affected.",
+                CaKeyAdvisory.Notice,
+                "Not accepted for sign-in on this server"),
+        ];
+    }
 
     /// <summary>
     /// Why a new CA may not have this key, or null when it may. Only RSA under

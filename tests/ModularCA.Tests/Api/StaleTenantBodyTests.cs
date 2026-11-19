@@ -39,6 +39,7 @@ public sealed class StaleTenantBodyTests
         Ns + "CreateUserGrantRequest",
         Ns + "ServiceIdentityRequest",
         Ns + "GenerateSshCaKeyRequest",
+        Ns + "ProtocolDefaultUpdateRequest",
         typeof(KeyCeremonyParameters).FullName!,
     };
 

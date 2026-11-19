@@ -522,9 +522,26 @@ export default function AdminUiGuide() {
                     <li>ACME: Allow Private Address Validation (HTTP-01) lets the http-01 check reach private addresses, which an internal CA needs</li>
                     <li>ACME: Allowed Challenge Types limits what the CA offers; with none ticked it offers every type it serves. The challenge types are <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">http-01</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">dns-01</code>, and the list has a box for each. tls-alpn-01 is not served: a CA saved with it by an earlier version ignores that name, and one saved with it alone offers both types</li>
                 </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    Select a protocol with no CA selected to set what that protocol starts with on a CA
+                    created from now on: whether it is on, and the certificate profile it issues under.
+                    The Space dropdown chooses whose defaults they are. With All spaces they are the
+                    instance&apos;s; with a space they are that space&apos;s, which replace the
+                    instance&apos;s for a CA created in it. A CA that already exists is not changed.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>With nothing set, a new CA has every protocol on under the Main Certificate Profile, or the first end-entity profile by name when there is none of that name</li>
+                    <li>A profile the system keeps for its own certificates (CMP signer, OCSP responder, TSA, Web TLS) is never a default</li>
+                    <li>A new CA whose key is not RSA starts with SCEP off, whatever the default says</li>
+                    <li>The signing profile is always the new CA&apos;s own</li>
+                    <li>The instance&apos;s defaults are a system administrator&apos;s to set; a space&apos;s can also be set by someone who may manage CAs in that space</li>
+                </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/protocol-configs/&#123;caId&#125;<br />
-                    PUT /api/v1/admin/protocol-configs/&#123;caId&#125;/&#123;protocol&#125;
+                    PUT /api/v1/admin/protocol-configs/&#123;caId&#125;/&#123;protocol&#125;<br />
+                    GET /api/v1/admin/protocol-defaults<br />
+                    PUT /api/v1/admin/protocol-defaults/&#123;protocol&#125;<br />
+                    DELETE /api/v1/admin/protocol-defaults/&#123;protocol&#125;
                 </div>
             </section>
 

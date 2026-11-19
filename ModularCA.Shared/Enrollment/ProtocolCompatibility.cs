@@ -48,9 +48,16 @@ public static class ProtocolCompatibility
     /// what was asked for at creation, the certificate records what the CA actually has, and a CA
     /// imported or cross-certified from elsewhere only ever has the latter.
     /// </remarks>
-    public static string? KeyAlgorithmOf(CertificateEntity? certificate)
+    public static string? KeyAlgorithmOf(CertificateEntity? certificate) => AlgorithmsOf(certificate).KeyAlgorithm;
+
+    /// <summary>
+    /// The key algorithm of a stored certificate and the algorithm it is signed with, as
+    /// <c>CertificateUtil</c> names them; null for each that cannot be read.
+    /// </summary>
+    /// <param name="certificate">The stored certificate, or null.</param>
+    public static (string? KeyAlgorithm, string? SignatureAlgorithm) AlgorithmsOf(CertificateEntity? certificate)
     {
-        if (certificate == null) return null;
+        if (certificate == null) return (null, null);
         try
         {
             var parsed = !string.IsNullOrWhiteSpace(certificate.Pem)
@@ -58,15 +65,16 @@ public static class ProtocolCompatibility
                 : certificate.RawCertificate != null
                     ? new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(certificate.RawCertificate)
                     : null;
-            if (parsed == null) return null;
-            var algorithm = CertificateUtil.ParseCertificate(parsed).KeyAlgorithm;
-            return string.IsNullOrWhiteSpace(algorithm) ? null : algorithm;
+            if (parsed == null) return (null, null);
+            var info = CertificateUtil.ParseCertificate(parsed);
+            return (string.IsNullOrWhiteSpace(info.KeyAlgorithm) ? null : info.KeyAlgorithm,
+                string.IsNullOrWhiteSpace(info.SignatureAlgorithm) ? null : info.SignatureAlgorithm);
         }
         catch
         {
             // An unparseable stored certificate is not evidence of an incompatible key; say
             // nothing rather than refusing a configuration on a guess.
-            return null;
+            return (null, null);
         }
     }
 

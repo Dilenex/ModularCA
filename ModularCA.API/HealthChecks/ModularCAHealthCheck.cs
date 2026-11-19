@@ -227,7 +227,7 @@ public class ModularCAHealthCheck : IHealthCheck
                 .Where(c => c.NotAfter < DateTime.UtcNow.AddDays(30))
                 .Where(c => !trusted.Any(other => other.NotAfter > c.NotAfter
                     && other.SubjectDN.Equivalent(c.SubjectDN, true)
-                    && other.GetPublicKey().Equals(c.GetPublicKey())))
+                    && ModularCA.Shared.Utils.PublicKeyEquality.Same(other.GetPublicKey(), c.GetPublicKey())))
                 .ToList();
 
             if (signers.Count == 0)

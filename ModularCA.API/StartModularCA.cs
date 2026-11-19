@@ -2753,7 +2753,14 @@ else
                                 var accepted = ModularCA.Core.Services.Est.EstClientCertValidator.IsIssuedByEstCa(
                                     cert as System.Security.Cryptography.X509Certificates.X509Certificate2,
                                     anchors.EstCaCerts,
-                                    anchors.ChainCerts);
+                                    anchors.ChainCerts,
+                                    out var engineFailure);
+
+                                // The chain engine could not build the chain at all: on Windows,
+                                // every certificate of an Ed25519 or Ed448 CA. Said once here,
+                                // with the cause, beside the line every refusal gets.
+                                if (engineFailure != null)
+                                    Log.Warning("[EST] {Reason}", engineFailure);
 
                                 if (!accepted)
                                 {
@@ -2830,7 +2837,15 @@ else
                                     | System.Security.Cryptography.X509Certificates.X509VerificationFlags.IgnoreCertificateAuthorityRevocationUnknown
                                     | System.Security.Cryptography.X509Certificates.X509VerificationFlags.IgnoreRootRevocationUnknown;
 
-                                return buildChain.Build(x509);
+                                // A chain the engine cannot build at all (Windows, for a
+                                // certificate of an Ed25519 or Ed448 CA) is a refused handshake
+                                // with the cause in the log, not an exception inside it.
+                                var built = ModularCA.Shared.Utils.PlatformChainBuild.TryBuild(buildChain, x509, out var engineFailure);
+                                if (engineFailure != null)
+                                    Log.Warning(
+                                        "[mTLS] Client certificate rejected at handshake on {Sni}: subject {Subject}, issuer {Issuer}. {Reason}",
+                                        sni, x509.Subject, x509.Issuer, engineFailure);
+                                return built;
                             };
                         }
 

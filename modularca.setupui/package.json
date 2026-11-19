@@ -1,6 +1,6 @@
 {
     "name": "modularca-setupui",
-    "version": "0.4.6-dev.1.6",
+    "version": "0.4.6-dev.1.14",
     "private": true,
     "type": "module",
     "scripts": {

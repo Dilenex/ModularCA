@@ -358,6 +358,7 @@ const WizardContent: React.FC = () => {
                     <RootCaConfig
                         data={data.rootCa}
                         orgName={data.organization.orgName}
+                        setupToken={setupToken}
                         onChange={rootCa => setData({ ...data, rootCa })}
                     />
                 );

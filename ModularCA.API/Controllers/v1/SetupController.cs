@@ -552,7 +552,8 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     }
 
     /// <summary>
-    /// Returns available algorithms, key sizes, and default values for the setup wizard UI.
+    /// Returns available algorithms, key sizes, and default values for the setup wizard UI,
+    /// and which root key algorithms this host cannot check a chain of.
     /// The default SAN list is pre-populated from the host's own DNS name
     /// plus the incoming <c>Host</c> header so the issued Web TLS certificate matches the
     /// address the operator used to reach the wizard. Defaults remain merge-only — any
@@ -625,7 +626,8 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
                 ValidityYears = 10
             },
             DefaultFeatures = new SetupFeatures(),
-            DefaultWebTlsCertificate = webTlsDefaults
+            DefaultWebTlsCertificate = webTlsDefaults,
+            UnverifiableChainAlgorithms = [.. new[] { "Ed25519", "Ed448" }.Where(name => !PlatformChainBuild.Verifies(name))]
         };
 
         return Ok(defaults);

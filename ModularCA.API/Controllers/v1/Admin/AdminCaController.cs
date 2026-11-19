@@ -316,11 +316,19 @@ namespace ModularCA.API.Controllers.v1.Admin
             // it the CA detail page and the Distribution service-URL tab, which both read this feed).
             var visited = new HashSet<Guid>();
 
+            // Each CA's key and the signature on its certificate, read once: the chain notice
+            // below walks them upward through the CAs in this answer.
+            var chainLinks = cas.ToDictionary(ca => ca.Id, ca =>
+            {
+                var (key, signature) = ModularCA.Shared.Enrollment.ProtocolCompatibility.AlgorithmsOf(ca.Certificate);
+                return new CaChainLink(key, signature, ca.ParentCaId);
+            });
+
             object MapCa(Shared.Entities.CertificateAuthorityEntity ca)
             {
                 visited.Add(ca.Id);
 
-                var keyAlgorithm = ModularCA.Shared.Enrollment.ProtocolCompatibility.KeyAlgorithmOf(ca.Certificate);
+                var keyAlgorithm = chainLinks[ca.Id].KeyAlgorithm;
 
                 // Protocols disabled system-wide are left out here as they are on the protocol
                 // configuration page: the row stays in the table, but a protocol this deployment
@@ -387,8 +395,10 @@ namespace ModularCA.API.Controllers.v1.Admin
                     KeyAlgorithm = keyAlgorithm,
                     // What to know about the CA's own key: an RSA key under 3072 bits should be replaced.
                     // and what its certificate and key have to say over time (CaCryptoperiod).
+                    // And one about this host: it cannot check a chain signed with Ed25519 or Ed448.
                     KeyAdvisories = CaKeyPolicy.Advisories(ca.Certificate)
-                        .Concat(lifecycle.TryGetValue(ca.Id, out var period) ? period.Advisories : []).ToList(),
+                        .Concat(lifecycle.TryGetValue(ca.Id, out var period) ? period.Advisories : [])
+                        .Concat(CaKeyPolicy.ChainAdvisories(CaKeyPolicy.EdDsaInChain(ca.Id, chainLinks))).ToList(),
                     Cryptoperiod = lifecycle.TryGetValue(ca.Id, out var report) ? new
                     {
                         report.Facts.IsRoot,

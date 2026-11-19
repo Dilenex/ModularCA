@@ -107,7 +107,10 @@ public sealed class UpstreamTrustPolicy
     /// Judges one certificate under <paramref name="mode"/>: the pinned key, a chain to the
     /// shared CA (name mismatch tolerated, since a node is reached by address), anything under
     /// the loopback exception, and under <see cref="UpstreamTrustMode.System"/> only a
-    /// certificate the handler found no fault with.
+    /// certificate the handler found no fault with. A chain to the shared CA that the chain
+    /// engine cannot build at all is refused and logged with the reason
+    /// (<see cref="ModularCA.Shared.Utils.PlatformChainBuild"/>): on Windows, a node certificate
+    /// issued by an Ed25519 or Ed448 CA.
     /// </summary>
     public bool Accept(UpstreamTrustMode mode, X509Certificate2? certificate, SslPolicyErrors errors, string? pinnedSpki)
     {
@@ -123,7 +126,12 @@ public sealed class UpstreamTrustPolicy
                     chain.ChainPolicy.CustomTrustStore.AddRange(_sharedCa);
                     chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
                     chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
-                    return chain.Build(certificate);
+                    var built = ModularCA.Shared.Utils.PlatformChainBuild.TryBuild(chain, certificate, out var engineFailure);
+                    if (engineFailure != null)
+                        Serilog.Log.Warning(
+                            "Ingress: the upstream certificate {Subject} issued by {Issuer} was refused. {Reason}",
+                            certificate.Subject, certificate.Issuer, engineFailure);
+                    return built;
                 }
             case UpstreamTrustMode.AcceptAnyLoopback:
                 return true;

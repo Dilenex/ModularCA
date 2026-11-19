@@ -60,8 +60,9 @@ public class MtlsMiddleware
     /// Evaluates the incoming request against mTLS policy. If mTLS was enabled at start and
     /// the request path matches a required path as configured now, a valid client certificate
     /// must be presented. Returns 403 if no certificate is provided, if the certificate
-    /// is not trusted, or if it was issued by one of this instance's CAs and is revoked, on hold,
-    /// not on record, or under a CA that is revoked, on hold, disabled or deleted. Returns 403
+    /// is not trusted (or its chain cannot be built on this host at all, which is logged with
+    /// the reason: <see cref="ModularCA.Shared.Utils.PlatformChainBuild"/>), or if it was issued
+    /// by one of this instance's CAs and is revoked, on hold, not on record, or under a CA that is revoked, on hold, disabled or deleted. Returns 403
     /// too when no database is available to check that against, rather than letting the
     /// certificate through unchecked.
     /// </summary>
@@ -119,8 +120,15 @@ public class MtlsMiddleware
         foreach (var ca in _trustedCas)
             chain.ChainPolicy.CustomTrustStore.Add(ca);
 
-        if (!chain.Build(clientCert))
+        if (!ModularCA.Shared.Utils.PlatformChainBuild.TryBuild(chain, clientCert, out var engineFailure))
         {
+            // The client is told the same either way; the log says when the chain engine could
+            // not build the chain at all, which on Windows is every certificate of an Ed25519 or
+            // Ed448 CA.
+            if (engineFailure != null)
+                context.RequestServices?.GetService<ILogger<MtlsMiddleware>>()?.LogWarning(
+                    "mTLS: client certificate {Subject} issued by {Issuer} was refused. {Reason}",
+                    clientCert.Subject, clientCert.Issuer, engineFailure);
             context.Response.StatusCode = 403;
             context.Response.ContentType = "text/plain";
             await context.Response.WriteAsync("Client certificate not trusted");

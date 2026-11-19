@@ -2472,6 +2472,48 @@ namespace ModularCA.Database.Migrations
                     b.ToTable("PasswordPolicy");
                 });
 
+            modelBuilder.Entity("ModularCA.Shared.Entities.ProtocolDefaultEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CertProfileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Protocol")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("citext");
+
+                    b.Property<Guid?>("SpaceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CertProfileId");
+
+                    b.HasIndex("Protocol")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ProtocolDefaults_Protocol_Instance")
+                        .HasFilter("\"SpaceId\" IS NULL");
+
+                    b.HasIndex("SpaceId", "Protocol")
+                        .IsUnique()
+                        .HasFilter("\"SpaceId\" IS NOT NULL");
+
+                    b.ToTable("ProtocolDefaults", t =>
+                        {
+                            t.HasCheckConstraint("CK_ProtocolDefaults_Protocol_Length", "length(\"Protocol\") <= 16");
+                        });
+                });
+
             modelBuilder.Entity("ModularCA.Shared.Entities.ProtocolRateLimitEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4870,6 +4912,23 @@ namespace ModularCA.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("ModularCA.Shared.Entities.ProtocolDefaultEntity", b =>
+                {
+                    b.HasOne("ModularCA.Shared.Entities.CertProfileEntity", "CertProfile")
+                        .WithMany()
+                        .HasForeignKey("CertProfileId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("ModularCA.Shared.Entities.SpaceEntity", "Space")
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("CertProfile");
+
+                    b.Navigation("Space");
                 });
 
             modelBuilder.Entity("ModularCA.Shared.Entities.RefreshTokenEntity", b =>

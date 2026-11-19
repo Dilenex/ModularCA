@@ -15,6 +15,10 @@ import { useAuth } from '../context/AuthContext';
 import { inputClass as inputCls, labelClass as labelCls } from '@shared/components/forms';
 import { actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
 import { SshGroupLoginNames } from '../components/SshLoginNameGrants';
+import { keyAdvisoriesOf } from './tighterDefaults';
+
+/** The advisory the server puts on a CA whose chain this host cannot check (CaKeyPolicy.ChainNotVerifiedHere). */
+const CHAIN_NOT_VERIFIED_HERE = 'CaChainNotVerifiedHere';
 
 function templateLabel(t: string | null): string { return t || 'Custom'; }
 
@@ -49,7 +53,9 @@ const GroupDetail: React.FC = () => {
         setError(null);
         Promise.all([
             apiGet<any>(`/api/v1/admin/groups/${id}`),
-            apiGet<any>('/api/v1/admin/authorities').catch(() => []),
+            // The hierarchy feed, not the plain list: it carries each CA's advisories, which
+            // the mTLS signing CA choice below reads.
+            apiGet<any>('/api/v1/admin/authorities/hierarchy').catch(() => []),
             apiGet<any>('/api/v1/admin/users').catch(() => []),
         ]).then(([g, authData, usersData]) => {
             if (cancelled) return;
@@ -182,6 +188,9 @@ const GroupDetail: React.FC = () => {
 
     const members: any[] = group.members || [];
     const eligibleCas = authorities.filter((ca: any) => !ca.isSshCa && (ca.label || '').toLowerCase() !== 'system-signing-ca' && (ca.type || '').toLowerCase() !== 'root');
+    // Set when the chosen CA's chain is signed with Ed25519 or Ed448 and this server cannot check it.
+    const mtlsChainAdvisory = keyAdvisoriesOf(authorities.find((ca: any) => ca.id === form.mtlsSigningCaId))
+        .find((a) => a.reason === CHAIN_NOT_VERIFIED_HERE) || null;
     const eligibleUsers = allUsers.filter((u) => !members.some((m: any) => m.id === u.id || m.userId === u.id));
     const toggleSelectUser = (uid: string) => setSelectedUserIds((prev) => prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid]);
 
@@ -234,6 +243,13 @@ const GroupDetail: React.FC = () => {
                                                 {eligibleCas.map((ca) => <option key={ca.id} value={ca.id}>{ca.name}</option>)}
                                             </select>
                                             <p className="text-[10px] text-ink-muted mt-1">Only non-Root issuing/intermediate CAs are eligible.</p>
+                                            {mtlsChainAdvisory && (
+                                                <InlineNotice
+                                                    severity="warning"
+                                                    className="mt-2"
+                                                    notice={{ title: 'Certificate sign-in will not work with this CA', detail: mtlsChainAdvisory.message, code: mtlsChainAdvisory.reason }}
+                                                />
+                                            )}
                                         </>
                                     )}
                                 </div>

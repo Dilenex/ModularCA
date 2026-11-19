@@ -1034,8 +1034,16 @@ public class KeystoreService : IDisposable
 
 
     /// <summary>
-    /// Matches private keys with their corresponding public certificates by comparing public key material.
+    /// Matches private keys with their corresponding public certificates by comparing public key
+    /// material (<see cref="ModularCA.Shared.Utils.PublicKeyEquality.Same"/>). A certificate
+    /// whose key is not among <paramref name="privateKeys"/> gets no pair.
     /// </summary>
+    /// <remarks>
+    /// The comparison used to be BouncyCastle's <c>Equals</c>, which for an Ed25519, Ed448,
+    /// ML-DSA or SLH-DSA key is true against any other public key. Such a certificate was paired
+    /// with the first private key in the keystore, whatever its type, so after a restart a CA
+    /// with one of those keys either could not sign or signed with another CA's key.
+    /// </remarks>
     internal static List<CertWithKey> MatchCertsWithKeys(List<CertKey> privateKeys, List<X509Certificate> publicCerts)
     {
         var matches = new List<CertWithKey>();
@@ -1050,7 +1058,7 @@ public class KeystoreService : IDisposable
                 {
                     var derivedPublic = GetPublicFromPrivate(key.PrivateKey);
 
-                    if (certPublicKey.Equals(derivedPublic))
+                    if (ModularCA.Shared.Utils.PublicKeyEquality.Same(certPublicKey, derivedPublic))
                     {
                         matches.Add(new CertWithKey(cert, key.PrivateKey));
                         break;

@@ -41,7 +41,29 @@ public static class EstClientCertValidator
         X509Certificate2? clientCert,
         IReadOnlyList<X509Certificate2> estCaCerts,
         IReadOnlyList<X509Certificate2>? intermediates = null)
+        => IsIssuedByEstCa(clientCert, estCaCerts, intermediates, out _);
+
+    /// <summary>
+    /// <see cref="IsIssuedByEstCa(X509Certificate2?, IReadOnlyList{X509Certificate2}, IReadOnlyList{X509Certificate2}?)"/>,
+    /// also saying when the answer is a refusal because the chain engine could not build the
+    /// chain at all. On Windows that is every certificate of an Ed25519 or Ed448 CA, which used
+    /// to leave this method as an exception inside the TLS handshake.
+    /// </summary>
+    /// <param name="clientCert">The certificate presented in the TLS handshake.</param>
+    /// <param name="estCaCerts">Certificates of the CAs that currently have EST enabled.</param>
+    /// <param name="intermediates">Additional certificates needed to complete a chain.</param>
+    /// <param name="engineFailure">
+    /// Why the chain engine could not answer (<see cref="ModularCA.Shared.Utils.PlatformChainBuild.TryBuild"/>),
+    /// for the caller's log; null when the engine answered, whatever the answer.
+    /// </param>
+    /// <returns><c>true</c> when the certificate chains to an EST-enabled CA.</returns>
+    public static bool IsIssuedByEstCa(
+        X509Certificate2? clientCert,
+        IReadOnlyList<X509Certificate2> estCaCerts,
+        IReadOnlyList<X509Certificate2>? intermediates,
+        out string? engineFailure)
     {
+        engineFailure = null;
         if (clientCert == null)
             return false;
 
@@ -98,7 +120,7 @@ public static class EstClientCertValidator
             | X509VerificationFlags.IgnoreCertificateAuthorityRevocationUnknown
             | X509VerificationFlags.IgnoreRootRevocationUnknown;
 
-        if (!chain.Build(clientCert))
+        if (!ModularCA.Shared.Utils.PlatformChainBuild.TryBuild(chain, clientCert, out engineFailure))
             return false;
 
         // The chain is valid, but valid under what? With a shared root, every certificate the

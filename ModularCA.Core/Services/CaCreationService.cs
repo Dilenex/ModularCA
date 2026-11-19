@@ -797,19 +797,23 @@ public class CaCreationService(
             EnsureIssuedCertCarriesEku(tsaCert, IdKpTimeStampingOid, "TSA", creatingCa: true);
             EnsureIssuedCertCarriesEku(ocspCert, IdKpOcspSigningOid, "OCSP Responder", creatingCa: true);
 
-            // Seed default protocol configs using the per-CA signing profile
-            var defaultCertProfile = await DefaultLeafProfileAsync(db, caEntity.Id, spaceId);
-            if (defaultCertProfile != null)
+            // Seed the protocol configurations from the defaults for the CA's scope (the space's,
+            // else the instance's, else the built-in rule), with the per-CA signing profile. A
+            // protocol that cannot run on this CA's key starts off whatever its default says.
+            // With no leaf profile at all there is nothing to issue under, and no row is written.
+            var protocolDefaults = await ProtocolDefaults.ResolveAsync(db, spaceId, caEntity.Id);
+            if (protocolDefaults.Any(d => d.CertProfileId != null))
             {
-                foreach (var protocol in new[] { "ACME", "EST", "SCEP", "CMP", "MSAE", "OCSP" })
+                var caKeyAlgorithm = CertificateUtil.ParseCertificate(newCaCert).KeyAlgorithm;
+                foreach (var protocolDefault in protocolDefaults)
                 {
                     db.CaProtocolConfigs.Add(new CaProtocolConfigEntity
                     {
                         CaId = caEntity.Id,
-                        Protocol = protocol,
-                        IsEnabled = true,
+                        Protocol = protocolDefault.Protocol,
+                        IsEnabled = ProtocolDefaults.StartsEnabled(protocolDefault, caKeyAlgorithm),
                         SigningProfileId = signingProfile.Id,
-                        CertProfileId = defaultCertProfile.Id,
+                        CertProfileId = protocolDefault.CertProfileId,
                     });
                 }
                 await db.SaveChangesAsync();
@@ -1450,17 +1454,15 @@ public class CaCreationService(
     }
 
     /// <summary>
-    /// The leaf profile a new CA's default protocol configurations use: the first, by name then
-    /// id, of the non-CA profiles <see cref="CertProfileScope"/> admits for CA
-    /// <paramref name="caId"/> of <paramref name="spaceId"/>; null when there is none.
+    /// The leaf profile a new CA's protocol configurations use where no default names one
+    /// (<see cref="ProtocolDefaults.BuiltInLeafProfileAsync"/>): of the non-CA profiles
+    /// <see cref="CertProfileScope"/> admits for CA <paramref name="caId"/> of
+    /// <paramref name="spaceId"/>, never one the application keeps for its own certificates, the
+    /// Main Certificate Profile when it is among them, else the first by name then id; null when
+    /// there is none.
     /// </summary>
     internal static Task<CertProfileEntity?> DefaultLeafProfileAsync(ModularCADbContext db, Guid caId, Guid? spaceId)
-        => db.CertProfiles
-            .Where(cp => !cp.IsCaProfile
-                && ((cp.SpaceId == null && cp.CertificateAuthorityId == null)
-                    || (cp.SpaceId == spaceId && (cp.CertificateAuthorityId == null || cp.CertificateAuthorityId == caId))))
-            .OrderBy(cp => cp.Name).ThenBy(cp => cp.Id)
-            .FirstOrDefaultAsync();
+        => ProtocolDefaults.BuiltInLeafProfileAsync(db, caId, spaceId);
 
     /// <summary>
     /// Throws <see cref="ResourceNotFoundException"/> when CA certificate profile

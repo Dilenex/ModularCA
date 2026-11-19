@@ -13,8 +13,10 @@ import { DetailField } from '@shared/components/cards/DetailField';
 import { StepUpOps } from '@shared/generated';
 import { ToggleField, inputClass, labelClass } from '@shared/components/forms';
 import ProtocolMap from './ProtocolMap';
+import ProtocolDefaults from './ProtocolDefaults';
+import { defaultsScope } from './protocolDefaultsModel';
 import { NO_SPACE, caIdOf, filterCas, inSpace, spaceOptions, toMapCa } from './protocolMapModel';
-import { advisoriesOf, openEnrollmentNotice, type ProtocolAdvisory } from './protocolAdvisories';
+import { advisoriesOf, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
 import {
     failedProfileLists, initialProtocolConfigState, itemsOf, protocolConfigReducer, saveTarget, settleProtocolConfigPage,
     shownConfigs, type PageList, ACME_CHALLENGE_OPTIONS, servedChallengeTypes,
@@ -179,6 +181,8 @@ const ProtocolConfig: React.FC = () => {
         if (selectedMapCa && !inSpace(selectedMapCa, value)) selectCa('');
     };
     const clearSelection = () => { selectCa(''); setExpandedProtocol(null); };
+    // The scope of the defaults shown for a protocol selected alone: the space the dropdown names, else the instance.
+    const defaultsSpaceId = defaultsScope(spaceFilter);
     const caKeyAlgorithm: string = selectedCa?.keyAlgorithm || '';
     // Only the selected CA's own signing profiles: the API refuses any other.
     const caSigningProfiles = selectedCa?.certificateId
@@ -327,11 +331,28 @@ const ProtocolConfig: React.FC = () => {
                 );
             })}
 
-            {!selectedCaId && !loading && !error && (
-                <div className="bg-raised border border-line rounded-lg p-6 text-center">
-                    <p className="text-sm text-ink-muted">Select a CA to see its protocol settings.</p>
-                </div>
+            {/* A protocol with no CA: what it starts with on a new CA, for the instance or the space the dropdown names. */}
+            {!selectedCaId && expandedProtocol && !loading && !error && (
+                <ProtocolDefaults
+                    protocol={expandedProtocol}
+                    spaceId={defaultsSpaceId}
+                    spaceName={defaultsSpaceId ? (spaceChoices.find((space) => space.id === defaultsSpaceId)?.name ?? 'the space in scope') : null}
+                    certProfiles={certProfiles}
+                    certProfilesFailed={!certProfileList.ok}
+                    selectClass={selectClass}
+                />
             )}
+            {/* Under the defaults card the hint is one small line; with nothing selected it is a panel. */}
+            {!selectedCaId && !loading && !error && (expandedProtocol ? (
+                // Nothing to select when the space and filter leave no CA listed.
+                listedCas.length > 0 && <p className="text-xs text-ink-muted">{`Select a CA to see its ${expandedProtocol} settings.`}</p>
+            ) : (
+                <div className="bg-raised border border-line rounded-lg p-6 text-center">
+                    <p className="text-sm text-ink-muted">
+                        Select a CA to see its protocol settings, or a protocol to set what it starts with on a new CA.
+                    </p>
+                </div>
+            ))}
         </>
     );
 
@@ -505,7 +526,7 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
         <div className="bg-raised border border-line rounded-lg overflow-hidden">
             <button
                 onClick={onToggleExpand}
-                className="w-full px-4 py-3 flex items-center gap-3 text-left hover:bg-hover bg-sunken transition-colors"
+                className="w-full px-4 py-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-left hover:bg-hover bg-sunken transition-colors"
             >
                 <span className="text-ink-muted text-xs"><Chevron open={expanded} className="w-3 h-3" /></span>
                 <span className="text-sm font-semibold text-ink">{protocol}</span>
@@ -518,13 +539,16 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                     <StatusBadge status="disabled" label="Not Configured" />
                 )}
                 {advisories.length > 0 && (
-                    <span className="text-xs font-medium text-warn">Cannot run on this CA</span>
+                    <span className="text-xs font-medium text-warn whitespace-nowrap">Cannot run on this CA</span>
                 )}
                 {openEnrollmentNotice(config, true) && (
-                    <span className="text-xs font-medium text-warn">No challenge password</span>
+                    <span className="text-xs font-medium text-warn whitespace-nowrap">No challenge password</span>
+                )}
+                {systemProfileNotice(config) && (
+                    <span className="text-xs font-medium text-warn whitespace-nowrap">System profile</span>
                 )}
                 {config?.signingProfileName && (
-                    <span className="text-xs text-ink-muted ml-auto">Signing: {config.signingProfileName}</span>
+                    <span className="text-xs text-ink-muted ml-auto min-w-0 truncate">Signing: {config.signingProfileName}</span>
                 )}
             </button>
             {expanded && (
@@ -536,6 +560,15 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                             notice={{ title: `${protocol} cannot run on this CA`, detail: a.message, code: a.reason }}
                         />
                     ))}
+                    {/* Follows the picker, so it goes as soon as another profile is chosen. */}
+                    {(() => {
+                        const chosen = certProfiles.find((p: any) => p.id === form.certProfileId);
+                        const notice = systemProfileNotice({ protocol, certProfileName: chosen?.name ?? (form.certProfileId ? config?.certProfileName : null) });
+                        return notice && (
+                            <InlineNotice severity="warning"
+                                notice={{ title: `${protocol} issues under a system profile`, detail: notice.message, code: notice.reason }} />
+                        );
+                    })()}
                     {/* Common fields */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
