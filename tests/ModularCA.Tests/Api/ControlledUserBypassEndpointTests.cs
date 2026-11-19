@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using ModularCA.Auth.Interfaces;
 using ModularCA.Core.Services;
@@ -511,15 +512,103 @@ public sealed class ControlledUserBypassEndpointTests
         Assert.False(config.LdapAuth.Enabled);
     }
 
+    /// <summary>
+    /// A settings store nothing may call. The settings have not been moved into a store in these
+    /// tests, so a save writes the file only; the store is there because the endpoint asks the
+    /// request's services for one before it saves through them.
+    /// </summary>
+    public class UnusedSettingsStore : DispatchProxy
+    {
+        /// <inheritdoc />
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => throw new InvalidOperationException($"The settings store was called ({targetMethod?.Name}); the store is not in use here.");
+    }
+
+    /// <summary>
+    /// The services a request carries for saving settings, with <c>config.yaml</c> at
+    /// <paramref name="configPath"/>. Without them a settings endpoint fails and saves nothing;
+    /// it used to save the whole configuration to <c>config/config.yaml</c> under the
+    /// application directory, which for a test is the output directory every test shares.
+    /// </summary>
+    private static IServiceProvider SavingTo(string configPath, ModularCA.Shared.Models.Config.SystemConfig config, ModularCA.Shared.Utils.EnvVarConfigOverlay overlay)
+        => new ServiceCollection()
+            .AddSingleton(new ModularCA.Core.Services.Settings.SettingsPersistence(config, overlay, configPath))
+            .AddSingleton(DispatchProxy.Create<ModularCA.Shared.Settings.ISettingsStore, UnusedSettingsStore>())
+            .BuildServiceProvider();
+
     [Fact]
     public async Task Ldap_group_mapping_and_search_changes_are_super_only()
     {
         var w = new ControlledUserWorld();
         var config = LdapConfig();
         var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
-        object Ldap(Guid actor) => New(Ns + "AdminLdapController", actor, sync, config, new RecordingAuditService(), new CurrentUserStub(actor),
-            new ModularCA.Shared.Utils.EnvVarConfigOverlay());
+        // The two accepted changes below are saved. They go to a file of this test's own.
+        var saved = Path.Combine(Path.GetTempPath(), $"mca-ldap-save-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(saved);
+        var savedConfig = Path.Combine(saved, "config.yaml");
+        var overlay = new ModularCA.Shared.Utils.EnvVarConfigOverlay();
+        var services = SavingTo(savedConfig, config, overlay);
+        object Ldap(Guid actor)
+        {
+            var controller = New(Ns + "AdminLdapController", actor, sync, config, new RecordingAuditService(), new CurrentUserStub(actor), overlay);
+            ((ControllerBase)controller).HttpContext.RequestServices = services;
+            return controller;
+        }
+        try
+        {
+            await LdapGroupChangesAsync(w, config, Ldap);
+            Assert.Contains("ou=people,dc=example", File.ReadAllText(savedConfig));
+        }
+        finally
+        {
+            Directory.Delete(saved, recursive: true);
+        }
+    }
 
+    /// <summary>
+    /// The LDAP endpoint tolerates a <c>config.yaml</c> it cannot write: the change applies in
+    /// memory and the request succeeds. A request without the settings services is not that
+    /// case. It fails, and nothing is written to the directory every test shares, where the
+    /// whole configuration used to go.
+    /// </summary>
+    [Fact]
+    public async Task An_ldap_change_fails_without_the_settings_services_and_is_accepted_with_a_file_it_cannot_write()
+    {
+        var w = new ControlledUserWorld();
+        var config = LdapConfig();
+        var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+        var overlay = new ModularCA.Shared.Utils.EnvVarConfigOverlay();
+        object Ldap() => New(Ns + "AdminLdapController", w.Super, sync, config, new RecordingAuditService(), new CurrentUserStub(w.Super), overlay);
+        object Change() => Body(Ns + "UpdateGroupMappingsRequest", ("GroupSearchBaseDn", "ou=people,dc=example"));
+
+        // The old fallback wrote here whenever config/ existed.
+        Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "config"));
+        var shared = Path.Combine(AppContext.BaseDirectory, "config", "config.yaml");
+        var before = File.Exists(shared) ? File.ReadAllBytes(shared) : null;
+
+        var missing = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Call(Ldap(), "UpdateGroupMappings", Change(), w.Controlled));
+        Assert.Equal("ModularCA.API.Controllers.v1.Admin.SettingsServicesMissingException", missing.GetType().FullName);
+        Assert.Contains("Nothing was written", missing.Message);
+        Assert.Equal(before, File.Exists(shared) ? File.ReadAllBytes(shared) : null);
+
+        // A file that cannot be written (its path is a directory) is still tolerated.
+        var unwritable = Path.Combine(Path.GetTempPath(), $"mca-ldap-unwritable-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(unwritable);
+        try
+        {
+            var controller = Ldap();
+            ((ControllerBase)controller).HttpContext.RequestServices = SavingTo(unwritable, config, overlay);
+            Assert.Equal(200, Status(await Call(controller, "UpdateGroupMappings", Change(), w.Controlled)));
+            Assert.Empty(Directory.GetFileSystemEntries(unwritable));
+        }
+        finally
+        {
+            Directory.Delete(unwritable, recursive: true);
+        }
+    }
+
+    private static async Task LdapGroupChangesAsync(ControlledUserWorld w, ModularCA.Shared.Models.Config.SystemConfig config, Func<Guid, object> Ldap)
+    {
         foreach (var actor in new[] { w.Operator, w.SystemAdmin })
         {
             Assert.Equal(403, Status(await Call(Ldap(actor), "UpdateGroupMappings",

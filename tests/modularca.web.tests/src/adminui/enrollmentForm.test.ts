@@ -27,13 +27,12 @@ const base: EnrollmentFormState = {
 const refOk = (v: string) => (v.trim() ? null : 'Reference value is required.');
 
 describe('the protocol catalog', () => {
-    it('offers exactly the four protocols, QR first and CMP last', () => {
-        expect(ENROLLMENT_PROTOCOLS.map(p => p.value)).toEqual(['QR', 'EST', 'SCEP', 'CMP']);
+    it('offers exactly the protocols the server redeems a credential under, QR first and CMP last', () => {
+        expect(ENROLLMENT_PROTOCOLS.map(p => p.value)).toEqual(['QR', 'SCEP', 'CMP']);
     });
 
     it('maps each protocol to how it is created', () => {
         expect(enrollmentKind('QR')).toBe('token');
-        expect(enrollmentKind('EST')).toBe('token');
         expect(enrollmentKind('SCEP')).toBe('token');
         expect(enrollmentKind('CMP')).toBe('cmp');
     });
@@ -45,9 +44,16 @@ describe('the protocol catalog', () => {
         expect(enrollmentProtocolMeta('ACME')).toBeUndefined();
     });
 
+    it('does not offer EST, which reads no enrollment token', () => {
+        // The server refuses a token restricted to EST; the form cannot be submitted for it.
+        expect(enrollmentKind('EST')).toBeNull();
+        expect(enrollmentProtocolMeta('EST')).toBeUndefined();
+        expect(validateEnrollmentForm({ ...base, protocol: 'EST' }, refOk)).toBe('Choose a protocol.');
+    });
+
     it('shows the QR result only for the QR protocol', () => {
         expect(showsQrResult('QR')).toBe(true);
-        for (const p of ['EST', 'SCEP', 'CMP', '']) expect(showsQrResult(p)).toBe(false);
+        for (const p of ['SCEP', 'CMP', 'EST', '']) expect(showsQrResult(p)).toBe(false);
     });
 
     it('gives every protocol a label and a description', () => {
@@ -64,7 +70,7 @@ describe('validation', () => {
     });
 
     it('accepts a token protocol with no protocol-specific fields', () => {
-        for (const protocol of ['QR', 'EST', 'SCEP']) {
+        for (const protocol of ['QR', 'SCEP']) {
             expect(validateEnrollmentForm({ ...base, protocol }, refOk)).toBeNull();
         }
     });
@@ -84,17 +90,17 @@ describe('validation', () => {
     });
 
     it('does not demand CMP fields for a token protocol', () => {
-        // referenceValue and signingProfileId are empty here, and that must be fine for EST.
-        expect(validateEnrollmentForm({ ...base, protocol: 'EST', referenceValue: '', signingProfileId: '' }, refOk)).toBeNull();
+        // referenceValue and signingProfileId are empty here, and that must be fine for SCEP.
+        expect(validateEnrollmentForm({ ...base, protocol: 'SCEP', referenceValue: '', signingProfileId: '' }, refOk)).toBeNull();
     });
 
     it('blocks a token with an invalid restriction row', () => {
-        expect(validateEnrollmentForm({ ...base, protocol: 'EST', subjectRestriction: [{ type: 'DN', value: 'Acme' }] }, refOk))
+        expect(validateEnrollmentForm({ ...base, protocol: 'SCEP', subjectRestriction: [{ type: 'DN', value: 'Acme' }] }, refOk))
             .toBe(RESTRICTIONS_REASON);
-        expect(validateEnrollmentForm({ ...base, protocol: 'EST', sanRestriction: [{ type: 'DNS', value: '*.acme.test' }] }, refOk))
+        expect(validateEnrollmentForm({ ...base, protocol: 'SCEP', sanRestriction: [{ type: 'DNS', value: '*.acme.test' }] }, refOk))
             .toBe(RESTRICTIONS_REASON);
         // A blank row is dropped, not an error.
-        expect(validateEnrollmentForm({ ...base, protocol: 'EST', sanRestriction: [{ type: 'DNS', value: '' }] }, refOk)).toBeNull();
+        expect(validateEnrollmentForm({ ...base, protocol: 'SCEP', sanRestriction: [{ type: 'DNS', value: '' }] }, refOk)).toBeNull();
     });
 
     it('ignores restriction rows for CMP, which sends none', () => {
@@ -103,7 +109,7 @@ describe('validation', () => {
     });
 
     it('sends a DN value with a space as one pattern', () => {
-        const body = buildTokenRequest({ ...base, protocol: 'EST',
+        const body = buildTokenRequest({ ...base, protocol: 'SCEP',
             subjectRestriction: [{ type: 'DNS', value: 'acme.test' }, { type: 'DN', value: 'O=Acme Corp' }] });
         expect(body.subjectRestriction).toBe('acme.test; O=Acme Corp');
     });
@@ -111,14 +117,14 @@ describe('validation', () => {
 
 describe('request bodies', () => {
     it('the token body carries the selected protocol as the restriction', () => {
-        const body = buildTokenRequest({ ...base, protocol: 'EST', signingProfileId: '' });
-        expect(body).toEqual({ scope: 'Instance', scopeId: null, signingProfileId: null, expiresInHours: 48, maxUses: 5, subjectRestriction: 'O=Acme', sanRestriction: 'acme.test', protocol: 'EST' });
+        const body = buildTokenRequest({ ...base, protocol: 'SCEP', signingProfileId: '' });
+        expect(body).toEqual({ scope: 'Instance', scopeId: null, signingProfileId: null, expiresInHours: 48, maxUses: 5, subjectRestriction: 'O=Acme', sanRestriction: 'acme.test', protocol: 'SCEP' });
     });
 
     it('the token body carries the chosen scope and the signing profile', () => {
         const atCa = buildTokenRequest({ ...base, protocol: 'SCEP', tokenScope: 'ca:r3', signingProfileId: 'sp3' });
         expect(atCa).toMatchObject({ scope: 'Ca', scopeId: 'r3', signingProfileId: 'sp3' });
-        expect(buildTokenRequest({ ...base, protocol: 'EST', tokenScope: 'space:stg' })).toMatchObject({ scope: 'Space', scopeId: 'stg' });
+        expect(buildTokenRequest({ ...base, protocol: 'SCEP', tokenScope: 'space:stg' })).toMatchObject({ scope: 'Space', scopeId: 'stg' });
     });
 
     it('the token body sends null for blank restrictions and 0 for blank uses', () => {

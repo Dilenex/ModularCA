@@ -15,6 +15,7 @@ public static class MigrationCheckLabels
             ["20260929051025_FoldSystemTenant"] = ["P1", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "7"],
             ["20261002063527_InstanceUniqueCaNames"] = ["P1", "P2", "P3", "P4", "P5"],
             ["20261003072435_RenameTenantToSpace"] = ["P1", "P2", "6"],
+            ["20261118163333_SerialNumbersInWholeOctets"] = ["P1", "P2", "P3"],
         };
 
     /// <summary>True when <paramref name="commandText"/> can refuse: it raises an exception.</summary>

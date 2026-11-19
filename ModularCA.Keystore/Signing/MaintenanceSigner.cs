@@ -60,7 +60,29 @@ public static class MaintenanceSigner
         ArgumentNullException.ThrowIfNull(yamlPath);
         ArgumentNullException.ThrowIfNull(appConnectionString);
 
-        var bootstrap = SignerBootstrap.Unlock(yamlPath, keystoresDirectory, appConnectionString);
+        return CreateOver(SignerBootstrap.Unlock(yamlPath, keystoresDirectory, appConnectionString),
+            keystoresDirectory, yamlPath, appConnectionString);
+    }
+
+    /// <summary>
+    /// Creates an in-process signer over keystores that are unlocked already: the settings step of
+    /// a start, which unwraps the secret settings before the web host exists, uses the unlock the
+    /// node will run on instead of making one of its own. Unlocking derives a key from each
+    /// keystore's passphrase, which is slow on purpose, so a second unlock doubles the time a start
+    /// spends on it. The signer shares the registry of <paramref name="bootstrap"/> and does not
+    /// own it: disposing the signer releases nothing the node's signer needs.
+    /// </summary>
+    /// <param name="bootstrap">The unlocked keystores.</param>
+    /// <param name="keystoresDirectory">The directory holding the keystore files.</param>
+    /// <param name="yamlPath">The keystore configuration file the secondary passphrases are read from.</param>
+    /// <param name="appConnectionString">The application database, for the audit.</param>
+    public static ISigningService CreateOver(SignerBootstrap bootstrap, string keystoresDirectory, string yamlPath, string appConnectionString)
+    {
+        ArgumentNullException.ThrowIfNull(bootstrap);
+        ArgumentNullException.ThrowIfNull(keystoresDirectory);
+        ArgumentNullException.ThrowIfNull(yamlPath);
+        ArgumentNullException.ThrowIfNull(appConnectionString);
+
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<ModularCADbContext>(o => o.UseNpgsql(appConnectionString));

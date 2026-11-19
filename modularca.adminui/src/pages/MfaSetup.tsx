@@ -172,7 +172,7 @@ const MfaSetup: React.FC = () => {
             setTimeout(() => { clearTokens(); window.location.href = LOGIN_PATH; }, 1500);
         } catch (err: any) {
             if (err.name === 'NotAllowedError') {
-                setWebauthnError('Security key registration was cancelled or timed out.');
+                setWebauthnError('Security key registration was canceled or timed out.');
             } else {
                 setWebauthnError(err.message || 'Failed to register security key');
             }

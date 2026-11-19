@@ -1,3 +1,5 @@
+import { ConsoleLink, Ui } from '../components/DocBlocks';
+
 export default function UserUiGuide() {
     return (
         <div className="max-w-4xl mx-auto">
@@ -8,10 +10,26 @@ export default function UserUiGuide() {
                 The User UI is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user</code> and
                 provides a self-service portal for end users to request, manage, and download their certificates.
                 All routes require authentication with step-up MFA support (TOTP and WebAuthn) for
-                sensitive operations. The sidebar navigation is organized into 4 sections: Overview,
-                Certificates, CA Information, and My Account. SSH certificates are a tab on the two
-                Certificates pages.
+                sensitive operations. The sidebar has three sections: Overview, Certificates and CA
+                Information. Overview holds the Dashboard; Certificates holds Request Certificate, My
+                Certificates and Request Status; CA Information holds Trusted CAs and ACME. My Account is
+                outside the sections. SSH certificates are a tab on Request Certificate and on My
+                Certificates.
             </p>
+
+            {/* Tours, field help and small screens */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">Tours, Field Help and Small Screens</h2>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><Ui>Crash course</Ui>, on the <ConsoleLink to="/user/dashboard">Dashboard</ConsoleLink>, visits the dashboard, Request Certificate, My Certificates and Trusted CAs. The dashboard offers it in a card until you start or dismiss it; the button stays after that</li>
+                    <li><Ui>Walkthrough</Ui>, beside the heading of <ConsoleLink to="/user/request">Request Certificate</ConsoleLink> and <ConsoleLink to="/user/certificates">My Certificates</ConsoleLink>, points out the parts of that page one stop at a time</li>
+                    <li><Ui>Elaborate</Ui>, on a stop that has it, goes through the parts of that section one at a time; <Ui>Back to section</Ui> or Escape returns to the stop</li>
+                    <li>A tour points and never acts: none of the three changes anything but the record that you took it</li>
+                    <li>An <Ui>(i)</Ui> beside a field of Request Certificate opens what the field is for, underneath it: the four fields of step 1 and the three ways of supplying a key. It opens on a press, not on hover</li>
+                    <li>On a phone, below a width of 768 pixels, each row of a table is a card with a title, a status and two facts; <Ui>All fields</Ui> shows the rest, and <Ui>Sort by</Ui> replaces the column headings</li>
+                    <li>The book icon in the top bar opens this documentation in a new tab. It needs your sign-in and shows the pages for your role</li>
+                </ul>
+            </section>
 
             {/* Dashboard */}
             <section className="mb-10">
@@ -20,16 +38,18 @@ export default function UserUiGuide() {
                     Route: /user/dashboard&nbsp;&nbsp;(also /user/)
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Personal overview showing the user's certificate inventory, pending requests, and expiring
-                    certificates at a glance.
+                    Your own certificates and requests at a glance.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Summary cards for active certificates, pending requests, and upcoming expirations</li>
-                    <li>Recent activity feed</li>
-                    <li>Quick-action buttons for requesting a new certificate</li>
+                    <li>Two links at the top: <Ui>Request Certificate</Ui> and <Ui>View My Certificates</Ui></li>
+                    <li>Three cards that count your certificates: <Ui>Active Certificates</Ui>, <Ui>Expiring</Ui> (with how many of those are already replaced) and <Ui>Revoked</Ui></li>
+                    <li><Ui>Expiring Soon</Ui> lists the certificates in their expiry warning, each marked <Ui>Replaced</Ui> or <Ui>Not replaced</Ui></li>
+                    <li><Ui>Recent Requests</Ui> shows your five latest requests with their status, subject and date, and <Ui>View all</Ui> opens Request Status</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/me
+                    GET /api/v1/me<br />
+                    GET /api/v1/user/certificates<br />
+                    GET /api/v1/user/requests
                 </div>
             </section>
 
@@ -40,30 +60,34 @@ export default function UserUiGuide() {
                     Route: /user/request
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Submit a certificate signing request. The request enters the approval workflow and will be
-                    reviewed by an administrator (unless auto-approval is configured).
+                    Submit a certificate request. A request is not issued by itself: it waits until an
+                    operator of the CA issues it. Where its request profile requires approval, it has to be
+                    approved first.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Upload a PEM-encoded CSR file or paste CSR text</li>
                     <li>Choose the issuing CA first, then the request, signing and certificate profile that go with it. The CA is already chosen when you can request from only one. Changing the CA clears the profiles</li>
                     <li>Fill in subject fields within allowed constraints</li>
                     <li>Add Subject Alternative Names</li>
-                    <li>Choose key algorithm from the key generation dropdown, including post-quantum options</li>
-                    <li>Track request after submission</li>
+                    <li>For a key the server generates, choose the key algorithm and its size or curve from the ones the chosen profiles allow</li>
+                    <li>Instead of a CSR, have the server generate the key. The key is then held with the request until the certificate is issued, and you download both once, from Request Status</li>
+                    <li>Follow the request under Request Status after submitting it</li>
                 </ul>
                 <div className="border-l-4 border-accent bg-accent-soft p-4 rounded-r mb-3">
-                    <h3 className="text-lg font-semibold text-accent-ink mb-2">Post-Quantum Cryptography (PQC)</h3>
+                    <h3 className="text-lg font-semibold text-accent-ink mb-2">Key algorithms, post-quantum included</h3>
                     <p className="text-ink leading-relaxed mb-2">
-                        The key generation dropdown includes post-quantum algorithms alongside traditional options:
+                        Under <Ui>Generate Key Pair</Ui>, <Ui>Key Algorithm</Ui> lists only the keys the signing
+                        profile and the certificate profile you chose both allow. The keys that were left out
+                        are listed underneath, each with the reason. The most the server can generate is:
                     </p>
                     <ul className="list-disc list-inside space-y-1 text-ink mb-2">
-                        <li><strong>ML-DSA-44, ML-DSA-65, ML-DSA-87</strong> — FIPS 204 lattice-based digital signatures (formerly CRYSTALS-Dilithium)</li>
-                        <li><strong>SLH-DSA-SHA2-128F</strong> — FIPS 205 stateless hash-based signatures (formerly SPHINCS+)</li>
-                        <li><strong>Ed448</strong> — Edwards-curve signature with 224-bit security level</li>
+                        <li><strong>RSA</strong> 2048, 3072, 4096, 7680 and 8192 bits; the form says that the two largest take a long time to generate</li>
+                        <li><strong>ECDSA</strong> P-256, P-384 and P-521</li>
+                        <li><strong>Ed25519</strong> and <strong>Ed448</strong></li>
+                        <li><strong>ML-DSA-44, ML-DSA-65, ML-DSA-87</strong> (FIPS 204) and <strong>SLH-DSA-SHA2-128F</strong> (FIPS 205), the post-quantum signature algorithms</li>
                     </ul>
                     <p className="text-ink leading-relaxed">
-                        PQC algorithms have fixed security levels, so the key size field is automatically hidden
-                        when a PQC algorithm is selected.
+                        An algorithm that has one size only, such as Ed25519 or ML-DSA-65, shows no size field.
                     </p>
                 </div>
                 <div className="bg-sunken rounded p-4 data-mono">
@@ -88,26 +112,27 @@ export default function UserUiGuide() {
                     <li>Filter certificates by status: all, active, revoked, or expired</li>
                     <li>View certificate details (subject, SANs, validity, serial number)</li>
                     <li>Download certificate in PEM, DER, or full-chain format</li>
-                    <li>Download PKCS#12 / PFX bundle with private key (if server-side key generation was used)</li>
+                    <li><Ui>Export PFX</Ui> is shown only on a certificate whose private key the CA has stored with it. A key the server generates today is never stored that way (see below), so a certificate you request now does not show the button. Where it is shown, it gives a PKCS#12 file with the certificate and the key under a password you choose, asks for step-up MFA, and can be used again</li>
                     <li>View certificate expiry dates</li>
                 </ul>
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
-                    <h3 className="text-lg font-semibold text-warn mb-2">MFA Step-Up on PFX Export</h3>
+                    <h3 className="text-lg font-semibold text-warn mb-2">MFA Step-Up on a Download with a Private Key</h3>
                     <p className="text-ink leading-relaxed mb-2">
-                        Downloading a PKCS#12 / PFX file (which contains the private key) requires MFA step-up
-                        verification. Users must enter their TOTP code before the PFX file will download. This
-                        protects against session hijacking — even if an attacker steals a session token, they
-                        cannot extract private keys without the second factor.
+                        Downloading a PKCS#12 / PFX file, which contains the private key, requires MFA step-up
+                        verification: you confirm with your second factor before the file downloads. A stolen
+                        session alone therefore cannot take a private key.
                     </p>
                     <p className="text-ink leading-relaxed">
-                        <strong>PFX export with private keys is only available in the User UI, not the Admin UI.</strong> This
-                        is a deliberate security design decision ensuring that private key material is only ever
-                        delivered directly to the certificate owner.
+                        A key the server generates for a new request is not kept with the certificate. It is
+                        held on the request and handed over once: when the certificate is issued, Request Status
+                        offers the .pfx download, and the held key is deleted with that download. A second
+                        attempt is refused, because the key has been delivered.
                     </p>
                 </div>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/user/certificates<br />
-                    GET /api/v1/user/certificates/&#123;serial&#125;/file
+                    GET /api/v1/user/certificates/&#123;serial&#125;/file<br />
+                    POST /api/v1/user/certificates/&#123;serial&#125;/export
                 </div>
             </section>
 
@@ -118,18 +143,17 @@ export default function UserUiGuide() {
                     Route: /user/requests
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Track the status of submitted certificate requests through the approval pipeline.
+                    Follow your certificate requests until they are issued.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>View all submitted requests with current status</li>
-                    <li>Status states: pending, approved, issued, rejected, cancelled</li>
-                    <li>Cancel pending requests</li>
-                    <li>View rejection reasons</li>
-                    <li>Download issued certificate once approved</li>
+                    <li>The status of each request, shown as the server stores it: Pending, PendingApproval, Approved, Issued, Rejected, or Cancelled for a request that was canceled</li>
+                    <li>A request is canceled by an operator; this page has no cancel action</li>
+                    <li>For a request whose key the server generated: whether the key is held by the CA, ready to download or already delivered, and the one .pfx download once the certificate is issued</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/user/requests<br />
-                    POST /api/v1/user/requests
+                    POST /api/v1/user/requests/&#123;id&#125;/pkcs12
                 </div>
             </section>
 
@@ -219,6 +243,7 @@ export default function UserUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>List of available CAs the user can request certificates from</li>
+                    <li>The SHA-256 fingerprint of each CA certificate, with a Copy button, to compare before installing a download</li>
                     <li>Download CA certificates for trust store installation</li>
                     <li>View CA certificate details and chain</li>
                 </ul>
@@ -227,15 +252,45 @@ export default function UserUiGuide() {
                 </div>
             </section>
 
-            {/* My Security */}
+            {/* ACME */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">My Security</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">ACME</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /user/security
+                    Route: /user/acme
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Personal security management for the logged-in user. Sensitive operations on this page
-                    require MFA step-up verification to prevent unauthorized changes.
+                    <ConsoleLink to="/user/acme">ACME</ConsoleLink>, under CA Information, is where a signed-in
+                    person finds what to give an ACME client, so that a server can request and renew its own
+                    certificate. It lists the CAs that offer ACME to you. Until 0.4.6 this was a public page; it
+                    now needs sign-in.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>Choose the Certificate Authority, when more than one offers ACME to you</li>
+                    <li><Ui>Directory URL</Ui>, with a Copy button: the one address an ACME client needs</li>
+                    <li><Ui>Endpoints</Ui>: the addresses that directory lists, read from the directory itself</li>
+                    <li><Ui>Client Configuration</Ui>: example commands for certbot, acme.sh and win-acme with the directory URL filled in</li>
+                    <li>A notice when the CA requires external account binding: the client then needs an EAB key ID and HMAC key from an administrator, and is refused without them</li>
+                    <li>When no CA offers ACME to you, the page says so; an administrator enables ACME for a CA</li>
+                </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    The client must trust the certificate this server presents. If a CA of this instance issued
+                    it, install that CA certificate from <ConsoleLink to="/user/authorities">Trusted CAs</ConsoleLink> in
+                    the trust store of the client first.
+                </p>
+                <div className="bg-sunken rounded p-4 data-mono">
+                    GET /api/v1/user/acme
+                </div>
+            </section>
+
+            {/* My Security */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">My Account</h2>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    Route: /user/account&nbsp;&nbsp;(the old /user/security opens it)
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    Your own account: its details, its security settings and its badges. Sensitive operations
+                    under Security require MFA step-up verification to prevent unauthorized changes.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Change password (requires MFA step-up)</li>
@@ -250,16 +305,15 @@ export default function UserUiGuide() {
                     <h3 className="text-lg font-semibold text-warn mb-2">MFA Step-Up on Security Operations</h3>
                     <p className="text-ink leading-relaxed">
                         Password changes, TOTP removal, WebAuthn key removal, and mTLS credential revocation
-                        all require the user to re-verify with their TOTP code before the operation proceeds.
+                        all require you to confirm with your second factor before the operation proceeds.
                         This prevents an attacker with a stolen session from locking the real user out or
                         downgrading their security posture.
                     </p>
                 </div>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/me<br />
-                    POST /api/v1/auth/change-password<br />
-                    POST /api/v1/auth/totp/setup<br />
-                    POST /api/v1/auth/webauthn/register
+                    GET /api/v1/account<br />
+                    GET /api/v1/account/mfa<br />
+                    PUT /api/v1/account/password
                 </div>
             </section>
 

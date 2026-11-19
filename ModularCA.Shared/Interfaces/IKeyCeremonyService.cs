@@ -48,7 +48,8 @@ public interface IKeyCeremonyService
     Task<KeyCeremonyEntity> RejectAsync(Guid ceremonyId, Guid rejectorId, string rejectorUsername);
 
     /// <summary>
-    /// Cancels a pending ceremony. Only the original initiator may cancel.
+    /// Cancels a pending ceremony. Only the original initiator may cancel. Audited as
+    /// <c>KeyCeremonyCanceled</c> (<c>KeyCeremonyCancelled</c> before 0.4.6).
     /// </summary>
     /// <returns>The updated ceremony entity.</returns>
     Task<KeyCeremonyEntity> CancelAsync(Guid ceremonyId, Guid requestorId);

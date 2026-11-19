@@ -75,12 +75,13 @@ public class PostgresRevokedSerialCrlTests
             Assert.Equal(CrlReason.Superseded, ReasonOf(delta.GetRevokedCertificate(BigInteger.ValueOf(0x77))));
 
             // A second tombstone for the serial is refused by the service, and by the index beneath it.
-            // The column is case-insensitive, as the certificates' serial column is.
+            // The column is case-insensitive, as the certificates' serial column is; the index compares the text, so it is the
+            // stored form (whole octets) in another case that it refuses.
             await Assert.ThrowsAsync<ResourceConflictException>(() =>
                 service.RecordTombstoneAsync(ca.CaId, "A1B2C3D4E5F", RevocationReason.Superseded, null, "again", null, "admin"));
             db.RevokedSerialTombstones.Add(new RevokedSerialTombstoneEntity
             {
-                CaCertificateId = ca.CaCertificateId, CertificateAuthorityId = ca.CaId, IssuerDN = ca.Material.SubjectDn, SerialNumber = "a1b2c3d4e5f",
+                CaCertificateId = ca.CaCertificateId, CertificateAuthorityId = ca.CaId, IssuerDN = ca.Material.SubjectDn, SerialNumber = "0a1b2c3d4e5f",
                 RevocationDate = DateTime.UtcNow, RevocationReason = "Superseded", ListedUntil = DateTime.UtcNow.AddYears(1), Note = "direct",
             });
             var duplicate = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
@@ -88,12 +89,87 @@ public class PostgresRevokedSerialCrlTests
             db.ChangeTracker.Clear();
 
             // Past its ListedUntil the entry leaves the CRL, as an expired certificate's does.
-            var row = await db.RevokedSerialTombstones.SingleAsync(t => t.SerialNumber == "A1B2C3D4E5F");
+            var row = await db.RevokedSerialTombstones.SingleAsync(t => t.SerialNumber == "0A1B2C3D4E5F");
             row.ListedUntil = DateTime.UtcNow.AddMinutes(-1);
             await db.SaveChangesAsync();
             var pruned = ParseCrl(await crls.GenerateCrlAsync(ca.CaCertificateId));
             Assert.Null(pruned.GetRevokedCertificate(lost));
             Assert.NotNull(pruned.GetRevokedCertificate(BigInteger.ValueOf(0x77)));
+        });
+
+    /// <summary>
+    /// The delta CRL takes a released hold off with <c>removeFromCRL</c>, which it decides by
+    /// looking the base CRL's serials up among the certificate rows; and a serial that has both a
+    /// certificate row and a tombstone is one entry, on the full CRL and on the delta. Both
+    /// compare serial text, so both are driven here with the serials the forms differ for: a
+    /// first octet below 0x10 in whole octets, the same in a row still in the minimal form of
+    /// 0.4.5, and a serial with the top bit set. A miss on the lookup leaves a released
+    /// certificate on hold for every relying party that reads deltas.
+    /// </summary>
+    [RequiresEnvironmentFact(ServerVariable)]
+    public Task A_released_hold_is_removed_by_the_delta_crl_and_a_serial_is_listed_once_whatever_form_its_rows_hold()
+        => WithDatabaseAsync("modularca_delta_forms", async connection =>
+        {
+            await using var db = Open(connection);
+            var ca = await SeedCaAsync(db, "delta-forms-ca");
+            var crls = Crls(db, connection, ca.Material);
+
+            // Each held certificate: its number, and the text its row holds.
+            var held = new (string Number, string Stored)[]
+            {
+                ("02C06F12", "02C06F12"),
+                ("0A1B2C", "A1B2C"),
+                ("FF0102", "FF0102"),
+                ("7A1B", "7A1B"),
+            };
+            CertificateEntity Row(string stored, string reason, DateTime revokedAt) => new()
+            {
+                CertificateId = Guid.NewGuid(), SerialNumber = stored, SubjectDN = $"CN=leaf-{stored}.example", Issuer = ca.Material.SubjectDn,
+                IssuerCertificateId = ca.CaCertificateId, Pem = "-", NotBefore = DateTime.UtcNow.AddDays(-1), NotAfter = DateTime.UtcNow.AddDays(30),
+                Revoked = true, RevocationReason = reason, RevocationDate = revokedAt,
+            };
+            var heldRows = held.Select(h => Row(h.Stored, nameof(RevocationReason.CertificateHold), DateTime.UtcNow.AddHours(-2))).ToList();
+            db.Certificates.AddRange(heldRows);
+
+            // One serial with a revoked certificate row in whole octets and a tombstone in the minimal form.
+            var both = new BigInteger("0D15EA5E", 16);
+            var revokedAt = DateTime.UtcNow.AddMinutes(-1);
+            db.Certificates.Add(Row("0D15EA5E", nameof(RevocationReason.KeyCompromise), revokedAt));
+            db.RevokedSerialTombstones.Add(new RevokedSerialTombstoneEntity
+            {
+                CaCertificateId = ca.CaCertificateId, CertificateAuthorityId = ca.CaId, IssuerDN = ca.Material.SubjectDn, SerialNumber = "D15EA5E",
+                RevocationDate = revokedAt, RevocationReason = nameof(RevocationReason.Superseded), ListedUntil = DateTime.UtcNow.AddYears(1), Note = "the same serial, recorded alone",
+            });
+            await db.SaveChangesAsync();
+
+            // The base: every hold, and the doubly recorded serial once, from its certificate row.
+            var full = ParseCrl(await crls.GenerateCrlAsync(ca.CaCertificateId));
+            Assert.Equal(held.Length + 1, full.GetRevokedCertificates().Count);
+            foreach (var (number, _) in held)
+                Assert.Equal(CrlReason.CertificateHold, ReasonOf(full.GetRevokedCertificate(new BigInteger(number, 16))));
+            Assert.Equal(CrlReason.KeyCompromise, ReasonOf(full.GetRevokedCertificate(both)));
+
+            // Every hold is released, and the base is dated before the revocation that stays.
+            db.ChangeTracker.Clear();
+            var fullRow = await db.Crls.SingleAsync(c => !c.IsDelta);
+            fullRow.GeneratedAt = DateTime.UtcNow.AddMinutes(-10);
+            var heldIds = heldRows.Select(r => r.CertificateId).ToList();
+            foreach (var row in await db.Certificates.Where(c => heldIds.Contains(c.CertificateId)).ToListAsync())
+            {
+                row.Revoked = false;
+                row.RevocationReason = null;
+                row.RevocationDate = null;
+            }
+            await db.SaveChangesAsync();
+
+            var delta = ParseCrl(await crls.GenerateDeltaCrlAsync(ca.CaCertificateId));
+            delta.Verify(ca.Material.Certificate.GetPublicKey());
+            Assert.NotNull(delta.GetExtensionValue(X509Extensions.DeltaCrlIndicator));
+            foreach (var (number, stored) in held)
+                Assert.True(CrlReason.RemoveFromCrl == ReasonOf(delta.GetRevokedCertificate(new BigInteger(number, 16))),
+                    $"The released hold on {number} (row text {stored}) has no removeFromCRL entry on the delta.");
+            Assert.Equal(CrlReason.KeyCompromise, ReasonOf(delta.GetRevokedCertificate(both)));
+            Assert.Equal(held.Length + 1, delta.GetRevokedCertificates().Count);
         });
 
     [RequiresEnvironmentFact(ServerVariable)]

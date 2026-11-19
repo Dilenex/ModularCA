@@ -563,7 +563,7 @@ public static class BootstrapProfileSeeder
 
     /// <summary>
     /// Seeds per-CA protocol configuration records for a system-only CA with every
-    /// protocol hardcoded <c>IsEnabled=false</c> and <c>IsPublicVisible=false</c>. This is
+    /// protocol hardcoded <c>IsEnabled=false</c>. This is
     /// a belt-and-suspenders layer alongside <see cref="ModularCA.API.Middleware.ReservedCaLabelGuardMiddleware"/>:
     /// even if the reserved-label guard is ever removed or bypassed, the per-CA
     /// enablement check still refuses every enrollment request for the system CA.
@@ -580,7 +580,6 @@ public static class BootstrapProfileSeeder
                 CaId = systemCa.Id,
                 Protocol = protocol,
                 IsEnabled = false,
-                IsPublicVisible = false,
             });
         }
         db.SaveChanges();
@@ -879,13 +878,17 @@ public static class BootstrapProfileSeeder
     /// (<see cref="StandardCertProfiles"/>: TLS server, device client, user authentication and
     /// email, code signing) and links each to <paramref name="signingProfile"/>. Idempotent: a
     /// profile whose name exists is left as it is. An install that predates these gets them from
-    /// migration <c>StandardCertProfiles</c>.
+    /// migration <c>StandardCertProfiles</c>. Each allows the keys of
+    /// <see cref="KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms"/>, with SLH-DSA-SHA2-128F as
+    /// the one SLH-DSA set, and the signatures of
+    /// <see cref="KeyAlgorithmPolicy.SeededSignatureAlgorithms"/>, so a CA holding any of the six
+    /// SLH-DSA SHA2 sets can sign under them.
     /// </summary>
     public static void SeedStandardCertProfiles(ModularCADbContext db, SigningProfileEntity signingProfile)
     {
-        var keyAlgorithms = JsonSerializer.Serialize(new[] { "RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" });
-        var keySizes = JsonSerializer.Serialize(new[] { "2048", "3072", "4096", "7680", "8192", "P-256", "P-384", "P-521" });
-        var sigAlgorithms = JsonSerializer.Serialize(new[] { "SHA256withRSA", "SHA384withRSA", "SHA512withRSA", "SHA256withRSAandMGF1", "SHA384withRSAandMGF1", "SHA512withRSAandMGF1", "SHA256withECDSA", "SHA384withECDSA", "SHA512withECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" });
+        var keyAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms);
+        var keySizes = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeySizes);
+        var sigAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededSignatureAlgorithms);
 
         foreach (var standard in StandardCertProfiles.All)
         {
@@ -916,13 +919,14 @@ public static class BootstrapProfileSeeder
     /// <summary>
     /// Seeds system-wide certificate profiles for infrastructure certs (TSA signer, OCSP responder).
     /// These profiles enforce EKU, key algorithm, and validity constraints on auto-generated infra certs.
-    /// Idempotent — skips profiles that already exist.
+    /// Idempotent — skips profiles that already exist, so one made by an earlier version keeps the
+    /// lists it has. New ones take <see cref="KeyAlgorithmPolicy.SeededKeyAlgorithms"/>.
     /// </summary>
     public static void SeedInfrastructureCertProfiles(ModularCADbContext db)
     {
-        var keyAlgorithms = JsonSerializer.Serialize(new[] { "RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" });
-        var keySizes = JsonSerializer.Serialize(new[] { "2048", "3072", "4096", "7680", "8192", "P-256", "P-384", "P-521" });
-        var sigAlgorithms = JsonSerializer.Serialize(new[] { "SHA256withRSA", "SHA384withRSA", "SHA512withRSA", "SHA256withRSAandMGF1", "SHA384withRSAandMGF1", "SHA512withRSAandMGF1", "SHA256withECDSA", "SHA384withECDSA", "SHA512withECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" });
+        var keyAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeyAlgorithms);
+        var keySizes = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeySizes);
+        var sigAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededSignatureAlgorithms);
 
         // TSA Certificate Profile
         if (!db.CertProfiles.Any(c => c.Name == "TSA Certificate Profile"))

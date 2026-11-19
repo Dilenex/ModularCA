@@ -45,6 +45,6 @@ export const adminLdap: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: false, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup. Required for this operation.' },
         ],
         responseDescription: 'Updated mappings.',
-        notes: 'Changing the group search base, search filter or mappings is system-super only (403 otherwise). Others may toggle groupSyncEnabled and autoProvisionUsers; the latter has no effect, since an LDAP login never creates an account and every account is created locally. Mappings to a system or privilege-controlled group are refused (400).',
+        notes: 'Changing the group search base, search filter or mappings is system-super only (403 otherwise). Others may toggle groupSyncEnabled and autoProvisionUsers; the latter has no effect, since an LDAP login never creates an account and every account is created locally, and the console does not show it. A field left out of the body keeps its value. Mappings to a system or privilege-controlled group are refused (400).',
     },
 ];

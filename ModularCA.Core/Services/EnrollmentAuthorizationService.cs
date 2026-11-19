@@ -246,7 +246,7 @@ public class EnrollmentAuthorizationService : IEnrollmentAuthorizationService
         // says SCEP is "where it is the ONLY name check", which is exactly what made the gap
         // invisible.
         var (subject, sans) = TryExtractSubjectAndSans(csrPem);
-        return await _tokenService.ValidateAndConsumeAsync(challengePassword, subject, "SCEP", ca, sans);
+        return await _tokenService.ValidateAndConsumeAsync(challengePassword, subject, EnrollmentTokenService.ScepProtocol, ca, sans);
     }
 
     /// <summary>

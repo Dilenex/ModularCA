@@ -46,17 +46,11 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// </summary>
 public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
 {
-    // Number of historical backups to retain (.bak, .bak.1, .bak.2 by default). The
-    // current PFX rotates into .bak, the previous .bak shifts to .bak.1, etc. Lets an
-    // operator roll back several renewals if the most recent cert turns out to be
-    // problematic (e.g. wrong SAN list because the source profile was misconfigured).
-    private const int BackupRetainCount = 3;
-
-    // Serializes the file-ops + in-memory swap critical section. The runner does not
-    // serialize per-job so a manual "Run Now" can otherwise race a cron-tick run on
-    // the same .new temp file. Static (per-process) is the right scope — cross-replica
-    // contention is owned by the lease in SchedulerService.
-    private static readonly SemaphoreSlim _swapLock = new(1, 1);
+    /// <summary>
+    /// The directory whose <c>config</c> folder holds <c>api-tls.pfx</c>: the application
+    /// directory in the product. A test points it at a directory of its own.
+    /// </summary>
+    internal string BaseDirectory { get; set; } = AppContext.BaseDirectory;
 
     private readonly ILogger<TlsRenewalJob> _logger;
     private readonly ModularCADbContext _db;
@@ -185,12 +179,110 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
         return sans;
     }
 
+    /// <summary>Where <see cref="ResolveRenewalKey"/> took the renewal key's algorithm and size from.</summary>
+    internal enum RenewalKeySource
+    {
+        /// <summary>The request row of the certificate being renewed.</summary>
+        StoredRequest,
+
+        /// <summary>The public key of the certificate being renewed.</summary>
+        Certificate,
+
+        /// <summary>Neither could be read, or neither is a key the Web TLS certificate may have: <see cref="DefaultKeyAlgorithm"/> and <see cref="DefaultKeySize"/>.</summary>
+        Default,
+    }
+
+    /// <summary>The key algorithm a renewal uses when the current certificate's cannot be read or may not be kept.</summary>
+    internal const string DefaultKeyAlgorithm = "ECDSA";
+
+    /// <summary>The key size (the P-256 curve) a renewal uses when the current certificate's cannot be read or may not be kept.</summary>
+    internal const int DefaultKeySize = 256;
+
+    /// <summary>
+    /// The key algorithm and size a scheduled renewal generates, so the renewed certificate keeps
+    /// the key type of the one it replaces. In order: the algorithm and size recorded on the
+    /// current certificate's request row (<paramref name="storedAlgorithm"/>,
+    /// <paramref name="storedKeySize"/>: what setup or the administrator chose, with an ECDSA size
+    /// stored as a curve name such as <c>P-384</c>); the public key of
+    /// <paramref name="currentCert"/> (RSA modulus length, NIST curve, EdDSA type, or ML-DSA or
+    /// SLH-DSA parameter set); and only when neither gives a pair that
+    /// <see cref="KeyAlgorithmPolicy.IsAllowed(string, int)"/> accepts and the Web TLS certificate
+    /// may have (<see cref="WebTlsKeyPolicy.IsAllowed"/>: RSA or ECDSA),
+    /// <see cref="DefaultKeyAlgorithm"/> with <see cref="DefaultKeySize"/>. So a post-quantum key
+    /// is never chosen, whatever the row or the certificate says: no browser accepts one on a
+    /// server certificate. Nothing is guessed from a size that does not parse.
+    /// </summary>
+    internal static (string Algorithm, int Size, RenewalKeySource Source) ResolveRenewalKey(
+        string? storedAlgorithm, string? storedKeySize, X509Certificate2? currentCert)
+    {
+        if (!string.IsNullOrWhiteSpace(storedAlgorithm))
+        {
+            var algorithm = storedAlgorithm.Trim();
+            var isEcdsa = algorithm.Equals("ECDSA", StringComparison.OrdinalIgnoreCase);
+            var isRsa = algorithm.Equals("RSA", StringComparison.OrdinalIgnoreCase);
+            var sizeText = storedKeySize?.Trim() ?? string.Empty;
+            if (isEcdsa)
+            {
+                sizeText = sizeText.ToUpperInvariant() switch
+                {
+                    "P-256" or "SECP256R1" => "256",
+                    "P-384" or "SECP384R1" => "384",
+                    "P-521" or "SECP521R1" => "521",
+                    _ => sizeText,
+                };
+            }
+
+            var size = 0;
+            // EdDSA, ML-DSA and SLH-DSA have no size, and their rows may hold none.
+            var sizeRead = (sizeText.Length == 0 && !isEcdsa && !isRsa)
+                || int.TryParse(sizeText, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out size);
+            if (sizeRead && KeyAlgorithmPolicy.IsAllowed(algorithm, size) && WebTlsKeyPolicy.IsAllowed(algorithm, size))
+                return (algorithm, size, RenewalKeySource.StoredRequest);
+        }
+
+        if (currentCert != null)
+        {
+            try
+            {
+                var publicKey = new X509CertificateParser().ReadCertificate(currentCert.RawData).GetPublicKey();
+                (string Algorithm, int Size)? fromCert = publicKey switch
+                {
+                    RsaKeyParameters rsa => ("RSA", rsa.Modulus.BitLength),
+                    ECPublicKeyParameters ec => ("ECDSA", ec.Parameters.Curve.FieldSize),
+                    Ed25519PublicKeyParameters => ("Ed25519", 0),
+                    Ed448PublicKeyParameters => ("Ed448", 0),
+                    MLDsaPublicKeyParameters mlDsa => (mlDsa.Parameters.Name, 0),
+                    SlhDsaPublicKeyParameters slhDsa => (slhDsa.Parameters.Name, 0),
+                    _ => null,
+                };
+                // IsAllowedPublicKey also refuses an EC key on a curve that merely has an allowed length.
+                if (fromCert is var (certAlgorithm, certSize)
+                    && KeyAlgorithmPolicy.IsAllowedPublicKey(publicKey, out _)
+                    && KeyAlgorithmPolicy.IsAllowed(certAlgorithm, certSize)
+                    && WebTlsKeyPolicy.IsAllowed(certAlgorithm, certSize))
+                    return (certAlgorithm, certSize, RenewalKeySource.Certificate);
+            }
+            catch (Exception ex) when (ex is Org.BouncyCastle.Security.Certificates.CertificateException
+                or IOException or ArgumentException or InvalidOperationException)
+            {
+                // An unreadable certificate leaves the default below.
+            }
+        }
+
+        return (DefaultKeyAlgorithm, DefaultKeySize, RenewalKeySource.Default);
+    }
+
     /// <summary>
     /// Renews the Web TLS certificate through the standard CSR → profile validation →
     /// CertificateIssuanceService pipeline. Reuses the subject DN and SANs from the current
     /// certificate's row (DNS and IP only, as every Web TLS path requires; another type refuses
-    /// the renewal rather than being dropped). After issuance, validates the chain, exports to
-    /// PFX, and hot-swaps.
+    /// the renewal rather than being dropped) and the key algorithm and size
+    /// <see cref="ResolveRenewalKey"/> reads from the current certificate, not a fixed ECDSA
+    /// P-256. A key type the profiles no longer allow fails the renewal, which is notified, rather
+    /// than being replaced by another; a post-quantum or EdDSA key is replaced by the default, with a warning.
+    /// After issuance the certificate is checked and written through
+    /// <see cref="WebTlsCertificateFile"/>, and put in service.
     /// </summary>
     private async Task RenewCertificateAsync(X509Certificate2 currentCert, CancellationToken cancellationToken)
     {
@@ -226,8 +318,22 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
         if (sans.Count == 0)
             sans = SansOf(currentCert);
         WebTlsProvisioningService.EnsureDnsOrIpSans(sans);
+        // The key the administrator chose at the last issue, as its request row records it; else
+        // the key the certificate itself carries. This was a fixed ECDSA P-256, so the first
+        // scheduled renewal quietly replaced an RSA or P-384 key with a P-256 one.
+        var currentRequest = await _db.CertificateRequests
+            .AsNoTracking()
+            .Where(r => r.IssuedCertificateId == dbCert.CertificateId)
+            .OrderByDescending(r => r.SubmittedAt)
+            .Select(r => new { r.KeyAlgorithm, r.KeySize })
+            .FirstOrDefaultAsync(cancellationToken);
+        var renewalKey = ResolveRenewalKey(currentRequest?.KeyAlgorithm, currentRequest?.KeySize, currentCert);
+        if (renewalKey.Source == RenewalKeySource.Default)
+            _logger.LogWarning(
+                "TLS renewal: the key type of the current certificate (SN={Serial}) could not be read, or is not one a Web TLS certificate may have (RSA or ECDSA); using {Algorithm} {Size}",
+                currentSerial, renewalKey.Algorithm, renewalKey.Size);
         var (csrId, keyPair) = await _csrService.GenerateInfrastructureCsrAsync(
-            subjectDn, "ECDSA", 256, certProfileId, dbCert.SigningProfileId.Value, sans);
+            subjectDn, renewalKey.Algorithm, renewalKey.Size, certProfileId, dbCert.SigningProfileId.Value, sans);
 
         // Issue through the standard pipeline — CA is in the keystore at renewal time
         // Named argument: the space validity-ceiling enforcement mode now sits ahead of the token,
@@ -243,130 +349,23 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
         var tlsCert = CertificateUtil.ParseFromPem(result.Pem);
         var newSerial = CertificateUtil.FormatSerialNumber(tlsCert.SerialNumber);
 
-        // Resolve CA cert for chain validation and PFX export
+        // The issuing CA and those above it, for the file's chain and the check of it.
         var signingProfile = await _db.SigningProfiles.AsNoTracking()
             .FirstOrDefaultAsync(s => s.Id == dbCert.SigningProfileId, cancellationToken);
-        var caCertEntity = signingProfile?.IssuerId != null
-            ? await _db.Certificates.AsNoTracking()
-                .FirstOrDefaultAsync(c => c.CertificateId == signingProfile.IssuerId, cancellationToken)
-            : null;
+        var issuers = await WebTlsCertificateFile.IssuerChainAsync(_db, signingProfile?.IssuerId, cancellationToken);
 
-        // Chain validation before PFX swap
-        if (caCertEntity?.RawCertificate != null)
-        {
-            try
-            {
-                using var chain = new X509Chain();
-                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-                chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                chain.ChainPolicy.CustomTrustStore.Add(X509CertificateLoader.LoadCertificate(caCertEntity.RawCertificate));
-                var newCert2 = X509CertificateLoader.LoadCertificate(tlsCert.GetEncoded());
-                if (!chain.Build(newCert2))
-                {
-                    _logger.LogError("TLS renewal: chain validation failed — aborting swap");
-                    return;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "TLS renewal: chain validation error — aborting swap");
-                return;
-            }
-        }
-
-        // Atomic PFX swap. We write the new PFX to a sibling .new temp file, load-test it,
-        // then commit via a single File.Move — eliminating the corrupted-PFX failure mode
-        // where a partial write leaves the API unable to start. Backups are rotated
-        // (.bak → .bak.1 → ... → .bak.{N-1}) before the new .pfx replaces the current one,
-        // so an operator can roll back several renewals deep if needed. If anything between
-        // the rename and SetCertificate throws, restore from .bak so on-disk state matches
-        // what the in-memory provider is still serving.
-        var pfxPath = Path.Combine(AppContext.BaseDirectory, "config", "api-tls.pfx");
-        var pfxTempPath = pfxPath + ".new";
-        var pfxBackupPath = pfxPath + ".bak";
-
-        // Serialize the swap so a manual "Run Now" can't race a cron-tick run on .new.
-        await _swapLock.WaitAsync(cancellationToken);
-        try
-        {
-            // Build the new PFX in memory + write to .new (NOT .pfx — original stays intact
-            // until we commit). A leftover .new from a prior crash is deleted and a new file made.
-            var caBcCert = caCertEntity != null ? CertificateUtil.ParseFromPem(caCertEntity.Pem) : null;
-            var pfxStore = new Pkcs12StoreBuilder().Build();
-            var chainEntries = caBcCert != null
-                ? new[] { new X509CertificateEntry(tlsCert), new X509CertificateEntry(caBcCert) }
-                : new[] { new X509CertificateEntry(tlsCert) };
-            pfxStore.SetKeyEntry("api-tls", new AsymmetricKeyEntry(keyPair.Private), chainEntries);
-
-            try
-            {
-                // Owner-only from creation, not created at default permissions and restricted
-                // after: the rename below carries the temp file's mode to api-tls.pfx.
-                FileSecurityUtil.CreateOwnerOnly(pfxTempPath,
-                    fs => pfxStore.Save(fs, _config.Https.CertificatePassword.ToCharArray(), new SecureRandom()), replaceExisting: true);
-
-                // Load-test BEFORE committing. If the password or PKCS#12 structure is wrong
-                // we discover it now while the original PFX is still intact and authoritative.
-                var newX509 = X509CertificateLoader.LoadPkcs12FromFile(pfxTempPath,
-                    _config.Https.CertificatePassword, X509KeyStorageFlags.MachineKeySet);
-
-                // Commit point. Rotate backups, atomic rename, in-memory swap. The window
-                // between the Move and SetCertificate is microseconds; if SetCertificate
-                // throws we restore the backup so on-disk state matches what the provider
-                // is serving.
-                RotateBackups(pfxBackupPath);
-                if (File.Exists(pfxPath))
-                {
-                    File.Copy(pfxPath, pfxBackupPath, overwrite: true);
-                    FileSecurityUtil.SetOwnerOnly(pfxBackupPath);
-                }
-
-                File.Move(pfxTempPath, pfxPath, overwrite: true);
-
-                try
-                {
-                    _certProvider.SetCertificate(newX509);
-                }
-                catch (Exception swapEx)
-                {
-                    // SetCertificate failed AFTER the file rename. The provider is still
-                    // serving the OLD cert in memory; restore the .bak so disk + memory agree
-                    // until an operator can investigate. Without this, a process restart would
-                    // load the new PFX and resume serving the new cert without an audit row.
-                    _logger.LogError(swapEx, "TLS renewal: SetCertificate failed after PFX rename; rolling back to .bak");
-                    if (File.Exists(pfxBackupPath))
-                    {
-                        try
-                        {
-                            File.Copy(pfxBackupPath, pfxPath, overwrite: true);
-                            FileSecurityUtil.SetOwnerOnly(pfxPath);
-                        }
-                        catch (Exception rollbackEx)
-                        {
-                            _logger.LogError(rollbackEx, "TLS renewal: rollback from .bak ALSO failed; manual recovery required (PFX on disk = new cert, provider in memory = old cert)");
-                        }
-                    }
-                    throw;
-                }
-            }
-            finally
-            {
-                // Clean up .new if it's still around (e.g. write succeeded but load-test threw,
-                // or the Move never happened). Best-effort — failures here are noise.
-                if (File.Exists(pfxTempPath))
-                {
-                    try { File.Delete(pfxTempPath); }
-                    catch (Exception cleanupEx)
-                    {
-                        _logger.LogWarning(cleanupEx, "TLS renewal: failed to clean up {TempPath}", pfxTempPath);
-                    }
-                }
-            }
-        }
-        finally
-        {
-            _swapLock.Release();
-        }
+        // Built and loaded in memory and checked (its private key, its chain) before any file is
+        // touched, then written to a temporary file and renamed over api-tls.pfx, with the file
+        // replaced kept as .bak (and the two before it), so an operator can go back several
+        // renewals. The routine is the one the reissue endpoint and the provisioning at start
+        // use, and it serializes them: a manual "Run Now" cannot race a cron tick on the
+        // temporary file. The file keeps the configured password, so config.yaml is not written.
+        // A certificate that fails the check throws, which is logged and notified by the caller;
+        // a chain that did not validate used to be logged only.
+        var replacement = WebTlsCertificateFile.Prepare(tlsCert, keyPair.Private, issuers, _config.Https.CertificatePassword);
+        await WebTlsCertificateFile.ReplaceAsync(BaseDirectory, replacement, _config.Https,
+            alsoSet: null, writeConfigFile: null, configMustBeSaved: false, configFilePath: null,
+            _certProvider, _logger, cancellationToken);
 
         _logger.LogInformation("Web TLS certificate renewed via standard pipeline. New SN={Serial}, Expires={NotAfter}",
             newSerial, tlsCert.NotAfter);
@@ -376,36 +375,5 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
             new { OldSerial = currentSerial, NewSerial = newSerial, tlsCert.NotAfter });
 
         await _notifications.NotifyTlsCertRenewedAsync(newSerial, tlsCert.NotAfter);
-    }
-
-    /// <summary>
-    /// Rotates backup files up by one slot before the caller copies the current PFX into
-    /// <paramref name="bakPath"/>. Drops the oldest retained slot, shifts the rest:
-    /// .bak.{N-2} → .bak.{N-1}, ..., .bak.1 → .bak.2, .bak → .bak.1. After this returns,
-    /// the .bak slot is free for the caller to overwrite. Each step is best-effort —
-    /// rotation failures are logged but do not abort the renewal (the swap itself is what
-    /// matters; a missing historical backup is recoverable, an aborted swap is not).
-    /// </summary>
-    private void RotateBackups(string bakPath)
-    {
-        // Drop the oldest retained slot.
-        var oldest = BackupRetainCount == 1 ? bakPath : $"{bakPath}.{BackupRetainCount - 1}";
-        if (File.Exists(oldest))
-        {
-            try { File.Delete(oldest); }
-            catch (Exception ex) { _logger.LogWarning(ex, "TLS renewal: failed to delete oldest backup {Path}", oldest); }
-        }
-
-        // Shift slots up: .bak.{N-2} -> .bak.{N-1}, ..., .bak -> .bak.1.
-        for (int i = BackupRetainCount - 1; i >= 1; i--)
-        {
-            var src = i == 1 ? bakPath : $"{bakPath}.{i - 1}";
-            var dst = $"{bakPath}.{i}";
-            if (File.Exists(src))
-            {
-                try { File.Move(src, dst, overwrite: true); }
-                catch (Exception ex) { _logger.LogWarning(ex, "TLS renewal: rotate {Src} -> {Dst} failed", src, dst); }
-            }
-        }
     }
 }

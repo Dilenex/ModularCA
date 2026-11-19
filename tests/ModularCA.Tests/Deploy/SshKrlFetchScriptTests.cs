@@ -233,9 +233,9 @@ public sealed class SshKrlFetchScriptTests : IDisposable
     [MemberData(nameof(Shells))]
     public void An_unreachable_server_leaves_the_installed_list_untouched(string shell)
     {
-        var closed = FreePort();
+        using var closed = TestPorts.Closed();
         AssertRefused(shell, () => { }, "could not be fetched",
-            arguments: ["--url", $"https://localhost:{closed}/ssh/ca-keys/{StandInCa.KeyId}/krl", "--dest", Posix(Dest), "--cacert", Posix(_ca.BundlePath)],
+            arguments: ["--url", $"https://localhost:{closed.Port}/ssh/ca-keys/{StandInCa.KeyId}/krl", "--dest", Posix(Dest), "--cacert", Posix(_ca.BundlePath)],
             expectARequest: false);
     }
 
@@ -393,15 +393,6 @@ public sealed class SshKrlFetchScriptTests : IDisposable
             dir = dir.Parent;
         Assert.NotNull(dir);
         return Path.Combine(dir!.FullName, "deploy", "ssh-krl", "modularca-krl-fetch.sh");
-    }
-
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
     }
 
     /// <summary>On Windows, the directories of Git for Windows that hold the shell's tools, to put first on the path.</summary>

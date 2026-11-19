@@ -7,4 +7,4 @@
 
 /** Shown in the dialog before every space is created. */
 export const SPACE_INTERSTITIAL =
-    'Spaces delegate administration within one organisation. They share sign-in, backups, the audit trail and instance administrators. For a separate customer, create a separate instance.';
+    'Spaces delegate administration within one organization. They share sign-in, backups, the audit trail and instance administrators. For a separate customer, create a separate instance.';

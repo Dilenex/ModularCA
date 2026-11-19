@@ -131,7 +131,7 @@ public class TimestampService : ITimestampService
             var tsResponse = respGen.Generate(tsRequest, serialNumber, DateTime.UtcNow);
 
             _logger.LogInformation("TSA: timestamp token generated (serial={Serial}, hashAlg={HashAlg})",
-                serialNumber.ToString(16), hashAlgOid);
+                ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(serialNumber), hashAlgOid);
 
             return tsResponse.GetEncoded();
         }

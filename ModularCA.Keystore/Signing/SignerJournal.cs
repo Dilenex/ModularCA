@@ -26,7 +26,7 @@ public sealed record SignerJournalSettings(string Directory, bool Enforce, strin
 /// <param name="Delta">Whether it carries a delta CRL indicator.</param>
 /// <param name="ThisUpdate">Its thisUpdate.</param>
 /// <param name="NextUpdate">Its nextUpdate, when it has one.</param>
-/// <param name="Entries">The serials it lists (hex, no leading zeros, lower case) with their reason codes.</param>
+/// <param name="Entries">The serials it lists (upper-case hex in whole octets) with their reason codes.</param>
 /// <param name="SetHash">SHA-256 over its entries' encodings in sorted order: equal for two CRLs that list the same revoked set.</param>
 /// <param name="RevocationDates">The revocation date of each serial in <paramref name="Entries"/>.</param>
 public sealed record JournaledCrl(long Number, bool Delta, DateTime ThisUpdate, DateTime? NextUpdate, IReadOnlyDictionary<string, int> Entries, byte[] SetHash,
@@ -271,7 +271,7 @@ public sealed class SignerJournal : IAsyncDisposable
     /// </summary>
     /// <param name="caPublicKey">The CA key's SubjectPublicKeyInfo.</param>
     /// <param name="caId">The CA's identifier, when there is one.</param>
-    /// <param name="missing">The serials (hex, lower case) the CRL left out and nothing excuses.</param>
+    /// <param name="missing">The serials (as <see cref="SerialKey"/> writes them) the CRL left out and nothing excuses.</param>
     public void NoteCrlRefused(byte[] caPublicKey, Guid? caId, IReadOnlyList<string> missing)
     {
         var key = Key(caPublicKey);
@@ -393,13 +393,13 @@ public sealed class SignerJournal : IAsyncDisposable
             if (type == RecordType.Revocation)
             {
                 var r = RevocationPayload.Decode(payload);
-                return (Convert.ToHexStringLower(r.CaKey), new RevocationFact(seq, new BigInteger(1, r.Serial).ToString(16), Released: false,
+                return (Convert.ToHexStringLower(r.CaKey), new RevocationFact(seq, SerialKey(new BigInteger(1, r.Serial)), Released: false,
                     (int)r.Reason, JournalFormat.FromMicros(r.Time).UtcDateTime, r.Form, vouched));
             }
             if (type == RecordType.Unrevocation)
             {
                 var u = UnrevocationPayload.Decode(payload);
-                return (Convert.ToHexStringLower(u.CaKey), new RevocationFact(seq, new BigInteger(1, u.Serial).ToString(16), Released: true,
+                return (Convert.ToHexStringLower(u.CaKey), new RevocationFact(seq, SerialKey(new BigInteger(1, u.Serial)), Released: true,
                     0, JournalFormat.FromMicros(u.Time).UtcDateTime, 0, vouched));
             }
         }
@@ -409,6 +409,15 @@ public sealed class SignerJournal : IAsyncDisposable
         }
         return null;
     }
+
+    /// <summary>
+    /// The text the index names a serial by, and the text every answer about the journal gives:
+    /// upper-case hex in whole octets, the form the node stores
+    /// (<see cref="ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber"/>). The journal
+    /// itself holds serials as bytes, so one written by any earlier build reads the same; up to
+    /// 0.4.5 this text was the minimal form (no leading zero).
+    /// </summary>
+    private static string SerialKey(BigInteger serial) => ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(serial);
 
     private static IReadOnlyList<SpentToken>? Spent(IssuanceOrigin? origin)
         => origin?.Spent is { Count: > 0 } spent ? spent.Select(s => new SpentToken(s.Kind, s.Id, s.Use)).ToList() : null;
@@ -451,7 +460,7 @@ public sealed class SignerJournal : IAsyncDisposable
             var reasonExtension = entry.Extensions?.GetExtension(X509Extensions.ReasonCode);
             if (reasonExtension != null)
                 reason = DerEnumerated.GetInstance(reasonExtension.GetParsedValue()).IntValueExact;
-            var serial = entry.UserCertificate.PositiveValue.ToString(16);
+            var serial = SerialKey(entry.UserCertificate.PositiveValue);
             entries[serial] = reason;
             dates[serial] = entry.RevocationDate.ToDateTime().ToUniversalTime();
             encodings.Add(entry.GetEncoded(Asn1Encodable.Der));
@@ -580,7 +589,7 @@ public sealed class SignerJournal : IAsyncDisposable
             var single = SingleResponse.GetInstance(element);
             if (single.CertStatus.TagNo != 0)
                 continue;
-            var serial = single.CertId.SerialNumber.PositiveValue.ToString(16);
+            var serial = SerialKey(single.CertId.SerialNumber.PositiveValue);
             lock (stream)
             {
                 if (Revoked(stream.Full, serial) || (stream.Delta != null && stream.Full != null && stream.Delta.Number > stream.Full.Number && Revoked(stream.Delta, serial))
@@ -1060,7 +1069,7 @@ public sealed class SignerJournal : IAsyncDisposable
 
     /// <summary>A <c>Revocation</c> or <c>Unrevocation</c> fact of one CA key.</summary>
     /// <param name="Seq">The record's sequence.</param>
-    /// <param name="Serial">The serial, hex, lower case, no leading zeros.</param>
+    /// <param name="Serial">The serial, as <see cref="SerialKey"/> writes it: upper-case hex in whole octets.</param>
     /// <param name="Released">True for an <c>Unrevocation</c>: a hold released.</param>
     /// <param name="Reason">The reason code the fact gives.</param>
     /// <param name="At">The time the fact gives.</param>

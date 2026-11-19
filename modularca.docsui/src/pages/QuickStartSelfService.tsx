@@ -9,6 +9,20 @@ const CSR_COMMAND = `openssl req -new -newkey rsa:2048 -nodes \\
 
 const FINGERPRINT_COMMAND = 'openssl x509 -noout -fingerprint -sha256 -in file.pem';
 
+const ACMESH_COMMAND = `acme.sh --issue --standalone \\
+  --server <directory-url> \\
+  --ca-bundle <path-to>/root.pem \\
+  -d <host.example.com>`;
+
+const ACMESH_EAB_COMMAND = `acme.sh --register-account \\
+  --server <directory-url> \\
+  --ca-bundle <path-to>/root.pem \\
+  --eab-kid <key-id> \\
+  --eab-hmac-key <hmac-key>`;
+
+const STATUS_COMMAND = `openssl ocsp -issuer issuer.pem -cert cert.pem -CAfile chain.pem \\
+  -url "$(openssl x509 -in cert.pem -noout -ocsp_uri)"`;
+
 function DocLink({ to, children }: { to: string; children: ReactNode }) {
     return <Link to={to} className={proseLinkClass}>{children}</Link>;
 }
@@ -33,6 +47,10 @@ export default function QuickStartSelfService() {
                     certificate, and downloading a private key the CA generated for you.
                 </Notice>
             </div>
+            <p className="text-ink-muted mb-10">
+                The console works on a phone as well: below a width of 768 pixels each row of a table becomes a
+                card, and <Ui>All fields</Ui> on the card shows the columns that did not fit.
+            </p>
 
             <StepList>
                 <Step number={1} title="Sign in, and set up a second factor if you are asked to" id="sign-in">
@@ -90,6 +108,10 @@ export default function QuickStartSelfService() {
                         </li>
                     </ol>
                     <p>
+                        An <Ui>(i)</Ui> beside each of the four fields of step 1, and beside each of the three ways
+                        of supplying a key, opens a short explanation underneath it.
+                    </p>
+                    <p>
                         <Ui>With a CSR.</Ui> Make the key and the certificate signing request on the machine that
                         will use the certificate, so the private key never leaves it:
                     </p>
@@ -110,6 +132,25 @@ export default function QuickStartSelfService() {
                         &ldquo;Your certificate request has been submitted and will be reviewed by an
                         administrator&rdquo;. Select <Ui>View My Requests</Ui> to follow it.
                     </p>
+                    <p>
+                        <Ui>Or let a server ask for itself.</Ui> Where a CA offers you ACME,{' '}
+                        <ConsoleLink to="/user/acme">ACME</ConsoleLink>, under <Ui>CA Information</Ui>, shows its{' '}
+                        <Ui>Directory URL</Ui>, the endpoints behind it, and example commands for certbot, acme.sh
+                        and win-acme. If the page says the CA requires external account binding, ask your
+                        administrator for an EAB key ID and HMAC key first.
+                    </p>
+                    <p>
+                        With acme.sh, on the host that needs the certificate, with port 80 free and reachable from
+                        the CA: put the <Ui>Directory URL</Ui> after <Code>--server</Code>, and give{' '}
+                        <Code>--ca-bundle</Code> the root CA certificate from step 5, so that acme.sh trusts this
+                        instance.
+                    </p>
+                    <CodeBlock label="Command that requests a certificate with acme.sh">{ACMESH_COMMAND}</CodeBlock>
+                    <p>
+                        Where the CA requires external account binding, register once with the key ID and HMAC key
+                        you were given, then run the command above:
+                    </p>
+                    <CodeBlock label="Command that registers an acme.sh account with an external account binding">{ACMESH_EAB_COMMAND}</CodeBlock>
                 </Step>
 
                 <Step number={3} title="Follow the request" id="status">
@@ -213,6 +254,23 @@ export default function QuickStartSelfService() {
                         Revocation is permanent and cannot be undone. The certificate stops being trusted once the
                         next certificate revocation list is published.
                     </Notice>
+                    <p>
+                        <Ui>Check what other systems are told.</Ui> With OpenSSL you can ask the CA&rsquo;s OCSP
+                        responder about a certificate, at the address the certificate itself carries. Save the
+                        certificate&rsquo;s <Ui>PEM</Ui> download as <Code>cert.pem</Code>. From{' '}
+                        <ConsoleLink to="/user/authorities">Trusted CAs</ConsoleLink>, save the <Ui>PEM</Ui>{' '}
+                        download of the CA that issued it as <Code>issuer.pem</Code> and its <Ui>Trust Chain</Ui>{' '}
+                        download as <Code>chain.pem</Code>. Then:
+                    </p>
+                    <CodeBlock label="Command that asks the CA's OCSP responder for the status of a certificate">{STATUS_COMMAND}</CodeBlock>
+                    <p>
+                        OpenSSL prints <Code>Response verify OK</Code> when the answer is signed by a responder
+                        the chain file vouches for, then <Code>cert.pem: good</Code>, or{' '}
+                        <Code>cert.pem: revoked</Code> with the time and the reason. <Code>openssl x509 -in cert.pem -noout -serial</Code> prints
+                        the certificate&rsquo;s serial number as the console shows it, in whole octets of
+                        upper-case hex, such as <Code>02C06F</Code>. The machine you run it on must be able to reach the address; if the
+                        command reports that it cannot, ask your administrator where the CA publishes its status.
+                    </p>
                 </Step>
 
                 <Step number={7} title="Let the console show you around" id="tours">
@@ -226,13 +284,15 @@ export default function QuickStartSelfService() {
                         <Ui>Walkthrough</Ui>, beside the heading of{' '}
                         <ConsoleLink to="/user/request">Request Certificate</ConsoleLink> and{' '}
                         <ConsoleLink to="/user/certificates">My Certificates</ConsoleLink>, points at the parts of
-                        that page in turn and says what each is for.
+                        that page in turn and says what each is for. Where a stop has <Ui>Elaborate</Ui>, it goes
+                        through the parts of that section one at a time, and <Ui>Back to section</Ui> returns.
                     </p>
-                    <p>Neither changes anything: a tour points and never acts.</p>
+                    <p>None of them changes anything: a tour points and never acts.</p>
                     <p>
                         More: the <DocLink to="/ui/user">User UI guide</DocLink>, and{' '}
                         <DocLink to="/architecture/certificate-issuance">Certificate Issuance</DocLink> for how a
-                        request becomes a certificate.
+                        request becomes a certificate. This documentation opens from the book icon in the top bar
+                        of the console; it needs your sign-in and shows the pages for your role.
                     </p>
                 </Step>
             </StepList>

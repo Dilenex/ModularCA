@@ -26,20 +26,46 @@ public class AdminRateLimitPolicyController(
     IAuditService audit,
     ICurrentUserService currentUser) : ControllerBase
 {
-    /// <summary>Returns every per-protocol rate-limit row.</summary>
+    /// <summary>
+    /// Returns the rate-limit rows that are in effect: one per protocol the middleware has a
+    /// bucket for, named in the middleware's spelling, ordered by name. A stored row under a name
+    /// nothing enforces, or one that repeats a protocol in another case and is not the one in
+    /// effect (<see cref="ModularCA.Core.Services.ProtocolRateLimitService.Resolve"/>), is left
+    /// out: PUT refuses such a name, and the console sends back every row it was given, so
+    /// returning one made every save fail. Those rows stay stored, limit nothing, are named in a
+    /// warning when the policy is first read, and are removed with DELETE by their stored name.
+    /// </summary>
     [HttpGet]
     public async Task<IActionResult> List()
     {
         var rows = await db.ProtocolRateLimits
             .AsNoTracking()
-            .OrderBy(r => r.Protocol)
             .ToListAsync();
-        return Ok(rows);
+        var effective = ModularCA.Core.Services.ProtocolRateLimitService
+            .Resolve(rows, ModularCA.API.Middleware.ProtocolRateLimitMiddleware.CanonicalProtocolOrNull)
+            .Effective
+            .Select(e => new ProtocolRateLimitEntity
+            {
+                Id = e.Row.Id,
+                Protocol = e.Protocol,
+                MaxRequests = e.Row.MaxRequests,
+                WindowMinutes = e.Row.WindowMinutes,
+                UpdatedAt = e.Row.UpdatedAt,
+            })
+            .OrderBy(r => r.Protocol, StringComparer.Ordinal)
+            .ToList();
+        return Ok(effective);
     }
 
     /// <summary>
     /// Bulk upsert — each entry in the body is created or updated by protocol name.
-    /// Protocols not present in the body are left alone (use DELETE for removal).
+    /// Protocols not present in the body are left alone (use DELETE for removal). A name the
+    /// rate-limit middleware has no bucket for
+    /// (<see cref="ModularCA.API.Middleware.ProtocolRateLimitMiddleware.KnownProtocols"/>) is a
+    /// 400 and nothing is stored: such a row limits nothing, so a misspelled name used to be
+    /// accepted and audited while the protocol stayed on its old limit. Names are matched without
+    /// case, as the middleware matches them, and stored in the middleware's spelling; a name given
+    /// twice in different case is a 400. The whole body is checked before any row is touched.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut]
@@ -49,17 +75,39 @@ public class AdminRateLimitPolicyController(
         if (request == null || request.Count == 0)
             return BadRequest(new { error = "Body must contain at least one protocol entry." });
 
+        var updates = new Dictionary<string, RateLimitUpdateRequest>(StringComparer.OrdinalIgnoreCase);
         foreach (var (protocol, values) in request)
         {
             if (string.IsNullOrWhiteSpace(protocol))
                 return BadRequest(new { error = "Protocol name must not be empty." });
+            if (!ModularCA.API.Middleware.ProtocolRateLimitMiddleware.TryGetKnownProtocol(protocol, out var canonical))
+                return BadRequest(new
+                {
+                    error = $"Unknown protocol '{protocol}'. Known protocols: "
+                        + string.Join(", ", ModularCA.API.Middleware.ProtocolRateLimitMiddleware.KnownProtocols) + "."
+                });
+            if (values == null)
+                return BadRequest(new { error = $"The entry for '{protocol}' must not be null." });
             if (values.MaxRequests is int mr && mr < 1)
                 return BadRequest(new { error = $"MaxRequests for '{protocol}' must be >= 1." });
             if (values.WindowMinutes is int wm && wm < 1)
                 return BadRequest(new { error = $"WindowMinutes for '{protocol}' must be >= 1." });
+            if (!updates.TryAdd(canonical, values))
+                return BadRequest(new { error = $"Protocol '{canonical}' is given more than once." });
+        }
 
+        foreach (var (protocol, values) in updates)
+        {
+            // Without case, so a row stored in another case is updated and not doubled. Where old
+            // data holds two rows for one protocol, the one updated is the one in effect (the
+            // newest, then the lowest id, as ProtocolRateLimitService.Resolve picks it), and its
+            // new UpdatedAt keeps it in effect.
+            var lowered = protocol.ToLowerInvariant();
             var existing = await db.ProtocolRateLimits
-                .FirstOrDefaultAsync(r => r.Protocol == protocol);
+                .Where(r => r.Protocol.ToLower() == lowered)
+                .OrderByDescending(r => r.UpdatedAt)
+                .ThenBy(r => r.Id)
+                .FirstOrDefaultAsync();
             if (existing == null)
             {
                 existing = new ProtocolRateLimitEntity { Protocol = protocol };
@@ -80,14 +128,17 @@ public class AdminRateLimitPolicyController(
             currentUser.User?.Id,
             currentUser.User?.Username,
             "ProtocolRateLimit", null,
-            new { Protocols = request.Keys.ToArray() },
+            new { Protocols = updates.Keys.ToArray() },
             HttpContext.Connection.RemoteIpAddress?.ToString());
 
-        return Ok(new { message = "Rate-limit policy updated", protocols = request.Keys.ToArray() });
+        return Ok(new { message = "Rate-limit policy updated", protocols = updates.Keys.ToArray() });
     }
 
     /// <summary>
-    /// Removes the custom limit for a protocol, reverting to the middleware's built-in default.
+    /// Removes the stored row with exactly this name (case matters), reverting the protocol to
+    /// the middleware's built-in default. The name is not checked against the known protocols,
+    /// so this also removes a row GET does not list: one under a name nothing enforces, or one
+    /// that repeats a protocol in another case.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{protocol}")]

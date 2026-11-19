@@ -199,7 +199,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
                 var uniqueCerts = new List<X509Certificate>();
                 foreach (var c in caCerts)
                 {
-                    var serial = c.SerialNumber.ToString(16);
+                    var serial = CertificateUtil.FormatSerialNumber(c.SerialNumber);
                     if (seen.Add(serial))
                         uniqueCerts.Add(c);
                 }
@@ -644,7 +644,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
                 return await BuildFailureResponse(caCert, caKey, transactionId, senderNonce, FailInfoBadRequest);
 
             default:
-                throw new InvalidOperationException("Unrecognised enrollment outcome.");
+                throw new InvalidOperationException("Unrecognized enrollment outcome.");
         }
     }
 

@@ -230,6 +230,32 @@ To check schema ownership read-only at any time, as the service user and never a
 
 It exits 0 when both databases are sound and 3 when not, and prints what it found and the repair.
 
+### Upgrading to 0.4.6
+
+0.4.6 adds two migrations. One rewrites how every serial number is stored, so going back to
+0.4.5 means restoring the backup: take it first.
+
+1. **Run the upgrade check with the new build** and read its notes (see "Checking an upgrade
+   before installing it" above). It refuses when one serial number is recorded twice in
+   different text, for example `2C06F` and `02C06F`, and names the table and the row ids. The
+   migration refuses the same way and writes nothing. Remove or correct the extra row, then run
+   the check again.
+2. **Serial numbers come back in whole octets,** upper-case hex, as `openssl x509 -serial`
+   prints them. About one in sixteen gains a leading `0`. A script that compares serials as
+   text must compare this form; every input still takes the old one.
+3. **A log collector that matches the audit action `KeyCeremonyCancelled`** must also match
+   `KeyCeremonyCanceled`, which is what new rows carry.
+4. **Clients.** A DPoP proof older than 60 seconds is refused (it was 300), so keep client
+   clocks in step. `GET /api/v1/public/templates` is gone. An enrollment token can be made for
+   QR and SCEP only. A Web TLS reissue takes RSA and ECDSA keys only.
+5. **LDAP group sync** from now on removes only memberships it wrote. Check the members of the
+   groups it manages after the first sync: a membership it wrote for an account that does not
+   sign in through the directory is no longer removed by it.
+6. **Split installs.** A factory reset given `--role signer --signer-dir <dir>` deletes
+   `keystore.yaml` and `db.yaml` there; see "A factory reset on a split install".
+
+The changelog lists the rest.
+
 ### Upgrading to 0.4.5
 
 0.4.5 adds five migrations. One of them renames a column (the session maximum is stored in
@@ -2060,6 +2086,80 @@ start) reads the node's `config/`, where the node can change `Hsm.ModulePath` (a
 signer loads), `Signer.PinnedClientSpki` and `Signer.Listen` and so get code run in the signer at
 its next start: move it as above.
 
+### A factory reset on a split install
+
+`--reset --force --confirm-db-name <database-name>` drops the application database's tables and
+then deletes the files that belonged to them. With the signer apart, some of those files are the
+signer's, and the reset removes only what the account running it can reach and was told about:
+
+| File | Removed by the reset when |
+|---|---|
+| `keystores/ca-certs.keystore`, `ca-trust.keystore`, `ssh-ca.keystore` (and `ssh-ca.keystore.creating`) | the account running it can read and write `keystores/` |
+| `keystore.yaml` and `db.yaml` in the signer's directory | the reset is run with `--role signer --signer-dir <dir>`, the directory exists and the account can write it. Nothing else in that directory is touched |
+| everything `--reset` removes from `config/` on any install | always |
+
+Stop both units first. The node's user (`modularca`) can read `config/db.yaml` but neither
+`keystores/` nor `signer/`; the signer's user can read those but not `config/`. Run as the node's
+user, the reset therefore drops the tables, cleans `config/`, and ends by listing the signer's
+files it left under **ACTION REQUIRED**:
+
+    sudo systemctl stop modularca modularca-signer
+    sudo -u modularca /opt/modularca/ModularCA.API --reset --force --confirm-db-name <database-name>
+    sudo rm -f /opt/modularca/keystores/ca-certs.keystore /opt/modularca/keystores/ca-trust.keystore \
+               /opt/modularca/keystores/ssh-ca.keystore /opt/modularca/keystores/ssh-ca.keystore.creating \
+               /opt/modularca/signer/keystore.yaml /opt/modularca/signer/db.yaml
+
+Remove exactly those and nothing else. A keystore file left without its database row keeps the
+next signer locked. The signer's `db.yaml` is its copy of the application database's connection
+settings: it holds the old application role's password, which the next install replaces, so a
+copy left there is of no use to the next signer and goes the way `config/db.yaml` does.
+**Leave `signer/journal/` and `keystores/journal.keystore` where they are**:
+the old instance's journal is kept on purpose, and the next instance's signer sets both aside
+itself at its first start (see "The signer's issuance journal"). `signer.yaml`, the signer's
+identity files and `audit-journal/` belong to the host and not to the instance, and are left too.
+
+An account that can reach both sides (a container that mounts the node's and the signer's
+volumes, for instance) may add `--role signer --signer-dir <dir>` to the reset instead: it then
+deletes `<dir>/keystore.yaml` and `<dir>/db.yaml` itself and says so. The reset still reads its
+own database connection from `config/db.yaml`. A signer directory the reset was not given is
+never touched, even at the default path, and one on another host or in a volume that is not
+mounted cannot be: the closing list names what to remove there by hand.
+
+The next install is made as a single process (the wizard writes `keystores/` and
+`config/keystore.yaml` as the node's user, so give `keystores/` back to `modularca` first), and is
+split again by the steps at the top of this section. The signer's directory still holds
+`signer.yaml` and the identity files, so only part of those steps is left to do: give
+`keystores/` to the signer again and put the new `keystore.yaml` and `db.yaml` into `signer/`
+(step 1, or the command below), skip step 2 unless the new install's HSM settings differ (then
+edit `Hsm:` in `signer/signer.yaml` to match), and issue the node its identity again and pin it on
+both sides (steps 3 and 4: `--init-identity` finds the identity it made before and changes
+nothing, and the node's client certificate went with `config/`).
+
+`--migrate-signer-dir` writes the two missing files itself, as the signer's account, while it can
+still read `config/`:
+
+    sudo -u modularca-signer /opt/modularca/ModularCA.API --role signer --signer-dir /opt/modularca/signer --migrate-signer-dir
+
+A directory that holds `signer.yaml` and lacks `keystore.yaml`, `db.yaml` or both is completed:
+the missing files are written from `config/`, and `signer.yaml` and everything else there is left
+byte for byte as it was. The command first reads the existing `signer.yaml` and refuses, having
+written nothing and naming what disagrees, when completing the directory would leave a signer
+that cannot work:
+
+- `Hsm:` in `signer.yaml` (`Enabled`, `ModulePath`, `SlotId`, `Pin`, `KeyMappings`) differs from
+  `config/config.yaml`: the signer would look for the new install's keys somewhere else. The
+  message names the keys that differ and never a value.
+- A `keystore.yaml` or `db.yaml` still in the directory differs from the one it would write: it is
+  the old install's, and is never overwritten. Remove it.
+- An identity file under `config/` (`signer-server.pfx`, `signer-identity-ca.pfx`) is not the file
+  of that name in the directory, or `signer.yaml` names another file for it.
+- `signer.yaml` cannot be read.
+
+`Signer.Listen`, `Signer.PinnedClientSpki`, `Schema:` and the logging levels in the kept
+`signer.yaml` may differ from `config/config.yaml`; the signer goes on reading its own file and the
+command lists which differ. The old node's pin is replaced when the node's identity is issued
+again. A directory that holds some of the files and no `signer.yaml` is still refused.
+
 ## Three processes: signer, control, enrollment and validation
 
 The node itself splits into roles, and a process runs any subset: `--role control`,
@@ -2117,7 +2217,7 @@ hosts (not loopback), and each of them needs its own client certificate from
    `/api/v1/public/info`, `/api/v1/public/csp-report` to the control host;
    `/acme`, `/.well-known/est`, `/scep`, `/cmp`, `/msae`, `/tsa`, `/api/v1/acme`,
    `/api/v1/scep`, `/api/v1/cmp`, `/api/v1/msae`, `/api/v1/public/enroll`,
-   `/api/v1/public/templates`, `/api/v1/public/tsa`, `/api/v1/integration` to the enrollment
+   `/api/v1/public/tsa`, `/api/v1/integration` to the enrollment
    host; `/ca`, `/crl`, `/ocsp`, `/ssh`, `/api/v1/public/ca`, `/api/v1/public/crl`,
    `/api/v1/public/ocsp`, `/api/v1/public/ssh` to the validation host. The CDP and AIA URLs
    already in issued certificates point at the public domain, so the validation host is the
@@ -2255,8 +2355,13 @@ work done after the first:
    with only the application database, and `keystore.yaml`. It is `--role signer --signer-dir
    /opt/modularca/signer --migrate-signer-dir`, the command "Two units" uses. Once the directory
    holds those files it exits without reading them from `config/` again, so nothing the node
-   later writes there reaches the signer; a directory holding some of them but not all stops the
-   pod.
+   later writes there reaches the signer. After a factory reset given the signer's directory
+   (which deletes `keystore.yaml` and `db.yaml` there and keeps `signer.yaml`), it writes those
+   two again from the new install and leaves `signer.yaml` untouched; **node-identity** then pins
+   the new node. It stops the pod, having written nothing, when the kept `signer.yaml` names other
+   HSM settings than the new install, when a file still there is another install's, or when the
+   directory holds some of the files and no `signer.yaml` ("A factory reset on a split install"
+   lists the cases).
 3. **signer-init** creates the signer's identity CA and server certificate in its directory. On
    later starts it finds them, checks that they belong together, and exits without changing
    anything. It never replaces an existing CA (only `--force` does), and it stops the pod when

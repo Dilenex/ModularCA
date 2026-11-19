@@ -10,7 +10,7 @@ export const adminAudit: ApiEndpoint[] = [
         queryParams: [
             { name: 'from', type: 'datetime', required: false, description: 'Earliest timestamp to include' },
             { name: 'to', type: 'datetime', required: false, description: 'Latest timestamp to include' },
-            { name: 'actionType', type: 'string', required: false, description: 'Action type; pre-0.4.0 names of the same action match too' },
+            { name: 'actionType', type: 'string', required: false, description: 'Action type. A retired name of the same action matches too, whichever of the two is given: the names space events had before 0.4.0, and KeyCeremonyCancelled, which KeyCeremonyCanceled was called before 0.4.6' },
             { name: 'actorUsername', type: 'string', required: false, description: 'Exact actor username' },
             { name: 'caId', type: 'guid', required: false, description: 'Records about one CA' },
             { name: 'spaceId', type: 'guid', required: false, description: 'Records about one space: its CAs, the space itself and its groups, or records stamped with it before 0.4.0. Replaces tenantId, which is refused with 400' },
@@ -25,7 +25,7 @@ export const adminAudit: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Paginated array of audit log entries.',
+        responseDescription: 'Paginated array of audit log entries. Each carries the action name it was recorded with, so a canceled ceremony is KeyCeremonyCancelled in records from before 0.4.6 and KeyCeremonyCanceled after.',
         notes: 'A caller with audit.view on some CAs only sees the records of those CAs.',
     },
     {
@@ -37,7 +37,7 @@ export const adminAudit: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'A sorted array of action names, as the actionType filter takes them.',
+        responseDescription: 'A sorted array of action names, as the actionType filter takes them. KeyCeremonyCancelled, the spelling before 0.4.6, is not listed; the filter still takes it.',
     },
     {
         method: 'GET',

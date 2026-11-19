@@ -71,6 +71,14 @@ const emptyForm: ReissueFormState = {
     keySize: '256',
 };
 
+/**
+ * Why the key list is short. The server refuses any other key for this certificate with a 400
+ * (WebTlsKeyPolicy), the post-quantum ones included.
+ */
+const WEB_TLS_KEY_HINT =
+    "Only RSA and ECDSA are offered. This is the console's own server certificate, and browsers accept no other "
+    + 'key type on it, so a post-quantum or Ed25519 key would lock every administrator out.';
+
 /* ─── Current Certificate Card ─── */
 const CurrentCertCard: React.FC<{
     status: WebTlsCertStatusResponse | null;
@@ -226,11 +234,11 @@ const ReissueCard: React.FC<{
             // Prefer the actual key size from the issuing CSR record. Fall back to a
             // sensible per-algorithm default only when the backend didn't supply one
             // (legacy data or non-DB-backed cert).
-            const fallbackKeySize = status.keyAlgorithm === 'RSA' ? '2048'
-                : status.keyAlgorithm === 'ML-DSA' ? '65'
-                : status.keyAlgorithm === 'SLH-DSA' ? '128f'
-                : status.keyAlgorithm === 'Ed25519' ? ''
-                : '256';
+            // The form offers RSA and ECDSA only (see WEB_TLS_KEY_HINT). A certificate with any
+            // other key starts the form on ECDSA P-256.
+            const keyAlgorithm = status.keyAlgorithm === 'RSA' ? 'RSA' : 'ECDSA';
+            const offered = status.keyAlgorithm === keyAlgorithm;
+            const fallbackKeySize = keyAlgorithm === 'RSA' ? '2048' : '256';
             setForm({
                 commonName: status.commonName ?? '',
                 organization: status.organization ?? '',
@@ -241,8 +249,8 @@ const ReissueCard: React.FC<{
                 sans: entriesFromList(status.sans, INFRA_SAN_TYPES),
                 validityDays: 397,
                 signingProfileId: status.signingProfileId ?? '',
-                keyAlgorithm: status.keyAlgorithm ?? 'ECDSA',
-                keySize: normalizeKeySize(status.keySize) || fallbackKeySize,
+                keyAlgorithm,
+                keySize: (offered && normalizeKeySize(status.keySize)) || fallbackKeySize,
             });
         }
     }, [status]);
@@ -263,14 +271,11 @@ const ReissueCard: React.FC<{
         setSuccess(null);
 
         // Never guess a key size. Falling back to 256 on an unparseable value is what turned a
-        // P-384 reissue into a P-256 certificate without telling anyone. Ed25519 has no size.
-        let keySize = 0;
-        if (form.keyAlgorithm !== 'Ed25519') {
-            keySize = parseInt(form.keySize, 10);
-            if (!Number.isFinite(keySize) || keySize <= 0) {
-                setError(`Unrecognised key size "${form.keySize}" for ${form.keyAlgorithm}. Pick one from the Key Size list.`);
-                return;
-            }
+        // P-384 reissue into a P-256 certificate without telling anyone.
+        const keySize = parseInt(form.keySize, 10);
+        if (!Number.isFinite(keySize) || keySize <= 0) {
+            setError(`Unrecognized key size "${form.keySize}" for ${form.keyAlgorithm}. Pick one from the Key Size list.`);
+            return;
         }
 
         setSubmitting(true);
@@ -286,7 +291,7 @@ const ReissueCard: React.FC<{
                 validityDays: form.validityDays || undefined,
                 signingProfileId: form.signingProfileId || undefined,
                 keyAlgorithm: form.keyAlgorithm,
-                keySize: form.keyAlgorithm === 'Ed25519' ? undefined : keySize,
+                keySize,
             };
             const result = await apiPostWithMfa<any>(
                 '/api/v1/admin/webtls/reissue',
@@ -314,9 +319,9 @@ const ReissueCard: React.FC<{
             <h3 className="text-ink font-semibold">Reissue Web TLS Certificate</h3>
 
             <div className="bg-info-soft border border-info/40 rounded p-3 text-sm text-info">
-                Reissuing validates the new subject and SANs against the "Web Server (ACME)" request
-                profile, then swaps the running certificate. If the swap fails, this page tells you to
-                restart the API.
+                A reissue is checked against the Web TLS certificate profile, the signing profile
+                and the CA's name constraints; no request profile applies. New connections use the
+                new certificate at once, with no restart. If it fails, the current one stays.
             </div>
 
             {error && (
@@ -426,7 +431,7 @@ const ReissueCard: React.FC<{
                         value={form.keyAlgorithm}
                         onChange={(e) => {
                             const algo = e.target.value;
-                            const defaultSize = algo === 'ECDSA' ? '256' : algo === 'RSA' ? '2048' : algo === 'ML-DSA' ? '65' : algo === 'SLH-DSA' ? '128f' : '';
+                            const defaultSize = algo === 'RSA' ? '2048' : '256';
                             setForm({ ...form, keyAlgorithm: algo, keySize: defaultSize });
                         }}
                         disabled={submitting || loading}
@@ -434,12 +439,9 @@ const ReissueCard: React.FC<{
                     >
                         <option value="ECDSA">ECDSA</option>
                         <option value="RSA">RSA</option>
-                        <option value="Ed25519">Ed25519</option>
-                        <option value="ML-DSA">ML-DSA (FIPS 204 — Post-Quantum)</option>
-                        <option value="SLH-DSA">SLH-DSA (FIPS 205 — Post-Quantum)</option>
                     </select>
+                    <p className="mt-1 text-xs text-ink-muted">{WEB_TLS_KEY_HINT}</p>
                 </div>
-                {form.keyAlgorithm !== 'Ed25519' && (
                 <div>
                     <label className={labelCls}>Key Size</label>
                     <select
@@ -456,21 +458,6 @@ const ReissueCard: React.FC<{
                                 <option value="7680">7680 (high compute)</option>
                                 <option value="8192">8192 (high compute)</option>
                             </>
-                        ) : form.keyAlgorithm === 'ML-DSA' ? (
-                            <>
-                                <option value="44">ML-DSA-44</option>
-                                <option value="65">ML-DSA-65</option>
-                                <option value="87">ML-DSA-87</option>
-                            </>
-                        ) : form.keyAlgorithm === 'SLH-DSA' ? (
-                            <>
-                                <option value="128f">SLH-DSA-128f</option>
-                                <option value="128s">SLH-DSA-128s</option>
-                                <option value="192f">SLH-DSA-192f</option>
-                                <option value="192s">SLH-DSA-192s</option>
-                                <option value="256f">SLH-DSA-256f</option>
-                                <option value="256s">SLH-DSA-256s</option>
-                            </>
                         ) : (
                             <>
                                 <option value="256">P-256</option>
@@ -485,7 +472,6 @@ const ReissueCard: React.FC<{
                         </p>
                     )}
                 </div>
-                )}
             </div>
 
             <div>

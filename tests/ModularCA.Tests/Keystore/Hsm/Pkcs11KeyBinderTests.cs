@@ -131,6 +131,36 @@ public sealed class Pkcs11KeyBinderTests
         Assert.Same(handle, binding.Key);
     }
 
+    /// <summary>
+    /// A token may give an EdDSA key as its bare 32 bytes, which the binder reads as DER to see
+    /// whether they are wrapped. For some byte patterns the parser throws an
+    /// <c>Asn1ParsingException</c>, which is not an <c>IOException</c>, and it escaped the binder:
+    /// a key with such bytes could not be bound, and a suite run met one by chance. Whatever 32
+    /// bytes a token returns, the binder answers, with the key or with a refusal.
+    /// </summary>
+    [Fact]
+    public void Whatever_bytes_a_token_gives_for_an_edwards_key_the_binder_answers_and_does_not_throw()
+    {
+        var keys = HsmTestKeys.Ed25519();
+        var cert = HsmTestKeys.SelfSigned(keys, "Ed25519");
+        var ecParams = Org.BouncyCastle.Asn1.EdEC.EdECObjectIdentifiers.id_Ed25519.GetEncoded();
+        var random = new Random(20261118);
+        var point = new byte[32];
+
+        for (var i = 0; i < 200_000; i++)
+        {
+            random.NextBytes(point);
+            var token = new FakePkcs11Token();
+            token.Add(Label, Pkcs11PublicKeyMaterial.Ec(Pkcs11PublicKeyMaterial.CkkEcEdwards, ecParams, (byte[])point.Clone(), "the public key object"));
+
+            var binding = Pkcs11KeyBinder.Bind(token, Label, cert);
+
+            // Not the certificate's key, so never bound; and never an exception.
+            Assert.Null(binding.Key);
+            Assert.NotNull(binding.Refusal);
+        }
+    }
+
     [Fact]
     public void An_ed448_key_whose_public_key_is_the_certificates_is_bound()
     {

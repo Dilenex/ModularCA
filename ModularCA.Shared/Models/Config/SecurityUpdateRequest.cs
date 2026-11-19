@@ -31,16 +31,20 @@ public class SecurityUpdateRequest
     /// <summary>How strictly an access token is bound to the issuing IP: Off, Subnet, or Exact.</summary>
     public JwtIpBindingMode? BindJwtToIp { get; set; }
 
-    /// <summary>Whether refresh tokens record the issuing IP (audit signal).</summary>
+    /// <summary>Whether a refresh from another address than the token's is written to the audit log. It is never refused.</summary>
     public bool? BindRefreshTokenToIp { get; set; }
 
     /// <summary>Whether refresh tokens are bound to a client fingerprint.</summary>
     public bool? BindRefreshTokenToFingerprint { get; set; }
 
-    /// <summary>Whether a refresh token surviving a binding mismatch is tolerated.</summary>
+    /// <summary>Whether a refresh with a fingerprint mismatch is logged and allowed instead of refused.</summary>
     public bool? AllowRefreshTokenMismatch { get; set; }
 
-    /// <summary>Failed logins per username before lockout.</summary>
+    /// <summary>
+    /// Failed sign-in and pre-sign-in password-change attempts allowed per username in the window
+    /// before further requests for it are answered 429. Successful requests are not counted, and
+    /// it locks no account.
+    /// </summary>
     public int? MaxPerUsernameLoginFailures { get; set; }
 
     /// <summary>Rolling window, in minutes, over which those failures are counted.</summary>

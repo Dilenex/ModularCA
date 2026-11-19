@@ -180,7 +180,7 @@ public static class Pkcs11KeyBinder
                 _ => false,
             };
         }
-        catch (Exception ex) when (ex is IOException or ArgumentException or InvalidCastException)
+        catch (Exception ex) when (IsNotAsn1(ex))
         {
             return false;
         }
@@ -193,7 +193,7 @@ public static class Pkcs11KeyBinder
         {
             return Asn1Object.FromByteArray(ecParams) as DerObjectIdentifier;
         }
-        catch (Exception ex) when (ex is IOException or ArgumentException or InvalidCastException)
+        catch (Exception ex) when (IsNotAsn1(ex))
         {
             return null;
         }
@@ -239,6 +239,18 @@ public static class Pkcs11KeyBinder
         return ecPoint.Length == length ? ecPoint : null;
     }
 
+    /// <summary>
+    /// Whether <paramref name="ex"/> is what the ASN.1 parser throws for bytes that are not the
+    /// encoding asked about. A token may give an EdDSA key as its bare bytes, and those are then
+    /// read as if they were DER to see whether they are wrapped: for most keys the parser says
+    /// "not an OCTET STRING" quietly, but for a key whose first bytes happen to look like a tag
+    /// with an impossible length it throws <see cref="Asn1ParsingException"/>, which is an
+    /// <see cref="InvalidOperationException"/> and not an <see cref="IOException"/>. Leaving it
+    /// out let it escape the binder: a key with such bytes could not be bound.
+    /// </summary>
+    private static bool IsNotAsn1(Exception ex)
+        => ex is IOException or ArgumentException or InvalidCastException or InvalidOperationException;
+
     /// <summary>The content of <paramref name="der"/> when it is exactly one DER OCTET STRING, otherwise null.</summary>
     private static byte[]? UnwrapOctetString(byte[] der)
     {
@@ -246,7 +258,7 @@ public static class Pkcs11KeyBinder
         {
             return Asn1Object.FromByteArray(der) is Asn1OctetString octets ? octets.GetOctets() : null;
         }
-        catch (Exception ex) when (ex is IOException or ArgumentException or InvalidCastException)
+        catch (Exception ex) when (IsNotAsn1(ex))
         {
             return null;
         }

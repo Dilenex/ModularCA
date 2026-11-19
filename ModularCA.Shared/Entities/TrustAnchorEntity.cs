@@ -31,7 +31,7 @@ public class TrustAnchorEntity
     public string? Issuer { get; set; }
 
     /// <summary>
-    /// The certificate serial number in uppercase hex format.
+    /// The certificate serial number: upper-case hex in whole octets (<c>CertificateUtil.FormatSerialNumber</c>).
     /// </summary>
     [MaxLength(64)]
     public string? SerialNumber { get; set; }

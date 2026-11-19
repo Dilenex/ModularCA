@@ -219,10 +219,12 @@ public sealed class SignerDirectoryTests : IDisposable
         Assert.Contains("already holds", again);
         Assert.Equal(signerYaml, File.ReadAllText(to.ConfigPath));
 
-        // Some of the files but not all is refused, and nothing is written.
+        // A file missing beside a signer.yaml that names another HSM module than the shared file
+        // now does is refused, and nothing is written.
         File.Delete(to.KeystoreYamlPath);
         Assert.Equal(1, RunMigration(SignerPaths.Shared(_base), to, out _, out var partial));
         Assert.Contains("already holds", partial);
+        Assert.Contains("Hsm.ModulePath", partial);
         Assert.False(File.Exists(to.KeystoreYamlPath));
         Assert.Equal(signerYaml, File.ReadAllText(to.ConfigPath));
     }
@@ -234,6 +236,208 @@ public sealed class SignerDirectoryTests : IDisposable
         Assert.Equal(1, RunMigration(SignerPaths.Shared(_base), missing, out _, out var error));
         Assert.Contains("does not exist", error);
         Assert.False(Directory.Exists(Path.Combine(_root, "absent")));
+    }
+
+    // ── The migration after a factory reset ──────────────────────────────────────────────────
+
+    /// <summary>
+    /// Writes the shared layout a bootstrap leaves in the pod: <c>config.yaml</c>, <c>db.yaml</c>
+    /// and <c>keystore.yaml</c>, and no identity file (the signer makes its own in its directory).
+    /// </summary>
+    private string WriteSharedLayout(string appPassword, string passphrase, string modulePath = "/usr/lib/softhsm/libsofthsm2.so", string pinnedClient = "")
+    {
+        var config = Path.Combine(_base, "config");
+        Directory.CreateDirectory(config);
+        File.WriteAllText(Path.Combine(config, "config.yaml"),
+            "JWT:\n  Secret: \"node-only-jwt-secret\"\n"
+            + "Signer:\n  Listen: \"127.0.0.1:8446\"\n  ServerCertificate: \"config/signer-server.pfx\"\n"
+            + $"  IdentityCa: \"config/signer-identity-ca.pfx\"\n  PinnedClientSpki: \"{pinnedClient}\"\n"
+            + $"Hsm:\n  Enabled: true\n  ModulePath: \"{modulePath}\"\n  SlotId: 3\n  Pin: \"1234\"\n");
+        YamlDbConfigLoader.Write(Path.Combine(config, "db.yaml"), new YamlDbConfigLoader.DbYamlConfig
+        {
+            App = new() { Host = "db.example", Database = "modularca", Username = "mca_app", Password = appPassword },
+            Audit = new() { Host = "db.example", Database = "modularca_audit", Username = "mca_audit", Password = "audit-pass" },
+        });
+        File.WriteAllText(Path.Combine(config, "keystore.yaml"), $"ca-certs.keystore: \"{passphrase}\"\n");
+        return config;
+    }
+
+    [Fact]
+    public void After_a_factory_reset_the_migration_writes_the_two_files_the_reset_deleted_and_keeps_signer_yaml()
+    {
+        // The first install, split: the directory is filled, and the signer makes its identity there.
+        WriteSharedLayout("first-app-pass", "first-passphrase", pinnedClient: "bbbb");
+        var to = SignerPaths.Dedicated(_base, _dir);
+        Assert.Equal(0, RunMigration(SignerPaths.Shared(_base), to, out _, out var firstError));
+        Assert.True(firstError.Length == 0, firstError);
+        File.WriteAllBytes(Path.Combine(_dir, "signer-server.pfx"), new byte[] { 1, 2, 3 });
+        File.WriteAllBytes(Path.Combine(_dir, "signer-identity-ca.pfx"), new byte[] { 4, 5, 6 });
+        var signerYaml = File.ReadAllBytes(to.ConfigPath);
+
+        // The factory reset, given the signer's directory: keystore.yaml and db.yaml go, signer.yaml stays.
+        Assert.Empty(ModularCA.Bootstrap.BootstrapModularCA.DeleteSignerInstanceFiles(to));
+        Assert.True(File.Exists(to.ConfigPath));
+        Assert.False(File.Exists(to.DbYamlPath));
+        Assert.False(File.Exists(to.KeystoreYamlPath));
+
+        // The next install: a new application role password, new passphrases, no node pinned yet.
+        var config = WriteSharedLayout("second-app-pass", "second-passphrase");
+        var before = Snapshot(config);
+
+        Assert.Equal(0, RunMigration(SignerPaths.Shared(_base), to, out var output, out var error));
+        Assert.True(error.Length == 0, error);
+
+        Assert.Equal(signerYaml, File.ReadAllBytes(to.ConfigPath));
+        var db = YamlDbConfigLoader.Load(to.DbYamlPath)!;
+        Assert.Equal("second-app-pass", db.App.Password);
+        Assert.Equal(string.Empty, db.Audit.Database);
+        Assert.DoesNotContain("audit-pass", File.ReadAllText(to.DbYamlPath));
+        Assert.Equal("ca-certs.keystore: \"second-passphrase\"\n", File.ReadAllText(to.KeystoreYamlPath));
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(Path.Combine(_dir, "signer-server.pfx")));
+        Assert.Equal(new byte[] { 4, 5, 6 }, File.ReadAllBytes(Path.Combine(_dir, "signer-identity-ca.pfx")));
+        Assert.Equal(before, Snapshot(config));
+        Assert.Contains("was kept as it is", output);
+        Assert.Contains(to.DbYamlPath, output);
+        Assert.Contains(to.KeystoreYamlPath, output);
+        // The pin of the old install's node is still in signer.yaml, and the output says so.
+        Assert.Contains("Signer.PinnedClientSpki", output);
+        Assert.DoesNotContain("1234", output);
+
+        // And the directory is whole again: the next start changes nothing.
+        Assert.Equal(0, RunMigration(SignerPaths.Shared(_base), to, out var again, out _));
+        Assert.Contains("nothing was changed", again);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void With_signer_yaml_there_the_migration_writes_only_the_file_that_is_missing(bool dropDb)
+    {
+        WriteSharedLayout("app-pass", "passphrase");
+        var to = SignerPaths.Dedicated(_base, _dir);
+        Assert.Equal(0, RunMigration(SignerPaths.Shared(_base), to, out _, out _));
+        var signerYaml = File.ReadAllBytes(to.ConfigPath);
+        var kept = dropDb ? to.KeystoreYamlPath : to.DbYamlPath;
+        var dropped = dropDb ? to.DbYamlPath : to.KeystoreYamlPath;
+        File.Delete(dropped);
+        var keptBytes = File.ReadAllBytes(kept);
+        var keptWritten = File.GetLastWriteTimeUtc(kept);
+
+        Assert.Equal(0, RunMigration(SignerPaths.Shared(_base), to, out var output, out var error));
+        Assert.True(error.Length == 0, error);
+
+        Assert.True(File.Exists(dropped));
+        Assert.Equal(keptBytes, File.ReadAllBytes(kept));
+        Assert.Equal(keptWritten, File.GetLastWriteTimeUtc(kept));
+        Assert.Equal(signerYaml, File.ReadAllBytes(to.ConfigPath));
+        Assert.Contains(dropped, output);
+    }
+
+    [Fact]
+    public void The_migration_refuses_a_signer_yaml_whose_hsm_is_not_this_installs_and_writes_nothing()
+    {
+        WriteSharedLayout("first-app-pass", "first-passphrase");
+        var to = SignerPaths.Dedicated(_base, _dir);
+        Assert.Equal(0, RunMigration(SignerPaths.Shared(_base), to, out _, out _));
+        var signerYaml = File.ReadAllBytes(to.ConfigPath);
+        Assert.Empty(ModularCA.Bootstrap.BootstrapModularCA.DeleteSignerInstanceFiles(to));
+
+        // The next install keeps its keys in another module: the old signer.yaml would open the wrong one.
+        WriteSharedLayout("second-app-pass", "second-passphrase", modulePath: "/usr/lib/other/libother.so");
+
+        Assert.Equal(1, RunMigration(SignerPaths.Shared(_base), to, out _, out var error));
+        Assert.Contains("Hsm.ModulePath", error);
+        Assert.Contains(to.ConfigPath, error);
+        Assert.Contains("Nothing was changed", error);
+        Assert.DoesNotContain("1234", error);
+        Assert.False(File.Exists(to.DbYamlPath));
+        Assert.False(File.Exists(to.KeystoreYamlPath));
+        Assert.Equal(signerYaml, File.ReadAllBytes(to.ConfigPath));
+    }
+
+    [Fact]
+    public void The_migration_refuses_a_signer_yaml_it_cannot_read()
+    {
+        WriteSharedLayout("app-pass", "passphrase");
+        var to = SignerPaths.Dedicated(_base, _dir);
+        File.WriteAllText(to.ConfigPath, "Signer: [this is: not, a signer: section\n");
+
+        Assert.Equal(1, RunMigration(SignerPaths.Shared(_base), to, out _, out var error));
+        Assert.Contains(to.ConfigPath, error);
+        Assert.Contains("Nothing was changed", error);
+        Assert.False(File.Exists(to.DbYamlPath));
+        Assert.False(File.Exists(to.KeystoreYamlPath));
+    }
+
+    [Fact]
+    public void The_migration_never_replaces_a_keystore_yaml_or_db_yaml_that_differs_from_what_it_would_write()
+    {
+        WriteSharedLayout("first-app-pass", "first-passphrase");
+        var to = SignerPaths.Dedicated(_base, _dir);
+        Assert.Equal(0, RunMigration(SignerPaths.Shared(_base), to, out _, out _));
+        WriteSharedLayout("second-app-pass", "second-passphrase");
+
+        // The old keystore.yaml is still there, db.yaml is not: the passphrases are another install's.
+        var oldDb = File.ReadAllBytes(to.DbYamlPath);
+        File.Delete(to.DbYamlPath);
+        Assert.Equal(1, RunMigration(SignerPaths.Shared(_base), to, out _, out var keystoreError));
+        Assert.Contains(to.KeystoreYamlPath, keystoreError);
+        Assert.Contains("Nothing was changed", keystoreError);
+        Assert.False(File.Exists(to.DbYamlPath));
+        Assert.Equal("ca-certs.keystore: \"first-passphrase\"\n", File.ReadAllText(to.KeystoreYamlPath));
+
+        // The old db.yaml is still there, keystore.yaml is not: the password is another install's.
+        File.WriteAllBytes(to.DbYamlPath, oldDb);
+        File.Delete(to.KeystoreYamlPath);
+        Assert.Equal(1, RunMigration(SignerPaths.Shared(_base), to, out _, out var dbError));
+        Assert.Contains(to.DbYamlPath, dbError);
+        Assert.Contains("Nothing was changed", dbError);
+        Assert.DoesNotContain("first-app-pass", dbError);
+        Assert.DoesNotContain("second-app-pass", dbError);
+        Assert.False(File.Exists(to.KeystoreYamlPath));
+        Assert.Equal(oldDb, File.ReadAllBytes(to.DbYamlPath));
+    }
+
+    [Fact]
+    public void The_migration_still_refuses_a_directory_with_some_files_and_no_signer_yaml()
+    {
+        WriteSharedLayout("app-pass", "passphrase");
+        var to = SignerPaths.Dedicated(_base, _dir);
+        File.WriteAllText(to.KeystoreYamlPath, "ca-certs.keystore: \"someone-elses\"\n");
+
+        Assert.Equal(1, RunMigration(SignerPaths.Shared(_base), to, out _, out var error));
+        Assert.Contains("already holds keystore.yaml", error);
+        Assert.False(File.Exists(to.ConfigPath));
+        Assert.False(File.Exists(to.DbYamlPath));
+        Assert.Equal("ca-certs.keystore: \"someone-elses\"\n", File.ReadAllText(to.KeystoreYamlPath));
+    }
+
+    [Fact]
+    public void The_migration_refuses_an_identity_under_config_that_is_not_the_one_the_signers_directory_holds()
+    {
+        var config = WriteSharedLayout("first-app-pass", "first-passphrase");
+        var to = SignerPaths.Dedicated(_base, _dir);
+        Assert.Equal(0, RunMigration(SignerPaths.Shared(_base), to, out _, out _));
+        File.WriteAllBytes(Path.Combine(_dir, "signer-server.pfx"), new byte[] { 1, 2, 3 });
+        File.WriteAllBytes(Path.Combine(_dir, "signer-identity-ca.pfx"), new byte[] { 4, 5, 6 });
+        Assert.Empty(ModularCA.Bootstrap.BootstrapModularCA.DeleteSignerInstanceFiles(to));
+
+        // Another identity was made under config/ since: the node would pin a signer this directory is not.
+        File.WriteAllBytes(Path.Combine(config, "signer-server.pfx"), new byte[] { 9, 9, 9 });
+        Assert.Equal(1, RunMigration(SignerPaths.Shared(_base), to, out _, out var error));
+        Assert.Contains("signer-server.pfx", error);
+        Assert.Contains("Nothing was changed", error);
+        Assert.False(File.Exists(to.DbYamlPath));
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(Path.Combine(_dir, "signer-server.pfx")));
+
+        // The same file on both sides is no disagreement, and a file only config/ has is copied.
+        File.WriteAllBytes(Path.Combine(config, "signer-server.pfx"), new byte[] { 1, 2, 3 });
+        File.Delete(Path.Combine(_dir, "signer-identity-ca.pfx"));
+        File.WriteAllBytes(Path.Combine(config, "signer-identity-ca.pfx"), new byte[] { 7, 7, 7 });
+        Assert.Equal(0, RunMigration(SignerPaths.Shared(_base), to, out _, out var second));
+        Assert.True(second.Length == 0, second);
+        Assert.Equal(new byte[] { 7, 7, 7 }, File.ReadAllBytes(Path.Combine(_dir, "signer-identity-ca.pfx")));
+        Assert.True(File.Exists(to.DbYamlPath));
     }
 
     // ── The built binary ─────────────────────────────────────────────────────────────────────

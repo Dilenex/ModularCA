@@ -9,6 +9,30 @@
  * is not the CA selected.
  */
 
+/**
+ * The ACME challenge types a CA can be restricted to: the ones ModularCA serves. tls-alpn-01 was
+ * listed here once and nothing serves it, so a CA restricted to it alone offered no challenge.
+ */
+export const ACME_CHALLENGE_OPTIONS: readonly string[] = ['http-01', 'dns-01'];
+
+/**
+ * A saved "allowed challenge types" value as the form holds and sends it: the served types it
+ * names, comma-separated in the order of the boxes, and '' for none. A name that has no box
+ * (tls-alpn-01 from an older console, a typo typed into the API) is dropped, as the server drops
+ * it when it reads the value, so the boxes show what is in force and the next save stores only
+ * that. The server takes '' as "no restriction" and null as "leave the value", so the form
+ * always sends the string.
+ */
+export function servedChallengeTypes(saved: unknown): string {
+    if (typeof saved !== 'string') return '';
+    const named = saved
+        .trim()
+        .replace(/^\[|\]$/g, '')
+        .split(',')
+        .map((t) => t.trim().replace(/^["']|["']$/g, '').toLowerCase());
+    return ACME_CHALLENGE_OPTIONS.filter((t) => named.includes(t)).join(',');
+}
+
 /** The configuration rows and the CA they were read for. */
 export interface LoadedProtocolConfigs {
     caId: string;

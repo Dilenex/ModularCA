@@ -426,17 +426,10 @@ public static class SetupKeySizeParser
 
         if (upper == "SLH-DSA" && !string.IsNullOrWhiteSpace(keySize))
         {
-            // Accept SHA2 variants "128f" / "128s" / "192f" / "192s" / "256f" / "256s".
-            return keySize.ToUpperInvariant() switch
-            {
-                "128F" => "SLH-DSA-SHA2-128F",
-                "128S" => "SLH-DSA-SHA2-128S",
-                "192F" => "SLH-DSA-SHA2-192F",
-                "192S" => "SLH-DSA-SHA2-192S",
-                "256F" => "SLH-DSA-SHA2-256F",
-                "256S" => "SLH-DSA-SHA2-256S",
-                _ => "SLH-DSA-SHA2-128F",
-            };
+            // Accept the SHA2 variants "128f" / "128s" / "192f" / "192s" / "256f" / "256s": the
+            // sets profiles are seeded with (KeyAlgorithmPolicy.SeededSlhDsaSets).
+            var set = "SLH-DSA-SHA2-" + keySize.Trim().ToUpperInvariant();
+            return ModularCA.Shared.Utils.KeyAlgorithmPolicy.SeededSlhDsaSets.Contains(set) ? set : "SLH-DSA-SHA2-128F";
         }
 
         return algorithm;

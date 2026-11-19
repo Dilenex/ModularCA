@@ -40,7 +40,7 @@ public class RevokedSerialTombstoneEntity
     [MaxLength(CertificateEntity.SubjectDnMaxLength)]
     public string IssuerDN { get; set; } = string.Empty;
 
-    /// <summary>The serial, in the form <c>CertificateUtil.FormatSerialNumber</c> gives and <c>Certificates</c> stores.</summary>
+    /// <summary>The serial, in the form <c>CertificateUtil.FormatSerialNumber</c> gives and <c>Certificates</c> stores: upper-case hex in whole octets.</summary>
     [Required]
     [MaxLength(64)]
     public string SerialNumber { get; set; } = string.Empty;

@@ -549,6 +549,7 @@ export interface ComplianceScanConfig {
     minRsaKeySize: number;
     deprecatedAlgorithms: string[];
     warnOverValidityDays: number;
+    scorePublicTlsValidity: boolean;
 }
 
 /** From `ModularCA.Shared/Models/ControlledUserChangeParameters.cs`. */

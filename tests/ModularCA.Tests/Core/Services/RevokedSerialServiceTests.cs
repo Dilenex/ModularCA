@@ -134,13 +134,13 @@ public sealed class RevokedSerialServiceTests
             "lost in the roll-back", Guid.NewGuid(), "admin");
 
         // Two are recorded; the others are refused each for its own reason, and stop nothing.
-        Assert.Equal(new[] { "A01", "A03" }, outcomes.Where(o => o.Tombstone != null).Select(o => o.Tombstone!.SerialNumber));
+        Assert.Equal(new[] { "0A01", "0A03" }, outcomes.Where(o => o.Tombstone != null).Select(o => o.Tombstone!.SerialNumber));
         Assert.Contains("belongs to a certificate this CA holds", outcomes[1].Refusal!, StringComparison.Ordinal);
         Assert.Contains("already recorded", outcomes[2].Refusal!, StringComparison.Ordinal);
         Assert.Contains("hexadecimal", outcomes[3].Refusal!, StringComparison.Ordinal);
         Assert.Contains("cannot be put on hold", outcomes[4].Refusal!, StringComparison.Ordinal);
         var rows = w.Db.RevokedSerialTombstones.AsNoTracking().OrderBy(t => t.SerialNumber).ToList();
-        Assert.Equal(new[] { "A01", "A03", "C0C" }, rows.Select(r => r.SerialNumber));
+        Assert.Equal(new[] { "0A01", "0A03", "0C0C" }, rows.Select(r => r.SerialNumber));
         Assert.Equal(("KeyCompromise", "lost in the roll-back", "admin"), (rows[0].RevocationReason, rows[0].Note, rows[0].CreatedByUsername));
         // One CRL for all of them, not one each.
         Assert.Equal(generatedBefore + 1, w.Crls.Generated.Count);
@@ -168,7 +168,7 @@ public sealed class RevokedSerialServiceTests
         var result = await w.Record("0a:1b:2c:3d:4e:5f");
 
         var row = Assert.Single(w.Db.RevokedSerialTombstones.AsNoTracking());
-        Assert.Equal("A1B2C3D4E5F", row.SerialNumber);
+        Assert.Equal("0A1B2C3D4E5F", row.SerialNumber);
         Assert.Equal(result.Tombstone.Id, row.Id);
         Assert.Equal(w.CaCertificateId, row.CaCertificateId);
         Assert.Equal(w.CaId, row.CertificateAuthorityId);
@@ -350,7 +350,7 @@ public sealed class RevokedSerialServiceTests
 
         Assert.False(result.Revoked);
         var row = w.Db.Certificates.AsNoTracking().Single(c => c.CertificateId == result.Certificate.CertificateId);
-        Assert.Equal("A1B2C3D4E5F", row.SerialNumber);
+        Assert.Equal("0A1B2C3D4E5F", row.SerialNumber);
         Assert.Equal(lost.SubjectDN.ToString(), row.SubjectDN);
         Assert.Equal(w.Ca.SubjectDn, row.Issuer);
         Assert.Equal(w.CaCertificateId, row.IssuerCertificateId);
@@ -384,7 +384,7 @@ public sealed class RevokedSerialServiceTests
 
         var result = await w.Service.AdoptCertificateAsync(w.CaId, Convert.ToBase64String(lost.GetEncoded()), "from a log", null, null, "admin");
 
-        Assert.Equal("A1B2C3D4E5F", result.Certificate.SerialNumber);
+        Assert.Equal("0A1B2C3D4E5F", result.Certificate.SerialNumber);
     }
 
     [Fact]
@@ -763,7 +763,7 @@ public sealed class RevokedSerialServiceTests
 
         Assert.Equal(2, recorded);
         Assert.Equal(new[] { 2 }, sets);
-        Assert.Equal(new[] { "A01", "A03", "C0C" }, w.Db.RevokedSerialTombstones.AsNoTracking().OrderBy(t => t.SerialNumber).Select(t => t.SerialNumber));
+        Assert.Equal(new[] { "0A01", "0A03", "0C0C" }, w.Db.RevokedSerialTombstones.AsNoTracking().OrderBy(t => t.SerialNumber).Select(t => t.SerialNumber));
         Assert.Equal(5, refused.Count);
         Assert.Contains(refused, r => r.Refusal!.Contains("belongs to a certificate this CA holds", StringComparison.Ordinal));
         Assert.Contains(refused, r => r.Refusal!.Contains("already recorded", StringComparison.Ordinal));
@@ -803,16 +803,16 @@ public sealed class RevokedSerialServiceTests
         var body = await OkBodyAsync(controller.GetType().GetMethod("Record")!.Invoke(controller,
             [w.CaId, new RecordRevokedSerialRequest { SerialNumber = "0A1B2C3D4E5F", Reason = RevocationReason.KeyCompromise, Note = "rolled back" }])!);
 
-        Assert.Equal("A1B2C3D4E5F", body.GetProperty("serialNumber").GetString());
+        Assert.Equal("0A1B2C3D4E5F", body.GetProperty("serialNumber").GetString());
         Assert.Equal("KeyCompromise", body.GetProperty("reason").GetString());
         var entry = Assert.Single(audit.Entries);
         Assert.Equal(AuditActionType.RevokedSerialRecorded, entry.Action);
-        Assert.Equal("A1B2C3D4E5F", entry.TargetId);
+        Assert.Equal("0A1B2C3D4E5F", entry.TargetId);
         Assert.Contains("rolled back", JsonSerializer.Serialize(entry.Details));
 
         var listed = await OkBodyAsync(controller.GetType().GetMethod("List")!.Invoke(controller, [w.CaId])!);
         var row = Assert.Single(listed.EnumerateArray());
-        Assert.Equal("A1B2C3D4E5F", row.GetProperty("SerialNumber").GetString());
+        Assert.Equal("0A1B2C3D4E5F", row.GetProperty("SerialNumber").GetString());
         Assert.True(row.GetProperty("OnCrl").GetBoolean());
         Assert.Equal("operator", row.GetProperty("RecordedBy").GetString());
     }

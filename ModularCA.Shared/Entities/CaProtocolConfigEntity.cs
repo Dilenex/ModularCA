@@ -30,8 +30,8 @@ public class CaProtocolConfigEntity
     public bool IsEnabled { get; set; } = true;
 
     /// <summary>
-    /// Whether this protocol endpoint is shown on the public portal.
-    /// When false, the endpoint still works but isn't advertised publicly.
+    /// Unused since 0.4.6: the public pages list no enrollment endpoint, so nothing reads or
+    /// writes this. The column stays until a later migration drops it; do not build on it.
     /// </summary>
     public bool IsPublicVisible { get; set; } = true;
 
@@ -154,8 +154,9 @@ public class CaProtocolConfigEntity
     public bool AcmeRequireEab { get; set; } = false;
 
     /// <summary>
-    /// Comma-separated list of allowed ACME challenge types (e.g. "http-01,dns-01,tls-alpn-01").
-    /// Empty means all challenge types are allowed.
+    /// Comma-separated list of allowed ACME challenge types, of the two that are served:
+    /// <c>http-01</c> and <c>dns-01</c> (e.g. "dns-01"). Empty means both are allowed. A name
+    /// that is not served, <c>tls-alpn-01</c> included, is ignored when the value is read.
     /// </summary>
     [MaxLength(255)]
     public string? AcmeAllowedChallengeTypes { get; set; }

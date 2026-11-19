@@ -179,8 +179,6 @@ public sealed class VocabularyTests
         new("tests/modularca.web.tests/src/common/tablePrefsKeys.test.ts", Reason.Legacy),
 
         new("modularca.adminui/src/pages/Settings.tsx", Reason.External, Text: "login.microsoftonline.com/{tenant}"),
-        new("config/config.yaml.example", Reason.External, Text: "login.microsoftonline.com/{tenant}"),
-        new("config/config.yaml.example", Reason.External, Text: "login.microsoftonline.com/your-tenant-id"),
 
         new("CHANGELOG.md", Reason.History),
         new("docs/architecture/instance-tenancy.md", Reason.History),

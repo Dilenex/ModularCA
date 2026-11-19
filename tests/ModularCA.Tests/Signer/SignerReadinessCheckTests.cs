@@ -1,12 +1,11 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Reflection;
 using ModularCA.Core.Services.Settings;
 using ModularCA.Shared.Models.Config;
 using ModularCA.Signer.Identity;
 using ModularCA.Tests.Roles;
 using Xunit;
+using ModularCA.Tests.TestUtils;
 
 namespace ModularCA.Tests.Signer;
 
@@ -68,7 +67,8 @@ public sealed class SignerReadinessCheckTests : IDisposable
     [Fact]
     public async Task Nothing_listening_is_not_ready()
     {
-        var (code, output) = await CheckAsync(new SignerConfig { Listen = $"127.0.0.1:{FreePort()}" });
+        using var closed = TestPorts.Closed();
+        var (code, output) = await CheckAsync(new SignerConfig { Listen = $"127.0.0.1:{closed.Port}" });
 
         Assert.Equal(1, code);
         Assert.Contains("nothing accepts connections", output);
@@ -106,7 +106,8 @@ public sealed class SignerReadinessCheckTests : IDisposable
     {
         File.Delete(Path.Combine(_dir, "signer-server.pfx"));
 
-        var (code, output) = await CheckAsync(new SignerConfig { Listen = $"127.0.0.1:{FreePort()}" });
+        using var closed = TestPorts.Closed();
+        var (code, output) = await CheckAsync(new SignerConfig { Listen = $"127.0.0.1:{closed.Port}" });
 
         Assert.Equal(1, code);
         Assert.Contains("signer-server.pfx", output);
@@ -167,14 +168,6 @@ public sealed class SignerReadinessCheckTests : IDisposable
         }
         var code = await task;
         return (code, output.ToString() + error);
-    }
-
-    /// <summary>A loopback port nothing listens on at the moment of asking.</summary>
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     /// <summary>Runs the built API with <paramref name="args"/> and returns its exit code and combined output.</summary>

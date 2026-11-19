@@ -215,7 +215,7 @@ message JournaledRevocationsResponse {
 }
 
 message JournaledRevocation {
-  string serial = 1;                // hex, upper case, no leading zeros
+  string serial = 1;                // hex, upper case, no leading zeros (unchanged in 0.4.6). A reader accepts leading zeros too.
   int32 reason = 2;                 // RFC 5280 reason code
   int64 revoked_at_unix_micros = 3;
   bool hold = 4;
@@ -225,7 +225,7 @@ message JournaledRevocation {
 }
 
 message MissingSerial {
-  string serial = 1;                // hex, upper case, no leading zeros
+  string serial = 1;                // hex, upper case, no leading zeros (unchanged in 0.4.6). A reader accepts leading zeros too.
   int32 reason = 2;                 // RFC 5280 reason code
   int64 revoked_at_unix_micros = 3;
 }

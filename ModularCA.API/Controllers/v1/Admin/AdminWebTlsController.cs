@@ -21,8 +21,10 @@ namespace ModularCA.API.Controllers.v1.Admin;
 
 /// <summary>
 /// Admin endpoints for inspecting and reissuing the running Web TLS certificate that fronts
-/// the management API. Reissue operations are validated against the seeded "Web TLS (Internal)"
-/// request profile, hot-reload is performed via <see cref="ApiCertificateProvider"/>, and the
+/// the management API. A reissue is checked against the certificate profile of the certificate
+/// in service (the seeded Web TLS Certificate Profile) and the signing profile it is issued
+/// under; no request profile is applied (see <see cref="ReissueWebTls"/>). Hot-reload is
+/// performed via <see cref="ApiCertificateProvider"/>, and the
 /// reissue endpoint is gated behind the same <c>reissue-cert</c> step-up MFA operation that
 /// the generic certificate reissue endpoints use. Read operations are open to any caller that
 /// satisfies the <c>SystemAdmin</c> policy.
@@ -52,6 +54,13 @@ public class AdminWebTlsController(
     private readonly ICurrentUserService _currentUser = currentUser;
     private readonly IAuditService _audit = audit;
     private readonly SystemConfig _config = config;
+
+    /// <summary>
+    /// The directory whose <c>config</c> folder holds <c>api-tls.pfx</c>: the application
+    /// directory in the product. A test points it at a directory of its own, so that it never
+    /// writes into the one every test shares.
+    /// </summary>
+    internal string BaseDirectory { get; set; } = AppContext.BaseDirectory;
 
     /// <summary>
     /// Returns the current Web TLS certificate's parsed details for the admin UI to pre-populate
@@ -133,31 +142,67 @@ public class AdminWebTlsController(
 
     /// <summary>
     /// Reissues the running Web TLS certificate with operator-supplied subject-DN and SAN
-    /// overrides. The override fields are merged into a new subject DN string, validated against
-    /// the seeded "Web TLS (Internal)" request profile (when present), and forwarded to
-    /// <see cref="ICertificateIssuanceService.ReissueCertificateAsync"/>. On success the database
-    /// is updated; the running server is NOT hot-swapped in this implementation — the admin must
-    /// restart the API for the new certificate to take effect (see remarks below). Requires step-up
+    /// overrides. The override fields are merged into a new subject DN string; a new key and
+    /// request are made with <see cref="ICsrService"/>'s <c>GenerateInfrastructureCsrAsync</c>
+    /// and issued with <see cref="ICertificateIssuanceService"/>'s <c>IssueCertificateAsync</c>,
+    /// under the certificate profile of the certificate in service and the signing profile the
+    /// request names (or that certificate's). On success the new
+    /// certificate is written to <c>config/api-tls.pfx</c> and hot-swapped into
+    /// <see cref="ApiCertificateProvider"/>: new TLS connections are served with it at once and no
+    /// restart is needed (see remarks below). A certificate that was issued and then does not
+    /// load, or cannot be saved, is a 500 with no file changed. Requires step-up
     /// MFA verification via the <c>X-MFA-Token</c> header, scoped to the <c>reissue-cert</c>
     /// operation with target <c>webtls</c>. Emits a
     /// <see cref="AuditActionType.CertificateReissued"/> record on both the success and failure
     /// branches so SIEM can correlate Web TLS reissue attempts regardless of outcome. A SAN that
     /// is not <c>DNS:</c> or <c>IP:</c> is a 400: the infrastructure CSR builder would drop it.
+    /// A key that is not RSA or ECDSA (<see cref="WebTlsKeyPolicy"/>) is a 400 too, before
+    /// anything is generated: no browser accepts a post-quantum server certificate, so a
+    /// successful reissue with ML-DSA or SLH-DSA would lock every administrator out.
     /// </summary>
     /// <remarks>
-    /// True hot-reload (rebuilding <c>config/api-tls.pfx</c> and calling <c>SetCertificate</c>)
-    /// requires decrypting the new certificate's private key from <see cref="CertificateEntity.EncryptedPrivateKey"/>
-    /// and re-wrapping it into a PKCS#12 store with the configured password — see
-    /// <c>ModularCA.Core/Services/SchedulerJobs/TlsRenewalJob.cs</c> around line 360 for the
-    /// reference pattern. To avoid partial-state bugs (DB updated but in-memory cert stale) this
-    /// endpoint deliberately leaves the running cert untouched and instructs the operator to restart.
-    /// TODO: revisit once the keystore decryption helper is broken out into a reusable service.
+    /// <para>
+    /// What the request is checked against. Here: SANs are DNS or IP, and the key is RSA or ECDSA.
+    /// When the request is made: the system key policy, the signing profile's allowed key
+    /// algorithms, and the certificate profile's allowed key sizes and signature algorithms. At
+    /// issuance: the same key checks again, the certificate profile's maximum validity and its
+    /// usages, the signing profile's allowed extended key usages, the issuing CA's state and name
+    /// constraints, and the certificate policy. As an infrastructure request it is exempt from
+    /// the quota, the profile's minimum validity and the space's validity ceiling.
+    /// </para>
+    /// <para>
+    /// No request profile is loaded, here or at issuance: an infrastructure request records none,
+    /// and issuance enforces a request profile only on a request that records one. This summary
+    /// said the subject and SANs were validated against the seeded "Web TLS (Internal)" request
+    /// profile and forwarded to <c>ReissueCertificateAsync</c>, and the console said "Web Server
+    /// (ACME)"; the code has done neither in any commit of this repository's history. Setup does
+    /// apply "Web TLS (Internal)", to the names typed in the wizard.
+    /// </para>
+    /// <para>
+    /// The key pair is generated here, by <see cref="ICsrService"/>'s <c>GenerateInfrastructureCsrAsync</c>,
+    /// so the PKCS#12 file is built from the key in memory. It is built, loaded from those bytes
+    /// and checked (it is the issued certificate, it has its private key, the key signs, and the
+    /// certificate chains to its issuing CA) before anything is written
+    /// (<see cref="WebTlsCertificateFile.Prepare"/>). Only then is it written to a temporary file
+    /// beside <c>api-tls.pfx</c> and renamed over it, and passed to
+    /// <see cref="ApiCertificateProvider.SetCertificate"/>, which the HTTPS listener reads for each
+    /// new connection; the response says <c>restartRequired = false</c>
+    /// (<see cref="WebTlsCertificateFile.ReplaceAsync"/>, which the scheduled renewal and the
+    /// provisioning at start share). The file keeps its password when the one in place opens with
+    /// the configured password, so <c>config.yaml</c> is not written; otherwise a new random
+    /// password is saved there, and if that fails the earlier file is put back. On any failure
+    /// the certificate file, the configuration and the certificate in service are as they were,
+    /// and the answer is a 500. The certificate replaced is then revoked as Superseded, and the
+    /// file replaced is kept as <c>api-tls.pfx.bak</c>.
+    /// </para>
     /// </remarks>
     /// <param name="request">Override fields for the reissued certificate.</param>
     /// <param name="mfaToken">Step-up MFA token from the <c>X-MFA-Token</c> header.</param>
     /// <returns>200 OK with the new serial number and validity window, 400 on validation
     /// failure, 403 if step-up MFA is missing or invalid, 404 if no Web TLS cert is loaded,
-    /// or 500 if the running cert has no database record (cannot be reissued).</returns>
+    /// or 500 if the running cert has no database record (cannot be reissued) or the new
+    /// certificate could not be loaded or saved. The 200 body's
+    /// <c>restartRequired</c> is always false.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("reissue")]
     public async Task<IActionResult> ReissueWebTls(
@@ -232,6 +277,10 @@ public class AdminWebTlsController(
         var validityDays = request.ValidityDays ?? 397;
         var keyAlgorithm = request.KeyAlgorithm ?? "ECDSA";
         var keySize = request.KeySize > 0 ? request.KeySize : 256;
+        // This is the console's own server certificate: RSA and ECDSA only. A post-quantum key
+        // used to be issued and put in service when the API named its parameter set.
+        if (WebTlsKeyPolicy.Refusal(keyAlgorithm, keySize) is { } keyRefusal)
+            return BadRequest(new { error = keyRefusal });
 
         try
         {
@@ -251,47 +300,22 @@ public class AdminWebTlsController(
             var newSerial = ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(issuedCert.SerialNumber);
             var newValidTo = issuedCert.NotAfter;
 
-            // Resolve CA cert for chain
-            var caCertEntity = await _db.Certificates
-                .FirstOrDefaultAsync(c => c.CertificateId == signingProfile.IssuerId);
-            Org.BouncyCastle.X509.X509Certificate? caCert = null;
-            if (caCertEntity != null)
-                caCert = ModularCA.Shared.Utils.CertificateUtil.ParseFromPem(caCertEntity.Pem);
-
-            // Build PFX from the in-memory key pair (not from DB — infra certs don't store encrypted keys)
-            var pfxPassword = Convert.ToBase64String(
-                System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
-            var pfxPath = Path.Combine(AppContext.BaseDirectory, "config", "api-tls.pfx");
-
-            // Backup existing PFX
-            if (System.IO.File.Exists(pfxPath))
-            {
-                try { System.IO.File.Copy(pfxPath, pfxPath + ".bak", overwrite: true); }
-                catch (Exception backupEx) { Serilog.Log.Warning(backupEx, "Web TLS reissue: failed to backup previous PFX"); }
-            }
-
-            var pfxStore = new Org.BouncyCastle.Pkcs.Pkcs12StoreBuilder().Build();
-            var chainEntries = caCert != null
-                ? new[] { new Org.BouncyCastle.Pkcs.X509CertificateEntry(issuedCert), new Org.BouncyCastle.Pkcs.X509CertificateEntry(caCert) }
-                : new[] { new Org.BouncyCastle.Pkcs.X509CertificateEntry(issuedCert) };
-            pfxStore.SetKeyEntry("api-tls",
-                new Org.BouncyCastle.Pkcs.AsymmetricKeyEntry(keyPair.Private),
-                chainEntries);
-
-            // A new owner-only file in place of the old one, not the old one truncated or a file
-            // created at default permissions and restricted after it was written.
-            ModularCA.Shared.Utils.FileSecurityUtil.CreateOwnerOnly(pfxPath,
-                fs => pfxStore.Save(fs, pfxPassword.ToCharArray(), new Org.BouncyCastle.Security.SecureRandom()), replaceExisting: true);
-
-            // Update config with new PFX password
-            _config.Https.CertificatePassword = pfxPassword;
-            _config.Https.CertificatePath = "config/api-tls.pfx";
-            PersistConfig();
-
-            // Hot-swap the running cert
-            var newX509 = X509CertificateLoader.LoadPkcs12FromFile(pfxPath, pfxPassword,
-                X509KeyStorageFlags.MachineKeySet);
-            _certProvider.SetCertificate(newX509);
+            // The new certificate is built into its file and loaded from it in memory, and checked,
+            // before anything is written; then the file is replaced in one step. This used to
+            // delete api-tls.pfx, write the new one and save its password before the file had
+            // been loaded once, so a certificate that did not load stayed on disk, with the old
+            // one in memory, for the next start to fail on.
+            var issuers = await WebTlsCertificateFile.IssuerChainAsync(_db, signingProfile.IssuerId);
+            var replacement = WebTlsCertificateFile.Prepare(issuedCert, keyPair.Private, issuers,
+                WebTlsCertificateFile.PasswordFor(_config.Https, BaseDirectory));
+            await WebTlsCertificateFile.ReplaceAsync(BaseDirectory, replacement, _config.Https,
+                alsoSet: null,
+                writeConfigFile: () => ConfigSave.WriteFile(HttpContext, _config, envOverlay),
+                configMustBeSaved: true,
+                configFilePath: HttpContext.RequestServices?.GetService<ModularCA.Core.Services.Settings.SettingsPersistence>()?.ConfigPath,
+                _certProvider,
+                HttpContext.RequestServices?.GetService<ILoggerFactory>()?.CreateLogger(typeof(AdminWebTlsController))
+                    ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
 
             Serilog.Log.Information(
                 "Web TLS certificate reissued and hot-swapped. SN={Serial}, ValidTo={ValidTo:O}",
@@ -347,13 +371,26 @@ public class AdminWebTlsController(
                 restartRequired = false
             });
         }
+        catch (WebTlsCertificateFileException ex)
+        {
+            // The certificate was issued and could not be checked or saved. No file changed and
+            // the certificate in service is the earlier one; that is the server's fault, not the request's.
+            Serilog.Log.Error(ex, "Web TLS reissue: the new certificate was not put in service");
+            await AuditFailureAsync(ex.Message);
+            return StatusCode(500, new { error = ex.Message });
+        }
         catch (Exception ex) when (ex is RequestValidationException or InvalidOperationException)
         {
-            // A Web TLS reissue failure is a security-
-            // relevant event because the running TLS chain remains the previous (potentially
-            // expiring) cert. Emit the same CertificateReissued action type with success=false
-            // so SIEM can correlate failures against the success path. Audit emission is
-            // wrapped so it cannot mask the original 400 response.
+            await AuditFailureAsync(ex.Message);
+            return BadRequest(new { error = ex.Message });
+        }
+
+        // A Web TLS reissue failure is a security-relevant event because the running TLS chain
+        // remains the previous (potentially expiring) cert. Emit the same CertificateReissued
+        // action type with success=false so SIEM can correlate failures against the success
+        // path. Audit emission is wrapped so it cannot mask the original response.
+        async Task AuditFailureAsync(string errorMessage)
+        {
             try
             {
                 await _audit.LogAsync(
@@ -370,14 +407,12 @@ public class AdminWebTlsController(
                     },
                     sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
                     success: false,
-                    errorMessage: ex.Message);
+                    errorMessage: errorMessage);
             }
             catch (Exception auditEx)
             {
                 Serilog.Log.Warning(auditEx, "Audit emission for failed Web TLS reissue failed");
             }
-
-            return BadRequest(new { error = ex.Message });
         }
     }
 
@@ -387,9 +422,9 @@ public class AdminWebTlsController(
     /// stored <see cref="CertificateEntity.SerialNumber"/> are consistent across both sources.
     /// </summary>
     /// <summary>
-    /// Normalizes a certificate serial number to match the DB format produced by
-    /// BouncyCastle's <c>BigInteger.ToString(16).ToUpperInvariant()</c> — uppercase hex,
-    /// no delimiters, no leading zeros.
+    /// Normalizes a certificate serial number to the stored form
+    /// (<see cref="ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber"/>): upper-case hex
+    /// in whole octets, no delimiters, no zero octet in front.
     /// <para>
     /// Delegates to <see cref="ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup"/>.
     /// This logic was private here while EST re-enrollment compared serials without it, so a
@@ -499,31 +534,6 @@ public class AdminWebTlsController(
     }
 
     /// <summary>
-    /// Persists the in-memory config to config.yaml after PFX password update, through
-    /// <see cref="ModularCA.Shared.Utils.ConfigYamlWriter"/> (no <c>DB</c> section, written in place
-    /// so the file keeps its owner, group and mode).
-    /// </summary>
-    private void PersistConfig()
-    {
-        // Secrets that came from the environment must be nulled before serialization, or this
-        // write persists them in cleartext to config.yaml. WithSecretsProtected covers
-        // JWT.Secret, both DB passwords, LdapAuth.BindPassword, the Email secrets,
-        // IntegrationApi.ApiKey, CertManager.ApiKey and Hsm.Pin. Writing the whole SystemConfig
-        // without it -- as this did -- meant a Web TLS reissue could drop the JWT SIGNING KEY on
-        // disk, where anyone able to read the file can mint admin tokens. WebTlsProvisioningService
-        // performs the same operation and always used the overlay; this path did not.
-        try
-        {
-            // The PFX password is this host's, so the file alone is written.
-            ConfigSave.WriteFile(HttpContext, _config, envOverlay);
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Warning(ex, "Web TLS reissue: failed to persist config.yaml with new PFX password");
-        }
-    }
-
-    /// <summary>
     /// Normalizes the SAN prefix to canonical uppercase form (<c>DNS:</c>, <c>IP:</c>, etc.) so
     /// the response is consistent regardless of how the entries were persisted.
     /// </summary>
@@ -611,9 +621,9 @@ public class WebTlsCertStatusResponse
 }
 
 /// <summary>
-/// Request body for the Web TLS reissue endpoint. All subject-DN component fields are optional;
-/// fields left null/blank are omitted from the override DN and the original CSR's stored values
-/// remain in effect for that component.
+/// Request body for the Web TLS reissue endpoint. All subject-DN component fields are optional.
+/// The new subject is made of the fields that are given, and a field left null or blank is left
+/// out of it; with none given, the subject of the certificate in service is kept.
 /// </summary>
 public class ReissueWebTlsRequest
 {
@@ -636,16 +646,17 @@ public class ReissueWebTlsRequest
     public string? Country { get; set; }
 
     /// <summary>
-    /// New SAN list as <c>DNS:host</c> or <c>IP:address</c> entries. Validated against the
-    /// "Web TLS (Internal)" request profile's SAN rules before issuance.
+    /// New SAN list as <c>DNS:host</c> or <c>IP:address</c> entries; any other type is refused
+    /// with a 400. Issuance checks the names against the issuing CA's name constraints. No request
+    /// profile's SAN rules apply.
     /// </summary>
     public List<string>? Sans { get; set; }
 
     /// <summary>
-    /// Optional explicit validity period in days. When null the cert profile's
-    /// the certificate profile's <c>ValidityPeriodMax</c> applies inside the issuance service.
-    /// The request profile carried a <c>MaxValidityPeriod</c> of its own until it was removed: it
-    /// duplicated that ceiling and, unlike it, was read by nothing.
+    /// Optional explicit validity period in days; 397 when null. The certificate profile's
+    /// <c>ValidityPeriodMax</c> is the ceiling, applied inside the issuance service. (The
+    /// "Web TLS (Internal)" request profile carried a <c>MaxValidityPeriod</c> of its own until it
+    /// was removed: it duplicated that ceiling and, unlike it, was read by nothing.)
     /// </summary>
     public int? ValidityDays { get; set; }
 
@@ -655,9 +666,12 @@ public class ReissueWebTlsRequest
     /// </summary>
     public Guid? SigningProfileId { get; set; }
 
-    /// <summary>Key algorithm for the new key pair (e.g., "ECDSA", "RSA"). Default: ECDSA.</summary>
+    /// <summary>
+    /// Key algorithm for the new key pair: <c>ECDSA</c> or <c>RSA</c>. Default: ECDSA. Any other,
+    /// ML-DSA and SLH-DSA included, is refused with a 400 (<see cref="WebTlsKeyPolicy"/>).
+    /// </summary>
     public string KeyAlgorithm { get; set; } = "ECDSA";
 
-    /// <summary>Key size in bits (e.g., 256, 384 for ECDSA; 2048, 4096 for RSA). Default: 256.</summary>
+    /// <summary>Key size in bits: 256, 384 or 521 for ECDSA; 2048, 3072, 4096, 7680 or 8192 for RSA. Default: 256.</summary>
     public int KeySize { get; set; } = 256;
 }

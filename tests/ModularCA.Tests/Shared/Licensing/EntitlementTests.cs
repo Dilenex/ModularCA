@@ -201,7 +201,7 @@ public class LicenseVerifierTests
             var result = LicenseVerifier.Verify(doc);
             Assert.Equal(LicenseStatus.SignatureInvalid, result.Status);
             Assert.Null(result.Claims);
-            Assert.Contains("no licence signing key configured", result.Diagnostic);
+            Assert.Contains("no license signing key configured", result.Diagnostic);
         }
     }
 
@@ -211,7 +211,7 @@ public class LicenseVerifierTests
         var result = LicenseVerifier.Verify(SmallOrderForgery("LIC-FORGED"), new byte[32]);
 
         Assert.Equal(LicenseStatus.SignatureInvalid, result.Status);
-        Assert.Contains("no licence signing key configured", result.Diagnostic);
+        Assert.Contains("no license signing key configured", result.Diagnostic);
     }
 
     [Fact]

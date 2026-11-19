@@ -52,6 +52,36 @@ public sealed class EstIntermediateRevocationTests
         }
     }
 
+    /// <summary>
+    /// Whether re-enrollment rejects a revoked client certificate as revoked, before and after
+    /// <paramref name="upgrade"/>, when the certificate is recorded twice: revoked on a row in the
+    /// minimal form of 0.4.5 and good on a row in whole octets (<see cref="SerialRecordedTwice"/>).
+    /// Any other rejection fails.
+    /// </summary>
+    /// <param name="upgrade">The upgrade to 0.4.6, applied to this fixture's database.</param>
+    internal static async Task<(bool Before, bool After)> RejectedAcrossAsync(SerialUpgrade upgrade)
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        using var pki = new StoredIntermediateCa(db);
+        var (leaf, _) = pki.IssueClient(serial: [0x02, 0xC0, 0x6F, 0x12]);
+        var row = StoredIntermediateCa.Row(Guid.NewGuid(), leaf, isCa: false, issuerId: pki.IssuingCertificateId);
+        row.SerialNumber = "02C06F12";
+        db.Certificates.Add(row);
+        var pair = SerialRecordedTwice.Record(db, row);
+
+        var before = Revoked(await RejectionAsync(db, pki, leaf, requireRevocationCheck: false));
+        await upgrade(db, pair.Revoked, pair.Duplicate);
+        return (before, Revoked(await RejectionAsync(db, pki, leaf, requireRevocationCheck: false)));
+
+        static bool Revoked(string? rejection)
+        {
+            if (rejection == null)
+                return false;
+            Assert.Equal("Client certificate has been revoked and cannot be used for enrollment.", rejection);
+            return true;
+        }
+    }
+
     [Fact]
     public async Task A_certificate_of_an_issuing_CA_is_accepted_with_the_online_check_required()
     {
@@ -73,6 +103,40 @@ public sealed class EstIntermediateRevocationTests
         Assert.Equal(
             "Client certificate does not chain to the CA being enrolled against.",
             await RejectionAsync(db, pki, leaf, requireRevocationCheck: true));
+    }
+
+    /// <summary>
+    /// The revocation this instance recorded for the client certificate is found whatever the
+    /// serial's first octet. The row holds the serial in whole octets, written as text; the
+    /// certificate gives it as .NET renders it. Below 0x10 is where the two once disagreed, and
+    /// a miss here read as "not revoked": a revoked client certificate could enroll again.
+    /// </summary>
+    [Theory]
+    [InlineData(new byte[] { 0x02, 0xC0, 0x6F, 0x12 }, "02C06F12")]
+    [InlineData(new byte[] { 0x0A, 0x1B, 0x2C, 0x3D }, "0A1B2C3D")]
+    [InlineData(new byte[] { 0x00, 0xFF, 0x01, 0x02 }, "FF0102")]
+    [InlineData(new byte[] { 0x7A, 0x1B, 0x2C, 0x3D }, "7A1B2C3D")]
+    public async Task A_certificate_this_instance_revoked_is_rejected_whatever_its_serials_first_octet(byte[] serial, string stored)
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        using var pki = new StoredIntermediateCa(db);
+        var (leaf, _) = pki.IssueClient(serial: serial);
+        var row = StoredIntermediateCa.Row(Guid.NewGuid(), leaf, isCa: false, issuerId: pki.IssuingCertificateId);
+        Assert.Equal(stored, ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(leaf.SerialNumber));
+        row.SerialNumber = stored;
+        db.Certificates.Add(row);
+        db.SaveChanges();
+
+        Assert.Null(await RejectionAsync(db, pki, leaf, requireRevocationCheck: false));
+
+        row.Revoked = true;
+        row.RevocationReason = "KeyCompromise";
+        row.RevocationDate = DateTime.UtcNow;
+        db.SaveChanges();
+
+        Assert.Equal(
+            "Client certificate has been revoked and cannot be used for enrollment.",
+            await RejectionAsync(db, pki, leaf, requireRevocationCheck: false));
     }
 
     [Fact]

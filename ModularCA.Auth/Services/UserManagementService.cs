@@ -22,11 +22,14 @@ namespace ModularCA.Auth.Services
         private readonly ISecurityPolicyService _securityPolicy;
         private readonly IPasswordPolicyService _passwordPolicy;
         private readonly ISshLoginNameService? _sshLoginNames;
+        private readonly ModularCA.Core.Services.INotificationService? _notifications;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="UserManagementService"/> class.
         /// <paramref name="sshLoginNames"/> revokes SSH certificates when a user is disabled,
         /// renamed, deleted or leaves a group; without it nothing is revoked.
+        /// <paramref name="notifications"/> sends the account-locked notification when a wrong old
+        /// password at a password change locks the account; without it none is sent.
         /// </summary>
         public UserManagementService(
             ModularCADbContext dbContext,
@@ -34,8 +37,10 @@ namespace ModularCA.Auth.Services
             SystemConfig config,
             ISecurityPolicyService securityPolicy,
             IPasswordPolicyService passwordPolicy,
-            ISshLoginNameService? sshLoginNames = null)
+            ISshLoginNameService? sshLoginNames = null,
+            ModularCA.Core.Services.INotificationService? notifications = null)
         {
+            _notifications = notifications;
             _dbContext = dbContext;
             _logger = logger;
             _config = config;
@@ -47,8 +52,11 @@ namespace ModularCA.Auth.Services
         /// <summary>
         /// Creates a new user and assigns them to the groups specified in <paramref name="request"/>.GroupIds.
         /// If no groups are specified, the user is created with no group memberships.
+        /// <paramref name="createdByUserId"/>, the administrator creating the account, is recorded on
+        /// each membership (<see cref="CaGroupMemberEntity.AddedByUserId"/>). The memberships carry
+        /// no <see cref="CaGroupMemberEntity.Origin"/>, so LDAP group sync never removes them.
         /// </summary>
-        public async Task<(bool Success, string? Error)> CreateUser(CreateUserRequest request)
+        public async Task<(bool Success, string? Error)> CreateUser(CreateUserRequest request, Guid? createdByUserId = null)
         {
             // A deleted account that was retained for its history keeps its username for good.
             if (await _dbContext.Users.IgnoreQueryFilters().Where(u => u.Username == request.Username)
@@ -118,6 +126,7 @@ namespace ModularCA.Auth.Services
                             GroupId = groupId,
                             UserId = newUser.Id,
                             AddedAt = DateTime.UtcNow,
+                            AddedByUserId = createdByUserId,
                         });
                     }
                 }
@@ -512,9 +521,11 @@ namespace ModularCA.Auth.Services
         /// no failed attempt counted) for a service identity and for a Directory account, whose
         /// password lives in the directory and which would never use a local one. A change ends
         /// the account's sessions (<see cref="UserSessionTermination"/>) in the save that writes
-        /// the new password.
+        /// the new password. A wrong old password counts as a failed attempt; the one that locks
+        /// the account sends the account-locked notification, naming
+        /// <paramref name="sourceIp"/> when it is given.
         /// </summary>
-        public async Task<bool> UpdateUserPassword(Guid userId, UpdatePasswordRequest request)
+        public async Task<bool> UpdateUserPassword(Guid userId, UpdatePasswordRequest request, string? sourceIp = null)
         {
             if (await _dbContext.Users.AnyAsync(u => u.Id == userId && u.IsServiceIdentity))
             {
@@ -555,24 +566,30 @@ namespace ModularCA.Auth.Services
                 var secPolicy = await _securityPolicy.GetAsync();
                 var maxAttempts = secPolicy.MaxFailedLoginAttempts;
                 var lockoutMinutes = secPolicy.LockoutMinutes;
+                // Sets the lock on the entity when the threshold is reached, and says whether this
+                // attempt caused it.
+                var causedLock = await AccountLockout.LockAtThresholdAsync(_dbContext, user, maxAttempts, lockoutMinutes, DateTime.UtcNow);
                 if (maxAttempts > 0 && user.FailedLoginAttempts >= maxAttempts)
                 {
                     if (lockoutMinutes > 0)
                     {
-                        user.LockoutEndUtc = DateTime.UtcNow.AddMinutes(lockoutMinutes);
                         _logger.LogWarning(
                             "User {UserId} temporarily locked for {LockoutMinutes} minutes after {Attempts} failed password change attempts",
                             userId, lockoutMinutes, user.FailedLoginAttempts);
                     }
                     else
                     {
-                        user.IsLocked = true;
                         _logger.LogWarning(
                             "User {UserId} permanently locked after {Attempts} failed password change attempts",
                             userId, user.FailedLoginAttempts);
                     }
                 }
                 await _dbContext.SaveChangesAsync();
+                // The same account-locked notification a lockout at password sign-in sends, once
+                // per lockout.
+                if (causedLock && _notifications != null)
+                    await _notifications.NotifyAccountLockedAsync(user.Username,
+                        AccountLockout.NotificationReason(lockoutMinutes, user.FailedLoginAttempts, "password change", sourceIp));
                 _logger.LogWarning("Failed password change attempt for user {UserId}", userId);
                 return false;
             }

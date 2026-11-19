@@ -35,7 +35,7 @@ function formatDate(d: string | null) {
 function jobResultBadge(result: SchedulerJob['lastResult']): React.ReactElement {
     if (result === 'success') return <StatusBadge status="active" label="success" />;
     if (result === 'failed') return <StatusBadge status="revoked" label="failed" />;
-    if (result === 'cancelled') return <StatusBadge status="held" label="cancelled" />;
+    if (result === 'cancelled') return <StatusBadge status="held" label="canceled" />;
     return <StatusBadge status="disabled" label="never run" />;
 }
 
@@ -225,7 +225,7 @@ const SchedulerJobDetail: React.FC = () => {
                                 <label className={labelCls}>Timeout (seconds)</label>
                                 <input type="text" inputMode="numeric" value={timeout} onChange={(e) => setTimeoutVal(e.target.value.replace(/\D/g, ''))} className={inputCls} />
                                 {!timeoutOk && <p className="text-[10px] text-crit mt-1">Timeout must be a positive integer.</p>}
-                                <FieldHint>1 to 86400. A run longer than this is cancelled and recorded as a failure. Overrides the scheduler's default timeout for this job only.</FieldHint>
+                                <FieldHint>1 to 86400. A run longer than this is canceled and recorded as a failure. Overrides the scheduler's default timeout for this job only.</FieldHint>
                             </div>
                         </div>
                     </DetailSection>

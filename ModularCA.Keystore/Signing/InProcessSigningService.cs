@@ -352,6 +352,11 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// entry off. The signature is what makes the row's word the CA's. A serial revoked with no
     /// certificate has no notAfter; it is taken as expired when its tombstone's
     /// <c>ListedUntil</c> has passed, and that is the node's word alone.
+    /// <para>
+    /// Rows are found by the serial in the stored form (whole octets) and in the minimal form of
+    /// 0.4.5 and earlier, and a certificate row counts only when the serial inside the
+    /// certificate is the same number, whatever text the row or the journal index spells it in.
+    /// </para>
     /// </summary>
     private async Task<List<string>> UnprovenDropsAsync(CachedOwner owner, IReadOnlyList<string> serials, DateTime thisUpdate, CancellationToken cancellationToken)
     {
@@ -361,8 +366,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         var caPublicKey = owner.Certificate.GetPublicKey();
         foreach (var serial in serials)
         {
-            var upper = serial.ToUpperInvariant();
-            var forms = new[] { upper, "0" + upper, "00" + upper };
+            var stored = CertificateUtil.NormalizeSerialForLookup(serial);
+            var forms = CertificateUtil.SerialForms(serial).ToArray();
             var proven = false;
             var rows = await db.Certificates.AsNoTracking()
                 .Where(c => forms.Contains(c.SerialNumber.ToUpper()))
@@ -370,7 +375,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             foreach (var row in rows)
             {
                 var certificate = TryParse(row);
-                if (certificate == null || !certificate.SerialNumber.ToString(16).Equals(serial, StringComparison.OrdinalIgnoreCase))
+                if (certificate == null || !string.Equals(CertificateUtil.FormatSerialNumber(certificate.SerialNumber), stored, StringComparison.Ordinal))
                     continue;
                 try
                 {
@@ -1966,7 +1971,11 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         var trusted = _keystore.GetTrustedAuthorities();
         X509Certificate? wrapper = null;
         if (!string.IsNullOrEmpty(row.EncryptionCertSerialNumber))
-            wrapper = trusted.FirstOrDefault(ca => CertificateUtil.FormatSerialNumber(ca.SerialNumber) == row.EncryptionCertSerialNumber);
+        {
+            // The row's text is normalized: one written by 0.4.5 or earlier may be in the minimal form.
+            var wrappedUnder = CertificateUtil.NormalizeSerialForLookup(row.EncryptionCertSerialNumber);
+            wrapper = trusted.FirstOrDefault(ca => CertificateUtil.FormatSerialNumber(ca.SerialNumber) == wrappedUnder);
+        }
         wrapper ??= trusted.FirstOrDefault(ca => ca.SubjectDN.ToString().Contains("System", StringComparison.OrdinalIgnoreCase));
         var handle = wrapper == null ? null : _keystore.GetPrivateKeyFor(wrapper);
         if (handle == null)

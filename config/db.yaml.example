@@ -1,7 +1,8 @@
 # === ModularCA Runtime Database Credentials ===
 # Auto-generated during bootstrap or setup wizard.
 # Contains least-privilege app credentials (not the cluster superuser).
-# This file survives --reset --force (roles and grants are preserved).
+# --reset --force deletes this file with the other generated files in config/ (only
+# bootstrap.yaml, bootstrap.yaml.example and OIDSeed.yaml are kept); the next setup writes it again.
 #
 # PostgreSQL only. A file still naming port 3306 was written for MariaDB and the node will
 # refuse to start against it — see docs/architecture/postgresql-migration.md.

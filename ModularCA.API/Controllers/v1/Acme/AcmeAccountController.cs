@@ -701,16 +701,10 @@ public class AcmeAccountController(
     /// <summary>
     /// Whether external account binding is required for accounts under CA <paramref name="caId"/>,
     /// the CA the request addresses as <see cref="ICaResolverService.ResolveCaEntityAsync"/>
-    /// resolves it, so the policy checked is that of the CA that issues.
+    /// resolves it, so the policy checked is that of the CA that issues. The rule itself is
+    /// <see cref="AcmeCaPolicy.EabRequiredAsync"/>, which <c>GET /api/v1/user/acme</c> reports
+    /// from as well.
     /// </summary>
-    private async Task<bool> EabRequiredAsync(Guid caId)
-    {
-        if (_config.Acme.ExternalAccountRequired)
-            return true;
-
-        return await _db.CaProtocolConfigs.AsNoTracking()
-            .Where(c => c.CaId == caId && c.Protocol == "ACME")
-            .Select(c => c.AcmeRequireEab)
-            .FirstOrDefaultAsync();
-    }
+    private Task<bool> EabRequiredAsync(Guid caId)
+        => AcmeCaPolicy.EabRequiredAsync(_db, _config.Acme.ExternalAccountRequired, caId);
 }

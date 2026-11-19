@@ -16,9 +16,9 @@ using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.Logging;
 using ModularCA.Core.Services.ProxyProtocol;
 using ModularCA.Tests.Core.Services.ProxyProtocol;
-using ModularCA.Tests.Ingress;
 using ModularCA.Tests.Roles;
 using Xunit;
+using ModularCA.Tests.TestUtils;
 
 namespace ModularCA.Tests.Api;
 
@@ -75,11 +75,6 @@ public sealed class ProxyProtocolListenerTests : IAsyncLifetime
         (_clientCa, _clientCert) = Certificates.CaAndClient("Test client CA", "client.test");
         (_, _strangerCert) = Certificates.CaAndClient("Stranger CA", "stranger.test");
 
-        _proxyHttpPort = IngressHost.FreePort();
-        _plainHttpPort = IngressHost.FreePort();
-        _proxyHttpsPort = IngressHost.FreePort();
-        _untrustedPort = IngressHost.FreePort();
-
         var loopback = new[] { IPNetwork.Parse("127.0.0.0/8"), IPNetwork.Parse("::1/128") };
         var elsewhere = new[] { IPNetwork.Parse("10.99.0.0/16") };
         var clientCa = _clientCa;
@@ -87,13 +82,24 @@ public sealed class ProxyProtocolListenerTests : IAsyncLifetime
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = Array.Empty<string>() });
         builder.Logging.ClearProviders();
+        // Each listener binds port 0; the ports are read back below, once they listen.
+        ListenOptions proxyHttp = null!, plainHttp = null!, untrusted = null!, proxyHttps = null!;
         builder.WebHost.ConfigureKestrel(k =>
         {
-            k.Listen(IPAddress.Loopback, _proxyHttpPort, listen => UseProxyProtocol(listen, loopback, "test HTTP", TimeSpan.FromSeconds(1)));
-            k.Listen(IPAddress.Loopback, _plainHttpPort);
-            k.Listen(IPAddress.Loopback, _untrustedPort, listen => UseProxyProtocol(listen, elsewhere, "test untrusted", null));
-            k.Listen(IPAddress.Loopback, _proxyHttpsPort, listen =>
+            k.Listen(IPAddress.Loopback, 0, listen =>
             {
+                proxyHttp = listen;
+                UseProxyProtocol(listen, loopback, "test HTTP", TimeSpan.FromSeconds(1));
+            });
+            k.Listen(IPAddress.Loopback, 0, listen => plainHttp = listen);
+            k.Listen(IPAddress.Loopback, 0, listen =>
+            {
+                untrusted = listen;
+                UseProxyProtocol(listen, elsewhere, "test untrusted", null);
+            });
+            k.Listen(IPAddress.Loopback, 0, listen =>
+            {
+                proxyHttps = listen;
                 // As in startup: the PROXY middleware first, then TLS with a required client certificate.
                 UseProxyProtocol(listen, loopback, "test HTTPS", TimeSpan.FromSeconds(2));
                 listen.UseHttps(new TlsHandshakeCallbackOptions
@@ -146,6 +152,10 @@ public sealed class ProxyProtocolListenerTests : IAsyncLifetime
         });
 
         await _app.StartAsync();
+        _proxyHttpPort = TestPorts.BoundPort(proxyHttp);
+        _plainHttpPort = TestPorts.BoundPort(plainHttp);
+        _untrustedPort = TestPorts.BoundPort(untrusted);
+        _proxyHttpsPort = TestPorts.BoundPort(proxyHttps);
     }
 
     public async Task DisposeAsync()

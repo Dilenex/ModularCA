@@ -191,7 +191,8 @@ namespace ModularCA.API.Controllers.v1.Account
             bool result;
             try
             {
-                result = await _userManager.UpdateUserPassword(_currentUser.User.Id, request);
+                result = await _userManager.UpdateUserPassword(_currentUser.User.Id, request,
+                    HttpContext.Connection.RemoteIpAddress?.ToString());
             }
             catch (Exception ex)
             {

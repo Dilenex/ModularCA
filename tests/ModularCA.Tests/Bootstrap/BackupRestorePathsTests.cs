@@ -24,6 +24,20 @@ public sealed class NoLocalDbYamlFactAttribute : FactAttribute
 /// <c>config/</c>, <c>keystores/</c>, <c>logs/</c> and <c>backups/</c> are the service's, and
 /// which databases a restore writes into: this host's own <c>db.yaml</c>, never the archive's.
 /// </summary>
+/// <remarks>
+/// Not run beside any other test (<see cref="ConsoleCaptureCollection"/>), for two reasons.
+/// A restore is driven here against the test process's own application directory, which every
+/// test shares, and one test asserts that <c>config/config.yaml</c> under it is as it was.
+/// That holds only while nothing else writes there. One test did: a settings endpoint called
+/// without the request's services saved the whole configuration to
+/// <c>AppContext.BaseDirectory/config/config.yaml</c>, which
+/// succeeded once another test had made <c>config/</c> there, and in parallel the assertion saw
+/// the file appear and blamed the restore. That test now saves to a file of its own
+/// (<c>ControlledUserBypassEndpointTests</c>), and the endpoint no longer has that fallback: a
+/// request without the services fails and writes nothing (<c>ConfigSave</c>). And two tests here redirect
+/// <see cref="Console.Out"/>, which is process-wide.
+/// </remarks>
+[Collection(ConsoleCaptureCollection.Name)]
 public sealed class BackupRestorePathsTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"mca-backup-paths-{Guid.NewGuid():N}");

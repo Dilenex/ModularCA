@@ -111,6 +111,8 @@ export const userNavSections: NavSection[] = [
         title: 'CA Information',
         items: [
             { name: 'Trusted CAs', path: '/authorities', icon: '⚿', keywords: ['ca certificate', 'chain', 'crl'] },
+            // The directory URL an ACME client is pointed at; the public pages no longer show it.
+            { name: 'ACME', path: '/acme', icon: 'A', keywords: ['directory', 'certbot', 'acme.sh', 'win-acme', 'automation'] },
         ]
     },
 ];

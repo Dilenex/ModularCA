@@ -78,10 +78,10 @@ internal sealed class StoredIntermediateCa : IDisposable
     /// </summary>
     /// <param name="revoked">Whether the published CRL lists the new certificate.</param>
     /// <returns>The certificate and its distribution point URL.</returns>
-    public (X509Certificate2 Leaf, string CrlUrl) IssueClient(bool revoked = false)
+    public (X509Certificate2 Leaf, string CrlUrl) IssueClient(bool revoked = false, byte[]? serial = null)
     {
         var url = Crls.NewUrl();
-        var leaf = Own(TestCertificates.IssueLeafWithCrl(Issuing, $"CN=client {Guid.NewGuid():N}", url));
+        var leaf = Own(TestCertificates.IssueLeafWithCrl(Issuing, $"CN=client {Guid.NewGuid():N}", url, serial));
         Crls.Publish(url, revoked ? TestCertificates.BuildCrl(Issuing, leaf) : TestCertificates.BuildCrl(Issuing));
         return (leaf, url);
     }

@@ -154,6 +154,7 @@ public class AuditHashGoldenVectorTests
         Assert.Equal("TenantUpdated", AuditActionType.TenantUpdated);
         Assert.Equal("TenantDisabled", AuditActionType.TenantDisabled);
         Assert.Equal("TenantPolicyChangeApplied", AuditActionType.TenantPolicyChangeApplied);
+        Assert.Equal("KeyCeremonyCancelled", AuditActionType.RetiredKeyCeremonyCancelled);
         Assert.Equal("TenantHostnameCreated", AuditActionType.TenantHostnameCreated);
         Assert.Equal("TenantHostnameDeleted", AuditActionType.TenantHostnameDeleted);
         Assert.Equal("TenantHostnameCertificateIssued", AuditActionType.TenantHostnameCertificateIssued);

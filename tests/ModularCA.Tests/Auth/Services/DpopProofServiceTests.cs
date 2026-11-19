@@ -97,6 +97,21 @@ public sealed class DpopProofServiceTests
     }
 
     [Fact]
+    public async Task A_proof_is_accepted_for_sixty_seconds_and_no_longer()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var (service, _) = Build();
+
+        // The recorded decision is a 60-second proof age; the replay entry outlasts it by the
+        // future-skew allowance.
+        Assert.Equal(TimeSpan.FromSeconds(60), DpopProofService.ProofMaxAge);
+        Assert.Equal(DpopProofService.ProofMaxAge + DpopProofService.MaxFutureSkew, DpopProofService.ReplayLifetime);
+
+        Assert.NotNull(await service.GetValidatedJktAsync(Request(Proof(key, Start.ToUnixTimeSeconds() - 60))));
+        Assert.Null(await service.GetValidatedJktAsync(Request(Proof(key, Start.ToUnixTimeSeconds() - 61))));
+    }
+
+    [Fact]
     public async Task A_replay_is_refused_for_as_long_as_the_proof_is_still_fresh()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);

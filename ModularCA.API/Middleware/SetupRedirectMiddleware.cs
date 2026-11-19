@@ -114,7 +114,7 @@ public class SetupRedirectMiddleware
                     _logger.LogWarning(
                         "Stale database state detected: CertificateAuthorities table has rows but config/config.yaml is missing. " +
                         "The setup wizard will load with a recovery option to drop the existing databases. " +
-                        "Run `dotnet run --reset --force` to clean up from the CLI.");
+                        "Run `ModularCA.API --reset --force --confirm-db-name <database-name>` to clean up from the CLI.");
                     _staleDbWarned = true;
                 }
             }

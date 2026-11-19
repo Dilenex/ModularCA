@@ -34,11 +34,13 @@ public sealed class DpopProofService : IDpopProofService
     private readonly TimeProvider _time;
 
     /// <summary>
-    /// How old a proof may be. Generous enough to tolerate a client clock running behind (a
-    /// too-tight window would lock out a legitimately-bound session), tight enough that a captured
-    /// proof, already single-use via its jti, has a short life.
+    /// How old a proof may be: 60 seconds. A client makes a proof immediately before the one
+    /// request that carries it, so this only has to cover the request's travel and a client clock
+    /// up to a minute behind the server's, the same allowance <see cref="MaxFutureSkew"/> gives a
+    /// clock that is ahead. A captured proof, already single-use via its jti, is useless after it.
+    /// A bound session whose client clock is more than a minute off cannot refresh.
     /// </summary>
-    internal static readonly TimeSpan ProofMaxAge = TimeSpan.FromSeconds(300);
+    internal static readonly TimeSpan ProofMaxAge = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// How far ahead of the server clock a proof's <c>iat</c> may be: the same one-minute skew the

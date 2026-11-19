@@ -616,7 +616,9 @@ public class AdminBackupController(
     /// held back, and in place, so the file keeps its owner, group and mode (on a split install
     /// the signer reads it through its group). Failures are swallowed: the in-memory change still
     /// applies for the running process even if the YAML file is read-only (e.g. container
-    /// deployments).
+    /// deployments). A request without the settings services
+    /// (<see cref="SettingsServicesMissingException"/>) is not such a failure and is not
+    /// swallowed: it fails the request.
     /// </summary>
     private void TryPersistConfig()
     {
@@ -628,7 +630,7 @@ public class AdminBackupController(
             // The encryption mode names a key file on this host, so the file alone is written.
             ConfigSave.WriteFile(HttpContext, _config, _envOverlay);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not SettingsServicesMissingException)
         {
             // Don't fail the request — the in-memory config change took effect.
             Serilog.Log.Warning(ex, "Failed to persist backup encryption mode to config.yaml — change is in-memory only until next save");

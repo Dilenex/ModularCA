@@ -9,6 +9,11 @@ public class CertificateEntity
     [Key]
     public Guid CertificateId { get; set; }
 
+    /// <summary>
+    /// The serial number: upper-case hex in whole octets, as <c>openssl x509 -serial</c> prints
+    /// it (<c>CertificateUtil.FormatSerialNumber</c>). Up to 0.4.5 it was the minimal form, with
+    /// no leading zero; the <c>SerialNumbersInWholeOctets</c> migration rewrote the rows.
+    /// </summary>
     [Required]
     [MaxLength(64)]
     public string SerialNumber { get; set; } = string.Empty;

@@ -205,7 +205,7 @@ public class KeyCeremonyService : IKeyCeremonyService
         await _db.SaveChangesAsync();
 
         await _audit.LogAsync(
-            AuditActionType.KeyCeremonyCancelled,
+            AuditActionType.KeyCeremonyCanceled,
             requestorId,
             ceremony.InitiatedByUsername,
             "KeyCeremony",

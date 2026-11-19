@@ -5,11 +5,10 @@ export default function AdminUiGuide() {
                 Admin UI Guide
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
-                The Admin UI is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin</code> and
-                provides full management access to the ModularCA platform. All routes require authentication and are
-                wrapped in a <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ProtectedRoute</code> with
-                step-up MFA support for sensitive operations. All pages support a dark mode toggle for comfortable
-                use in low-light environments.
+                The management console is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin</code>. Every page needs a sign-in, and an account
+                that still has to set up MFA is sent to do that first. Most pages also need a capability: an
+                account without it sees an Access Denied panel in the page&apos;s place. Sensitive actions ask
+                for step-up MFA, described next.
             </p>
 
             {/* MFA Step-Up on Sensitive Operations */}
@@ -17,29 +16,40 @@ export default function AdminUiGuide() {
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r">
                     <h2 className="text-2xl font-bold text-warn mb-3">MFA Step-Up on Sensitive Operations</h2>
                     <p className="text-ink leading-relaxed mb-3">
-                        All destructive and sensitive operations in the Admin UI require MFA step-up verification.
-                        When a user triggers a protected action, a TOTP modal appears prompting for a 6-digit
-                        verification code before the operation proceeds. Step-up supports both TOTP codes and
-                        WebAuthn/FIDO2 security keys. This applies even if the user already
-                        authenticated with MFA at login.
+                        A sensitive action asks you to confirm with your second factor, even though you are
+                        signed in. The console opens <strong>Step-Up Verification Required</strong>: enter the
+                        6-digit code from your authenticator app, or tap your security key, whichever the
+                        account has. The dialog names the action you are confirming.
+                    </p>
+                    <p className="text-ink leading-relaxed mb-3">
+                        A confirmation is good for one action on one target, such as one certificate or one
+                        user, and only once. It lasts 90 seconds by default; the Security Policy card of
+                        Settings sets between 30 and 300. A bulk action asks once for up to 100 rows.
                     </p>
                     <h3 className="text-lg font-semibold text-ink mb-2">Operations Requiring Step-Up</h3>
                     <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                        <li>Certificate revocation, hold, and unhold (via the Certificates page and Dashboard)</li>
-                        <li>Revoking a serial with no certificate, and, as a separate operation, revoking every serial missing from a CA&apos;s refused CRL</li>
-                        <li>Certificate export (PEM with private key)</li>
-                        <li>Profile deletion (certificate profiles, signing profiles, request profiles)</li>
-                        <li>Protocol configuration updates</li>
-                        <li>User management: create, update (disable/enable), reset password, reset MFA</li>
-                        <li>Group membership changes (add or remove a user from a group)</li>
-                        <li>Backup creation and restore</li>
-                        <li>CA creation and updates</li>
-                        <li>Key ceremony initiation and approval</li>
-                        <li>Application restart and security configuration changes</li>
+                        <li><strong>Certificates:</strong> revoke, put on hold and lift a hold; reissue; retire and undo a retire; change a certificate&apos;s access list</li>
+                        <li><strong>Serials:</strong> revoke a serial with no certificate, and, as a separate operation, revoke every serial missing from a CA&apos;s refused CRL</li>
+                        <li><strong>Requests:</strong> approve and deny; download the certificate and key of a request whose key the server generated</li>
+                        <li><strong>Certificate authorities:</strong> create, change, renew the CA certificate, reissue the infrastructure certificates; change service URLs, CRL schedules, LDAP publishers, trust anchors and a CA&apos;s protocol configuration</li>
+                        <li><strong>Profiles and templates:</strong> create, change and delete</li>
+                        <li><strong>SSH:</strong> create or disable an SSH CA key, sign a user or host certificate, revoke one, change login names, and create, change or delete an SSH profile</li>
+                        <li><strong>Users, groups and roles:</strong> create, change and delete; reset a password; reset MFA; add or remove a group member</li>
+                        <li><strong>Ceremonies:</strong> start, approve, reject, cancel and execute</li>
+                        <li><strong>Spaces:</strong> create, enable, disable and change settings</li>
+                        <li><strong>Settings:</strong> every save on the Settings page, the security and password policies, rate limits, feature flags, the instance mode, replacing the JWT secret and restarting the application</li>
+                        <li><strong>Operations:</strong> create a backup, restore one and change backup encryption; change or run a scheduled job; create, change or delete a whitelist; the Web TLS certificate reissue</li>
+                        <li><strong>Enrollment:</strong> create an enrollment credential; create or delete an ACME EAB key</li>
+                        <li><strong>Your own account:</strong> change the password or email; set up or remove the authenticator app, a security key or a client certificate</li>
                     </ul>
+                    <p className="text-ink leading-relaxed mb-3">
+                        Not on the list: making a certificate request, issuing or canceling one, and dismissing
+                        an expiry warning.
+                    </p>
                     <p className="text-ink leading-relaxed">
-                        The step-up modal is enforced client-side and server-side. The backend rejects any
-                        sensitive API call that does not include a valid, recent TOTP verification token.
+                        The server enforces this, not the console: a call to one of these operations without a
+                        valid confirmation is answered 403. The Authentication Flow page describes the token
+                        behind it.
                     </p>
                 </div>
             </section>
@@ -48,29 +58,43 @@ export default function AdminUiGuide() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Dark Mode</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    All Admin UI pages support a dark mode toggle. The preference is persisted in local storage and
-                    applies immediately across every page. The toggle is accessible from the top navigation bar.
-                    Dark mode is also respected by charts, code blocks, and the TOTP step-up modal.
+                    The theme button at the top of the sidebar, beside the book icon, switches between light
+                    and dark. The choice is kept in the browser&apos;s local storage and applies at once to
+                    every page. On a first visit the console follows the operating system&apos;s setting.
                 </p>
+            </section>
+
+            {/* Tours, field help and small screens */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">Tours, Field Help and Small Screens</h2>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>Crash course</strong>, on the Dashboard, visits the Dashboard, Authorities, Profiles, Request Certificate, All Certificates and System Health, and ends at the Quick Start. The Dashboard offers it in a card until it is started or dismissed; the button stays after that</li>
+                    <li><strong>Walkthrough</strong>, beside the heading of the Dashboard, All Certificates, Request Certificate, a CA&apos;s page and System Health, points out the parts of that page one stop at a time</li>
+                    <li><strong>Elaborate</strong>, on a stop that has it, goes through the parts of that section one at a time; Back to section or Escape returns to the stop</li>
+                    <li>A tour points and never acts: none of the three changes anything but the account&apos;s own record of the tour</li>
+                    <li>An <strong>(i)</strong> beside a field opens what the field is for, underneath it, on a press and never on hover. Request Certificate has one on the four fields of step 1 and the three ways of supplying a key; New certificate authority has one on Space, root or intermediate, Common Name, Key Algorithm, Key Size, Validity, Label, Parent CA and key ceremonies</li>
+                    <li>On a phone, below a width of 768 pixels, each row of a table is a card with a title, a status and two facts. All fields shows the rest, Sort by replaces the column headings, and selection, bulk actions, export and paging work as on a wide screen</li>
+                    <li>The book icon beside the theme toggle opens the documentation in a new tab. The documentation needs sign-in, and an account reads the pages for its role: administrator, operator, auditor or requester</li>
+                </ul>
             </section>
 
             {/* Navigation Structure */}
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Navigation Structure</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    The sidebar navigation is organized into 5 collapsible sections. Items are role-gated:
-                    hidden links cannot be reached by typing the URL either, as the server enforces the same
-                    role check.
+                    The sidebar has five sections. An entry is shown only to an account that may use it, and
+                    a hidden page cannot be reached by typing its address either: the server makes the same
+                    check. My Account is outside the sections.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono leading-relaxed">
-                    <strong>Overview:</strong> Dashboard, System Health, My Security<br />
+                    <strong>Overview:</strong> Dashboard, System Health<br />
                     <strong>Certificates:</strong> All Certificates, Request Certificate, Pending Requests,
-                        Search, Cert Inventory, Vulnerabilities, Compliance, Expiry Calendar<br />
-                    <strong>CA Management:</strong> Authorities, Profiles, Templates, CRL Management,
-                        Trust Anchors, Key Ceremonies, Protocol Config<br />
+                        Cert Inventory, Compliance, Expiry Calendar<br />
+                    <strong>CA Management:</strong> Authorities, Profiles, Templates, CA Distribution,
+                        Trust Anchors, Protocol Config, Windows Autoenrollment<br />
                     <strong>Access &amp; Identity:</strong> Users, Groups, Roles, Enrollment, ACME<br />
-                    <strong>Administration:</strong> Spaces, Settings, Audit Logs, Notifications, Quotas,
-                        Whitelists, Backup &amp; Restore, Web TLS Certificate
+                    <strong>Administration:</strong> Ceremonies, Spaces &amp; Quotas, Settings, Audit Logs,
+                        Notifications, Whitelists, Backup &amp; Restore, Schedules, Web TLS Certificate
                 </div>
             </section>
 
@@ -81,17 +105,18 @@ export default function AdminUiGuide() {
                     Route: /admin/dashboard&nbsp;&nbsp;(also /admin/)
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The landing page after login. Provides a system-wide overview of the ModularCA deployment
-                    with real-time status information.
+                    The landing page after sign-in. It reads its figures when it opens and when you change
+                    the scope in the top bar.
                 </p>
-                <h3 className="text-lg font-semibold text-ink mb-2">Key Features</h3>
+                <h3 className="text-lg font-semibold text-ink mb-2">What it shows</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>CA status cards showing each authority's health, key algorithm, and certificate count</li>
-                    <li>Recently issued certificates with quick links to details</li>
-                    <li>Pending request count with approve/reject shortcuts</li>
-                    <li>Needs attention: certificates in their expiry warning or alert, and recently expired ones, with no replacement; and each CA whose own certificate is in its expiry warning (30 days by default) or has expired</li>
-                    <li>System health summary (scheduler, database, OCSP responder)</li>
-                    <li>Quick-action buttons for common tasks (issue certificate, create CA)</li>
+                    <li><strong>System Health:</strong> whether the database answers, and how many certificates are expiring or expired. System Health has the full picture</li>
+                    <li><strong>Counts:</strong> Total Certs, Active, Expiring, Expired, Revoked, Pending CSRs and Groups</li>
+                    <li><strong>Needs attention:</strong> certificates in their expiry warning or alert, and recently expired ones, with no replacement; and each CA whose own certificate is in its expiry warning (30 days by default) or has expired. A row has View, Dismiss and Reissue</li>
+                    <li><strong>CA Overview:</strong> up to eight CAs, each as Root or Sub, with its name, its number of certificates and Enabled or Disabled. View All opens Authorities</li>
+                    <li><strong>Recent Certificates:</strong> the five latest. A row opens the certificate&apos;s details, with Revoke and Reissue for an active one</li>
+                    <li><strong>Pending Certificate Requests:</strong> the waiting requests, as a list. Approve, deny and issue them under Pending Requests</li>
+                    <li><strong>Recent Activity</strong>, from the audit log, and the lists <strong>Signing Profiles</strong> and <strong>Certificate Profiles</strong></li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">When a certificate warns of its expiry</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -141,6 +166,7 @@ export default function AdminUiGuide() {
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Related API Endpoints</h3>
                 <div className="bg-sunken rounded p-4 data-mono">
+                    GET /api/v1/admin/certificates/lifecycle-summary<br />
                     GET /api/v1/admin/certificates?pageSize=10<br />
                     GET /api/v1/admin/authorities<br />
                     GET /api/v1/admin/requests<br />
@@ -155,14 +181,17 @@ export default function AdminUiGuide() {
                     Route: /admin/health
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Detailed system health monitoring with real-time metrics and background scheduler status.
+                    The state of the instance, one card for each part. Health Checks reads again every 30
+                    seconds.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Database connection pool metrics</li>
-                    <li>Background scheduler status (CRL generation, OCSP updates, cleanup jobs)</li>
-                    <li>Certificate counts by status (active, revoked, expired)</li>
-                    <li>Uptime and version information</li>
-                    <li>Memory and resource utilization</li>
+                    <li><strong>Health Checks:</strong> Database, Audit Database, Keystore, Signer, Signer Journal, TLS Certificate and Disk Space, with the free space</li>
+                    <li><strong>OCSP Responders</strong>, <strong>Enrollment Protocols</strong> and <strong>Security Baseline:</strong> described below</li>
+                    <li><strong>Disaster Recovery:</strong> DR Readiness, Last Backup, Backup Age, Backup Count and Issues</li>
+                    <li><strong>System Status:</strong> the version, Server Uptime and Current Time</li>
+                    <li><strong>Certificate Statistics:</strong> Total, Active, Revoked, Expired and In expiry warning</li>
+                    <li><strong>Scheduler Status:</strong> the CRL schedules with their last run, and how many feature flags are on and off. The scheduled jobs themselves are under Schedules</li>
+                    <li><strong>Protocol Activity:</strong> recent requests over EST, SCEP, CMP, ACME and MSAE</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The Security Baseline card lists where the instance differs from what a new install starts with: a maximum
@@ -250,8 +279,9 @@ export default function AdminUiGuide() {
                     GET /api/v1/admin/continuity/notice<br />
                     POST /api/v1/admin/continuity/events/&#123;id&#125;/acknowledge<br />
                     GET /api/v1/admin/authorities/hierarchy<br />
-                    GET /api/v1/admin/scheduler/health<br />
-                    GET /api/v1/admin/certificates/health/summary
+                    GET /api/v1/admin/certificates/lifecycle-summary<br />
+                    GET /api/v1/admin/crl-schedules<br />
+                    GET /api/v1/admin/backup/dr-status
                 </div>
             </section>
 
@@ -262,18 +292,18 @@ export default function AdminUiGuide() {
                     Route: /admin/certificates
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The main certificate inventory view. Lists all certificates across all CAs with filtering
-                    and bulk operations.
+                    Every certificate of the CAs you may view, in one table. The sidebar calls the page All
+                    Certificates.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Paginated certificate list with sortable columns</li>
-                    <li>Filter by status (active, revoked, expired, pending)</li>
-                    <li>Filter by issuing CA</li>
-                    <li>Download individual certificates in PEM, DER, or full-chain format (PFX/private key export is only available in the User UI)</li>
-                    <li>Revoke certificates with reason code selection (requires MFA step-up)</li>
-                    <li>Hold and unhold certificates (requires MFA step-up)</li>
-                    <li>Certificate detail view with parsed X.509 extensions: AIA, CDP, Basic Constraints, Key Usage, Extended Key Usage, SANs, Subject Key Identifier, Authority Key Identifier, and Certificate Policies</li>
-                    <li>View subject, fingerprints, validity dates, and serial number</li>
+                    <li>The columns are Status, Serial, Subject, Key Alg and Expires. Sort by Serial, Subject or Expires; a page holds 20, 50 or 100 rows</li>
+                    <li>Filters: Search (subject, serial, SAN or issuer), Status (Active, Revoked, Expired, In expiry warning, In expiry alert), Expiring (within 7, 30, 60 or 90 days) and Replacement. More filters adds Issuing CA, Serial Number, Subject Alternative Name, Key Algorithm and the issue and expiry dates</li>
+                    <li>Tick rows to revoke them together, or to export them as CSV</li>
+                    <li>A row opens the certificate&apos;s page: subject, issuer, SANs, serial, validity, when its expiry warning and alert start, key and signature algorithms and thumbprints. Under Extensions: Basic Constraints, Key Usage, Extended Key Usage, Subject Key ID, Authority Key ID, the OCSP and CA Issuer addresses, CRL Distribution Point and Certificate Policies</li>
+                    <li>The certificate&apos;s page downloads it as PEM, DER or Full Chain. A certificate download never holds a private key: a key the server generated is handed over once, with its certificate, from the request it belongs to (see Pending Requests)</li>
+                    <li>Revoke asks for a reason and for step-up MFA. A hold is a revocation with the reason Certificate Hold; a certificate on hold offers Lift hold and Revoke permanently</li>
+                    <li>The certificate&apos;s page also has Copy Serial, Reissue, Retire, Dismiss warning and Access Control (ACL)</li>
+                    <li>A serial is shown in whole octets of upper-case hex, as OpenSSL prints it (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">02C06F</code>, not <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">2C06F</code>). An address or an API call takes it in either form</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The page has two tabs, X.509 and SSH, for whoever can use both. The SSH tab
@@ -284,9 +314,12 @@ export default function AdminUiGuide() {
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/certificates<br />
                     GET /api/v1/admin/certificates/&#123;serial&#125;<br />
+                    GET /api/v1/admin/certificates/&#123;serial&#125;/file<br />
+                    GET /api/v1/admin/certificates/&#123;serial&#125;/chain<br />
+                    POST /api/v1/admin/certificates/serial/&#123;serial&#125;/revoke<br />
+                    POST /api/v1/admin/certificates/bulk-revoke<br />
                     GET /api/v1/admin/ssh/certificates<br />
-                    GET /api/v1/admin/ssh/certificates/&#123;id&#125;/download<br />
-                    POST /api/v1/admin/certificates/&#123;certId&#125;/revoke
+                    GET /api/v1/admin/ssh/certificates/&#123;id&#125;/download
                 </div>
             </section>
 
@@ -297,17 +330,16 @@ export default function AdminUiGuide() {
                     Route: /admin/certificates/request
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Direct certificate issuance for administrators. Supports both CSR-based and server-side key
-                    generation workflows.
+                    Make a certificate request. The form does not issue the certificate: the request goes to
+                    Pending Requests, where it is approved if its request profile requires that, and then
+                    issued. The form has four steps.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Upload a PEM-encoded CSR or paste CSR text</li>
-                    <li>Server-side key generation with algorithm and key size selection</li>
-                    <li>Choose the issuing CA first, then the request, signing and certificate profile that go with it. The CA is already chosen when you can use only one or the console is scoped to one; under a space scope the space&apos;s CAs are offered. Changing the CA clears the profiles</li>
-                    <li>Edit subject DN fields (CN, O, OU, L, ST, C)</li>
-                    <li>Add Subject Alternative Names (DNS, IP, email, URI)</li>
-                    <li>Set custom validity period within profile limits</li>
-                    <li>Preview effective certificate extensions before signing</li>
+                    <li><strong>Step 1: CA and Profiles.</strong> Choose the issuing CA first, then the request, signing and certificate profile that go with it. The CA is already chosen when you can use only one or the console is scoped to one; under a space scope the space&apos;s CAs are offered. Changing the CA clears the profiles. What These Profiles Allow, beside it, shows what the server will hold the request to</li>
+                    <li><strong>Step 2: Key.</strong> Paste CSR, Upload CSR File, or Generate Key Pair, which has the server make the key</li>
+                    <li><strong>Step 3: Certificate Fields.</strong> The subject (CN, O, OU, L, ST, C) and the Subject Alternative Names: DNS, IP, email, URI and UPN</li>
+                    <li><strong>Step 4: Validity.</strong> Not Before and Not After, within the ceiling the form shows</li>
+                    <li>A key the server generated is held with the request. Once the certificate is issued, both are downloaded once from the request (see Pending Requests)</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The page has two tabs, X.509 and SSH, for whoever can use both. The SSH tab
@@ -315,43 +347,24 @@ export default function AdminUiGuide() {
                     SSH key for a user of the console, a service identity or a host. It is shown to whoever may sign on at
                     least one SSH CA. See &ldquo;Signing for a user, a service identity or a host&rdquo; under SSH below.
                 </p>
-                <h3 className="text-lg font-semibold text-ink mb-2">Post-Quantum Cryptography</h3>
+                <h3 className="text-lg font-semibold text-ink mb-2">Key algorithms</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    The key algorithm dropdown now includes NIST post-quantum signature algorithms alongside
-                    classical algorithms. Supported PQC algorithms:
+                    With Generate Key Pair, Key Algorithm lists only the keys that the chosen signing profile
+                    and certificate profile both allow. The most the server can generate is:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>ML-DSA-44, ML-DSA-65, ML-DSA-87</strong> — NIST post-quantum digital signature (formerly CRYSTALS-Dilithium)</li>
-                    <li><strong>SLH-DSA-SHA2-128F</strong> — NIST stateless hash-based signature (formerly SPHINCS+)</li>
-                    <li><strong>Ed448</strong> — Edwards-curve Digital Signature Algorithm (448-bit)</li>
+                    <li><strong>RSA</strong> 2048, 3072, 4096, 7680 and 8192 bits. The form marks the two largest as high compute</li>
+                    <li><strong>ECDSA</strong> P-256, P-384 and P-521</li>
+                    <li><strong>Ed25519</strong> and <strong>Ed448</strong></li>
+                    <li><strong>ML-DSA-44, ML-DSA-65, ML-DSA-87</strong> and <strong>SLH-DSA-SHA2-128F</strong>, the post-quantum signature algorithms</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    POST /api/v1/admin/ssh/profiles/request<br />
-                    POST /api/v1/admin/certificates/issue-with-key<br />
+                    GET /api/v1/admin/request-profiles<br />
+                    GET /api/v1/admin/signing-profiles<br />
                     GET /api/v1/admin/cert-profiles<br />
-                    GET /api/v1/admin/authorities
-                </div>
-            </section>
-
-            {/* Certificate Search */}
-            <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Certificate Search</h2>
-                <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /admin/certificates/search
-                </div>
-                <p className="text-ink leading-relaxed mb-3">
-                    Advanced search across all certificates with multiple filter criteria.
-                </p>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Search by subject CN, serial number, or thumbprint</li>
-                    <li>Filter by Subject Alternative Name (DNS, IP, email)</li>
-                    <li>Date range filters for issuance and expiry</li>
-                    <li>Filter by issuing CA and profile</li>
-                    <li>Status filter (active, revoked, expired)</li>
-                    <li>Export search results</li>
-                </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/certificates/tags/search
+                    GET /api/v1/admin/certificates/key-options<br />
+                    POST /api/v1/admin/requests/upload<br />
+                    POST /api/v1/admin/certificates/issue-with-key
                 </div>
             </section>
 
@@ -362,44 +375,48 @@ export default function AdminUiGuide() {
                     Route: /admin/certificates/expiry
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Visual calendar view showing upcoming certificate expirations. Helps plan renewals and
-                    prevent outages from expired certificates.
+                    When certificates expire, as a bar chart over time, so that a month with many renewals
+                    shows up early.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Monthly calendar with expiration counts per day</li>
-                    <li>Color-coded urgency (red for imminent, yellow for upcoming)</li>
-                    <li>Click a day to see the specific certificates expiring</li>
-                    <li>Filter by CA or profile</li>
-                    <li>Quick renew/reissue actions</li>
+                    <li>Bars by Month, Quarter or Year, over 12 months, 24 months, 5 years or All</li>
+                    <li>A bar is colored by status, not by urgency: In expiry warning, Active, Expired and Revoked. Four tiles give the same counts</li>
+                    <li>Click a bar to go deeper: a year opens its quarters, a quarter its months, and a month a calendar with the number of certificates expiring on each day</li>
+                    <li>Click a day to open All Certificates with the certificates that expire on it</li>
+                    <li>Filter by CA, unless the console is scoped to one</li>
+                    <li>The page changes nothing. Reissue a certificate from its own page</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/certificates/health/summary
+                    GET /api/v1/admin/certificates/expiry-histogram
                 </div>
             </section>
 
             {/* Certificate Requests */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Certificate Requests</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Pending Requests</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     Route: /admin/certificates/requests
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Manage the certificate request lifecycle. Requests submitted by users through the User UI
-                    or API appear here for approval.
+                    The certificate requests of the CAs you may view. A request made in the management
+                    console, in self-service or through the API waits here until an operator issues it.
+                    The address /admin/certificates/search now opens All Certificates; there is no separate
+                    search page.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Filter by status: pending, approved, issued, rejected, cancelled</li>
-                    <li>Review CSR details and requested subject/SANs</li>
-                    <li>Approve requests (triggers signing and issuance)</li>
-                    <li>Reject requests with a reason message</li>
-                    <li>Cancel pending requests</li>
-                    <li>View request history and audit trail</li>
+                    <li>A request shows its subject, its SANs, when it was submitted, and its key and signature algorithms</li>
+                    <li><strong>Approve</strong> and <strong>Deny</strong> are for a request whose request profile requires approval. Approving records the approval; it does not issue</li>
+                    <li><strong>Issue</strong> signs the certificate. A request whose profile requires approval is refused here until it is approved; one whose profile does not can be issued as it is</li>
+                    <li><strong>Cancel</strong> withdraws a request that is still waiting</li>
+                    <li>For a request whose key the server generated, the certificate and key are downloaded once from the request, as a PKCS#12 file with a password you choose, with step-up MFA</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/requests<br />
-                    POST /api/v1/admin/ceremonies/&#123;id&#125;/approve<br />
-                    POST /api/v1/admin/ceremonies/&#123;id&#125;/reject<br />
-                    POST /api/v1/admin/requests/&#123;id&#125;/cancel
+                    POST /api/v1/admin/requests/&#123;id&#125;/approve<br />
+                    POST /api/v1/admin/requests/&#123;id&#125;/reject<br />
+                    POST /api/v1/admin/requests/&#123;id&#125;/cancel<br />
+                    POST /api/v1/admin/certificates/issue<br />
+                    POST /api/v1/admin/requests/&#123;id&#125;/pkcs12
                 </div>
             </section>
 
@@ -410,17 +427,17 @@ export default function AdminUiGuide() {
                     Route: /admin/authorities/manage
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Manage the CA hierarchy. Create, view, and configure Certificate Authorities including
-                    root, intermediate, and issuing CAs.
+                    The certificate authorities you may view, in one table, and the form for a new one. The
+                    sidebar calls the page Authorities.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Visual CA hierarchy tree</li>
-                    <li>Create new root CA with key algorithm selection</li>
-                    <li>Create intermediate CAs signed by an existing root or intermediate</li>
-                    <li>View CA certificate details and chain</li>
-                    <li>Download CA certificates</li>
-                    <li>Enable/disable CAs</li>
-                    <li>Configure CA-specific settings</li>
+                    <li>The table shows each CA&apos;s Type (Root, Intermediate or Issuing), Name, Space, Status, OCSP, Children and Expires. A row opens the CA&apos;s page</li>
+                    <li><strong>+ New certificate authority</strong> asks for the Space, Root CA or Intermediate CA, the subject, Key Algorithm and Key Size, Validity in years (25 is filled in for a root and 10 for an intermediate), a Label, which is permanent, the Parent CA of an intermediate, a CA Certificate Profile, a Public Base URL and Name Constraints</li>
+                    <li>Root CA is offered only to whoever manages the whole system</li>
+                    <li>An intermediate CA is created under a root CA; a CA under an intermediate is refused</li>
+                    <li>A CA&apos;s page has CA Information, Key and Certificate Lifetime, Certificate Details, Certificate History and Renewal, Protocol Configurations, Service URLs, OCSP Responder, Infrastructure Certificate Profiles and Infrastructure Certificates</li>
+                    <li>Download PEM, in the certificate history, downloads a CA certificate</li>
+                    <li>The page shows a CA as Enabled or Disabled and has no switch for it. The API changes a CA&apos;s name, label, default and enabled state with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PUT /api/v1/admin/authorities/&#123;id&#125;</code></li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     A new CA&apos;s RSA key is at least 3072 bits, so the form offers 3072, 4096, 7680 and 8192, and the API
@@ -475,13 +492,13 @@ export default function AdminUiGuide() {
                     See SSH below.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/authorities<br />
+                    GET /api/v1/admin/authorities/hierarchy<br />
                     POST /api/v1/admin/authorities/create-root<br />
                     POST /api/v1/admin/authorities/create-intermediate<br />
-                    GET /api/v1/admin/authorities/&#123;serial&#125;<br />
                     PUT /api/v1/admin/authorities/&#123;id&#125;<br />
                     GET /api/v1/admin/authorities/&#123;caId&#125;/certificates<br />
-                    POST /api/v1/admin/authorities/&#123;caId&#125;/renew-certificate
+                    POST /api/v1/admin/authorities/&#123;caId&#125;/renew-certificate<br />
+                    POST /api/v1/admin/authorities/&#123;caId&#125;/reissue-infrastructure
                 </div>
             </section>
 
@@ -492,14 +509,18 @@ export default function AdminUiGuide() {
                     Route: /admin/authorities/protocols
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Configure certificate enrollment protocols per CA. Controls which protocols are enabled
-                    and their specific settings.
+                    Choose a CA, then set which enrollment protocols it serves and how each one admits a
+                    client. A protocol that is switched off for the whole instance by its feature flag is
+                    not offered here.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Enable/disable ACME, EST, SCEP, and CMP per CA</li>
-                    <li>Configure protocol-specific parameters (challenge types, encryption settings)</li>
-                    <li>Set protocol endpoint URLs</li>
-                    <li>View protocol health and usage statistics</li>
+                    <li>The protocols are EST, SCEP, CMP, ACME, OCSP and MSAE (Windows autoenrollment). SCEP can be served only by a CA whose key is RSA</li>
+                    <li>EST: HTTP authentication and Require Client Certificate</li>
+                    <li>SCEP: Require Challenge Password</li>
+                    <li>CMP: Require Signature Protection</li>
+                    <li>ACME: Require External Account Binding makes a client register with an EAB key from the ACME page; the self-service ACME page (/user/acme) then tells a signed-in person that the CA requires it</li>
+                    <li>ACME: Allow Private Address Validation (HTTP-01) lets the http-01 check reach private addresses, which an internal CA needs</li>
+                    <li>ACME: Allowed Challenge Types limits what the CA offers; with none ticked it offers every type it serves. The challenge types are <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">http-01</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">dns-01</code>, and the list has a box for each. tls-alpn-01 is not served: a CA saved with it by an earlier version ignores that name, and one saved with it alone offers both types</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/protocol-configs/&#123;caId&#125;<br />
@@ -507,27 +528,28 @@ export default function AdminUiGuide() {
                 </div>
             </section>
 
-            {/* CRL Management */}
+            {/* CA Distribution */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">CRL Management</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">CA Distribution</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /admin/crl
+                    Route: /admin/distribution
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Manage Certificate Revocation Lists for each CA. Configure automatic generation schedules
-                    and trigger manual CRL generation.
+                    How each CA&apos;s revocation data and addresses reach the people who rely on its
+                    certificates. The page has three tabs. The old addresses /admin/crl and
+                    /admin/authorities/&#123;caId&#125;/ldap open this page.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>View current CRL for each CA with next-update time</li>
-                    <li>Configure CRL generation schedule (interval, overlap period)</li>
-                    <li>Trigger immediate CRL regeneration</li>
-                    <li>Download CRL in DER or PEM format</li>
-                    <li>View CRL entries (revoked certificate list)</li>
+                    <li><strong>CRL:</strong> the current CRL of each CA, and the CRL schedules. New CRL Schedule creates one; a schedule can be enabled, disabled or deleted, and opens on a page of its own</li>
+                    <li><strong>LDAP:</strong> the LDAP publishers, which publish CA certificates and CRLs to a directory. Each opens on a page of its own, where the connection can be tested</li>
+                    <li><strong>Service URLs:</strong> the CRL, OCSP and CA certificate addresses a CA writes into the certificates it issues</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/user/authorities/&#123;serial&#125;/crl<br />
+                    GET /api/v1/admin/crl-schedules<br />
                     POST /api/v1/admin/crl-schedules<br />
-                    GET /api/v1/admin/ssh/certificates/&#123;id&#125;/download
+                    GET /api/v1/admin/authorities/&#123;caId&#125;/ldap-publishers<br />
+                    POST /api/v1/admin/authorities/&#123;caId&#125;/ldap-publishers/&#123;id&#125;/test<br />
+                    GET /api/v1/admin/ca-service-urls
                 </div>
             </section>
 
@@ -538,40 +560,20 @@ export default function AdminUiGuide() {
                     Route: /admin/trust-anchors
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Manage trusted CA certificates for cross-certification and external trust relationships.
+                    CA certificates from outside this instance that the instance is told to trust. An anchor
+                    joins the instance&apos;s own CA certificates in its list of trusted authorities.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Import external CA certificates as trust anchors</li>
-                    <li>View and manage the trust store</li>
-                    <li>Configure trust anchor usage (TLS, signing verification)</li>
+                    <li><strong>Import</strong> takes a PEM Certificate, a Label and a Description. Only a CA certificate is accepted, and one that is already imported is refused. The form warns that the whole system will trust the certificate</li>
+                    <li>The table shows Label / Subject, Issuer, Expiry, Status and Imported By, and has Enable, Disable and Delete</li>
+                    <li>An anchor does not decide which client certificates may sign in. That is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Mtls.TrustedCaCertPaths</code> and the mTLS Signing CA of a group</li>
+                    <li>An anchor that is deleted or disabled stays in the running node&apos;s list until the node restarts</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/trust-anchors<br />
                     POST /api/v1/admin/trust-anchors<br />
+                    PUT /api/v1/admin/trust-anchors/&#123;id&#125;/toggle<br />
                     DELETE /api/v1/admin/trust-anchors/&#123;id&#125;
-                </div>
-            </section>
-
-            {/* LDAP Publishers */}
-            <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">LDAP Publishers</h2>
-                <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /admin/authorities/:caId/ldap
-                </div>
-                <p className="text-ink leading-relaxed mb-3">
-                    Configure LDAP directory publishing for a specific CA. Certificates and CRLs can be
-                    automatically published to LDAP directories for discovery by relying parties.
-                </p>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Configure LDAP server connection (host, port, bind DN, credentials)</li>
-                    <li>Set publication base DN and attribute mappings</li>
-                    <li>Enable/disable automatic publishing on certificate issuance</li>
-                    <li>Test LDAP connectivity</li>
-                </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/authorities/&#123;caId&#125;/ldap-publishers<br />
-                    POST /api/v1/admin/authorities/&#123;caId&#125;/ldap-publishers<br />
-                    PUT /api/v1/admin/authorities/&#123;caId&#125;/ldap-publishers/&#123;id&#125;
                 </div>
             </section>
 
@@ -582,25 +584,25 @@ export default function AdminUiGuide() {
                     Route: /admin/profiles
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Certificate profiles define the policy constraints and extensions applied during certificate
-                    issuance. System profiles set a baseline; CA-level profiles can inherit and override with
-                    stricter-only constraints.
+                    Three kinds of profile decide what a certificate may be. Each has a tab, with New and
+                    Delete, and each profile opens on a page of its own. The SSH Signing, SSH Cert and SSH
+                    Request tabs hold the same for SSH.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Create and edit certificate profiles</li>
-                    <li>Configure key usage, extended key usage, and basic constraints</li>
-                    <li>Set allowed key algorithms and sizes</li>
-                    <li>Define validity period limits</li>
-                    <li>Set when its certificates&apos; expiry warning and alert start, or that they never warn (see the Dashboard section)</li>
-                    <li>Configure subject DN rules and SAN validation</li>
-                    <li>Profile inheritance: system profiles as baseline, CA profiles inherit and restrict</li>
-                    <li>Assign profiles to specific CAs</li>
+                    <li><strong>Certificate Profiles</strong> say what goes into a certificate: the shortest and longest validity, Key Usages, Extended Key Usages, the keys and signatures allowed, whether it is a CA Profile, whether wildcards are allowed, Certificate Transparency, and the Expiry warning (see the Dashboard section)</li>
+                    <li><strong>Signing Profiles</strong> say which CA signs, under Issuer, and set that CA&apos;s ceilings: Max Path Length, Name Constraints, Allowed EKUs, Allowed Algorithms, certificate policies and the Allowed Cert Profiles</li>
+                    <li><strong>Request Profiles</strong> say what a request may ask for: Subject DN Rules, SAN Rules, Require Approval, the Allowed Cert Profiles and a default one</li>
+                    <li>A certificate or request profile belongs to every CA (System-wide) or to one, under CA Scope. A signing profile belongs to the CA named as its Issuer</li>
+                    <li>A profile inherits when it names a parent under Inherits From and Enable Inheritance is ticked. The parent sets the baseline, the profile may only make it stricter, and a field left empty takes the parent&apos;s value. The profile&apos;s page shows the resolved values under Inheritance</li>
+                    <li>A signing profile&apos;s inheritance is stored but not applied when a certificate is issued. The form says so</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/cert-profiles<br />
                     POST /api/v1/admin/cert-profiles<br />
-                    PUT /api/v1/admin/authorities/&#123;id&#125;<br />
-                    GET /api/v1/admin/cert-profiles/&#123;id&#125;/resolved
+                    PUT /api/v1/admin/cert-profiles/&#123;id&#125;<br />
+                    GET /api/v1/admin/cert-profiles/&#123;id&#125;/resolved<br />
+                    GET /api/v1/admin/signing-profiles<br />
+                    GET /api/v1/admin/request-profiles
                 </div>
             </section>
 
@@ -611,18 +613,25 @@ export default function AdminUiGuide() {
                     Route: /admin/templates
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Pre-configured templates that combine a profile with default subject values, making it easy
-                    for users to request certificates for common use cases.
+                    A template names a CA together with a certificate profile, a signing profile and,
+                    optionally, a request profile. Templates are used by Windows autoenrollment (MSAE) and by
+                    nothing else: the CA offers its enabled templates to Windows clients, and a client names
+                    one in its request. ACME, EST, SCEP, CMP and requests made in the console or in
+                    self-service choose profiles directly and never read a template. A template holds no
+                    subject or SAN values.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Create templates with pre-filled subject fields and SAN patterns</li>
-                    <li>Link templates to profiles and CAs</li>
-                    <li>Set template visibility for user self-service</li>
+                    <li>The <strong>X.509 CA</strong> tab lists the templates with their CA, Cert Profile, Signing Profile, Template OID, whether Windows clients see them, and Enabled</li>
+                    <li><strong>New Certificate Template</strong> asks for a Name, a Description, the CA, a Request Profile (optional), a Cert Profile, a Signing Profile, Enabled, Offer to Windows clients (MSAE), Computer template (clear it for a user template) and a Template OID (optional)</li>
+                    <li>A template that is not offered to Windows clients is reached by nothing</li>
+                    <li>The console creates and deletes a template. To change one, delete it and create it again</li>
+                    <li>The <strong>SSH CA</strong> tab creates and deletes SSH templates. Nothing issues from an SSH template today</li>
+                    <li>Creating and deleting need a system operator and step-up MFA</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/templates<br />
                     POST /api/v1/admin/templates<br />
-                    PUT /api/v1/admin/templates/&#123;id&#125;
+                    DELETE /api/v1/admin/templates/&#123;id&#125;
                 </div>
             </section>
 
@@ -633,16 +642,18 @@ export default function AdminUiGuide() {
                     Route: /admin/acme
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Manage ACME (Automatic Certificate Management Environment) accounts and orders.
+                    What an administrator needs to hand an ACME client: where the CA&apos;s directory is,
+                    and the key a client registers with when the CA requires external account binding.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>View registered ACME accounts</li>
-                    <li>Monitor active orders and authorizations</li>
-                    <li>Revoke ACME-issued certificates</li>
-                    <li>Configure ACME challenge types (HTTP-01, DNS-01, TLS-ALPN-01)</li>
+                    <li><strong>ACME Endpoints:</strong> the directory URL of each CA, in the form https://&lt;public name&gt;/acme/&lt;ca-label&gt;/directory, and what the directory answers. People with no administrative role read the same URL on the self-service ACME page (/user/acme); it is not on the public pages</li>
+                    <li><strong>EAB Keys:</strong> create the key ID and HMAC key a client registers with at a CA that requires external account binding. A key is shown as active, used or expired, and can be deleted</li>
+                    <li><strong>ACME Audit:</strong> the audit records of the ACME protocol</li>
+                    <li>Whether a CA serves ACME, whether it requires external account binding and which challenge types it offers are set under Protocol Config, not here</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/acme/eab-keys<br />
+                    POST /api/v1/admin/acme/eab-keys<br />
                     GET /api/v1/admin/audit/acme
                 </div>
             </section>
@@ -942,18 +953,18 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/users
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    User account management. Create, view, enable, disable, and manage user accounts and their
-                    group memberships.
+                    The user accounts, in three tabs: People, Service identities and Deleted.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>List all users with search and filter</li>
-                    <li>Create new user accounts</li>
-                    <li>Enable/disable user accounts</li>
-                    <li>View and modify group assignments</li>
-                    <li>Reset user passwords (not for a Directory account, whose password lives in LDAP)</li>
+                    <li>Filter by Search (username or email), Status (Active, Locked, Disabled), Signed in (Never, or Not in the last 90 days) and Group</li>
+                    <li><strong>New User</strong> asks for a Username, Email, Password, First Name and Last Name, and the groups to put the user in</li>
+                    <li>A user&apos;s page has Reset Password, Reset MFA, Disable Account or Enable Account, and Delete User</li>
+                    <li>Reset Password shows a temporary password. It is not offered for a Directory account, whose password lives in LDAP</li>
+                    <li>Reset MFA removes every MFA method of the user, who enrolls again at the next sign-in</li>
+                    <li>For a privileged account, resetting the password, enabling and deleting open an approval ceremony instead of acting at once</li>
+                    <li>Edit changes the user&apos;s groups</li>
                     <li>See and, in Edit, set a user&apos;s password source: Inherit (the instance LDAP setting), Local (the local password only, for break-glass) or Directory (LDAP only); not on your own account</li>
-                    <li>View user MFA enrollment status</li>
-                    <li>View user certificate and request history</li>
+                    <li>Delete User removes the account. One that made requests or gave approvals is kept as a record under the Deleted tab, and its username cannot be used again</li>
                     <li>See the SSH login names a user holds and their live SSH certificates, grant a login name, and revoke all of the certificates</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
@@ -966,7 +977,9 @@ sshd -t && systemctl reload ssh`}</pre>
                     GET /api/v1/admin/users<br />
                     POST /api/v1/admin/users<br />
                     PUT /api/v1/admin/users/&#123;id&#125;<br />
-                    DELETE /api/v1/admin/users/&#123;id&#125;
+                    DELETE /api/v1/admin/users/&#123;id&#125;<br />
+                    POST /api/v1/admin/users/&#123;id&#125;/reset-password<br />
+                    POST /api/v1/admin/users/&#123;id&#125;/reset-mfa
                 </div>
             </section>
 
@@ -977,16 +990,22 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/groups
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    CA-scoped groups provide fine-grained authorization. Each CA automatically gets groups
-                    generated from its label, and system groups provide global access. Users are assigned
-                    to groups with a specific role level.
+                    A group carries one role, and its members get what that role allows: on one CA, in one
+                    space, or in the whole instance. A member has no level of their own; the role belongs to
+                    the group. Each CA gets four groups when it is created, named after its space and label
+                    and ending in <span className="data-mono">_admin</span>, <span className="data-mono">_operator</span>,{' '}
+                    <span className="data-mono">_auditor</span> and <span className="data-mono">_user</span>, with the
+                    roles Administrator, Operator, Auditor and Requester. The system
+                    groups, <span className="data-mono">system-super</span>, <span className="data-mono">system-admin</span>,{' '}
+                    <span className="data-mono">system-operator</span> and <span className="data-mono">system-auditor</span>,
+                    apply to the whole instance.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>View all groups (system and CA-scoped)</li>
-                    <li>Create custom groups</li>
-                    <li>Manage group members and their role levels</li>
-                    <li>View effective permissions for a group</li>
-                    <li>Auto-generated groups per CA label</li>
+                    <li>The table shows every group you may see. Filter by Search, CA, Template (the role) and Type: System, Space (Auto), CA (Auto) or Custom</li>
+                    <li><strong>New Custom Group</strong>, for whoever manages the whole system, asks for a Name, a Display Name, a Template (Requester, Auditor, Operator, Administrator or none), and a CA or a space</li>
+                    <li>A group&apos;s page lists its members and adds or removes them. Adding a member to an Administrator group asks you to confirm first, and making a user privileged can need a controlled-user ceremony</li>
+                    <li>Edit changes a group&apos;s Display Name and mTLS Signing CA. A group that was created automatically cannot be renamed or deleted</li>
+                    <li>What a role allows is shown under Roles, not on the group</li>
                     <li>See and grant the SSH login names an instance group gives its members, per SSH CA</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1008,7 +1027,8 @@ sshd -t && systemctl reload ssh`}</pre>
                     GET /api/v1/admin/groups<br />
                     POST /api/v1/admin/groups<br />
                     PUT /api/v1/admin/groups/&#123;id&#125;<br />
-                    POST /api/v1/admin/groups/&#123;id&#125;/members
+                    POST /api/v1/admin/groups/&#123;id&#125;/members/bulk<br />
+                    POST /api/v1/admin/groups/&#123;id&#125;/members/bulk-remove
                 </div>
             </section>
 
@@ -1019,16 +1039,21 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/roles
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    View and manage the role definitions used in the CA-scoped authorization model. Roles
-                    define the permission level assigned to users within groups.
+                    A role is a named set of capabilities. Four roles are built in and cannot be changed:
+                    Administrator, Operator, Auditor and Requester. A system administrator can add roles of
+                    their own.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>View all role definitions (Administrator, Operator, Auditor, etc.)</li>
-                    <li>See effective permissions for each role level</li>
-                    <li>Understand role hierarchy and inheritance</li>
+                    <li>The table shows each role&apos;s Name, Description, Type (Built-in or Custom) and its number of capabilities</li>
+                    <li><strong>New Role</strong> asks for a name and a description</li>
+                    <li>A role&apos;s page lists its Capabilities. Add Capability picks one; leave Resource Type and Resource ID empty to grant it everywhere, or fill both to limit it to one resource</li>
+                    <li>A custom role can be edited and deleted</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/roles
+                    GET /api/v1/admin/roles<br />
+                    POST /api/v1/admin/roles<br />
+                    PUT /api/v1/admin/roles/&#123;id&#125;<br />
+                    DELETE /api/v1/admin/roles/&#123;id&#125;
                 </div>
             </section>
 
@@ -1039,32 +1064,45 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/enrollment
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Configure and manage certificate enrollment workflows including auto-enrollment policies.
+                    Enrollment credentials: the links, tokens and shared secrets a client enrolls with. The
+                    page creates, lists and revokes them.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Configure enrollment policies</li>
-                    <li>Set auto-approval rules</li>
-                    <li>Manage enrollment agents</li>
+                    <li><strong>Generate Enrollment Credential</strong> starts with the Protocol:
+                        <ul className="list-disc list-inside ml-6 mt-1 space-y-1">
+                            <li><strong>Public enrollment page (QR):</strong> a one-time link and QR code that open a browser page for pasting a CSR. No client software is needed</li>
+                            <li><strong>SCEP:</strong> a token the client sends as its SCEP challenge password</li>
+                            <li><strong>CMP (shared secret):</strong> a reference value and a shared secret for a CMP client. Its signing profile decides the CA</li>
+                        </ul>
+                    </li>
+                    <li>EST is not a choice: an EST client signs in with a client certificate or HTTP Basic (see the EST settings under Protocols) and never presents an enrollment token. A token an earlier version stored for EST is still listed, with EST as its Protocol, and can be revoked; no client can use it</li>
+                    <li>A token has Accepted at (the instance, a space or one CA; it is refused at any CA outside that), an optional Signing profile, Expires In in hours (24 unless you change it; 720 for CMP), Max Uses (0 for no limit), and optional Subject and SAN restrictions</li>
+                    <li>The token or secret is shown once, when it is made. Only a hash of a token is stored</li>
+                    <li>The table shows each credential&apos;s Status, Uses, Protocol, where it is accepted and when it expires, and has Revoke</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/enrollment-tokens<br />
-                    PUT /api/v1/admin/protocol-configs/&#123;caId&#125;/&#123;protocol&#125;
+                    POST /api/v1/admin/enrollment-tokens<br />
+                    POST /api/v1/admin/enrollment-tokens/cmp-secret<br />
+                    DELETE /api/v1/admin/enrollment-tokens/&#123;id&#125;
                 </div>
             </section>
 
             {/* Key Ceremonies */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Key Ceremonies</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Ceremonies</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     Route: /admin/ceremonies
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Manage key ceremony procedures for high-security CA key generation and signing operations.
+                    The approvals that sensitive operations wait for: key ceremonies, such as creating or
+                    revoking a CA where its scope requires one, and the approvals for promoting, demoting or
+                    deleting a privileged user.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Initiate key ceremonies for root CA creation</li>
-                    <li>Multi-party authorization workflows</li>
-                    <li>Ceremony audit logs and attestation records</li>
+                    <li>A ceremony is opened by the action it guards, for example New certificate authority under Authorities, and then appears here</li>
+                    <li>It needs the number of approvals its scope sets. The person who started it is not counted and cannot approve</li>
+                    <li>It is pending for up to 24 hours. Once approved, it can be executed within seven days</li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">With one administrator</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1084,29 +1122,9 @@ sshd -t && systemctl reload ssh`}</pre>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/ceremonies<br />
-                    POST /api/v1/admin/ceremonies<br />
+                    POST /api/v1/admin/ceremonies/&#123;id&#125;/approve<br />
+                    POST /api/v1/admin/ceremonies/&#123;id&#125;/execute<br />
                     GET /api/v1/admin/ceremonies/approvers
-                </div>
-            </section>
-
-            {/* Quota Management */}
-            <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Quota Management</h2>
-                <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /admin/quotas
-                </div>
-                <p className="text-ink leading-relaxed mb-3">
-                    Configure and monitor certificate quotas per CA (on its admin group).
-                </p>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Set certificate issuance limits</li>
-                    <li>Configure pending-request limits per CA</li>
-                    <li>Monitor quota usage and remaining capacity</li>
-                    <li>Alert thresholds for quota exhaustion</li>
-                </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/quotas<br />
-                    PUT /api/v1/admin/quotas/&#123;groupId&#125;
                 </div>
             </section>
 
@@ -1117,38 +1135,35 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/intel/inventory
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Comprehensive certificate inventory analysis across the entire deployment.
+                    Counts and charts over the certificates in the console&apos;s scope. The sidebar calls the
+                    page Cert Inventory.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Certificate counts by algorithm, key size, and profile</li>
-                    <li>Issuance trends over time</li>
-                    <li>Algorithm distribution analysis</li>
-                    <li>Weak key detection</li>
+                    <li>Seven counts, each opening All Certificates with that filter: Total, Active, Expiring in 0 to 30, 31 to 60 and 61 to 90 days, Expired and Revoked</li>
+                    <li><strong>Health Scores:</strong> the average score and how many certificates have each grade</li>
+                    <li><strong>Algorithm Distribution</strong> and <strong>Key Size Distribution</strong></li>
+                    <li><strong>Expiry Timeline (Next 12 Months)</strong></li>
+                    <li><strong>Per-CA Breakdown</strong>, where Filter narrows the page to one CA</li>
+                    <li><strong>Recently Issued</strong> and <strong>Recently Revoked</strong></li>
                 </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/compliance
-                </div>
-            </section>
-
-            {/* Vulnerabilities */}
-            <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Vulnerabilities</h2>
-                <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /admin/intel/vulnerabilities
-                </div>
+                <h3 className="text-lg font-semibold text-ink mb-2">The health score</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    Certificate vulnerability scanning results. Identifies certificates with weak algorithms,
-                    short key lengths, or other security concerns.
+                    A certificate starts at 100 and loses points for each factor that applies, down to 0. The
+                    grade is A from 90, B from 80, C from 70, D from 60 and F below that.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Vulnerability scan results with severity ratings</li>
-                    <li>Certificates using deprecated algorithms (SHA-1, RSA-1024)</li>
-                    <li>Certificates with excessively long validity periods</li>
-                    <li>Missing or incorrect extensions</li>
-                    <li>Remediation recommendations</li>
+                    <li>Revoked: 100. Expired: 50; in its expiry alert: 30; in its expiry warning: 15</li>
+                    <li>An MD5 signature: 50. A SHA-1 signature: 40</li>
+                    <li>An RSA key under 2048 bits: 40. An RSA key of exactly 2048 bits: 10. An ML-DSA or SLH-DSA key gives 5 points back</li>
+                    <li>A validity over Warn Over Validity Days (825 by default): 25</li>
+                    <li>A TLS server certificate with no SANs: 20</li>
+                    <li>Each open compliance finding: 5. A wildcard name: 5. No Certificate Transparency record where the profile asks for one: 10</li>
+                    <li><strong>Score against public TLS validity</strong>, off by default: when it is on, a TLS server certificate valid for more than 398 days loses 15 points, unless it already lost the 25 above. Public web CAs are held to that limit; a private CA is not, so leave it off unless your instance follows public TLS practice. It is on the Compliance Scan card of the Certificates tab of Settings, and a change applies at once</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/compliance
+                    GET /api/v1/admin/certificates<br />
+                    GET /api/v1/admin/certificates/health/summary<br />
+                    PUT /api/v1/admin/config/compliance-scan
                 </div>
             </section>
 
@@ -1159,16 +1174,24 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/intel/compliance
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Generate compliance reports and export data for auditing purposes.
+                    The certificate posture of the instance as it is now: inventory, algorithms, expiry and
+                    the findings of the compliance scan. The old address /admin/intel/vulnerabilities opens
+                    this page; there is no separate Vulnerabilities page.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Generate compliance reports against policy baselines</li>
-                    <li>Export reports in CSV format</li>
-                    <li>Certificate policy compliance checks</li>
-                    <li>Historical compliance trend tracking</li>
+                    <li><strong>Inventory Summary</strong>, <strong>Algorithm Distribution</strong> and <strong>Expiry Forecast</strong> (within 30, 60, 90, 180 and 365 days)</li>
+                    <li><strong>Findings</strong> come from the compliance scan, a scheduled job that runs once a day unless you change it under Schedules. It looks at certificates that are neither revoked nor expired</li>
+                    <li>A finding is one of: a weak key or a deprecated signature algorithm (Critical); a validity that is too long, a TLS server certificate with no SANs, or a certificate in its expiry warning with no renewal request (Warning); a wildcard name (Info)</li>
+                    <li>Filter the findings by severity and type. Resolve marks one as dealt with</li>
+                    <li>The thresholds are on the Compliance Scan card of the Certificates tab of Settings: Enabled, Min RSA Key Size, Warn Over Validity Days and Deprecated Algorithms. The scan reports; it never blocks issuance</li>
+                    <li>The same card has Score against public TLS validity. It changes the health score shown on Cert Inventory, not the findings here</li>
+                    <li><strong>Export Report (CSV)</strong> writes a report for a range of dates, for every CA or for one</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/compliance<br />
+                    GET /api/v1/admin/compliance/summary<br />
+                    POST /api/v1/admin/compliance/report<br />
+                    POST /api/v1/admin/compliance/&#123;id&#125;/resolve<br />
                     POST /api/v1/admin/compliance/export/csv
                 </div>
             </section>
@@ -1180,14 +1203,15 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/audit
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Comprehensive audit logging with separate tabs for different log categories.
+                    The audit records, in seven tabs: General, EST, SCEP, CMP, ACME, MSAE and Network.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>General audit tab: user actions, certificate operations, configuration changes</li>
-                    <li>Network audit tab: API requests, protocol transactions</li>
-                    <li>Protocol audit tab: ACME, EST, SCEP, CMP protocol-level events</li>
-                    <li>Filter by user, action type, date range, and resource</li>
-                    <li>Export audit logs</li>
+                    <li><strong>General:</strong> what people and the system did. Each record has a Timestamp, Status, Actor, Action, Target and Source IP</li>
+                    <li><strong>EST, SCEP, CMP, ACME and MSAE:</strong> one tab for each enrollment protocol, with the Operation, the subject, the Serial and the CA</li>
+                    <li><strong>Network:</strong> the requests the instance received, with Source IP, Method, Request Path, Protocol and CA</li>
+                    <li>Every tab filters by CA, From and To. General also filters by Action, Outcome, User (the exact username) and Revoked serial</li>
+                    <li>Export CSV saves the rows on the page, or the rows you ticked</li>
+                    <li>A row opens the record, and the record has a page of its own</li>
                     <li>
                         <span className="font-semibold">Revoked serial</span> (General tab): finds the records that restored a revocation from the
                         signer&apos;s journal or recorded a serial with no certificate, by the serial. When more than 1,000 revocations
@@ -1201,6 +1225,7 @@ sshd -t && systemctl reload ssh`}</pre>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/audit<br />
+                    GET /api/v1/admin/audit/action-types<br />
                     GET /api/v1/admin/audit/network<br />
                     GET /api/v1/admin/audit/est
                 </div>
@@ -1213,19 +1238,19 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/notifications
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Configure notification rules for certificate events such as expiry warnings, issuance
-                    confirmations, and revocation alerts.
+                    Which events send an email, and to whom. The page is headed Email Notifications.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Create notification rules with event triggers</li>
-                    <li>Configure email notification recipients</li>
-                    <li>CertExpiring is sent once when a certificate&apos;s expiry warning starts and once when its alert starts; the expiry notification settings&apos; days (e.g. 14, 7, 1) add reminders inside the warning, each sent once</li>
-                    <li>View notification delivery history</li>
+                    <li><strong>Notification Preferences</strong> lists the events: CertExpiring, CertRevoked, CertIssued (off at first), AccountLocked, PasswordReset, PasswordExpiring, CrlGenerationFailed and TlsCertRenewed. The list is fixed; an event is switched on or off with Enable and Disable</li>
+                    <li>Edit sets Override Recipients for an event. Left empty, the event goes to the administrator recipients</li>
+                    <li>CertExpiring is sent once when a certificate&apos;s expiry warning starts and once when its alert starts; the days of the expiry notification settings (90, 60, 30, 14, 7, 3 and 1 by default) add reminders inside the warning, each sent once</li>
+                    <li>Send Test Email sends one message to the administrator recipients</li>
+                    <li>Two cards show, and do not change, the security alert settings and the email settings. The mail server is set on the Email / SMTP card of the Integrations tab of Settings</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/notifications<br />
-                    POST /api/v1/admin/notifications/test<br />
-                    PUT /api/v1/admin/protocol-configs/&#123;caId&#125;/&#123;protocol&#125;
+                    PUT /api/v1/admin/notifications/&#123;eventType&#125;<br />
+                    POST /api/v1/admin/notifications/test
                 </div>
             </section>
 
@@ -1236,22 +1261,23 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/spaces, /admin/spaces/&#123;id&#125; (the old /admin/tenants paths redirect here until 0.5)
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Spaces delegate administration within one organisation. They share sign-in, backups, the
+                    Spaces delegate administration within one organization. They share sign-in, backups, the
                     audit trail and instance administrators; for a separate customer, create a separate
                     instance. Each space holds its CAs, its ceilings and per-CA quotas.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Create and manage spaces. The Create Space dialog says what a space shares. An instance may have any number of spaces</li>
-                    <li>Configure each space's validity ceiling and ceremony policy</li>
-                    <li>View each space's CAs, users and per-CA quota usage</li>
-                    <li>Enable/disable spaces</li>
-                    <li>The instance (its own CAs, system groups and CA policy) beside the spaces</li>
+                    <li><strong>New Space</strong> asks for a Space Name, a Description, Max Cert Validity in days (0 for no ceiling) and what happens to a request over the ceiling: shorten it or refuse it. The form says what a space shares. An instance may have any number of spaces</li>
+                    <li><strong>All Spaces</strong> lists each space with its Status and its numbers of CAs, users and certificates</li>
+                    <li>A space&apos;s page has Space Ceilings, Key Ceremonies, Per-CA Issuance Quotas, where each CA&apos;s certificate limit (Max) and pending-request limit (Max Pend) are set, and User Approval Quorum. One Save stores the page. The old address /admin/quotas opens the list</li>
+                    <li>Disable and Enable are on a space&apos;s page. A space is not deleted</li>
+                    <li>The Instance card shows the instance beside the spaces: its key ceremony setting, its validity ceiling, its users and certificates and its own CAs</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/quotas/by-space<br />
                     POST /api/v1/admin/spaces<br />
                     PUT /api/v1/admin/spaces/&#123;id&#125;<br />
-                    PUT /api/v1/admin/spaces/&#123;id&#125;/settings
+                    PUT /api/v1/admin/spaces/&#123;id&#125;/settings<br />
+                    DELETE /api/v1/admin/spaces/&#123;id&#125;
                 </div>
             </section>
 
@@ -1262,15 +1288,18 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/settings
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    System-wide configuration settings for the ModularCA platform.
+                    The settings of the instance, in six tabs. Each card is saved by itself, with step-up MFA.
+                    A tag beside a field says where it is kept and when a change applies (Live, Restart, This
+                    host); Configuration Lifecycle explains the tags.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>General settings: system name, public base URL</li>
-                    <li>Security settings: password policy, session lifetime, MFA requirements (see below)</li>
-                    <li>Email/SMTP configuration</li>
-                    <li>Logging level configuration</li>
-                    <li>Rate limiting settings</li>
-                    <li>OCSP responder configuration</li>
+                    <li><strong>General:</strong> the instance mode, Public Domain (the name and port clients reach the instance by), HTTP, HTTPS, Metrics, HSM, Backup and Restart Application. HTTPS and HSM are shown and not changed here</li>
+                    <li><strong>Security:</strong> Login Protection, Token Binding &amp; Lifetime, Reverse Proxy, Key Ceremonies, Security Policy (sessions, approval and mTLS, MFA and step-up, the OCSP responder), Login Banner, Password Policy, JWT, mTLS, IP Whitelist, Rate Limiting, LDAP Authentication and CA Lifecycle Notices</li>
+                    <li><strong>Certificates:</strong> Certificate Policy, Auto-Renewal, Cert Expiry Notifications, Compliance Scan and Time-Stamp Authority. Compliance Scan holds Score against public TLS validity, which is off by default; see the health score under Certificate Inventory</li>
+                    <li><strong>Integrations:</strong> Email / SMTP, Webhook, Cert-Manager Integration, Integration API, ACME Policies, Policy Sync and Alert</li>
+                    <li><strong>Logging:</strong> Logging, where Min Level applies at once, Log Storage and Network Audit</li>
+                    <li><strong>Features:</strong> Feature Flags</li>
+                    <li>Restart Server, on the Restart Application card, restarts the application</li>
                     <li>
                         Instance mode (General tab): shows whether the instance is in full, restricted or DR mode, who set
                         it and when, and sets it by hand with a reason. Restricted mode keeps issuing and revoking and
@@ -1337,6 +1366,8 @@ sshd -t && systemctl reload ssh`}</pre>
                     GET /api/v1/admin/config<br />
                     PUT /api/v1/admin/config/security<br />
                     PUT /api/v1/admin/config/tokens<br />
+                    PUT /api/v1/admin/config/compliance-scan<br />
+                    POST /api/v1/admin/config/restart<br />
                     GET /api/v1/admin/security-policy<br />
                     PUT /api/v1/admin/security-policy<br />
                     GET /api/v1/admin/password-policy<br />
@@ -1355,13 +1386,15 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/backup
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Manage system backups and restore operations for disaster recovery.
+                    Make a backup of the instance, and restore one.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Trigger manual backups</li>
-                    <li>Configure backup schedules</li>
-                    <li>View backup history</li>
-                    <li>Restore from a previous backup</li>
+                    <li><strong>Create Backup:</strong> Create Backup Now makes an archive, with step-up MFA</li>
+                    <li><strong>Backup History:</strong> the archives, with Filename, Created (UTC) and Size</li>
+                    <li><strong>Restore from Backup:</strong> choose an archive, give the Recovery password if the archive needs one, and decide whether to also replace the audit history with the backup&apos;s, which is off unless you tick it. The restore asks for step-up MFA, and the application has to be restarted afterwards</li>
+                    <li><strong>Backup Encryption:</strong> an archive is encrypted with a random key kept in a file on the host, or with a password you set, of at least 16 characters</li>
+                    <li>When backups run is set under Schedules. Where they are written, how many are kept and whether they are verified are on the Backup card of the General tab of Settings</li>
+                    <li>An archive leaves out <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystore.yaml</code></li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     An archive holds the application database, the audit database, the keystores and the configuration files.
@@ -1374,7 +1407,8 @@ sshd -t && systemctl reload ssh`}</pre>
                 <div className="bg-sunken rounded p-4 data-mono">
                     POST /api/v1/admin/backup<br />
                     GET /api/v1/admin/backup<br />
-                    POST /api/v1/admin/backup/restore
+                    POST /api/v1/admin/backup/restore<br />
+                    GET /api/v1/admin/backup/encryption
                 </div>
             </section>
 
@@ -1385,20 +1419,23 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/webtls
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Manage the TLS certificate used by the ModularCA management UI and API. Renew or
-                    replace the certificate issued during initial setup, including support for post-quantum
-                    key algorithms.
+                    The TLS certificate the console and the API are served with.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>View current Web TLS certificate details and expiry</li>
-                    <li>Renew with the same or different key algorithm</li>
-                    <li>Configure Subject Alternative Names (DNS, IP)</li>
-                    <li>PQC key algorithm support (ML-DSA, SLH-DSA, Ed25519)</li>
-                    <li>Automatic restart after certificate renewal</li>
+                    <li><strong>Current Web TLS Certificate</strong> shows its serial, subject, Subject Alternative Names, signing profile, key algorithm, validity and the days left</li>
+                    <li><strong>Reissue Web TLS Certificate</strong> asks for the subject, the Subject Alternative Names (DNS names and IP addresses only), Validity in days, a Key Algorithm and the Signing Profile, which decides the issuing CA. It asks for step-up MFA</li>
+                    <li>The key can be ECDSA (P-256, P-384, P-521) or RSA (2048, 3072, 4096, 7680 or 8192 bits), and no other. This is the console&apos;s own server certificate: no browser accepts a post-quantum (ML-DSA, SLH-DSA) or Ed25519 server certificate, so one in service would lock every administrator out. The API refuses any other key with a 400</li>
+                    <li>A reissue always makes a new key and revokes the earlier certificate as superseded. The running server takes the new certificate without a restart. If the reissue fails, the page shows the error and the current certificate stays in use</li>
+                    <li>The new certificate is loaded with its key and checked before any file is written. The certificate file (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/api-tls.pfx</code>) is then replaced in one step, and the file it replaces is kept beside it as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">api-tls.pfx.bak</code>, with the two before that. A reissue that fails leaves the file, its password and the certificate in use as they were. The scheduled renewal and the certificate issued at start are written the same way</li>
+                    <li>A reissue is checked against the certificate profile of the certificate in use (the Web TLS Certificate Profile: its key sizes, signature algorithms, usages and its maximum validity, 397 days as seeded) and against the signing profile you choose (its key algorithms, its extended key usages and the name constraints of its CA). No request profile applies to a reissue. The request profile named Web TLS (Internal) is used by setup alone, for the names typed in the wizard</li>
+                    <li>The page warns when the name you are connected by is not among the Subject Alternative Names</li>
+                    <li>The page does not take a certificate from another CA</li>
+                    <li>The instance also renews this certificate by itself, once it is within 30 days of its end, while it is the certificate the instance issued. A renewal keeps the subject and the names and makes a new key of the same algorithm and size as the certificate it replaces. It makes an ECDSA P-256 key only when that cannot be read, or when it is not RSA or ECDSA. If the profiles no longer allow that key, the renewal fails and administrators are notified</li>
+                    <li>No backup holds the certificate file. After a restore onto a new host the instance finds it missing at start and issues a replacement, with the subject, the names, the lifetime and the key algorithm and size of the last Web TLS certificate. As with a renewal, the key is ECDSA P-256 only when that cannot be read or is not RSA or ECDSA</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/webtls<br />
-                    POST /api/v1/admin/certificates/&#123;serial&#125;/renew
+                    POST /api/v1/admin/webtls/reissue
                 </div>
             </section>
 
@@ -1409,14 +1446,18 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/whitelists
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Manage IP and domain whitelists for access control. Whitelists restrict which clients
-                    can access specific services or enrollment endpoints.
+                    Rules that say from which addresses a part of the instance may be reached. Every request
+                    is checked against them while the IP Whitelist card of the Security tab of Settings has
+                    them enabled.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Create and manage IP address whitelists</li>
-                    <li>Configure domain-based access rules</li>
-                    <li>Assign whitelists to specific CAs or protocols</li>
-                    <li>View whitelist hit counts and activity</li>
+                    <li>A rule has a Name, a Description, a Scope, a list of CIDRs and Enabled. The scopes are System, Setup, Admin, Auth, Api, ShortUrl, Ca and Protocol; a Ca or Protocol rule also names the Certificate Authority, and a Protocol rule the protocol</li>
+                    <li>The most specific enabled rule for the address of a request decides. A client inside its CIDRs passes; any other is answered 403</li>
+                    <li>A rule with an empty list blocks everyone. <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">0.0.0.0/0</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">::/0</code> allow every address</li>
+                    <li>A rule takes addresses and CIDR ranges only, not domain names</li>
+                    <li>Setup creates the system default rules. They can be edited and not deleted</li>
+                    <li>Enable, Disable and Delete work on the rows you tick</li>
+                    <li>If a rule locks the administrators out, switch the check off on the host: see Changing a setting from the host under Configuration Lifecycle</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/whitelists<br />
@@ -1426,26 +1467,65 @@ sshd -t && systemctl reload ssh`}</pre>
                 </div>
             </section>
 
-            {/* My Security */}
+            {/* Schedules */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">My Security</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Schedules</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /admin/security
+                    Route: /admin/schedules
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Personal security settings for the currently logged-in administrator.
+                    The scheduled jobs of the instance, for a system administrator.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Change password (a Directory account is told to change it in the directory instead)</li>
-                    <li>Enroll or manage TOTP authenticator</li>
-                    <li>Register WebAuthn/FIDO2 security keys</li>
-                    <li>Sign out, which ends every session of the account on every device</li>
+                    <li><strong>System Jobs:</strong> each job with its cron schedule, timeout, last run, next run, last duration, last error and consecutive failures. A job can be edited, enabled or disabled, and run now</li>
+                    <li><strong>CRL Schedules</strong> and <strong>LDAP Publishers:</strong> the per-CA schedules, which can be run now here and are edited under CA Distribution</li>
+                    <li><strong>Scheduler Config:</strong> the settings of the scheduler itself</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/me<br />
-                    PUT /api/v1/account/password<br />
-                    POST /api/v1/auth/mtls/enroll<br />
-                    POST /api/v1/auth/webauthn/register
+                    GET /api/v1/admin/scheduler/jobs<br />
+                    PUT /api/v1/admin/scheduler/jobs/&#123;name&#125;<br />
+                    POST /api/v1/admin/scheduler/jobs/&#123;name&#125;/run<br />
+                    GET /api/v1/admin/scheduler/schedules
+                </div>
+            </section>
+
+            {/* Windows Autoenrollment */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">Windows Autoenrollment</h2>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    Route: /admin/authorities/windows
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    For a CA that serves Windows autoenrollment (MSAE): a list of what has to be in place
+                    before a domain-joined machine can enroll, each item marked OK, missing or not yet, and
+                    a setup kit to hand to the domain administrator of the Active Directory forest.
+                </p>
+                <div className="bg-sunken rounded p-4 data-mono">
+                    GET /api/v1/admin/msae/&#123;caId&#125;/readiness<br />
+                    GET /api/v1/admin/msae/&#123;caId&#125;/setup-kit
+                </div>
+            </section>
+
+            {/* My Account */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">My Account</h2>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    Route: /admin/account&nbsp;&nbsp;(the old /admin/security opens it)
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    The signed-in person&apos;s own account. It is not in the sidebar sections; it is the
+                    same page in the management console and in self-service.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>Account details: username, display name, first and last name, email</li>
+                    <li>Security: change the password (a Directory account is told to change it in the directory instead), set up or remove the authenticator app (TOTP), register or remove security keys (WebAuthn), and manage client certificates (mTLS)</li>
+                    <li>Badges: the account&apos;s access badges</li>
+                    <li>Sign out ends every session of the account on every device</li>
+                </ul>
+                <div className="bg-sunken rounded p-4 data-mono">
+                    GET /api/v1/account<br />
+                    GET /api/v1/account/mfa<br />
+                    PUT /api/v1/account/password
                 </div>
             </section>
 
@@ -1454,14 +1534,15 @@ sshd -t && systemctl reload ssh`}</pre>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <h3 className="text-lg font-semibold text-ink mb-2">Authentication Routes</h3>
                     <p className="text-ink leading-relaxed">
-                        The Admin UI also includes unauthenticated routes for the login flow:
+                        The sign-in pages are not under /admin. They are at the root of the site and are
+                        shared with self-service:
                     </p>
                     <ul className="list-disc list-inside space-y-1 text-ink mt-2">
-                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/login</code> — Username/password login form, shared with the self-service portal</li>
-                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/claim</code> — Claim an account with a one-time claim token and set its password (linked from the login form)</li>
-                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-setup</code> — First-time MFA enrollment</li>
-                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-verify</code> — MFA challenge verification</li>
-                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-callback</code> — WebAuthn callback handler</li>
+                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/login</code> — the username and password form. It links to /claim, and offers sign-in with a client certificate where mTLS is on</li>
+                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/claim</code> — claim an account with a one-time claim token and set its password</li>
+                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-setup</code> — first-time MFA enrollment: an authenticator app, a security key or a client certificate</li>
+                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-verify</code> — the second factor at sign-in</li>
+                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-callback</code> — where a sign-in with a client certificate returns to the console</li>
                     </ul>
                 </div>
             </section>

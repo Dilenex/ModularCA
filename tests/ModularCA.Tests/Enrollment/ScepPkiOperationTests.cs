@@ -101,7 +101,12 @@ public class ScepPkiOperationTests
     /// <summary>Issues a genuine leaf from the test CA and links it to the request row, as issuance does.</summary>
     private sealed class FakeIssuance(ModularCADbContext db, TestCaMaterial ca) : ICertificateIssuanceService
     {
-        private int _serial = 100;
+        /// <summary>
+        /// Serials 0x0A01 and up: a first octet below 0x10, which the row holds as <c>0A01</c>
+        /// and 0.4.5 held as <c>A01</c>, so every test here that links a transaction to its
+        /// certificate goes through the serial comparison on the case that once missed.
+        /// </summary>
+        private int _serial = 0x0A00;
 
         public Task<IssuanceResult> IssueCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
             ValidityCeilingEnforcement ceilingEnforcement = ValidityCeilingEnforcement.AlwaysShorten,
@@ -331,6 +336,103 @@ public class ScepPkiOperationTests
         }
 
         return (Value(IdPkiStatus), Value(IdFailInfo), certs);
+    }
+
+    /// <summary>
+    /// A certificate the harness CA issued over <paramref name="key"/>, on record as issuance
+    /// leaves it, for a device that renews by signing its PKCSReq with it. The row's serial is
+    /// <paramref name="storedSerial"/> as text, not what the formatter makes of the certificate,
+    /// so a test fails if the responder looks under another form.
+    /// </summary>
+    private static (X509Certificate Certificate, CertificateEntity Row) IssuedSigner(
+        Harness h, AsymmetricCipherKeyPair key, string storedSerial, string subject)
+    {
+        var certificate = h.Ca.Issue(new BigInteger(storedSerial, 16), subject, key.Public);
+        Assert.Equal(storedSerial, CertificateUtil.FormatSerialNumber(certificate.SerialNumber));
+        var row = new CertificateEntity
+        {
+            CertificateId = Guid.NewGuid(),
+            SerialNumber = storedSerial,
+            Pem = CertificateUtil.ConvertDerToPem(certificate.GetEncoded(), "CERTIFICATE"),
+            SubjectDN = subject,
+            Issuer = h.Ca.SubjectDn,
+            IssuerCertificateId = h.Db.CertificateAuthorities.Single().CertificateId,
+            NotBefore = certificate.NotBefore,
+            NotAfter = certificate.NotAfter,
+        };
+        h.Db.Certificates.Add(row);
+        h.Db.SaveChanges();
+        return (certificate, row);
+    }
+
+    /// <summary>
+    /// A renewal is a PKCSReq signed by a certificate this CA issued, and the signer must not be
+    /// revoked. The signer's row is found by its serial whatever the first octet: below 0x10,
+    /// which the minimal form of 0.4.5 wrote without its leading zero, and with the top bit set.
+    /// A miss here reads as "not revoked", and the renewal is the one SCEP exchange that needs no
+    /// challenge password. While the signer is good the renewal is issued and linked to the
+    /// certificate it replaces, by the same serial; once it is revoked the renewal is refused.
+    /// </summary>
+    [Theory]
+    [InlineData("02C06F12")]
+    [InlineData("0A01")]
+    [InlineData("FF0102")]
+    [InlineData("7A1B2C3D")]
+    public async Task A_renewal_signed_by_a_revoked_certificate_is_refused_whatever_its_serials_first_octet(string storedSerial)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer7.lab.test";
+        var (signer, row) = IssuedSigner(h, key, storedSerial, subject);
+
+        var renewed = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "19", "tx-renew-good", Csr(key, subject)), "lab", "10.0.0.5"));
+        Assert.Equal("0", renewed.PkiStatus);
+        Assert.Equal(row.CertificateId, Assert.Single(h.Db.CertificateRequests).RenewalOfCertificateId);
+
+        row.Revoked = true;
+        row.RevocationReason = "KeyCompromise";
+        row.RevocationDate = DateTime.UtcNow;
+        h.Db.SaveChanges();
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "19", "tx-renew-revoked", Csr(key, subject)), "lab", "10.0.0.5"));
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo);
+        Assert.Empty(refused.Certs);
+        Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error == "Renewal signer certificate is revoked.");
+        Assert.Single(h.Db.CertificateRequests);
+    }
+
+    /// <summary>
+    /// Whether a renewal signed by a revoked certificate is refused as revoked, before and after
+    /// <paramref name="upgrade"/>, when the certificate is recorded twice: revoked on a row in the
+    /// minimal form of 0.4.5 and good on a row in whole octets (<see cref="SerialRecordedTwice"/>).
+    /// Any other refusal fails.
+    /// </summary>
+    /// <param name="upgrade">The upgrade to 0.4.6, applied to this fixture's database.</param>
+    internal static async Task<(bool Before, bool After)> RenewalRefusedAcrossAsync(SerialUpgrade upgrade)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer-twice.lab.test";
+        var (signer, row) = IssuedSigner(h, key, "02C06F12", subject);
+        var pair = SerialRecordedTwice.Record(h.Db, row);
+
+        var before = await RefusedAsync("tx-twice-before");
+        await upgrade(h.Db, pair.Revoked, pair.Duplicate);
+        return (before, await RefusedAsync("tx-twice-after"));
+
+        async Task<bool> RefusedAsync(string transactionId)
+        {
+            var (status, failInfo, _) = Read(await h.Service.PkiOperationAsync(
+                Message(h.Ca, key, signer, "19", transactionId, Csr(key, subject)), "lab", "10.0.0.5"));
+            if (status == "0")
+                return false;
+            Assert.Equal(("2", "2"), (status, failInfo));
+            Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error == "Renewal signer certificate is revoked.");
+            return true;
+        }
     }
 
     /// <summary>

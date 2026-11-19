@@ -770,12 +770,25 @@ namespace ModularCA.Shared.Models.Config
 
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public bool GroupSyncEnabled { get; set; } = false;
+        /// <summary>
+        /// Has no effect. An LDAP sign-in never creates an account: every account is created by an
+        /// administrator, and a directory bind signs in only as the existing account of the same
+        /// name. The one reader, <c>LdapGroupSyncService.AutoProvisionUserAsync</c>, is called by
+        /// nothing. The setting is still stored, returned and accepted by the settings endpoints,
+        /// so a stored value and a client that sends one keep working; the console no longer shows it.
+        /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public bool AutoProvisionUsers { get; set; } = false;
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public string GroupSearchBaseDn { get; set; } = string.Empty;
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public string GroupSearchFilter { get; set; } = "(&(objectClass=group)(member={0}))";
+        /// <summary>
+        /// Has no effect. Nothing reads it: a user's groups are found by searching for group entries
+        /// with <see cref="GroupSearchFilter"/>, not by reading an attribute of the user's entry.
+        /// The setting is still stored, returned and accepted by the settings endpoints, where
+        /// changing it stays super-only; the console no longer shows it.
+        /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public string GroupMemberAttribute { get; set; } = "memberOf";
         /// <summary>
@@ -813,7 +826,14 @@ namespace ModularCA.Shared.Models.Config
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public JwtIpBindingMode BindJwtToIp { get; set; } = JwtIpBindingMode.Off;
 
-        /// <summary>Whether to reject refresh token usage from a different IP than where it was issued.</summary>
+        /// <summary>
+        /// Whether a refresh from another client address than the one its refresh token was issued
+        /// to is written to the audit log (<c>SessionRefreshNotice</c>). Audit only, by design: the
+        /// refresh is never refused and the token is never revoked for it, since address pinning
+        /// breaks dual-stack and roaming clients. Theft of a refresh token is defended by
+        /// <see cref="EnforceRefreshTokenPoP"/>, rotation and reuse detection. Despite the name,
+        /// nothing is bound.
+        /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public bool BindRefreshTokenToIp { get; set; } = true;
 
@@ -821,7 +841,11 @@ namespace ModularCA.Shared.Models.Config
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public bool BindRefreshTokenToFingerprint { get; set; } = true;
 
-        /// <summary>When true, log IP/fingerprint mismatches but allow the refresh (forensic mode).</summary>
+        /// <summary>
+        /// When true, a User-Agent fingerprint mismatch (<see cref="BindRefreshTokenToFingerprint"/>)
+        /// is logged but the refresh is allowed (forensic mode). It has no bearing on
+        /// <see cref="BindRefreshTokenToIp"/>, which never refuses a refresh.
+        /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public bool AllowRefreshTokenMismatch { get; set; } = false;
 
@@ -838,16 +862,25 @@ namespace ModularCA.Shared.Models.Config
         public bool EnforceRefreshTokenPoP { get; set; } = true;
 
         /// <summary>
-        /// Per-username rate-limit bucket floor. This is the maximum
-        /// number of login/change-password failures allowed from any source for a single
-        /// normalized username within the configured window. Complements per-IP limiting
-        /// so botnet stuffing with many IPs against one account gets caught. Default 20.
+        /// Per-username rate limit: the maximum number of failed sign-in and pre-sign-in
+        /// password-change attempts (<c>/auth/login</c>, <c>/auth/change-password</c>) allowed from
+        /// any source for a single normalized username within the configured window; once it is
+        /// reached, further requests for the username are answered 429, a correct password included.
+        /// A request counts unless it is answered with success (a 2xx: a session, a password accepted
+        /// with the second factor pending, or a changed password), so a sign-in refused with 401, 403
+        /// or 400 counts, an unknown username counts, and successful sign-ins do not.
+        /// <c>LoginRateLimitMiddleware</c> reserves the attempt before the request runs and gives it
+        /// back on success. A success does not clear earlier failures; they leave as the window
+        /// slides. It locks no account: that is the security policy's account lockout. Complements
+        /// per-IP limiting so botnet stuffing with many IPs against one account gets caught. 0 turns
+        /// it off. Default 20.
         /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public int MaxPerUsernameLoginFailures { get; set; } = 20;
 
         /// <summary>
-        /// Window in minutes for the per-username failure bucket.
+        /// Sliding window in minutes over which the per-username failed attempts
+        /// (<see cref="MaxPerUsernameLoginFailures"/>) are counted. Default 30.
         /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public int PerUsernameLoginFailureWindowMinutes { get; set; } = 30;
@@ -1686,6 +1719,17 @@ namespace ModularCA.Shared.Models.Config
         /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public int WarnOverValidityDays { get; set; } = 825;
+
+        /// <summary>
+        /// Whether a certificate's health score is marked down when a TLS server certificate is
+        /// valid for longer than the 398 days the CA/Browser Forum allows a publicly trusted one
+        /// (the <c>OverLongValidityPublicTls</c> factor). Off by default, for a new install and
+        /// an upgraded one alike: a private CA is not bound by that rule, and its longer-lived
+        /// certificates are deliberate. An instance that holds itself to public TLS practice
+        /// switches it on. <see cref="WarnOverValidityDays"/> is judged either way.
+        /// </summary>
+        [Setting(SettingClass.InstanceWide, SettingReload.Live)]
+        public bool ScorePublicTlsValidity { get; set; } = false;
 
         // ExpiringWithinDays was retired in 0.4.3: the scan's ExpiringWithoutRenewal finding uses
         // each certificate's expiry warning, which its certificate profile sets.

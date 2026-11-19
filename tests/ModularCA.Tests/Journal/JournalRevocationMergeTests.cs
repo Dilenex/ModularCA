@@ -385,6 +385,64 @@ public class JournalRevocationMergeTests
         Assert.All(newer.Entries, e => Assert.Equal("crl", e.Source));
     }
 
+    /// <summary>
+    /// Serials whose first octet is below 0x10, which the node stores in whole octets
+    /// (<c>0A01</c>) and 0.4.5 stored without the zero (<c>A01</c>). The journal holds a serial
+    /// as bytes, so what it holds is the same under either build; what is compared is the text
+    /// the signer answers with and the text in the rows. A miss here would leave a certificate
+    /// unrevoked after a rollback, or make a tombstone beside a row that exists.
+    /// </summary>
+    [Fact]
+    public async Task Serials_with_a_low_first_octet_are_merged_onto_their_rows_in_either_stored_form()
+    {
+        await using var bench = new Bench();
+        var whole = bench.Row(S(0x0A01));
+        Assert.Equal("0A01", whole.SerialNumber);
+        // A row the upgrade did not rewrite: still in the minimal form.
+        var minimal = bench.Row(S(0x0B02));
+        using (var db = bench.Db())
+        {
+            db.SuppressSignerFacts = true;
+            db.Certificates.Single(c => c.CertificateId == minimal.CertificateId).SerialNumber = "B02";
+            db.SaveChanges();
+        }
+        var alreadyRevoked = bench.Row(S(0x0D04));
+        using (var db = bench.Db())
+        {
+            db.SuppressSignerFacts = true;
+            var row = db.Certificates.Single(c => c.CertificateId == alreadyRevoked.CertificateId);
+            (row.Revoked, row.RevocationReason, row.RevocationDate) = (true, "Superseded", T0);
+            db.SaveChanges();
+        }
+
+        bench.SignCrl(1, (S(0x0A01), CrlReason.Superseded, T0), (S(0x0D04), CrlReason.Superseded, T0));
+        await bench.RevokedFact(S(0x0B02), CrlReason.KeyCompromise, T0.AddHours(1));
+        // A serial the database has no row for.
+        await bench.RevokedFact(S(0x0C03), CrlReason.KeyCompromise, T0.AddHours(2));
+        await bench.RestartAsync();
+
+        // The signer names every serial in whole octets, upper case, in ascending order.
+        var list = (await bench.Signer.JournaledRevocationsAsync(bench.CaId, 0, 100))!;
+        Assert.Equal(new[] { "0A01", "0B02", "0C03", "0D04" }, list.Entries.Select(e => e.Serial));
+        // And holds "good" to the journal for them.
+        Assert.NotNull(await bench.Journal.JudgeOcspAsync(Spki(bench), Good(bench, S(0x0A01))));
+        Assert.Contains("0B02", (await bench.Journal.JudgeOcspAsync(Spki(bench), Good(bench, S(0x0B02))))!, StringComparison.Ordinal);
+        Assert.Null(await bench.Journal.JudgeOcspAsync(Spki(bench), Good(bench, S(0x0A02))));
+
+        var result = await bench.Merge.MergeAsync(bench.CaId);
+
+        Assert.Equal(3, result.Merged);
+        Assert.Equal((true, "Superseded", (DateTime?)T0), (bench.Reload(whole).Revoked, bench.Reload(whole).RevocationReason, bench.Reload(whole).RevocationDate));
+        Assert.Equal((true, "KeyCompromise", (DateTime?)T0.AddHours(1)), (bench.Reload(minimal).Revoked, bench.Reload(minimal).RevocationReason, bench.Reload(minimal).RevocationDate));
+        // The one serial with no row, and only that one, is recorded, in the stored form.
+        var tombstone = Assert.Single(bench.Tombstones());
+        Assert.Equal("0C03", tombstone.SerialNumber);
+
+        // A second pass finds every one of them as it should be.
+        Assert.Equal(0, (await bench.Merge.MergeAsync(bench.CaId)).Merged);
+        Assert.Single(bench.Tombstones());
+    }
+
     [Fact]
     public async Task With_no_journaled_crl_the_facts_alone_are_restored()
     {

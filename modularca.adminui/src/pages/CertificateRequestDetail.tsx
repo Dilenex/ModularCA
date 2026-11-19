@@ -22,52 +22,12 @@ import { diagnosticNotices } from '@shared-auth/api/notices';
 import { mergeNotices, worstSeverity } from '@shared/notifications/notice';
 import { actionButtonDanger } from '@shared/components/actionButtons';
 import { StepUpOps } from '@shared/generated';
+import { serialFromPem } from '@shared/serial';
 import { useStepUp } from '../components/StepUpMfaContext';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
     return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-
-/**
- * Reads the serial number out of a PEM certificate so the page can land on the certificate it
- * just issued. The issue endpoint answers with the PEM only (no serial), and the certificate
- * routes are keyed by serial. DER walk: Certificate ::= SEQUENCE { tbsCertificate SEQUENCE {
- * [0] version OPTIONAL, serialNumber INTEGER, ... } }. The result is uppercase hex with leading
- * zeros stripped, which is how the CA formats serials (BigInteger.ToString(16)). Null on anything
- * unexpected; the caller then falls back to the request list.
- */
-export function serialFromPem(pem: unknown): string | null {
-    if (typeof pem !== 'string') return null;
-    const b64 = pem.replace(/-----(BEGIN|END)[^-]*-----/g, '').replace(/\s+/g, '');
-    let bytes: Uint8Array;
-    try { bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); } catch { return null; }
-    const header = (pos: number): { tag: number; len: number; hl: number } | null => {
-        if (pos + 1 >= bytes.length) return null;
-        const tag = bytes[pos];
-        let len = bytes[pos + 1];
-        let hl = 2;
-        if (len & 0x80) {
-            const n = len & 0x7f;
-            if (n === 0 || n > 4 || pos + 2 + n > bytes.length) return null;
-            len = 0;
-            for (let i = 0; i < n; i++) len = len * 256 + bytes[pos + 2 + i];
-            hl = 2 + n;
-        }
-        return { tag, len, hl };
-    };
-    let p = 0;
-    let h = header(p);
-    if (!h || h.tag !== 0x30) return null;      // Certificate
-    p += h.hl;
-    h = header(p);
-    if (!h || h.tag !== 0x30) return null;      // tbsCertificate
-    p += h.hl;
-    h = header(p);
-    if (h && h.tag === 0xa0) { p += h.hl + h.len; h = header(p); }   // [0] version
-    if (!h || h.tag !== 0x02 || p + h.hl + h.len > bytes.length) return null;   // serialNumber
-    const hex = Array.from(bytes.slice(p + h.hl, p + h.hl + h.len)).map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-    return hex.replace(/^0+(?=.)/, '') || null;
 }
 
 /** How a request's approval stands (GET /api/v1/admin/requests/{id}/approval-outlook). */
@@ -278,7 +238,7 @@ const CertificateRequestDetail: React.FC = () => {
         setBusy('cancel');
         try {
             await apiPost(`/api/v1/admin/requests/${id}/cancel`, { reason });
-            showToast('success', `Request cancelled: ${csr.subjectName || csr.subject}`);
+            showToast('success', `Request canceled: ${csr.subjectName || csr.subject}`);
             navigate('/certificates/requests');
         } catch (err: any) {
             showToast('error', err.message || 'Failed to cancel request');
@@ -486,7 +446,7 @@ const CertificateRequestDetail: React.FC = () => {
                         <div className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                             <div className="px-5 py-4 border-b border-line"><h3 className="text-sm font-semibold text-ink">Cancel Certificate Request</h3></div>
                             <div className="px-5 py-4 space-y-4">
-                                <div className="text-xs text-ink-muted">Cancelling request for <span className="text-ink font-medium">{csr.subjectName || csr.subject}</span></div>
+                                <div className="text-xs text-ink-muted">Canceling request for <span className="text-ink font-medium">{csr.subjectName || csr.subject}</span></div>
                                 <div>
                                     <label className="block text-xs font-semibold text-ink-muted mb-1">Reason *</label>
                                     <select value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent">

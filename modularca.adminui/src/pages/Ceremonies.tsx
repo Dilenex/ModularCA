@@ -423,7 +423,7 @@ const Ceremonies: React.FC = () => {
             confirmLabel: 'Cancel Ceremony',
             action: async () => {
                 await apiDeleteWithMfa(`/api/v1/admin/ceremonies/${ceremony.id}`, requireStepUp, StepUpOps.CancelCeremony, ceremony.id);
-                showToast('success', 'Ceremony cancelled.');
+                showToast('success', 'Ceremony canceled.');
                 setRefreshTrigger((t) => t + 1);
             },
         });

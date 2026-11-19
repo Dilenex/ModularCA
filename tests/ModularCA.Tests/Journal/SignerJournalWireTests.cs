@@ -19,6 +19,39 @@ namespace ModularCA.Tests.Journal;
 [Collection(RemoteSignerCollection.Name)]
 public class SignerJournalWireTests
 {
+    /// <summary>
+    /// The wire names a serial in the minimal form (no leading zero), as a signer of 0.4.5 does
+    /// and as a node of 0.4.5 expects; the node stores whole octets. A signer of this build
+    /// writes the minimal form, and the node reads either form as the one it stores, so that
+    /// what the signer lists meets the rows whichever build each side is.
+    /// </summary>
+    [Fact]
+    public void Serials_cross_the_wire_in_the_minimal_form_and_are_read_in_the_stored_form()
+    {
+        var caId = Guid.NewGuid();
+        var at = DateTime.UtcNow;
+        var sent = ModularCA.Signer.Wire.WireMapping.ToWire(new SignerJournalMissingRevocations(caId, at, 4,
+            [new SignerJournalMissingSerial("0A01", 1, at), new SignerJournalMissingSerial("FF10", 1, at)]));
+        Assert.Equal(new[] { "A01", "FF10" }, sent.Serials.Select(s => s.Serial));
+        Assert.Equal(new[] { "0A01", "FF10" }, ModularCA.Signer.Wire.WireMapping.FromWire(caId, sent)!.Serials.Select(s => s.Serial));
+        var sentList = ModularCA.Signer.Wire.WireMapping.ToWire(new SignerJournaledRevocations(caId, true, null, 4, 9, 2,
+            [new SignerJournaledRevocation("0B03", 1, at, false, "crl", 4, 9), new SignerJournaledRevocation("C0DE", 1, at, false, "fact", 0, 10)]));
+        Assert.Equal(new[] { "B03", "C0DE" }, sentList.Entries.Select(e => e.Serial));
+        Assert.Equal(new[] { "0B03", "C0DE" }, ModularCA.Signer.Wire.WireMapping.FromWire(caId, sentList)!.Entries.Select(e => e.Serial));
+
+        var missing = new ModularCA.Signer.Wire.JournalMissingRevocationsResponse { Present = true, JournaledCrlNumber = 4 };
+        foreach (var serial in new[] { "A01", "0A02", "FF10", "2C06C00CB8D82FBE8931387809E6DA6" })
+            missing.Serials.Add(new ModularCA.Signer.Wire.MissingSerial { Serial = serial, Reason = 1 });
+        Assert.Equal(new[] { "0A01", "0A02", "FF10", "02C06C00CB8D82FBE8931387809E6DA6" },
+            ModularCA.Signer.Wire.WireMapping.FromWire(caId, missing)!.Serials.Select(s => s.Serial));
+
+        var held = new ModularCA.Signer.Wire.JournaledRevocationsResponse { Present = true, Trusted = true, Total = 3 };
+        foreach (var serial in new[] { "B03", "0B04", "c0de" })
+            held.Entries.Add(new ModularCA.Signer.Wire.JournaledRevocation { Serial = serial, Reason = 1, Source = "crl" });
+        Assert.Equal(new[] { "0B03", "0B04", "C0DE" },
+            ModularCA.Signer.Wire.WireMapping.FromWire(caId, held)!.Entries.Select(e => e.Serial));
+    }
+
     private static X509Certificate IssueLeaf(ISigningService signer, SignerTestKey ca, long serial, IssuanceOrigin? origin)
     {
         var generator = new X509V3CertificateGenerator();

@@ -33,6 +33,7 @@ const USER_ROUTE_TITLES: Array<[string, string]> = [
     ['/certificates', 'My Certificates'],
     ['/ssh', 'My Certificates'], // legacy path → redirects to the SSH tab of /certificates
     ['/authorities', 'CA Information'],
+    ['/acme', 'ACME'],
     ['/account', 'My Account'],
     ['/security', 'My Account'], // legacy path → redirects to /account
 

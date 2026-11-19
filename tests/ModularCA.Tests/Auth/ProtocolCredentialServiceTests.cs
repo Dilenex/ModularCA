@@ -130,7 +130,7 @@ public class ProtocolCredentialServiceTests
         var config = new SystemConfig();
         config.LdapAuth.Enabled = ldapEnabled;
         var service = new ProtocolCredentialService(
-            db, audit, config, ldap, new StubPolicy(maxAttempts, lockoutMinutes));
+            db, audit, config, ldap, new StubPolicy(maxAttempts, lockoutMinutes), new ModularCA.Tests.TestUtils.NoopNotificationService());
         return (service, audit, ldap);
     }
 

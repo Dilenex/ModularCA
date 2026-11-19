@@ -16,6 +16,9 @@ namespace ModularCA.Core.Services;
 /// Evaluates certificate health by inspecting key strength, signature algorithm,
 /// validity window, revocation status, vulnerability findings, CT submission,
 /// and wildcard usage. Scores start at 100 and are reduced by each failing factor.
+/// The public TLS validity factor is judged only when
+/// <see cref="ComplianceScanConfig.ScorePublicTlsValidity"/> is on; when it is off the factor
+/// is neither listed nor deducted.
 /// </summary>
 public class CertHealthScoreService : ICertHealthScoreService
 {
@@ -26,7 +29,8 @@ public class CertHealthScoreService : ICertHealthScoreService
     /// <summary>
     /// The CA/Browser Forum maximum for publicly trusted TLS. A fixed property of public web PKI
     /// rather than a setting of this installation, so it stays a constant — but it is only applied
-    /// to certificates that are actually TLS certificates.
+    /// to certificates that are actually TLS certificates, and only on an instance that has
+    /// switched <see cref="ComplianceScanConfig.ScorePublicTlsValidity"/> on.
     /// </summary>
     private const int PublicTlsMaxValidityDays = 398;
 
@@ -35,7 +39,10 @@ public class CertHealthScoreService : ICertHealthScoreService
     /// </summary>
     /// <param name="db">Database context for certificate and vulnerability lookups.</param>
     /// <param name="logger">Logger for diagnostic output.</param>
-    /// <param name="systemConfig">Supplies the compliance scanner's validity threshold.</param>
+    /// <param name="systemConfig">
+    /// Supplies the compliance scanner's validity threshold and whether the public TLS validity
+    /// factor is judged. Both are read at each evaluation, so a saved change applies at once.
+    /// </param>
     public CertHealthScoreService(ModularCADbContext db, ILogger<CertHealthScoreService> logger, SystemConfig systemConfig)
     {
         _db = db;
@@ -98,6 +105,8 @@ public class CertHealthScoreService : ICertHealthScoreService
 
     /// <summary>
     /// Runs all scoring rules against a single certificate entity and its active vulnerabilities.
+    /// The score is 100 less the points of each factor that applies, floored at 0; a factor that
+    /// is switched off (the public TLS validity one, by default) is not among them.
     /// </summary>
     /// <param name="cert">The certificate.</param>
     /// <param name="vulnerabilities">Its unresolved compliance findings.</param>
@@ -204,7 +213,8 @@ public class CertHealthScoreService : ICertHealthScoreService
         // device identity, entirely legitimate and deliberately issued, was marked unhealthy
         // forever with no setting anywhere to say otherwise. The upper bound now comes from the
         // compliance scanner's own configured threshold, and the public TLS limit is applied only
-        // to certificates that are actually TLS certificates.
+        // to certificates that are actually TLS certificates, on an instance that opted in
+        // (ComplianceScan.ScorePublicTlsValidity, off by default).
         var validityDays = (cert.NotAfter - cert.NotBefore).TotalDays;
         var complianceThreshold = _compliance.WarnOverValidityDays;
         bool isTls = IsTlsCertificate(cert);
@@ -225,7 +235,7 @@ public class CertHealthScoreService : ICertHealthScoreService
                 Severity = "Warning"
             });
         }
-        else if (isTls && validityDays > PublicTlsMaxValidityDays)
+        else if (_compliance.ScorePublicTlsValidity && isTls && validityDays > PublicTlsMaxValidityDays)
         {
             factors.Add(new CertHealthFactor
             {

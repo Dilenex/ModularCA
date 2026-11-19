@@ -293,7 +293,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
                             + "and only a system administrator can create or administer one."
                 });
 
-            var (success, error) = await _userService.CreateUser(request);
+            var (success, error) = await _userService.CreateUser(request, _currentUser.User.Id);
             if (success)
             {
                 // Look up the created user to return their ID

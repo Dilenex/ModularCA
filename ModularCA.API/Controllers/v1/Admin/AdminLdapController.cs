@@ -83,7 +83,8 @@ public class AdminLdapController(
     /// <summary>
     /// The LDAP group-sync settings: whether sync and auto-provisioning are on, the group search base
     /// DN, filter and member attribute, and the group-to-CA-group mapping JSON. Requires the
-    /// <c>SystemOperator</c> policy.
+    /// <c>SystemOperator</c> policy. <c>AutoProvisionUsers</c> and <c>GroupMemberAttribute</c> have
+    /// no effect on anything and are returned because they are stored.
     /// </summary>
     [HttpGet("group-mappings")]
     public IActionResult GetGroupMappings()
@@ -106,6 +107,7 @@ public class AdminLdapController(
     /// Changing the group search base, filter or mappings is super-only (403 otherwise), as on the
     /// LDAP config save; others may toggle GroupSyncEnabled and AutoProvisionUsers. A save by a super
     /// rewrites mapping targets still naming a space group by its pre-0.4.0 <c>org-</c> name.
+    /// A field left null keeps its value. <c>AutoProvisionUsers</c> is stored and has no effect.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("group-mappings")]
@@ -178,7 +180,9 @@ public class AdminLdapController(
     /// Serializes the current in-memory configuration to config.yaml on disk through
     /// <see cref="ModularCA.Shared.Utils.ConfigYamlWriter"/> (no <c>DB</c> section, written in place
     /// so the file keeps its owner, group and mode). Silently ignores write failures (e.g.
-    /// read-only filesystem in containers).
+    /// read-only filesystem in containers). A request without the settings services
+    /// (<see cref="SettingsServicesMissingException"/>) is not such a failure and is not ignored:
+    /// it fails the request.
     /// </summary>
     private async Task PersistConfigAsync()
     {
@@ -186,7 +190,7 @@ public class AdminLdapController(
         {
             await ConfigSave.SaveAsync(HttpContext, config, envOverlay, currentUser);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not SettingsServicesMissingException)
         {
             // The file may be read-only (container deployments); the change still applies in memory.
             Serilog.Log.Warning(ex, "The LDAP settings were changed in memory and could not be saved.");
@@ -199,7 +203,10 @@ public class UpdateGroupMappingsRequest
 {
     /// <summary>Whether CA group memberships are synced from LDAP group membership.</summary>
     public bool? GroupSyncEnabled { get; set; }
-    /// <summary>Whether a directory user who signs in without a ModularCA account gets one created.</summary>
+    /// <summary>
+    /// Stored, and has no effect: an LDAP sign-in never creates an account
+    /// (<see cref="LdapAuthConfig.AutoProvisionUsers"/>).
+    /// </summary>
     public bool? AutoProvisionUsers { get; set; }
 
     /// <summary>DN under which groups are searched, e.g. <c>ou=Groups,dc=example,dc=com</c>. Changing it is super-only.</summary>

@@ -52,4 +52,41 @@ public class AcmeChallengeTypePolicyTests
         Assert.Equal(["dns-01"], AcmeChallengeTypePolicy.Filter(offered, ["dns-01"], t => t));
         Assert.Equal(offered, AcmeChallengeTypePolicy.Filter(offered, null, t => t));
     }
+
+    /// <summary>
+    /// The console once offered <c>tls-alpn-01</c>, which no challenge is created for. A CA saved
+    /// with it alone offered nothing at all; with another type beside it, only that one.
+    /// </summary>
+    [Theory]
+    [InlineData("tls-alpn-01")]
+    [InlineData("TLS-ALPN-01")]
+    [InlineData("[\"tls-alpn-01\"]")]
+    public void A_type_that_nothing_serves_is_dropped_like_an_unknown_name_and_alone_restricts_nothing(string raw)
+    {
+        Assert.Null(AcmeChallengeTypePolicy.Parse(raw));
+        Assert.Equal(["dns-01"], AcmeChallengeTypePolicy.Parse("dns-01," + raw.Trim('[', ']')));
+    }
+
+    [Fact]
+    public void A_ca_saved_with_only_the_unserved_type_still_offers_challenges()
+    {
+        var allowed = AcmeChallengeTypePolicy.Parse("tls-alpn-01");
+
+        var plain = AcmeAuthorizationService.CreateChallengesForAuthorization(Guid.NewGuid(), isWildcard: false, allowed);
+        var wildcard = AcmeAuthorizationService.CreateChallengesForAuthorization(Guid.NewGuid(), isWildcard: true, allowed);
+
+        Assert.Equal(["http-01", "dns-01"], plain.Select(c => c.Type));
+        Assert.Equal(["dns-01"], wildcard.Select(c => c.Type));
+    }
+
+    [Fact]
+    public void Every_type_the_policy_accepts_is_one_an_authorization_can_offer()
+    {
+        var offered = AcmeAuthorizationService.CreateChallengesForAuthorization(Guid.NewGuid(), isWildcard: false)
+            .Select(c => c.Type).ToHashSet();
+
+        foreach (var type in AcmeChallengeTypePolicy.Served)
+            Assert.Contains(type, offered);
+        Assert.Equal(offered.Count, AcmeChallengeTypePolicy.Served.Count);
+    }
 }

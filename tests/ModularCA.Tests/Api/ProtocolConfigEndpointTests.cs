@@ -426,6 +426,56 @@ public sealed class ProtocolConfigEndpointTests
         Assert.Empty(est.GetProperty("advisories").EnumerateArray().ToList());
     }
 
+    // ---- 4. "Show on Public Portal" is gone ------------------------------------------------
+
+    /// <summary>
+    /// The public pages list no enrollment endpoint, so the visibility switch is gone: a client
+    /// that still sends <c>isPublicVisible</c> is not refused, the value is not stored, and the
+    /// listing no longer carries the field.
+    /// </summary>
+    [Fact]
+    public async Task An_update_that_still_sends_isPublicVisible_succeeds_and_the_field_is_ignored()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem());
+        var cache = new StubCache();
+        var controller = NewController(db, new FlagStub("EST.Enabled"), cache);
+        GiveHttpContext(controller);
+
+        // As a client sends it: the JSON body bound the way MVC binds it (web defaults).
+        var request = JsonSerializer.Deserialize(
+            """{ "enabled": true, "isPublicVisible": false }""",
+            ApiAssembly.TypeNamed(RequestName),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var result = await (Task<IActionResult>)controller.GetType().GetMethod("Upsert")!
+            .Invoke(controller, new object?[] { caId, "EST", request, SeedStepUp(cache, caId) })!;
+
+        Assert.IsType<OkObjectResult>(result);
+        var stored = db.CaProtocolConfigs.Single();
+        Assert.True(stored.IsEnabled);
+        Assert.True(stored.IsPublicVisible, "the sent value must not be written; the column keeps its default");
+
+        var row = Assert.Single(Rows(await GetByCaAsync(controller, caId)).EnumerateArray().ToList());
+        Assert.False(row.TryGetProperty("isPublicVisible", out _), "the listing must not carry isPublicVisible");
+    }
+
+    /// <summary>
+    /// The protocol page's authenticated source for the instance-wide switches: the protocols
+    /// whose feature flag is on, and none that is off.
+    /// </summary>
+    [Fact]
+    public void The_system_protocols_read_lists_exactly_the_protocols_switched_on()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var controller = NewController(db, new FlagStub("ACME.Enabled", "OCSP.Enabled", "CRL.Enabled"), new StubCache());
+        GiveHttpContext(controller);
+
+        var result = (IActionResult)controller.GetType().GetMethod("GetSystemProtocols")!.Invoke(controller, null)!;
+
+        var enabled = Rows(result).GetProperty("enabledProtocols").EnumerateArray().Select(p => p.GetString()).ToList();
+        Assert.Equal(["ACME", "OCSP"], enabled);
+    }
+
     // ---- stubs -----------------------------------------------------------------------------
 
     /// <summary>A feature flag service whose enabled flags are exactly the names it was given.</summary>

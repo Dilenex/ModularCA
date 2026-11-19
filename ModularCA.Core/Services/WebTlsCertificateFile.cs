@@ -1,0 +1,484 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using ModularCA.Database;
+using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Utils;
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Pkcs;
+using Org.BouncyCastle.Security;
+using BcCertificate = Org.BouncyCastle.X509.X509Certificate;
+
+namespace ModularCA.Core.Services;
+
+/// <summary>
+/// A new Web TLS certificate could not be checked, or could not be saved. Nothing on disk was
+/// changed and the certificate in service is the one that was there before. The message names no
+/// path and no secret, so a caller may show it.
+/// </summary>
+public sealed class WebTlsCertificateFileException(string message, Exception? innerException = null)
+    : Exception(message, innerException);
+
+/// <summary>
+/// A new Web TLS certificate that has been built into a PKCS#12 file in memory, loaded from those
+/// bytes and checked (<see cref="WebTlsCertificateFile.Prepare"/>), and not yet written anywhere.
+/// </summary>
+/// <param name="Pfx">The PKCS#12 file, as it will be written.</param>
+/// <param name="Password">The password the file is protected with.</param>
+/// <param name="Certificate">The certificate with its private key, as loaded from <paramref name="Pfx"/>; this is the object put in service.</param>
+public sealed record WebTlsCertificateReplacement(byte[] Pfx, string Password, X509Certificate2 Certificate);
+
+/// <summary>
+/// How the three paths that replace the Web TLS certificate (the reissue endpoint, the scheduled
+/// renewal and the provisioning at start) write <c>config/api-tls.pfx</c>, in one place.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The order is: build the PKCS#12 file in memory, load it from those bytes, check that it is
+/// usable (<see cref="Prepare"/>); only then write it to a temporary file in the same folder and
+/// rename that over <c>api-tls.pfx</c>, which replaces the file in one step; then save the
+/// password if it changed; then put the certificate in service. A failure at any step leaves
+/// <c>api-tls.pfx</c>, the configuration and the certificate in service as they were: a failure
+/// after the rename puts the earlier file back.
+/// </para>
+/// <para>
+/// The paths used to differ. The reissue endpoint deleted the file and wrote the new one in
+/// place, under a new password, before it had loaded it once, so a certificate that did not load
+/// stayed on disk for the next start to fail on. The other two wrote a temporary file first, but
+/// loaded the certificate from that file, and only the renewal checked the chain or kept more
+/// than one backup.
+/// </para>
+/// <para>
+/// The password is kept when the file in place opens with the configured one
+/// (<see cref="PasswordFor"/>), as the scheduled renewal always kept it. The replacement is then
+/// one rename of one file, and <c>config.yaml</c> is not written at all. <c>config.yaml</c>
+/// itself is always rewritten in place and never renamed over, so that it keeps its owner, group
+/// and mode (<see cref="ConfigYamlWriter"/>); when the password does have to be saved there and
+/// the save fails, the earlier certificate file is put back.
+/// </para>
+/// </remarks>
+public static class WebTlsCertificateFile
+{
+    /// <summary>The certificate file's path as <c>Https.CertificatePath</c> records it.</summary>
+    public const string ConfiguredPath = "config/api-tls.pfx";
+
+    /// <summary>How many earlier files are kept: <c>.bak</c>, <c>.bak.1</c> and <c>.bak.2</c>.</summary>
+    internal const int BackupRetainCount = 3;
+
+    // One replacement at a time in this process: a manual "Run Now" of the renewal, a cron tick
+    // and a reissue from the console would otherwise share the temporary file.
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+
+    /// <summary>The certificate file under <paramref name="baseDirectory"/> (the application directory in the product).</summary>
+    public static string PathUnder(string baseDirectory) => Path.Combine(baseDirectory, "config", "api-tls.pfx");
+
+    /// <summary>
+    /// The password a replacement is written under: the configured one when the file in place is
+    /// the configured file and opens with it, so that nothing but the certificate file changes;
+    /// otherwise a new random one, which the caller then has to save.
+    /// </summary>
+    public static string PasswordFor(HttpsConfig https, string baseDirectory)
+    {
+        var pfxPath = PathUnder(baseDirectory);
+        if (!string.IsNullOrEmpty(https.CertificatePassword) && IsConfiguredPath(https, baseDirectory) && File.Exists(pfxPath))
+        {
+            try
+            {
+                using var probe = X509CertificateLoader.LoadPkcs12FromFile(pfxPath, https.CertificatePassword, X509KeyStorageFlags.EphemeralKeySet);
+                return https.CertificatePassword;
+            }
+            catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
+            {
+                // Not this password's file: a new password, below.
+            }
+        }
+        return Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
+    }
+
+    /// <summary>Whether <c>Https.CertificatePath</c> names the file <see cref="PathUnder"/> returns.</summary>
+    private static bool IsConfiguredPath(HttpsConfig https, string baseDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(https.CertificatePath))
+            return false;
+        try
+        {
+            var configured = Path.GetFullPath(Path.Combine(baseDirectory, https.CertificatePath));
+            return string.Equals(configured, Path.GetFullPath(PathUnder(baseDirectory)),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The issuing CA's certificate and those above it, the issuer first and the root last, read
+    /// from the database by following each certificate's issuer. Empty when
+    /// <paramref name="issuerCertificateId"/> is null or not stored.
+    /// </summary>
+    public static async Task<IReadOnlyList<BcCertificate>> IssuerChainAsync(
+        ModularCADbContext db, Guid? issuerCertificateId, CancellationToken cancellationToken = default)
+    {
+        var chain = new List<BcCertificate>();
+        var seen = new HashSet<Guid>();
+        var next = issuerCertificateId;
+        while (next is Guid id && seen.Add(id) && chain.Count < 16)
+        {
+            var row = await db.Certificates.AsNoTracking()
+                .Where(c => c.CertificateId == id)
+                .Select(c => new { c.Pem, c.IssuerCertificateId })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (row == null)
+                break;
+            chain.Add(CertificateUtil.ParseFromPem(row.Pem));
+            next = row.IssuerCertificateId;
+        }
+        return chain;
+    }
+
+    /// <summary>
+    /// Builds the PKCS#12 file for <paramref name="certificate"/> and <paramref name="privateKey"/>
+    /// in memory (with the issuing CA's certificate, when there is one), loads it from those bytes
+    /// and checks that what loaded is usable: it is the certificate that was issued, it has its
+    /// private key, an RSA or ECDSA key signs something the certificate's public key verifies, and
+    /// the certificate chains to its issuing CA (the check the scheduled renewal always made).
+    /// Nothing is written.
+    /// </summary>
+    /// <param name="certificate">The certificate that was issued.</param>
+    /// <param name="privateKey">Its private key.</param>
+    /// <param name="issuers">The issuing CA's certificate and those above it (<see cref="IssuerChainAsync"/>); empty skips the chain check.</param>
+    /// <param name="password">The password to protect the file with (<see cref="PasswordFor"/>).</param>
+    /// <exception cref="WebTlsCertificateFileException">The file does not load, or what loads is not usable.</exception>
+    public static WebTlsCertificateReplacement Prepare(
+        BcCertificate certificate, AsymmetricKeyParameter privateKey, IReadOnlyList<BcCertificate> issuers, string password)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        ArgumentNullException.ThrowIfNull(privateKey);
+        ArgumentNullException.ThrowIfNull(issuers);
+
+        var store = new Pkcs12StoreBuilder().Build();
+        var entries = issuers.Count > 0
+            ? new[] { new X509CertificateEntry(certificate), new X509CertificateEntry(issuers[0]) }
+            : new[] { new X509CertificateEntry(certificate) };
+        store.SetKeyEntry("api-tls", new AsymmetricKeyEntry(privateKey), entries);
+        byte[] pfx;
+        using (var stream = new MemoryStream())
+        {
+            store.Save(stream, password.ToCharArray(), new SecureRandom());
+            pfx = stream.ToArray();
+        }
+
+        X509Certificate2 loaded;
+        try
+        {
+            loaded = X509CertificateLoader.LoadPkcs12(pfx, password, X509KeyStorageFlags.MachineKeySet);
+        }
+        catch (CryptographicException ex)
+        {
+            throw new WebTlsCertificateFileException(
+                $"The new certificate and its key do not load on this server ({ex.Message}), so nothing was written and the current certificate stays in use.", ex);
+        }
+
+        try
+        {
+            EnsureUsable(loaded, certificate, issuers);
+        }
+        catch
+        {
+            loaded.Dispose();
+            throw;
+        }
+        return new WebTlsCertificateReplacement(pfx, password, loaded);
+    }
+
+    /// <summary>The checks <see cref="Prepare"/> makes of the certificate as it loaded.</summary>
+    private static void EnsureUsable(X509Certificate2 loaded, BcCertificate issued, IReadOnlyList<BcCertificate> issuers)
+    {
+        const string Unchanged = "Nothing was written and the current certificate stays in use.";
+        if (!loaded.RawData.AsSpan().SequenceEqual(issued.GetEncoded()))
+            throw new WebTlsCertificateFileException("The certificate that loads from the new file is not the one that was issued. " + Unchanged);
+        if (!loaded.HasPrivateKey)
+            throw new WebTlsCertificateFileException("The new certificate loads without its private key. " + Unchanged);
+
+        try
+        {
+            var probe = RandomNumberGenerator.GetBytes(32);
+            using var rsaPrivate = loaded.GetRSAPrivateKey();
+            using var rsaPublic = loaded.GetRSAPublicKey();
+            using var ecPrivate = loaded.GetECDsaPrivateKey();
+            using var ecPublic = loaded.GetECDsaPublicKey();
+            var verified = (rsaPrivate, ecPrivate) switch
+            {
+                (not null, _) => rsaPublic!.VerifyData(probe,
+                    rsaPrivate.SignData(probe, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1),
+                (_, not null) => ecPublic!.VerifyData(probe, ecPrivate.SignData(probe, HashAlgorithmName.SHA256), HashAlgorithmName.SHA256),
+                // Another key type has no such accessor here; that it loaded with its key is what there is to check.
+                _ => true,
+            };
+            if (!verified)
+                throw new WebTlsCertificateFileException("The private key in the new file is not the key of the certificate in it. " + Unchanged);
+        }
+        catch (CryptographicException ex)
+        {
+            throw new WebTlsCertificateFileException($"The private key in the new file cannot be used ({ex.Message}). " + Unchanged, ex);
+        }
+
+        if (issuers.Count == 0)
+            return;
+        // The check the scheduled renewal made before it swapped: the certificate chains to its
+        // issuing CA. The topmost stored certificate is the trust anchor and the ones between are
+        // supplied, so a certificate issued by an intermediate CA is checked against its root.
+        var held = issuers.Select(i => X509CertificateLoader.LoadCertificate(i.GetEncoded())).ToList();
+        using var leaf = X509CertificateLoader.LoadCertificate(issued.GetEncoded());
+        try
+        {
+            using var chain = new X509Chain();
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            chain.ChainPolicy.DisableCertificateDownloads = true;
+            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            chain.ChainPolicy.CustomTrustStore.Add(held[^1]);
+            foreach (var intermediate in held.Take(held.Count - 1))
+                chain.ChainPolicy.ExtraStore.Add(intermediate);
+            if (!chain.Build(leaf))
+            {
+                var why = string.Join(", ", chain.ChainStatus.Select(s => s.Status.ToString()).Distinct());
+                throw new WebTlsCertificateFileException($"The new certificate does not chain to its issuing CA ({why}). " + Unchanged);
+            }
+        }
+        catch (CryptographicException ex)
+        {
+            throw new WebTlsCertificateFileException($"The new certificate's chain could not be checked ({ex.Message}). " + Unchanged, ex);
+        }
+        finally
+        {
+            foreach (var certificate in held)
+                certificate.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="replacement"/> to <c>config/api-tls.pfx</c> under
+    /// <paramref name="baseDirectory"/> and puts it in service. The file is written owner-only to
+    /// a temporary file in the same folder and renamed over the certificate file, which replaces
+    /// it in one step. When the password or the path differs from what <paramref name="https"/>
+    /// holds, or <paramref name="alsoSet"/> has more to record, the configuration is changed in
+    /// memory and saved with <paramref name="writeConfigFile"/>. Then the certificate is given to
+    /// <paramref name="provider"/>, and the file that was replaced is kept as <c>.bak</c>, with
+    /// the two before it.
+    /// </summary>
+    /// <param name="baseDirectory">The directory whose <c>config</c> folder holds the file.</param>
+    /// <param name="replacement">A certificate <see cref="Prepare"/> has checked.</param>
+    /// <param name="https">The HTTPS settings in memory.</param>
+    /// <param name="alsoSet">Further changes to save with the password, or null.</param>
+    /// <param name="writeConfigFile">Writes <c>config.yaml</c> from the configuration in memory. Null leaves the configuration alone, in memory and on disk, whatever the password.</param>
+    /// <param name="configMustBeSaved">
+    /// True: a save that fails undoes the replacement and throws. False: it is logged as a warning
+    /// and the new certificate goes into service with its password held in memory only, so the
+    /// next start issues the certificate again; for the provisioning at start, where the
+    /// alternative is to leave the console on its temporary certificate.
+    /// </param>
+    /// <param name="configFilePath">The file <paramref name="writeConfigFile"/> writes, so that a save that failed part-way can be undone; null when not known.</param>
+    /// <param name="provider">Where the HTTPS listener reads the certificate from.</param>
+    /// <param name="logger">Receives the warnings.</param>
+    /// <param name="cancellationToken">Stops the wait for another replacement in progress; a replacement that has started is finished.</param>
+    /// <exception cref="WebTlsCertificateFileException">A file could not be written. The certificate file, the configuration and the certificate in service are as they were.</exception>
+    public static async Task ReplaceAsync(
+        string baseDirectory, WebTlsCertificateReplacement replacement, HttpsConfig https,
+        Action<HttpsConfig>? alsoSet, Action? writeConfigFile, bool configMustBeSaved, string? configFilePath,
+        ApiCertificateProvider provider, ILogger logger, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(replacement);
+        var pfxPath = PathUnder(baseDirectory);
+        var tempPath = pfxPath + ".new";
+
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            byte[]? previous;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(pfxPath)!);
+                previous = File.Exists(pfxPath) ? File.ReadAllBytes(pfxPath) : null;
+                // Owner-only from creation; the rename carries the temporary file's mode over. A
+                // temporary file left by a start that crashed is replaced.
+                FileSecurityUtil.CreateOwnerOnly(tempPath, replacement.Pfx, replaceExisting: true);
+                File.Move(tempPath, pfxPath, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                DeleteQuietly(tempPath, logger);
+                throw new WebTlsCertificateFileException(
+                    "The new certificate file could not be written, so the current file was left as it is and the current certificate stays in use.", ex);
+            }
+
+            var settingsBefore = HttpsSnapshot.Of(https);
+            var saved = false;
+            try
+            {
+                var save = writeConfigFile != null
+                    && (alsoSet != null || https.CertificatePassword != replacement.Password || !IsConfiguredPath(https, baseDirectory));
+                if (save)
+                {
+                    https.CertificatePassword = replacement.Password;
+                    https.CertificatePath = ConfiguredPath;
+                    alsoSet?.Invoke(https);
+                    saved = SaveConfiguration(writeConfigFile!, configMustBeSaved, configFilePath, logger);
+                }
+                provider.SetCertificate(replacement.Certificate);
+            }
+            catch
+            {
+                settingsBefore.RestoreTo(https);
+                PutBack(pfxPath, previous, logger);
+                if (saved)
+                {
+                    // The configuration was saved before the failure: save it again as it was.
+                    try { writeConfigFile!(); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        logger.LogError(ex, "Web TLS: config.yaml could not be put back as it was after the replacement failed; check the file by hand.");
+                    }
+                }
+                throw;
+            }
+
+            KeepBackup(pfxPath, previous, logger);
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Writes <c>config.yaml</c>. A failure is a warning when the save may fail; otherwise the
+    /// file is put back as it was, in place, and the failure thrown, as a
+    /// <see cref="WebTlsCertificateFileException"/> when it is a file that could not be written.
+    /// </summary>
+    /// <returns>Whether the file was written.</returns>
+    private static bool SaveConfiguration(Action writeConfigFile, bool mustBeSaved, string? configFilePath, ILogger logger)
+    {
+        byte[]? before = null;
+        try
+        {
+            if (mustBeSaved && configFilePath != null && File.Exists(configFilePath))
+                before = File.ReadAllBytes(configFilePath);
+            writeConfigFile();
+            return true;
+        }
+        catch (Exception ex) when (!mustBeSaved)
+        {
+            logger.LogWarning(ex, "Failed to persist config.yaml after replacing the Web TLS certificate. "
+                + "The configuration in memory is updated; the next start will issue the certificate again.");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            // config.yaml is rewritten in place, so a write that failed part-way may have left it short.
+            if (before != null)
+            {
+                try
+                {
+                    if (!File.Exists(configFilePath) || !File.ReadAllBytes(configFilePath!).AsSpan().SequenceEqual(before))
+                        File.WriteAllBytes(configFilePath!, before);
+                }
+                catch (Exception restoreEx) when (restoreEx is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogError(restoreEx, "Web TLS: config.yaml could not be put back as it was after a save of it failed; check the file by hand.");
+                }
+            }
+            if (ex is IOException or UnauthorizedAccessException)
+                throw new WebTlsCertificateFileException(
+                    "The new certificate file's password could not be saved to config.yaml, so the earlier certificate file was put back and the current certificate stays in use.", ex);
+            throw;
+        }
+    }
+
+    /// <summary>Puts the certificate file back as it was before the rename: its earlier bytes, or no file.</summary>
+    private static void PutBack(string pfxPath, byte[]? previous, ILogger logger)
+    {
+        var rollbackPath = pfxPath + ".rollback";
+        try
+        {
+            if (previous == null)
+            {
+                File.Delete(pfxPath);
+                return;
+            }
+            FileSecurityUtil.CreateOwnerOnly(rollbackPath, previous, replaceExisting: true);
+            File.Move(rollbackPath, pfxPath, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DeleteQuietly(rollbackPath, logger);
+            logger.LogError(ex, "Web TLS: the earlier certificate file could not be put back after the replacement failed. "
+                + "The file on disk holds the new certificate and the server is serving the earlier one; recover by hand.");
+        }
+    }
+
+    /// <summary>
+    /// Keeps the file that was replaced as <c>.bak</c>, moving the earlier backups up one place and
+    /// dropping the oldest. Best effort: the replacement is done, and a backup that cannot be
+    /// written is a warning.
+    /// </summary>
+    private static void KeepBackup(string pfxPath, byte[]? previous, ILogger logger)
+    {
+        if (previous == null)
+            return;
+        var backupPath = pfxPath + ".bak";
+        try
+        {
+            var oldest = $"{backupPath}.{BackupRetainCount - 1}";
+            if (File.Exists(oldest))
+                File.Delete(oldest);
+            for (var slot = BackupRetainCount - 1; slot >= 1; slot--)
+            {
+                var from = slot == 1 ? backupPath : $"{backupPath}.{slot - 1}";
+                if (File.Exists(from))
+                    File.Move(from, $"{backupPath}.{slot}", overwrite: true);
+            }
+            FileSecurityUtil.CreateOwnerOnly(backupPath, previous, replaceExisting: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Web TLS: the replaced certificate file could not be kept as a backup.");
+        }
+    }
+
+    private static void DeleteQuietly(string path, ILogger logger)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Web TLS: a temporary certificate file could not be removed.");
+        }
+    }
+
+    /// <summary>The HTTPS settings a replacement may change, to put back when it fails.</summary>
+    private sealed record HttpsSnapshot(
+        string Mode, string CertificatePath, string CertificatePassword, string? PendingSubjectDn,
+        List<string>? PendingSans, int? PendingValidityDays, string? PendingKeyAlgorithm, int? PendingKeySize)
+    {
+        public static HttpsSnapshot Of(HttpsConfig https) => new(
+            https.Mode, https.CertificatePath, https.CertificatePassword, https.PendingSubjectDn,
+            https.PendingSans, https.PendingValidityDays, https.PendingKeyAlgorithm, https.PendingKeySize);
+
+        public void RestoreTo(HttpsConfig https)
+        {
+            https.Mode = Mode;
+            https.CertificatePath = CertificatePath;
+            https.CertificatePassword = CertificatePassword;
+            https.PendingSubjectDn = PendingSubjectDn;
+            https.PendingSans = PendingSans;
+            https.PendingValidityDays = PendingValidityDays;
+            https.PendingKeyAlgorithm = PendingKeyAlgorithm;
+            https.PendingKeySize = PendingKeySize;
+        }
+    }
+}

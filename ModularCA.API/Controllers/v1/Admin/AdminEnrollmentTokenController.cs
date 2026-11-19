@@ -239,7 +239,11 @@ public class AdminEnrollmentTokenController(
     /// token is accepted at the instance's CAs, a space's CAs or one CA, and the caller needs
     /// cert.revoke across that scope; without it the selected profiles decide, as before. A subject
     /// or SAN restriction <see cref="ModularCA.Shared.Utils.EnrollmentNameRestriction.RestrictionError"/>
-    /// refuses is a 400.
+    /// refuses is a 400. So is a <see cref="GenerateEnrollmentTokenRequest.Protocol"/> nothing
+    /// presents a token under (<see cref="EnrollmentTokenService.TryNormalizeProtocol"/>): such a
+    /// token could never be used. An accepted protocol is stored in the spelling of
+    /// <see cref="EnrollmentTokenService.ConsumedProtocols"/>. Tokens stored before this check,
+    /// under any protocol name, are still listed as recorded and can be revoked.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
@@ -287,6 +291,15 @@ public class AdminEnrollmentTokenController(
             ?? ModularCA.Shared.Utils.EnrollmentNameRestriction.RestrictionError(request.SANRestriction, forSans: true, maxLength: 500)) is string restrictionError)
             return BadRequest(new { error = restrictionError });
 
+        // A token restricted to a protocol nothing presents a token under could never be used.
+        if (!EnrollmentTokenService.TryNormalizeProtocol(request.Protocol, out var protocol))
+            return BadRequest(new
+            {
+                error = $"No enrollment protocol reads a token restricted to '{request.Protocol!.Trim()}'. "
+                    + $"Protocol must be one of {string.Join(", ", EnrollmentTokenService.ConsumedProtocols)}, or omitted for a token every one of them accepts. "
+                    + "EST authenticates with a client certificate or HTTP Basic; a CMP credential is made with POST /api/v1/admin/enrollment-tokens/cmp-secret."
+            });
+
         var expiresIn = TimeSpan.FromHours(request.ExpiresInHours ?? 24);
         var token = await tokenService.GenerateTokenAsync(
             currentUser.User.Id,
@@ -294,7 +307,7 @@ public class AdminEnrollmentTokenController(
             request.MaxUses ?? 1,
             request.SubjectRestriction,
             request.SANRestriction,
-            request.Protocol,
+            protocol,
             request.RequestProfileId,
             request.CertProfileId,
             request.SigningProfileId,
@@ -303,7 +316,7 @@ public class AdminEnrollmentTokenController(
 
         await audit.LogAsync(AuditActionType.EnrollmentTokenGenerated, currentUser.User.Id, currentUser.User.Username,
             "EnrollmentToken", null,
-            new { request.Protocol, request.MaxUses, ExpiresInHours = expiresIn.TotalHours, request.Scope, TargetCaId = targetCaId, TargetSpaceId = targetSpaceId },
+            new { Protocol = protocol, request.MaxUses, ExpiresInHours = expiresIn.TotalHours, request.Scope, TargetCaId = targetCaId, TargetSpaceId = targetSpaceId },
             HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: targetCaId, spaceId: targetSpaceId);
 
@@ -378,7 +391,12 @@ public class GenerateEnrollmentTokenRequest
     /// leaves the SANs unrestricted. See <see cref="ModularCA.Shared.Utils.EnrollmentNameRestriction"/>.
     /// </summary>
     public string? SANRestriction { get; set; }
-    /// <summary>The only enrollment protocol the token is accepted on (e.g. <c>SCEP</c>, or <c>QR</c> for link enrollment); null or empty accepts any.</summary>
+    /// <summary>
+    /// The only enrollment protocol the token is accepted on: <c>QR</c> (the public enrollment
+    /// page and its link) or <c>SCEP</c> (the challenge password), compared without case. Null
+    /// or empty leaves the token unrestricted, accepted on both. Any other name is refused:
+    /// nothing else reads an enrollment token.
+    /// </summary>
     public string? Protocol { get; set; }
     /// <summary>Pre-selected request profile for QR/link enrollment.</summary>
     public Guid? RequestProfileId { get; set; }

@@ -6,10 +6,11 @@ export default function PublicUiGuide() {
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
                 The Public UI is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/public</code> and
-                provides unauthenticated access to CA certificates, CRL downloads, certificate verification,
-                and ACME directory information. No login is required. The top navigation bar has 5 items:
-                Home, CA Certificates, CRL Downloads, Certificate Search, and ACME. A dark mode toggle is
-                available in the header. The layout includes a responsive mobile menu.
+                gives anyone, without signing in, what a relying party needs to trust and check certificates:
+                the CA certificates and the CRLs. It says nothing else about the instance. The top navigation
+                bar has 3 items: Home, CA Certificates, and CRL Downloads. A dark mode toggle is available in
+                the header, which stays at the top of the screen while the page scrolls. On a small screen
+                the navigation is behind a menu button.
             </p>
 
             {/* Landing */}
@@ -19,15 +20,20 @@ export default function PublicUiGuide() {
                     Route: /public/
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The public landing page for the ModularCA deployment. Provides an overview of the CA
-                    service and navigation to public resources.
+                    The public landing page. It describes the product in one sentence and links to the two
+                    public resources.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Organization name and description</li>
-                    <li>Quick links to CA certificates, CRLs, and certificate search</li>
-                    <li>Links to the User UI login for self-service certificate requests</li>
-                    <li>ACME directory URL for automated clients</li>
+                    <li>The product name and a one-line description</li>
+                    <li>Links to CA Certificates and CRL Downloads</li>
+                    <li>The source code notice in the footer</li>
                 </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    The page does not list the enrollment protocols the instance serves, and it has no ACME
+                    page. A signed-in person finds the ACME directory URL of each CA that offers ACME in the
+                    console, under ACME in the self-service navigation (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user/acme</code>).
+                    ACME clients reach the directory itself exactly as before.
+                </p>
             </section>
 
             {/* CA Certificates */}
@@ -41,11 +47,11 @@ export default function PublicUiGuide() {
                     validate certificates issued by the CAs in this deployment.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>List of all public CA certificates in the hierarchy</li>
-                    <li>Download individual CA certificates in PEM or DER format</li>
-                    <li>Download full CA chain bundle</li>
-                    <li>View CA certificate details (subject, validity, key algorithm, fingerprint)</li>
-                    <li>Copy fingerprints for out-of-band verification</li>
+                    <li>List of the enabled CA certificates, each with its serial number and expiry date</li>
+                    <li>Selecting a CA shows its issuer, validity, key algorithm and SHA-256 fingerprint</li>
+                    <li>Compare the fingerprint with a value published through another channel before trusting a download</li>
+                    <li>Download a CA certificate in PEM or DER format</li>
+                    <li>Windows, iPhone, iPad and Android install the DER file; most Linux tools and servers expect PEM</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/public/ca<br />
@@ -64,64 +70,30 @@ export default function PublicUiGuide() {
                     its own CRL on a configured schedule.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>List of CRLs organized by issuing CA</li>
-                    <li>Download CRL in DER or PEM format</li>
-                    <li>View CRL metadata (this-update, next-update, entry count)</li>
-                    <li>Direct download URLs for automated CRL fetching</li>
+                    <li>One entry per CA, with when its CRL was last generated</li>
+                    <li>Download the full CRL or the delta CRL</li>
+                    <li>The download links are the CRL distribution point URLs, usable by automated fetchers</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/public/crl/&#123;serial&#125;<br />
-                    GET /api/v1/public/crl/&#123;serial&#125;
+                    GET /api/v1/public/crl/&#123;serial&#125;/delta
                 </div>
             </section>
 
-            {/* Certificate Search */}
+            {/* What the anonymous endpoints say */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Certificate Search</h2>
-                <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /public/search
-                </div>
+                <h2 className="text-2xl font-bold text-ink mb-3">What the Public Endpoints Return</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    Public certificate search allowing anyone to verify whether a certificate was issued by
-                    this CA and check its revocation status.
+                    The pages read two anonymous endpoints. Neither names a protocol or an enrollment
+                    endpoint.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Search by serial number or thumbprint</li>
-                    <li>View certificate status (active, revoked, expired)</li>
-                    <li>View basic certificate details (subject, issuer, validity)</li>
-                    <li>Download the certificate if found</li>
-                </ul>
-                <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mt-3">
-                    <p className="text-ink text-sm">
-                        <span className="font-semibold">Note:</span> The public search exposes limited certificate
-                        details compared to the admin search. Subject DN and SAN values may be partially masked
-                        depending on system configuration.
-                    </p>
-                </div>
-                <div className="bg-sunken rounded p-4 data-mono mt-3">
-                    GET /api/v1/public/info
-                </div>
-            </section>
-
-            {/* ACME Directory */}
-            <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">ACME Directory</h2>
-                <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /public/acme
-                </div>
-                <p className="text-ink leading-relaxed mb-3">
-                    Information page for ACME (Automatic Certificate Management Environment) clients.
-                    Displays the ACME directory URL and configuration instructions for popular ACME clients.
-                </p>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>ACME directory URL for client configuration</li>
-                    <li>Supported challenge types (HTTP-01, DNS-01, TLS-ALPN-01)</li>
-                    <li>Configuration examples for certbot, acme.sh, and other clients</li>
-                    <li>Terms of service link</li>
-                    <li>External Account Binding (EAB) information if required</li>
+                    <li>The instance information: the public domain, the HTTPS base URL, and the source code link and license</li>
+                    <li>The CA list: names, serial, subject, issuer, validity, algorithms, SHA-256 fingerprint, last CRL time, and the CDP, OCSP and CA issuer URLs that every issued certificate carries</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    GET /acme/directory
+                    GET /api/v1/public/info<br />
+                    GET /api/v1/public/ca
                 </div>
             </section>
         </div>

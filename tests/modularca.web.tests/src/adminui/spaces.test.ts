@@ -36,7 +36,7 @@ describe('the /tenants redirects', () => {
 describe('the Create Space dialog', () => {
     it('says what a space shares and that a separate customer is a separate instance', () => {
         expect(SPACE_INTERSTITIAL).toBe(
-            'Spaces delegate administration within one organisation. They share sign-in, backups, the audit trail and instance administrators. For a separate customer, create a separate instance.');
+            'Spaces delegate administration within one organization. They share sign-in, backups, the audit trail and instance administrators. For a separate customer, create a separate instance.');
     });
 
     it('has no license hint: the dialog module exports only what a space is', () => {

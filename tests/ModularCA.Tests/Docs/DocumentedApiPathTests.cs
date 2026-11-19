@@ -41,7 +41,9 @@ public class DocumentedApiPathTests
 
     /// <summary>A documented endpoint reference inside the docs UI.</summary>
     private static readonly Regex DocumentedPath =
-        new(@"\b(GET|POST|PUT|DELETE|PATCH)\s+(/api/[^\s<]*)", RegexOptions.Compiled);
+        // A path ends at white space, at markup, or at the quote that closes the string it is
+        // written in: a diagram's steps are data, so its paths sit in string literals.
+        new(@"\b(GET|POST|PUT|DELETE|PATCH)\s+(/api/[^\s<'""`]*)", RegexOptions.Compiled);
 
     /// <summary>Collapses route parameters and query strings so {id:guid} and {serial} compare equal.</summary>
     private static string Normalize(string path) =>

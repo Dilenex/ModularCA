@@ -95,5 +95,5 @@ public sealed record LicenseLoadResult(
 
     /// <summary>The free edition: no licence configured.</summary>
     public static LicenseLoadResult None { get; } =
-        new(LicenseStatus.Absent, null, "No licence configured; running the free edition.");
+        new(LicenseStatus.Absent, null, "No license configured; running the free edition.");
 }

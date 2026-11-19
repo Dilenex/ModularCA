@@ -637,8 +637,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <see cref="AuditActionType.CertificateReissued"/> record after the new cert is
         /// persisted, mirroring <see cref="ReissueCertId"/>. Enforces space fence,
         /// profile.use capability, and step-up MFA before delegating to the issuance service.
-        /// The body's <c>SerialNumber</c> must match the route's, which is what the CA-scoped
-        /// policy authorized.
+        /// The body's <c>SerialNumber</c> must name the same number as the route's, which is
+        /// what the CA-scoped policy authorized; either may be in whole octets or in the minimal
+        /// form of 0.4.5 and earlier.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("serial/{serial}/reissue")]
@@ -646,9 +647,10 @@ namespace ModularCA.API.Controllers.v1.Admin
         public async Task<IActionResult> ReissueCertSn(string serial, [FromBody] ReissueCertificateRequestByCertSn request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
             // See ReissueCertId: the policy authorizes the route's serial, so the body may not
-            // name a different one.
+            // name a different one. The two are compared as numbers: either may be in the minimal
+            // form of 0.4.5 or in whole octets.
             if (string.IsNullOrWhiteSpace(serial)
-                || !string.Equals(serial, request.SerialNumber, StringComparison.OrdinalIgnoreCase))
+                || !CertificateUtil.SameSerial(serial, request.SerialNumber))
                 return BadRequest(new { error = "Serial number in the URL does not match the request body." });
 
             await _currentUser.EnsureLoadedAsync();

@@ -246,6 +246,94 @@ public sealed class HeldCertificateRevocationTests
         Assert.Equal([IssuerId], crls.Generated);
     }
 
+    // ── The serial in the URL and the serial in the body ─────────────────
+
+    /// <summary>
+    /// Calls one of the by-serial endpoints (<c>HoldByCertSerial</c>, <c>UnholdByCertSerial</c>,
+    /// <c>RevokeByCertSerial</c>) with <paramref name="urlSerial"/> as the route's serial and
+    /// <paramref name="request"/> as the body, as an operator who has just stepped up for
+    /// <paramref name="operation"/> on the body's serial.
+    /// </summary>
+    private static async Task<IActionResult> CallBySerialAsync(ModularCADbContext db, string action, string operation, string urlSerial, object request)
+    {
+        var actor = Guid.NewGuid();
+        var bodySerial = (string)request.GetType().GetProperty("SerialNumber")!.GetValue(request)!;
+        IDistributedCache cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+        cache.SetString($"mfa-stepup:{actor}:{operation}:{bodySerial}", "token");
+        var controller = (ControllerBase)Activator.CreateInstance(
+            ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminRevocationController"),
+            Service(db, new RecordingCrls()), new CurrentUserStub(actor), new RecordingAuditService(), cache, new RecordingAlertService(), db, null)!;
+        var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", actor.ToString())], "test")) };
+        SpaceFence.Store(http, SpaceFence.Of([], instanceScope: true, isSystemAdmin: true));
+        controller.ControllerContext = new ControllerContext { HttpContext = http };
+        return await (Task<IActionResult>)controller.GetType().GetMethod(action)!.Invoke(controller, [urlSerial, request, "token"])!;
+    }
+
+    /// <summary>
+    /// The serial in the URL and the one in the body agree when they name the same number, in
+    /// whatever form each is written: the minimal form of 0.4.5 an old link carries, whole
+    /// octets, lower case with separators, or with the zero octet DER puts in front of a top
+    /// bit. Hold, release and revoke each go through and act on the one certificate. Compared as
+    /// text, a console of one release and a link of another refused each other for about one
+    /// serial in sixteen.
+    /// </summary>
+    [Theory]
+    [InlineData("2C06F", "02C06F", "02C06F")]
+    [InlineData("02C06F", "2C06F", "02C06F")]
+    [InlineData("02:c0:6f", "02C06F", "02C06F")]
+    [InlineData("A01", "0A01", "0A01")]
+    [InlineData("00FF0102", "FF0102", "FF0102")]
+    [InlineData("ff0102", "00FF0102", "FF0102")]
+    public async Task Hold_release_and_revoke_take_the_url_serial_in_one_form_and_the_body_serial_in_the_other(string url, string body, string stored)
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var leaf = Leaf(db, stored);
+        var other = Leaf(db, "0B" + stored);
+
+        Assert.IsType<OkObjectResult>(await CallBySerialAsync(db, "HoldByCertSerial", StepUpOps.HoldCert, url,
+            new HoldCertificateRequestByCertSerial { SerialNumber = body }));
+        Assert.Equal(nameof(RevocationReason.CertificateHold), Reload(db, leaf.CertificateId).RevocationReason);
+
+        Assert.IsType<OkObjectResult>(await CallBySerialAsync(db, "UnholdByCertSerial", StepUpOps.UnholdCert, url,
+            new HoldCertificateRequestByCertSerial { SerialNumber = body }));
+        Assert.False(Reload(db, leaf.CertificateId).Revoked);
+
+        Assert.IsType<OkObjectResult>(await CallBySerialAsync(db, "RevokeByCertSerial", StepUpOps.RevokeCert, url,
+            new RevokeCertificateRequestByCertSerial { SerialNumber = body, Reason = RevocationReason.KeyCompromise }));
+        var row = Reload(db, leaf.CertificateId);
+        Assert.True(row.Revoked);
+        Assert.Equal(nameof(RevocationReason.KeyCompromise), row.RevocationReason);
+        Assert.False(Reload(db, other.CertificateId).Revoked);
+    }
+
+    /// <summary>
+    /// Two different numbers are still refused, on each of the three endpoints, before anything
+    /// is looked up or changed: a URL that names one certificate and a body that names another
+    /// would act on the body's while every log recorded the URL's. Serials that differ only in a
+    /// digit the forms are about (<c>2C06F</c> and <c>2C06F0</c>, <c>02C06F</c> and <c>20C06F</c>)
+    /// are different numbers.
+    /// </summary>
+    [Theory]
+    [InlineData("2C06F", "02C06E")]
+    [InlineData("02C06F", "2C06F0")]
+    [InlineData("02C06F", "20C06F")]
+    [InlineData("FF0102", "0FF0102F")]
+    public async Task Hold_release_and_revoke_refuse_a_url_and_a_body_that_name_different_serials(string url, string body)
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var named = Leaf(db, ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(url));
+        var acted = Leaf(db, ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(body));
+
+        var hold = new HoldCertificateRequestByCertSerial { SerialNumber = body };
+        Assert.IsType<BadRequestObjectResult>(await CallBySerialAsync(db, "HoldByCertSerial", StepUpOps.HoldCert, url, hold));
+        Assert.IsType<BadRequestObjectResult>(await CallBySerialAsync(db, "UnholdByCertSerial", StepUpOps.UnholdCert, url, hold));
+        Assert.IsType<BadRequestObjectResult>(await CallBySerialAsync(db, "RevokeByCertSerial", StepUpOps.RevokeCert, url,
+            new RevokeCertificateRequestByCertSerial { SerialNumber = body, Reason = RevocationReason.KeyCompromise }));
+
+        Assert.False(Reload(db, named.CertificateId).Revoked);
+        Assert.False(Reload(db, acted.CertificateId).Revoked);
+    }
+
     // ── The refusals are 409, not 500 ────────────────────────────────────
 
     /// <summary>

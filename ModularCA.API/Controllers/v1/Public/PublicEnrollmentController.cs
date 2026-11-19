@@ -286,7 +286,7 @@ public class PublicEnrollmentController(
         // Passing entity.Protocol here compared the restriction to itself, so it never applied:
         // a CMP shared secret or a SCEP challenge (same table, same column) redeemed here and,
         // carrying no profile of its own, fell back to the default CA's configuration.
-        var (consumed, consumeError) = await tokenService.ValidateAndConsumeAsync(token, subject, "QR", issuingCa);
+        var (consumed, consumeError) = await tokenService.ValidateAndConsumeAsync(token, subject, EnrollmentTokenService.QrProtocol, issuingCa);
         if (!consumed)
         {
             await AuditRejectionAsync(entity, subject, consumeError ?? "Token validation failed.", issuingCa);

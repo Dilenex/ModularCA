@@ -33,15 +33,32 @@ public class BootstrapModularCA
     /// SSH CA key files still on the host in plaintext are overwritten and deleted too: the default
     /// key directory, and the files the key rows named, read before the tables are dropped.
     /// Deletes config.yaml, db.yaml, and keystore.yaml (regenerated during setup). Preserves bootstrap.yaml as reference.
-    /// Called via <c>dotnet run --reset --force</c>. After reset, a normal <c>dotnet run</c> will
-    /// trigger the web setup wizard since no CAs exist.
+    /// Called via <c>./ModularCA.API --reset --force --confirm-db-name &lt;database-name&gt;</c>. After
+    /// reset, a normal start serves the web setup wizard since no CAs exist.
+    /// <para>
+    /// A signer with its own directory (<c>--role signer --signer-dir</c>) keeps its
+    /// <c>keystore.yaml</c> and its own <c>db.yaml</c> there, not under <c>config/</c>. When
+    /// <paramref name="signerPaths"/> names that directory, those two files are deleted from it
+    /// after the keystores, as <c>config/keystore.yaml</c> and <c>config/db.yaml</c> are in the
+    /// shared layout, and nothing else in it is touched
+    /// (<see cref="DeleteSignerInstanceFiles"/>). A directory the reset was
+    /// not given is never touched: what this process could not reach or was not told about is
+    /// listed at the end for the operator to remove on the signer's host
+    /// (<see cref="SignerFilesLeftBehind"/>), and the reset still returns 0.
+    /// </para>
     /// </summary>
-    public static int FactoryReset(string? expectedDatabaseName = null)
+    /// <param name="expectedDatabaseName">The application database the operator named; a mismatch with the configured one refuses the reset.</param>
+    /// <param name="signerPaths">Where the signer reads its files; null is the shared layout under the application directory.</param>
+    /// <param name="absentSignerDirectory">A signer directory the command line named that does not exist here, or null.</param>
+    /// <param name="signerRunsApart">Whether this process was started without the signer role, so the signer's files may lie elsewhere.</param>
+    public static int FactoryReset(string? expectedDatabaseName = null, ModularCA.Shared.Models.Config.SignerPaths? signerPaths = null,
+        string? absentSignerDirectory = null, bool signerRunsApart = false)
     {
         try
         {
-            var configDir = Path.Combine(AppContext.BaseDirectory, "config");
-            var keystoreDir = Path.Combine(AppContext.BaseDirectory, "keystores");
+            var paths = signerPaths ?? ModularCA.Shared.Models.Config.SignerPaths.Shared(AppContext.BaseDirectory);
+            var configDir = Path.Combine(paths.BaseDirectory, "config");
+            var keystoreDir = paths.KeystoresDirectory;
             var certPath = Path.Combine(keystoreDir, "ca-certs.keystore");
             var trustPath = Path.Combine(keystoreDir, "ca-trust.keystore");
 
@@ -98,6 +115,10 @@ public class BootstrapModularCA
                 return 1;
             }
 
+            // Whether the node reaches its signer in another process is in config.yaml, which
+            // the clean-up below deletes: read now, used for the closing instruction.
+            signerRunsApart |= SignerIsRemote(runtimeConfigPath);
+
             // If the operator supplied an expected database name, require it to
             // match the one resolved from the on-disk config before dropping any tables. This
             // catches the "stale db.yaml from a prior deployment" footgun: if the config on
@@ -115,7 +136,7 @@ public class BootstrapModularCA
             else
             {
                 Console.WriteLine(
-                    "⚠  Proceeding without --expected-db flag. Operator is responsible for verifying target database.");
+                    "⚠  Proceeding without --confirm-db-name (waived by --ci-no-confirm). Operator is responsible for verifying target database.");
             }
 
             // Validate database name identifiers before any SQL operations
@@ -246,6 +267,12 @@ public class BootstrapModularCA
             DeleteArtifacts(certPath, trustPath);
             DeleteLegacySshKeyFiles(configDir, legacySshKeyFiles);
 
+            // A signer with its own directory keeps keystore.yaml and its db.yaml there. Only the
+            // directory the command line named is touched, and only those two files in it. The
+            // connection this reset uses came from config/db.yaml, never from the signer's copy.
+            var signerFilesLeft = DeleteSignerInstanceFiles(paths);
+            var leftBehind = SignerFilesLeftBehind(paths, absentSignerDirectory, signerRunsApart, signerFilesLeft);
+
             // The audit database is left alone by design, not for lack of rights: on installs
             // built by 0.4.0 bootstrap or ModularCA.Migrate the audit role owns its tables and could
             // drop them. Only the database itself is beyond it. History persists into the next
@@ -302,6 +329,7 @@ public class BootstrapModularCA
                 }
             }
 
+            PrintSignerFilesLeftBehind(leftBehind);
             return 0;
         }
         catch (Exception ex)
@@ -477,9 +505,9 @@ public class BootstrapModularCA
         var RootCaStandardOidsJson = BootstrapProfileSeeder.SetupAllowedStandardOidsJson(rootCaCertificateStandardOids, dbContext);
         var RootCaExtendedOidsJson = BootstrapProfileSeeder.SetupAllowedExtendedOidsJson(rootCaCertificateExtendedOids, dbContext);
 
-        var KeyAlgorithms = new List<string> { "RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" };
-        var KeySizes = new List<string> { "2048", "3072", "4096", "7680", "8192", "P-256", "P-384", "P-521" };
-        var SignatureAlgorithms = new List<string> { "SHA256withRSA", "SHA384withRSA", "SHA512withRSA", "SHA256withRSAandMGF1", "SHA384withRSAandMGF1", "SHA512withRSAandMGF1", "SHA256withECDSA", "SHA384withECDSA", "SHA512withECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" };
+        var KeyAlgorithms = KeyAlgorithmPolicy.SeededKeyAlgorithms;
+        var KeySizes = KeyAlgorithmPolicy.SeededKeySizes;
+        var SignatureAlgorithms = KeyAlgorithmPolicy.SeededSignatureAlgorithms;
 
         var KeyAlgorithmsJson = JsonSerializer.Serialize(KeyAlgorithms);
         var KeySizesJson = JsonSerializer.Serialize(KeySizes);
@@ -649,9 +677,11 @@ public class BootstrapModularCA
 
         // === Non-CA Certificate Profile ===
         var allowedCertStandardOids = new[] { "Digital Signature", "Key Encipherment" };
+        // End-entity keys: one SLH-DSA set. The signatures stay the full list, so a CA with any
+        // seeded SLH-DSA set signs under this profile.
         BootstrapProfileSeeder.CreateCertProfile(dbContext, "Main Certificate Profile", "Default cert profile for non-CA certificates",
             allowedCertStandardOids, allowedCertExtendedOids, false, false,
-            KeyAlgorithmsJson, KeySizesJson, SignatureAlgorithmsJson, "P47D", "P397D");
+            JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms), KeySizesJson, SignatureAlgorithmsJson, "P47D", "P397D");
         var nonCaCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "Main Certificate Profile");
         BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, nonCaCertProfile, signingProfile);
 
@@ -1222,6 +1252,192 @@ public class BootstrapModularCA
         }
 
         SetJournalAside(Path.GetDirectoryName(certPath) ?? string.Empty);
+    }
+
+    /// <summary>The keystore files a reset deletes from <c>keystores/</c>, by name.</summary>
+    internal static IReadOnlyList<string> ResetKeystoreFileNames { get; } =
+    [
+        "ca-certs.keystore", "ca-trust.keystore", ModularCA.Shared.Signing.KeyRef.SshKeystore,
+        ModularCA.Shared.Signing.KeyRef.SshKeystore + CreatingSuffix,
+    ];
+
+    /// <summary>
+    /// Whether the <c>config.yaml</c> at <paramref name="runtimeConfigPath"/> says the node
+    /// reaches its signer in another process (<c>Signer.Mode: Remote</c>). False for a file that
+    /// is absent or cannot be read: the reset then knows nothing about a signer apart.
+    /// </summary>
+    internal static bool SignerIsRemote(string runtimeConfigPath)
+    {
+        try
+        {
+            return File.Exists(runtimeConfigPath) && YamlConfigLoader.Load(runtimeConfigPath, _ => { }).Signer.IsRemote;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The files a reset deletes from the signer's own directory, by name: the keystore
+    /// passphrases and the signer's database settings. Both belong to the instance being reset,
+    /// and the shared layout loses the same two from <c>config/</c>.
+    /// </summary>
+    internal static IReadOnlyList<string> ResetSignerDirectoryFileNames { get; } =
+    [
+        ModularCA.Shared.Models.Config.SignerPaths.KeystoreYamlFileName,
+        ModularCA.Shared.Models.Config.SignerPaths.DbFileName,
+    ];
+
+    /// <summary>
+    /// Deletes <c>keystore.yaml</c> and <c>db.yaml</c> from the signer's own directory, when
+    /// <paramref name="paths"/> names one (<c>--role signer --signer-dir</c>): the passphrases of
+    /// the keystores the reset has just deleted, and the signer's copy of the application
+    /// database's connection settings, whose password the next install replaces. It deletes
+    /// those two files and nothing else: <c>signer.yaml</c>, the signer's identity files,
+    /// <c>audit-journal/</c>, <c>logs/</c> and the issuance journal stay. A signer in its own
+    /// directory has no setup mode and is filled again when the next install is split, so it
+    /// loses nothing it could have started with. In the shared layout it does nothing, because
+    /// the files are <c>config/keystore.yaml</c> and <c>config/db.yaml</c> and go with the other
+    /// generated files. Returns the paths of the files that are, or may be, still there (one
+    /// could not be deleted, or the directory could not be read); empty otherwise.
+    /// </summary>
+    /// <param name="paths">The signer's layout as the command line gave it.</param>
+    internal static IReadOnlyList<string> DeleteSignerInstanceFiles(ModularCA.Shared.Models.Config.SignerPaths paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        if (paths.SignerDirectory is not { } directory)
+            return [];
+        var left = new List<string>();
+        var deleted = false;
+        foreach (var name in ResetSignerDirectoryFileNames)
+        {
+            var file = Path.Combine(directory, name);
+            try
+            {
+                if (File.Exists(file))
+                {
+                    File.Delete(file);
+                    deleted = true;
+                    Console.WriteLine($"✓ Deleted {name} from the signer's directory {directory}");
+                    continue;
+                }
+                // Not found is only an answer when the directory can be read: an account that
+                // cannot enter it is told the same for a file that is there.
+                _ = Directory.EnumerateFileSystemEntries(directory).Any();
+                Console.WriteLine($"(i) {file} not found. Skipping deletion.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.WriteLine($"(!) {file} could not be deleted ({ex.Message}).");
+                left.Add(file);
+            }
+        }
+        if (deleted)
+            Console.WriteLine("  (everything else there was kept: signer.yaml, the identity files, audit-journal/, logs/ and the journal)");
+        return left;
+    }
+
+    /// <summary>
+    /// Lists the signer's files a reset should have removed and did not, for the operator to
+    /// remove by hand. It deletes nothing and only looks:
+    /// <list type="bullet">
+    /// <item>a keystore file still in <c>keystores/</c>, or all of them when that directory
+    /// exists and this account cannot read it (a split install reset as the node's user);</item>
+    /// <item><paramref name="signerFilesLeft"/>, the named signer directory's
+    /// <c>keystore.yaml</c> or <c>db.yaml</c> that could not be deleted;</item>
+    /// <item><c>keystore.yaml</c> and <c>db.yaml</c> in a signer directory the command line
+    /// named that does not exist here (<paramref name="absentSignerDirectory"/>);</item>
+    /// <item><c>signer/keystore.yaml</c> and <c>signer/db.yaml</c> under the application
+    /// directory, each when it exists and the reset was not given that directory: it is not
+    /// this reset's to guess at;</item>
+    /// <item>with <paramref name="signerRunsApart"/> and no keystores directory here, the
+    /// signer's files by name, on whichever host holds them.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="paths">The signer's layout as the command line gave it.</param>
+    /// <param name="absentSignerDirectory">A signer directory the command line named that does not exist here, or null.</param>
+    /// <param name="signerRunsApart">Whether the signer is another process than the one this reset runs as.</param>
+    /// <param name="signerFilesLeft">What <see cref="DeleteSignerInstanceFiles"/> returned.</param>
+    internal static IReadOnlyList<string> SignerFilesLeftBehind(ModularCA.Shared.Models.Config.SignerPaths paths,
+        string? absentSignerDirectory, bool signerRunsApart, IReadOnlyList<string> signerFilesLeft)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(signerFilesLeft);
+        var left = new List<string>();
+        var keystores = paths.KeystoresDirectory;
+        var keystoreNames = string.Join(", ", ResetKeystoreFileNames.Where(n => !n.EndsWith(CreatingSuffix, StringComparison.Ordinal)));
+        var keystoresSeen = false;
+        if (Directory.Exists(keystores))
+        {
+            keystoresSeen = true;
+            try
+            {
+                _ = Directory.EnumerateFileSystemEntries(keystores).Any();
+                left.AddRange(ResetKeystoreFileNames.Select(n => Path.Combine(keystores, n)).Where(File.Exists));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                left.Add($"{keystoreNames} in {keystores} (this account cannot read that directory)");
+            }
+        }
+
+        left.AddRange(signerFilesLeft);
+
+        if (!paths.IsDedicated)
+        {
+            var atDefault = ResetSignerDirectoryFileNames.Select(n => Path.Combine(paths.BaseDirectory, "signer", n)).Where(File.Exists).ToList();
+            if (absentSignerDirectory != null)
+                left.AddRange(ResetSignerDirectoryFileNames.Select(n =>
+                    $"{Path.Combine(absentSignerDirectory, n)} (the signer directory named on the command line does not exist on this host)"));
+            else if (atDefault.Count > 0)
+                left.AddRange(atDefault.Select(f => $"{f} (the reset was not given this directory with --role signer --signer-dir, so it was not touched)"));
+            else if (signerRunsApart)
+                left.Add($"{string.Join(" and ", ResetSignerDirectoryFileNames)} in the signer's own directory, when it has one (signer/ on a packaged install)");
+
+            if (!keystoresSeen && (signerRunsApart || absentSignerDirectory != null))
+                left.Add($"{keystoreNames} in keystores/ of the signer's install directory");
+        }
+        return left;
+    }
+
+    /// <summary>
+    /// Prints, as the last thing a reset says, the lines of
+    /// <see cref="SignerFilesLeftBehindNotice"/>. Prints nothing for an empty list.
+    /// </summary>
+    /// <param name="leftBehind">What <see cref="SignerFilesLeftBehind"/> returned.</param>
+    internal static void PrintSignerFilesLeftBehind(IReadOnlyList<string> leftBehind)
+    {
+        foreach (var line in SignerFilesLeftBehindNotice(leftBehind))
+            Console.WriteLine(line);
+    }
+
+    /// <summary>
+    /// The closing notice of a reset, line by line: which of the signer's files are still in
+    /// place and must be removed by hand, why (a keystore without its database row keeps the
+    /// signer locked; the signer's <c>db.yaml</c>, when one is listed, holds the reset
+    /// instance's database password), and that the journal is to be left. Empty for an empty list.
+    /// </summary>
+    /// <param name="leftBehind">What <see cref="SignerFilesLeftBehind"/> returned.</param>
+    internal static IReadOnlyList<string> SignerFilesLeftBehindNotice(IReadOnlyList<string> leftBehind)
+    {
+        ArgumentNullException.ThrowIfNull(leftBehind);
+        if (leftBehind.Count == 0)
+            return [];
+        var lines = new List<string>
+        {
+            string.Empty,
+            "(!) ACTION REQUIRED: files of the signer were out of this reset's reach and are still in place.",
+            "    The keystores' database rows are gone, and a signer that finds a keystore without its row stays locked.",
+        };
+        if (leftBehind.Any(item => item.Contains(ModularCA.Shared.Models.Config.SignerPaths.DbFileName, StringComparison.Ordinal)))
+            lines.Add("    The signer's db.yaml holds the reset instance's database password, which the next install replaces.");
+        lines.Add("    On the signer's host, with the signer stopped, remove:");
+        foreach (var item in leftBehind)
+            lines.Add($"      - {item}");
+        lines.Add("    Remove nothing else there. The signer's journal and journal.keystore are kept on purpose:");
+        lines.Add("    the next instance's signer sets them aside itself at its first start.");
+        return lines;
     }
 
     /// <summary>

@@ -11,6 +11,8 @@ using Microsoft.Extensions.Logging;
 using ModularCA.Core.Services;
 using ModularCA.Core.Services.Hostnames;
 using Xunit;
+using ModularCA.Tests.TestUtils;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 namespace ModularCA.Tests.Core.Services.Hostnames;
 
@@ -70,23 +72,25 @@ public class TlsServerCertificateSelectorTests
         using var instance = ServerCertificate("ca4.example.test");
         provider.SetCertificate(instance);
 
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = Array.Empty<string>() });
         builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, port, listen => listen.UseHttps(new TlsHandshakeCallbackOptions
+        // The listener binds port 0 and its port is read back once it listens.
+        ListenOptions endpoint = null!;
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, listen =>
         {
-            OnConnection = ctx => ValueTask.FromResult(new SslServerAuthenticationOptions
+            endpoint = listen;
+            listen.UseHttps(new TlsHandshakeCallbackOptions
             {
-                ServerCertificate = TlsServerCertificateSelector.Select(ctx.ClientHelloInfo.ServerName, provider),
-            }),
-        })));
+                OnConnection = ctx => ValueTask.FromResult(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = TlsServerCertificateSelector.Select(ctx.ClientHelloInfo.ServerName, provider),
+                }),
+            });
+        }));
         await using var app = builder.Build();
         app.Run((HttpContext context) => context.Response.WriteAsync("ok"));
         await app.StartAsync();
+        var port = TestPorts.BoundPort(endpoint);
         try
         {
             foreach (var name in new[] { "ca4.example.test", "ca.customer-a.example", "unknown.example.test", "127.0.0.1" })

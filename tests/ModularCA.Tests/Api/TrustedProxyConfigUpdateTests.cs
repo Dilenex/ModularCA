@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using ModularCA.Auth.Interfaces;
 using ModularCA.Shared.Entities;
@@ -16,7 +17,9 @@ namespace ModularCA.Tests.Api;
 /// <c>PUT /api/v1/admin/config/http</c> and <c>/security</c> and the trusted proxy CIDRs: an entry
 /// that does not parse is refused with 400 and the entry named, an empty value clears the list,
 /// and neither save may leave BehindReverseProxy on with no proxy named, since startup refuses
-/// both. The assertions read the in-memory configuration; writing config.yaml is not exercised.
+/// both. Those assertions read the in-memory configuration. The last tests are about the save
+/// itself: it goes through the request's settings services, to the <c>config.yaml</c> they name,
+/// and a request without them is a 500 that writes no file anywhere.
 /// </summary>
 public sealed class TrustedProxyConfigUpdateTests
 {
@@ -38,12 +41,12 @@ public sealed class TrustedProxyConfigUpdateTests
         return config;
     }
 
-    private static object Controller(SystemConfig config)
+    private static object Controller(SystemConfig config, ModularCA.Shared.Utils.EnvVarConfigOverlay? overlay = null)
     {
         var controller = (ControllerBase)Activator.CreateInstance(ApiAssembly.TypeNamed(Ns + "AdminConfigController"),
             config, null, new RecordingAuditService(), new CurrentUserStub(Guid.NewGuid()),
             new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
-            new RecordingAlertService(), null, null, null, null, null)!;
+            new RecordingAlertService(), null, overlay, null, null, null)!;
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
         return controller;
     }
@@ -108,7 +111,7 @@ public sealed class TrustedProxyConfigUpdateTests
     /// <summary>
     /// A save that fails for an unexpected reason answers with a generic message and the
     /// correlation id, not the exception's message, which can name paths and hosts. Here the
-    /// file write fails because the harness has no environment overlay.
+    /// save fails because the request carries no settings services.
     /// </summary>
     [Fact]
     public async Task A_failed_save_does_not_echo_the_exception_message()
@@ -126,6 +129,65 @@ public sealed class TrustedProxyConfigUpdateTests
         var error = (string)body.GetType().GetProperty("error")!.GetValue(body)!;
         Assert.Contains("trace-42", error);
         Assert.DoesNotContain("Object reference", error);
+        Assert.DoesNotContain("SettingsPersistence", error);
+    }
+
+    /// <summary><c>config/config.yaml</c> under the directory every test shares: its bytes, or null when it is not there.</summary>
+    private static byte[]? SharedConfigYaml()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "config", "config.yaml");
+        return File.Exists(path) ? File.ReadAllBytes(path) : null;
+    }
+
+    /// <summary>
+    /// A request without the settings services used to be saved by writing the whole
+    /// configuration to <c>config/config.yaml</c> under the application directory, which
+    /// succeeded whenever that directory existed. It is a failure now: 500, and no file. The
+    /// harness has an environment overlay and the directory exists, so the old write would
+    /// have gone through.
+    /// </summary>
+    [Fact]
+    public async Task A_save_without_the_settings_services_is_a_500_and_writes_no_file()
+    {
+        Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "config"));
+        var before = SharedConfigYaml();
+        var config = Configured(behindProxy: false, "");
+
+        var result = Assert.IsAssignableFrom<ObjectResult>(
+            await PutHttp(Controller(config, new ModularCA.Shared.Utils.EnvVarConfigOverlay()), "10.9.8.0/24"));
+
+        Assert.Equal(500, result.StatusCode);
+        Assert.Equal(before, SharedConfigYaml());
+    }
+
+    /// <summary>With the settings services the same request is saved, to the file they name and to no other.</summary>
+    [Fact]
+    public async Task A_save_with_the_settings_services_writes_the_file_they_name()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"mca-config-save-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var before = SharedConfigYaml();
+            var path = Path.Combine(directory, "config.yaml");
+            var config = Configured(behindProxy: false, "");
+            var overlay = new ModularCA.Shared.Utils.EnvVarConfigOverlay();
+            var controller = Controller(config, overlay);
+            ((ControllerBase)controller).HttpContext.RequestServices = new ServiceCollection()
+                .AddSingleton(new ModularCA.Core.Services.Settings.SettingsPersistence(config, overlay, path))
+                .AddSingleton(System.Reflection.DispatchProxy.Create<ModularCA.Shared.Settings.ISettingsStore, ControlledUserBypassEndpointTests.UnusedSettingsStore>())
+                .BuildServiceProvider();
+
+            var result = await PutHttp(controller, "10.9.8.0/24");
+
+            Assert.IsType<OkObjectResult>(result);
+            Assert.Contains("10.9.8.0/24", File.ReadAllText(path));
+            Assert.Equal(before, SharedConfigYaml());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]

@@ -92,6 +92,7 @@ const SelfMyCertificates = React.lazy(() => import('./pages/self/MyCertificates'
 const SelfSshCertificate = React.lazy(() => import('./pages/self/MySshCertificate'));
 const SelfCertificateRequests = React.lazy(() => import('./pages/self/CertificateRequests'));
 const SelfCaInformation = React.lazy(() => import('./pages/self/CaInformation'));
+const SelfAcmeDirectory = React.lazy(() => import('./pages/self/AcmeDirectory'));
 
 // Page gates come from gates.ts, shared with the sidebar in Layout.tsx, so a hidden link and
 // a reachable URL can never disagree.
@@ -181,6 +182,7 @@ const UserRoutes: React.FC = () => (
         {/* SSH moved into tabs in 0.4.2; remove this redirect in 0.5. */}
         <Route path="/ssh" element={<LegacySelfSshRedirect />} />
         <Route path="/authorities" element={<SelfCaInformation />} />
+        <Route path="/acme" element={<SelfAcmeDirectory />} />
         <Route path="/account" element={<AccountDetail />} />
         {/* Security is a tab inside the account page; keep the old path working. */}
         <Route path="/security" element={<Navigate to="/account" replace />} />

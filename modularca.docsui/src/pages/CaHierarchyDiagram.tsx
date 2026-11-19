@@ -1,71 +1,17 @@
-import { createContext, useContext, useId, type ReactNode } from 'react';
+import { Diagram, Edge, Node } from '../components/Diagrams';
 import { Code, ConsoleLink, Notice, Ui } from '../components/DocBlocks';
 
 /**
  * The CA Hierarchy page.
  *
- * Its diagrams are inline SVG, drawn with the theme's own variables so they follow light and
- * dark mode, and each is a `<figure>` whose `<figcaption>` says in words what the drawing shows:
- * the drawing is `role="img"` with a short label, and nothing is in it that the caption and the
- * text under it do not also say. A diagram keeps a minimum width and scrolls sideways inside its
- * own frame on a narrow screen, because text inside an SVG shrinks with it and cannot wrap.
+ * Its diagrams are drawn with the shared pieces in `../components/Diagrams`, which says how a
+ * diagram is built: inline SVG in the theme's variables, with a label and a caption in words.
  *
  * Every statement here was checked against the server (CaCreationService, the signer's rules in
  * InProcessSigningService, BootstrapService, IssuerChainResolver) when the page was rewritten for
  * 0.4.6. The page it replaced described three tiers, a system signing CA under the root, and
  * cross-certification, none of which the product has.
  */
-
-/** The id of the arrowhead of the diagram being drawn: each diagram defines its own, so no id is on the page twice. */
-const ArrowId = createContext('arrow');
-
-const NODE_W = 172;
-const NODE_H = 54;
-
-/** A box of a diagram: a title and one line under it, centered on `cx`. */
-function Node({ cx, y, title, sub, tone = 'plain', w = NODE_W }: {
-    cx: number; y: number; title: string; sub: string; tone?: 'plain' | 'anchor' | 'internal' | 'leaf'; w?: number;
-}) {
-    const stroke = tone === 'anchor' ? 'var(--accent)' : 'var(--line-strong)';
-    return (
-        <g>
-            <rect x={cx - w / 2} y={y} width={w} height={NODE_H} rx={6}
-                fill={tone === 'leaf' ? 'var(--sunken)' : 'var(--raised)'} stroke={stroke}
-                strokeWidth={tone === 'anchor' ? 2 : 1.25} strokeDasharray={tone === 'internal' ? '5 4' : undefined} />
-            <text x={cx} y={y + 23} textAnchor="middle" fontSize={14} fontWeight={600} fill="var(--ink)">{title}</text>
-            <text x={cx} y={y + 41} textAnchor="middle" fontSize={11.5} fill="var(--ink-muted)">{sub}</text>
-        </g>
-    );
-}
-
-/** A line from one box to another, with an arrowhead at its end: "signs". Dashed for what is allowed but not advised. */
-function Edge({ d, dashed }: { d: string; dashed?: boolean }) {
-    const arrow = useContext(ArrowId);
-    return <path d={d} fill="none" stroke="var(--ink-muted)" strokeWidth={1.5} strokeDasharray={dashed ? '5 4' : undefined} markerEnd={`url(#${arrow})`} />;
-}
-
-/** The frame of a diagram: the drawing with its accessible name, and the caption that says what it shows. */
-function Diagram({ label, width, height, minWidth, caption, children }: {
-    label: string; width: number; height: number; minWidth: number; caption: ReactNode; children: ReactNode;
-}) {
-    const arrow = `arrow${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
-    return (
-        <figure className="mb-4">
-            <div className="bg-sunken border border-line rounded p-3 overflow-x-auto">
-                <svg role="img" aria-label={label} viewBox={`0 0 ${width} ${height}`} width="100%"
-                    style={{ minWidth, maxWidth: width, display: 'block', margin: '0 auto', fontFamily: 'inherit' }}>
-                    <defs>
-                        <marker id={arrow} viewBox="0 0 10 10" refX={9} refY={5} markerWidth={7} markerHeight={7} orient="auto-start-reverse">
-                            <path d="M0 0 L10 5 L0 10 z" fill="var(--ink-muted)" />
-                        </marker>
-                    </defs>
-                    <ArrowId.Provider value={arrow}>{children}</ArrowId.Provider>
-                </svg>
-            </div>
-            <figcaption className="mt-2 text-sm text-ink-muted">{caption}</figcaption>
-        </figure>
-    );
-}
 
 const h2 = 'text-2xl font-bold text-ink mb-3';
 const list = 'list-disc pl-5 space-y-1 text-ink mb-3';

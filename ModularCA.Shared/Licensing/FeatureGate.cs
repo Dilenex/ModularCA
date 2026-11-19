@@ -121,9 +121,9 @@ public static class FeatureGate
             return null;
 
         return new LicensingException(
-            $"This licence permits {max} {noun}(s) and {currentCount} already exist. {whatIsUnaffected}",
+            $"This license permits {max} {noun}(s) and {currentCount} already exist. {whatIsUnaffected}",
             ErrorCodes.LicenseLimitReached,
-            $"Raise the {noun} limit on your licence, or remove one you no longer need. "
+            $"Raise the {noun} limit on your license, or remove one you no longer need. "
             + $"Existing {noun}s are never removed automatically.");
     }
 }

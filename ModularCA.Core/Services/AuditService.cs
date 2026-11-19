@@ -225,7 +225,7 @@ public class AuditService : IAuditService
             AuditActionType.KeyCeremonyApproved or
             AuditActionType.KeyCeremonyRejected or
             AuditActionType.KeyCeremonyExecuted or
-            AuditActionType.KeyCeremonyCancelled or
+            AuditActionType.KeyCeremonyCanceled or
             AuditActionType.KeyCeremonyExpired or
             AuditActionType.ControlledUserChangeRefused or
             // Authentication

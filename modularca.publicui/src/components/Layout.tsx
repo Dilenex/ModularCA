@@ -7,7 +7,6 @@ const navItems = [
     { name: 'Home', path: '/' },
     { name: 'CA Certificates', path: '/certificates' },
     { name: 'CRL Downloads', path: '/crl' },
-    { name: 'ACME', path: '/acme' },
 ];
 
 const Layout: React.FC = () => {
@@ -21,7 +20,9 @@ const Layout: React.FC = () => {
 
     return (
         <div className="min-h-screen bg-ground text-ink flex flex-col">
-            {/* Header */}
+            {/* Header and its phone menu stay at the top while the page scrolls, so the menu
+                button is always in reach on a small screen. */}
+            <div className="sticky top-0 z-30">
             <header className="bg-raised border-b border-line">
                 <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between">
                     <Link to="/" className="flex items-center gap-3">
@@ -94,6 +95,7 @@ const Layout: React.FC = () => {
                     </div>
                 </div>
             )}
+            </div>
 
             {/* Main content */}
             <main className="flex-1">

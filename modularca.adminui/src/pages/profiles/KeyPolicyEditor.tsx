@@ -6,7 +6,7 @@ import {
     KEY_FAMILIES, PRESETS, RSA_PSS_DEFAULT, RSA_SIGNATURE_GRID,
     type KeyFamily, type KeyPolicyLists, type KeyPolicyState,
     applyPreset, describePolicy, hashLabel, parentAllows, problems as findProblems, setAlgorithms, setFamily, setMode, setSignature, setSize,
-    sizeLabel, variantLabel, type KeyPolicyDescription,
+    highComputeNotice, sizeLabel, variantLabel, type KeyPolicyDescription,
 } from './keyPolicy';
 
 export interface ParentKeyPolicy {
@@ -109,6 +109,7 @@ export const KeyPolicyEditor: React.FC<{
                                             onChange={(v) => onChange(setAlgorithms(s, [a], v, parentLists))} />
                                     ))}
                                 </div>
+                                {highComputeNotice(ticked) && <p className="mt-1 text-xs text-warn">{highComputeNotice(ticked)}</p>}
                             </fieldset>
                         )}
                         {full && fam.sizes.length > 0 && (
@@ -230,7 +231,7 @@ const PolicyDescription: React.FC<{ d: KeyPolicyDescription; anyText: string }> 
                 </div>
             ))}
             {d.extras.length > 0 && (
-                <div className="text-xs text-ink-muted">Also stored, not recognised: <span className="data-mono">{d.extras.join(', ')}</span></div>
+                <div className="text-xs text-ink-muted">Also stored, not recognized: <span className="data-mono">{d.extras.join(', ')}</span></div>
             )}
         </div>
     );

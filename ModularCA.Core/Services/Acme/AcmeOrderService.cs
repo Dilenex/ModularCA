@@ -322,7 +322,7 @@ public class AcmeOrderService(
                     throw new InvalidOperationException(failed.Message);
 
                 default:
-                    throw new InvalidOperationException("Unrecognised enrollment outcome.");
+                    throw new InvalidOperationException("Unrecognized enrollment outcome.");
             }
 
             order.Status = nameof(AcmeOrderStatus.Valid);
@@ -443,7 +443,8 @@ public class AcmeOrderService(
     /// <summary>
     /// Retrieves the account ID that owns the ACME order associated with the given certificate
     /// serial number. Returns null if no ACME order is linked to that serial, or if the serial
-    /// is linked to more than one order.
+    /// is linked to more than one order. The serial is compared in the stored form (whole
+    /// octets), whatever form it is given in.
     /// <para>
     /// This is the ownership gate for ACME revocation, so an ambiguous serial must not resolve to
     /// an arbitrary order. A serial is unique only within an issuer, and picking either candidate
@@ -454,6 +455,8 @@ public class AcmeOrderService(
     /// </summary>
     public async Task<Guid?> GetAccountIdForCertificateSerialAsync(string serialNumber, byte[]? presentedDer = null)
     {
+        // Compared in the stored form (whole octets), whatever form the caller holds.
+        serialNumber = ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(serialNumber);
         var orders = await _db.AcmeOrders
             .Include(o => o.Certificate)
             .Where(o => o.CertificateId != null

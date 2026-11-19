@@ -1,3 +1,5 @@
+import { Diagram, Edge, Label, Node, Sequence } from '../components/Diagrams';
+
 export default function CertIssuanceFlow() {
     return (
         <div className="max-w-4xl mx-auto">
@@ -5,32 +7,42 @@ export default function CertIssuanceFlow() {
                 Certificate Issuance Flow
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
-                ModularCA supports multiple certificate issuance paths: direct admin issuance, user request
-                with approval, and automated protocol-based enrollment (ACME, EST, SCEP, CMP). All paths
-                converge on profile validation and CA signing.
+                A certificate is issued along one of three paths: a request an operator makes in the console
+                and issues, a self-service request that an operator issues, and enrollment through a protocol
+                (ACME, EST, SCEP, CMP). Every path goes through the same profile checks and the same signing.
             </p>
 
             {/* Core Flow */}
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Core Issuance Pipeline</h2>
-                <div className="bg-sunken rounded p-4 data-mono overflow-x-auto mb-4">
-                    <pre className="text-ink">{`
-  CSR Submission     Approval        Profile + Policy     Quota      Signing         Storage + CT
-  +-----------+   +----------+   +----------------+   +--------+   +---------+   +-------------+
-  |  Upload   |   | Manual / |   | Profile merge  |   | Space  |   | CA Key  |   | DB Store +  |
-  |  CSR or   |-->| Auto-    |-->| Name constrs.  |-->| + CA   |-->| Signs   |-->| CT Submit + |
-  |  Generate |   | Approve  |   | Cert Policy    |   | Quota  |   | Cert    |   | Audit Log   |
-  |  Key+CSR  |   |          |   | DN/SAN valid.  |   |        |   |         |   |             |
-  +-----------+   +----------+   +----------------+   +--------+   +---------+   +-------------+
-                       |                |                  |
-                       |  Reject        |  Fail            |  Fail
-                       v                v                  v
-                  +---------+    +-----------+       +-----------+
-                  | Request |    | Error     |       | 429 Quota |
-                  | Denied  |    | Response  |       | Exceeded  |
-                  +---------+    +-----------+       +-----------+
-`}</pre>
-                </div>
+                <Diagram
+                    label="The path of a certificate request: request, approval when the profile requires it, issuance checks, signing, storage. Approval and the checks can each end it."
+                    width={882} height={198} minWidth={720}
+                    caption={<>
+                        A request arrives from the console, the API or an enrollment protocol. When its request
+                        profile requires approval it waits for the approvals it needs, and a rejected request ends
+                        there. Issuance then holds the request to its profiles, the certificate quota of the CA,
+                        the state of the CA and its space, the certificate policy and the name constraints, and
+                        refuses with the reason when one of them fails. The signer signs with the key of the
+                        issuing CA and the certificate is stored. After that it is sent to Certificate Transparency
+                        logs, where those are set up, and written to the audit log.
+                    </>}>
+                    <Node cx={89} y={14} title="Request" sub="console, API, protocol" w={150} />
+                    <Edge d="M164 41 H188" />
+                    <Node cx={265} y={14} title="Approval" sub="if the profile asks" w={150} />
+                    <Edge d="M340 41 H364" />
+                    <Node cx={441} y={14} title="Issuance checks" sub="profiles, quota, names" w={150} />
+                    <Edge d="M516 41 H540" />
+                    <Node cx={617} y={14} title="Signing" sub="key of the issuing CA" w={150} />
+                    <Edge d="M692 41 H716" />
+                    <Node cx={793} y={14} title="Stored" sub="then CT and audit" w={150} />
+                    <Edge d="M265 68 V128" />
+                    <Label x={273} y={102} anchor="start">rejected</Label>
+                    <Node cx={265} y={130} title="Rejected" sub="no certificate" tone="leaf" w={150} />
+                    <Edge d="M441 68 V128" />
+                    <Label x={449} y={102} anchor="start">a check fails</Label>
+                    <Node cx={441} y={130} title="Refused" sub="the error says why" tone="leaf" w={150} />
+                </Diagram>
             </section>
 
             {/* Step-by-step */}
@@ -43,23 +55,23 @@ export default function CertIssuanceFlow() {
                     several channels:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>Admin UI:</strong> Direct issuance at /admin/certificates/issue</li>
-                    <li><strong>User UI:</strong> Self-service request at /user/request</li>
-                    <li><strong>REST API:</strong> POST /api/v1/admin/certificates/issue or POST /api/v1/user/requests</li>
-                    <li><strong>ACME:</strong> Automated CSR via ACME finalize order</li>
-                    <li><strong>EST:</strong> CSR via /est/simpleenroll</li>
-                    <li><strong>SCEP:</strong> PKCS#7 wrapped CSR</li>
-                    <li><strong>CMP:</strong> Certificate request message</li>
+                    <li><strong>Management console:</strong> Request Certificate, at /admin/certificates/request. This makes a request; it is issued from Pending Requests</li>
+                    <li><strong>Self-service:</strong> Request Certificate, at /user/request</li>
+                    <li><strong>REST API:</strong> POST /api/v1/user/requests makes a request; POST /api/v1/admin/certificates/issue issues one that is waiting</li>
+                    <li><strong>ACME:</strong> the CSR arrives when the client finalizes its order</li>
+                    <li><strong>EST:</strong> the CSR arrives at /.well-known/est/&lt;ca-label&gt;/simpleenroll</li>
+                    <li><strong>SCEP:</strong> the CSR arrives wrapped in PKCS#7</li>
+                    <li><strong>CMP:</strong> the request arrives as a certificate request message</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">2. Request Approval</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    Depending on the issuance path and configuration, approval may be:
+                    Whether a request needs approval is a setting of the request profile it was made under:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>Automatic:</strong> Admin direct issuance and ACME-validated requests bypass manual approval</li>
-                    <li><strong>Manual:</strong> User requests require admin review in the Certificate Requests page</li>
-                    <li><strong>Policy-based:</strong> Auto-approve rules can be configured per profile or template</li>
+                    <li><strong>Approval required:</strong> the request waits on the Pending Requests page and is refused at issuance until it has the approvals it needs</li>
+                    <li><strong>No approval required:</strong> the request is pending, and an operator of the CA can issue it as it is</li>
+                    <li><strong>A child profile</strong> cannot switch off the approval its parent profile requires</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">3. Profile Resolution and Validation</h3>
@@ -73,31 +85,28 @@ export default function CertIssuanceFlow() {
                     (CA binding, algorithm restrictions).
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li>Key algorithm and size validated against both cert profile and signing profile</li>
-                    <li>Requested validity period does not exceed profile maximum</li>
-                    <li>Validity is clamped to the issuing CA's NotAfter minus 5-minute margin (with warning)</li>
-                    <li>Minimum validity duration enforced post-clamp</li>
-                    <li>Subject DN fields match allowed patterns and rules; subject/SAN overrides re-validated</li>
-                    <li>SANs pass validation (DNS format, IP format, email format, wildcard rules)</li>
-                    <li>Name constraints from the issuing CA certificate are enforced (RFC 5280 section 4.2.1.10)</li>
-                    <li>Key usage and extended key usage are permitted by both profile and signing profile</li>
-                    <li>Basic constraints are appropriate (not requesting CA:true on end-entity profile)</li>
-                    <li>System-wide certificate policy rules evaluated
-                        via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ICertPolicyService</code></li>
-                    <li>Per-CA certificate limits checked
-                        via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IQuotaService</code> (skipped for infrastructure certs)</li>
-                    <li>The certificate profile must be in the issuing CA's scope (unbound, the CA's space's, or bound to the CA)
+                    <li>The key itself must be one the system accepts (see the algorithm sections below). Its algorithm must be allowed by the certificate profile and by the signing profile; its size and the signature algorithm by the certificate profile. An empty list in a profile allows everything the system accepts</li>
+                    <li>The per-CA certificate limit is checked
+                        via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IQuotaService</code> (skipped for infrastructure certificates)</li>
+                    <li>The CA and its space must be enabled: a disabled space cannot issue</li>
+                    <li>The certificate profile must be in the issuing CA&apos;s scope (unbound, the CA&apos;s space&apos;s, or bound to the CA)
                         via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertProfileScope</code></li>
-                    <li>Space enabled status verified -- disabled spaces cannot issue certificates</li>
+                    <li>A profile marked as a CA profile is refused for an end-entity certificate</li>
+                    <li>The requested validity must not be over the certificate profile&apos;s maximum (one year when the profile sets none), nor under its minimum</li>
+                    <li>The validity is then shortened to the ceiling of the space or the instance, and to end five minutes before the issuing CA&apos;s certificate does, with a warning. A validity shortened that way is checked against the profile&apos;s minimum again</li>
+                    <li>Subject and SAN overrides are validated again, and the final names are held to the request profile&apos;s rules</li>
+                    <li>SANs are DNS names, IP addresses, URIs, email addresses and UPNs. A wildcard needs a certificate profile that allows wildcards</li>
+                    <li>System-wide certificate policy rules are evaluated
+                        via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ICertPolicyService</code>: an error refuses the request, a warning is logged</li>
+                    <li>The names are checked against the name constraints of every CA in the path, up to the root (RFC 5280 section 4.2.1.10)</li>
+                    <li>Extended key usages are the certificate profile&apos;s, less any the signing profile does not allow. Key usage comes from the certificate profile</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">4. CA Signing</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    The issuing CA's private key signs the certificate
-                    via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertificateBuilderService</code>.
-                    CA keys are resolved from the keystore (file-based or HSM) through
-                    the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IPrivateKeyHandle</code> abstraction.
-                    The certificate includes:
+                    The signer signs the certificate with the private key of the issuing CA. CA keys are
+                    kept by the signer, in its keystore files or in an HSM, and the rest of the product asks
+                    the signer to sign and never reads a CA key. The certificate includes:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
                     <li>Subject from the validated CSR (with optional subject/SAN overrides applied)</li>
@@ -106,20 +115,21 @@ export default function CertIssuanceFlow() {
                     <li>CRL Distribution Points</li>
                     <li>Subject Key Identifier and Authority Key Identifier</li>
                     <li>Certificate Policies OIDs and qualifier URLs</li>
-                    <li>128-bit CSPRNG serial number (CA/BF BR compliant: 17 bytes with forced positive BigInteger)</li>
+                    <li>A positive serial number of 128 random bits. ModularCA stores and shows a serial as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">openssl x509 -serial</code> prints it: upper-case hex in whole octets (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">02C06F</code>, not <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">2C06F</code>). A serial you type or send is accepted in either form, in any case, with or without colons</li>
                     <li>RSA signature padding mode (PSS by default, configurable to PKCS#1 v1.5
                         via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertPolicy.RsaSignaturePadding</code>)</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">5. Storage, CT Submission, and Audit</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    The signed certificate is stored in the database with its full intermediate chain (leaf +
-                    intermediates, root excluded). If Certificate Transparency is configured, the certificate is
-                    submitted to CT logs asynchronously (fire-and-forget -- never blocks issuance). A unified
+                    The signed certificate is stored in the database by itself; the chain to its root is built
+                    when a download or a protocol asks for it. If Certificate Transparency is configured, the certificate is
+                    submitted to CT logs in the background, which never holds up issuance. A unified
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertificateIssued</code> audit
                     entry is created regardless of issuance path (admin UI, REST API, ACME, EST, SCEP, CMP),
-                    providing a single source of truth. If the CSR included a server-generated private key, the
-                    key is re-encrypted under the issuing CA's public key using HKDF-SHA256 / AES-256-GCM wrapping.
+                    providing a single source of truth. A private key the server generated is not stored with
+                    the certificate: it stays held on the request until its one download, as Server-Side Key
+                    Generation describes below.
                 </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">6. Reissuance</h3>
@@ -137,56 +147,76 @@ export default function CertIssuanceFlow() {
                 <h2 className="text-2xl font-bold text-ink mb-3">Protocol Enrollment Flows</h2>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">ACME (RFC 8555)</h3>
-                <div className="bg-sunken rounded p-4 data-mono overflow-x-auto mb-4">
-                    <pre className="text-ink">{`
-  ACME Client                  ModularCA ACME Server
-      |                              |
-      |  POST /acme/new-account      |
-      |----------------------------->|  Register account
-      |  201 Account                 |
-      |<-----------------------------|
-      |                              |
-      |  POST /acme/new-order        |
-      |  { identifiers: [...] }      |
-      |----------------------------->|  Create order + authorizations
-      |  201 Order                   |
-      |<-----------------------------|
-      |                              |
-      |  GET /acme/authz/{id}        |
-      |----------------------------->|  Get challenges
-      |  200 Authorization           |
-      |<-----------------------------|
-      |                              |
-      |  POST /acme/challenge/{id}   |
-      |----------------------------->|  Respond to challenge
-      |                              |  (HTTP-01 / DNS-01 / TLS-ALPN-01)
-      |  200 Challenge valid         |
-      |<-----------------------------|
-      |                              |
-      |  POST /acme/order/{id}/      |
-      |       finalize               |
-      |  { csr: "..." }             |
-      |----------------------------->|  Validate CSR, sign cert
-      |  200 Order (valid)           |
-      |<-----------------------------|
-      |                              |
-      |  POST /acme/cert/{id}        |
-      |----------------------------->|  Download certificate
-      |  200 PEM chain               |
-      |<-----------------------------|
-`}</pre>
+                <Sequence
+                    label="An ACME client obtaining a certificate: directory, account, order, authorization, challenge, finalize, download."
+                    actors={['ACME client', 'ModularCA']} colWidth={300}
+                    steps={[
+                        { from: 0, to: 1, text: 'GET directory' },
+                        { from: 1, to: 0, reply: true, text: '200 endpoint URLs' },
+                        { from: 0, to: 1, text: 'POST new-account', sub: 'account key, and EAB if required' },
+                        { from: 1, to: 0, reply: true, text: '201 account' },
+                        { from: 0, to: 1, text: 'POST new-order', sub: 'identifiers' },
+                        { from: 1, to: 0, reply: true, text: '201 order', sub: 'with its authorizations' },
+                        { from: 0, to: 1, text: 'POST authz/{id}' },
+                        { from: 1, to: 0, reply: true, text: '200 challenges', sub: 'http-01, dns-01' },
+                        { from: 0, to: 1, text: 'POST challenge/{id}', sub: 'the answer is in place' },
+                        { from: 1, to: 0, reply: true, text: '200 challenge, processing' },
+                        { at: 1, note: 'Validate over HTTP or DNS', sub: 'in the background' },
+                        { from: 0, to: 1, text: 'POST order/{id}', sub: 'repeated until the order is ready' },
+                        { from: 0, to: 1, text: 'POST order/{id}/finalize', sub: 'the CSR' },
+                        { at: 1, note: 'Issuance checks, then sign' },
+                        { from: 1, to: 0, reply: true, text: '200 order', sub: 'with the certificate address' },
+                        { from: 0, to: 1, text: 'POST cert/{id}' },
+                        { from: 1, to: 0, reply: true, text: '200 PEM chain' },
+                    ]}
+                    caption={<>
+                        Every address is under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/acme/&lt;ca-label&gt;/</code>, and
+                        every POST is signed with the account key and carries a fresh nonce. The client reads the directory,
+                        registers an account (with an external account binding when the CA requires one), and
+                        opens an order for its names. For each name it reads the authorization, puts the answer
+                        to an http-01 or dns-01 challenge in place and tells the server, which validates in the
+                        background while the client polls the order. Once the order is ready the client sends
+                        the CSR to finalize; the request goes through the same issuance checks as any other, and
+                        the client downloads the chain.
+                    </>} />
+                <p className="text-ink leading-relaxed mb-3">
+                    A client is given one address, the directory of the CA:{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">https://&lt;ca-host&gt;:&lt;https-port&gt;/acme/&lt;ca-label&gt;/directory</code>.
+                    The ACME page of the console shows it for each CA that offers ACME, with the port left out when it
+                    is 443. ModularCA offers the http-01 and dns-01 challenges. The client must also trust the
+                    certificate this instance presents: where a CA of the instance issued it, give the client that
+                    root CA certificate. With acme.sh, which answers the http-01 check itself in standalone mode:
+                </p>
+                <div className="bg-sunken rounded p-4 data-mono mb-3 overflow-x-auto">
+                    <pre className="text-ink">{`acme.sh --issue --standalone \\
+  --server https://<ca-host>:<https-port>/acme/<ca-label>/directory \\
+  --ca-bundle <path-to>/root.pem \\
+  -d <host.example.com>`}</pre>
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    Where the CA requires external account binding, new-account refuses a client that brings none.
+                    Register the account first, with the key ID and the HMAC key of an EAB key that an
+                    administrator created, then issue as above. An EAB key registers one account.
+                </p>
+                <div className="bg-sunken rounded p-4 data-mono mb-4 overflow-x-auto">
+                    <pre className="text-ink">{`acme.sh --register-account \\
+  --server https://<ca-host>:<https-port>/acme/<ca-label>/directory \\
+  --ca-bundle <path-to>/root.pem \\
+  --eab-kid <key-id> \\
+  --eab-hmac-key <hmac-key>`}</pre>
                 </div>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">EST (RFC 7030)</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    Enrollment over Secure Transport uses TLS mutual authentication. The client authenticates
-                    with an existing certificate (for renewal) or HTTP basic auth (for initial enrollment).
+                    Enrollment over Secure Transport. A client enrolls with HTTP Basic authentication or with
+                    a client certificate, and each CA&apos;s protocol settings decide what it accepts. The CA
+                    certificates and the CSR attributes are served without credentials.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
-                    GET  /.well-known/est/cacerts&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;-- Get CA certs<br />
-                    POST /.well-known/est/simpleenroll&nbsp;&nbsp;-- Submit CSR (PKCS#10)<br />
-                    POST /.well-known/est/simplereenroll -- Renew certificate<br />
-                    POST /.well-known/est/serverkeygen&nbsp;&nbsp;-- Server-side key gen
+                    GET  /.well-known/est/&lt;ca-label&gt;/cacerts&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;-- the CA certificates<br />
+                    GET  /.well-known/est/&lt;ca-label&gt;/csrattrs&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;-- the CSR attributes<br />
+                    POST /.well-known/est/&lt;ca-label&gt;/simpleenroll&nbsp;&nbsp;-- submit a CSR (PKCS#10)<br />
+                    POST /.well-known/est/&lt;ca-label&gt;/simplereenroll -- renew a certificate
                 </div>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">SCEP (RFC 8894)</h3>
@@ -195,10 +225,14 @@ export default function CertIssuanceFlow() {
                     are wrapped in PKCS#7 CMS envelopes for confidentiality and authenticity.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
-                    GET  /scep?operation=GetCACert<br />
-                    GET  /scep?operation=GetCACaps<br />
-                    POST /scep?operation=PKIOperation&nbsp;&nbsp;-- PKCS#7 CSR envelope
+                    GET  /scep/&lt;ca-label&gt;?operation=GetCACert<br />
+                    GET  /scep/&lt;ca-label&gt;?operation=GetCACaps<br />
+                    POST /scep/&lt;ca-label&gt;?operation=PKIOperation&nbsp;&nbsp;-- PKCS#7 CSR envelope
                 </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    SCEP runs only on a CA whose key is RSA; for any other CA these addresses answer 409 with
+                    the reason.
+                </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">CMP (RFC 4210)</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -206,7 +240,7 @@ export default function CertIssuanceFlow() {
                     key update requests, and revocation. Uses ASN.1-encoded PKI messages.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
-                    POST /cmp&nbsp;&nbsp;-- PKIMessage (ir, cr, kur, rr)
+                    POST /cmp/&lt;ca-label&gt;&nbsp;&nbsp;-- PKIMessage (ir, cr, kur, rr)
                 </div>
             </section>
 
@@ -214,8 +248,8 @@ export default function CertIssuanceFlow() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Issuance Modes</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    ModularCA supports three issuance modes, each suited to different deployment scenarios.
-                    The approval behavior is configured per request profile.
+                    A request brings its own key as a CSR, or asks the server to generate one. Whether it
+                    then waits for approval is set by its request profile.
                 </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">CSR-Based Issuance</h3>
@@ -224,52 +258,38 @@ export default function CertIssuanceFlow() {
                     The private key never leaves the requester's system.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li>Admin direct issuance via the Admin UI or REST API</li>
-                    <li>User self-service request via the User UI or REST API</li>
+                    <li>A request made in the management console or through the REST API</li>
+                    <li>A self-service request made in the console or through the REST API</li>
                     <li>Protocol-based enrollment (ACME, EST, SCEP, CMP)</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Server-Side Key Generation</h3>
                 <p className="text-ink leading-relaxed mb-3">
                     When the client cannot generate a key pair (or chooses not to), ModularCA generates
-                    the key pair on the server, creates a CSR internally, signs the certificate, and returns
-                    both the certificate and the private key. The private key is stored encrypted in the database
-                    using HKDF-SHA256 key wrapping (see Key Wrapping below).
+                    the key pair on the server and creates a CSR from it. The key is held on the request,
+                    protected by ASP.NET Core Data Protection, until the certificate is issued and downloaded
+                    with the key as one PKCS#12 file. It is then deleted.
                 </p>
-                <div className="bg-sunken rounded p-4 data-mono overflow-x-auto mb-4">
-                    <pre className="text-ink">{`
-  Client                           Server
-    |                                |
-    |  POST /api/v1/admin/           |
-    |       certificates/            |
-    |       issue-with-key           |
-    |  { profile, subject, sans,     |
-    |    keyAlgorithm, keySize }     |
-    |------------------------------->|
-    |                                |  Generate key pair
-    |                                |  Create CSR internally
-    |                                |  Validate against profile
-    |                                |  Hold the key on the request
-    |                                |  (Data Protection, not the keystore)
-    |                                |
-    |  200 { requestId, csr,         |
-    |        keyHeld: true }         |
-    |<-------------------------------|
-    |                                |
-    |   ... approve and issue from   |
-    |       the Requests page ...    |
-    |                                |
-    |  POST /api/v1/admin/requests/  |
-    |       {id}/pkcs12              |
-    |  { password }  + step-up MFA   |
-    |------------------------------->|
-    |                                |  Build PKCS#12: certificate,
-    |                                |  chain and key; delete the
-    |                                |  held key in the same save
-    |  200 application/x-pkcs12      |
-    |<-------------------------------|
-`}</pre>
-                </div>
+                <Sequence
+                    label="Server-side key generation: the request that makes the key, and the one download that hands it over."
+                    actors={['Console', 'ModularCA']} colWidth={300}
+                    steps={[
+                        { from: 0, to: 1, text: 'POST certificates/issue-with-key', sub: 'profiles, subject, SANs, key type' },
+                        { at: 1, note: 'Generate the key and a CSR', sub: 'hold the key on the request' },
+                        { from: 1, to: 0, reply: true, text: '200 requestId, csr', sub: 'keyHeld: true' },
+                        { divider: 'later, once the request is approved and issued' },
+                        { from: 0, to: 1, text: 'POST requests/{id}/pkcs12', sub: 'password, X-MFA-Token' },
+                        { at: 1, note: 'Build the PKCS#12', sub: 'delete the held key in the same save' },
+                        { from: 1, to: 0, reply: true, text: '200 application/x-pkcs12' },
+                    ]}
+                    caption={<>
+                        Both addresses are under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/api/v1/admin/</code>. The
+                        first request makes the key pair and a CSR on the server and answers with a request, not a
+                        certificate: the key is held on that request, wrapped with Data Protection and never put
+                        in the keystore. The request is then approved and issued like any other. One download,
+                        with a password and step-up MFA, returns the certificate, its chain and the key as a
+                        PKCS#12 file, and deletes the held key in the same save.
+                    </>} />
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
                         <span className="font-semibold">Security note:</span> The CA holds the generated key only
@@ -281,16 +301,19 @@ export default function CertIssuanceFlow() {
 
                 <h3 className="text-lg font-semibold text-ink mt-4 mb-2">Approval Modes</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    Each request profile configures whether certificate requests require manual approval or
-                    are auto-approved:
+                    Each request profile says whether requests made under it require approval. What that
+                    means depends on how the request arrived:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>Auto-approval:</strong> The certificate is issued immediately when the request
-                        passes profile validation. Used for admin direct issuance, ACME, and profiles marked
-                        for automatic approval.</li>
-                    <li><strong>Pending approval:</strong> The request enters a pending state and must be
-                        reviewed and approved by an authorized administrator before issuance proceeds.
-                        Configured per request profile for user-facing enrollment.</li>
+                    <li><strong>Console and API requests, approval not required:</strong> the request is stored
+                        as Pending. Nothing issues it by itself: an operator of the CA issues it from Pending
+                        Requests, with no approval step in between.</li>
+                    <li><strong>Console and API requests, approval required:</strong> the request is stored as
+                        Pending Approval and is refused at issuance until it has been approved.</li>
+                    <li><strong>Enrollment protocols, approval not required:</strong> the certificate is issued
+                        in the same exchange, once the request has passed its checks.</li>
+                    <li><strong>Enrollment protocols, approval required:</strong> the request is stored and waits
+                        for an approver, who is notified; the client is told to come back for it.</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mt-4 mb-2">Where the Request Profile Is Enforced</h3>
@@ -319,76 +342,56 @@ export default function CertIssuanceFlow() {
                 </ul>
             </section>
 
-            {/* Post-Quantum Cryptography */}
+            {/* Key algorithms */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Post-Quantum Cryptography Support</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Key Algorithms, Post-Quantum Included</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    ModularCA supports post-quantum cryptographic algorithms for certificate signing alongside
-                    traditional algorithms, enabling a migration path toward quantum-resistant PKI.
-                </p>
-
-                <h3 className="text-lg font-semibold text-ink mb-2">ML-DSA (NIST FIPS 204)</h3>
-                <p className="text-ink leading-relaxed mb-3">
-                    Module-Lattice-Based Digital Signature Algorithm, the NIST standard derived from CRYSTALS-Dilithium.
-                </p>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>ML-DSA-44</strong> — NIST security level 2 (roughly equivalent to AES-128)</li>
-                    <li><strong>ML-DSA-65</strong> — NIST security level 3 (roughly equivalent to AES-192)</li>
-                    <li><strong>ML-DSA-87</strong> — NIST security level 5 (roughly equivalent to AES-256)</li>
-                </ul>
-
-                <h3 className="text-lg font-semibold text-ink mb-2">SLH-DSA (NIST FIPS 205)</h3>
-                <p className="text-ink leading-relaxed mb-3">
-                    Stateless Hash-Based Digital Signature Algorithm, the NIST standard derived from SPHINCS+.
-                    Available in SHA2 and SHAKE instantiations, each with Fast (F) and Small (S) parameter sets.
+                    One system-wide list decides which keys ModularCA accepts at all, for a CA&apos;s key and for
+                    the key in a certificate request alike. The profiles then narrow it: a key is accepted only
+                    when the certificate profile and the signing profile both allow it.
                 </p>
                 <div className="overflow-x-auto mb-4">
                     <table className="min-w-full text-sm text-ink">
                         <thead>
                             <tr className="border-b border-line-strong">
-                                <th className="text-left py-2 pr-4 font-semibold">Hash</th>
-                                <th className="text-left py-2 pr-4 font-semibold">128-bit</th>
-                                <th className="text-left py-2 pr-4 font-semibold">192-bit</th>
-                                <th className="text-left py-2 font-semibold">256-bit</th>
+                                <th className="text-left py-2 pr-4 font-semibold">Algorithm</th>
+                                <th className="text-left py-2 font-semibold">Accepted</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr className="border-b border-line">
-                                <td className="py-2 pr-4 font-semibold">SHA2</td>
-                                <td className="py-2 pr-4">SHA2-128F, SHA2-128S</td>
-                                <td className="py-2 pr-4">SHA2-192F, SHA2-192S</td>
-                                <td className="py-2">SHA2-256F, SHA2-256S</td>
+                                <td className="py-2 pr-4 font-semibold">RSA</td>
+                                <td className="py-2">2048, 3072, 4096, 7680 and 8192 bits. A new CA key is at least 3072. Signatures use PSS padding by default, or PKCS#1 v1.5 with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertPolicy.RsaSignaturePadding</code></td>
+                            </tr>
+                            <tr className="border-b border-line">
+                                <td className="py-2 pr-4 font-semibold">ECDSA</td>
+                                <td className="py-2">P-256, P-384 and P-521</td>
+                            </tr>
+                            <tr className="border-b border-line">
+                                <td className="py-2 pr-4 font-semibold">Edwards curves</td>
+                                <td className="py-2">Ed25519 and Ed448. Neither is post-quantum</td>
+                            </tr>
+                            <tr className="border-b border-line">
+                                <td className="py-2 pr-4 font-semibold">ML-DSA (FIPS 204)</td>
+                                <td className="py-2">ML-DSA-44, ML-DSA-65 and ML-DSA-87</td>
                             </tr>
                             <tr>
-                                <td className="py-2 pr-4 font-semibold">SHAKE</td>
-                                <td className="py-2 pr-4">SHAKE-128F, SHAKE-128S</td>
-                                <td className="py-2 pr-4">SHAKE-192F, SHAKE-192S</td>
-                                <td className="py-2">SHAKE-256F, SHAKE-256S</td>
+                                <td className="py-2 pr-4 font-semibold">SLH-DSA (FIPS 205)</td>
+                                <td className="py-2">The twelve parameter sets: SHA2 and SHAKE, at 128, 192 and 256 bits, each in a fast (F) and a small (S) form</td>
                             </tr>
                         </tbody>
                     </table>
                 </div>
-                <div className="border-l-4 border-info bg-info-soft p-4 rounded-r mb-4">
-                    <p className="text-ink text-sm">
-                        <span className="font-semibold">Fast vs. Small:</span> The F (Fast) variants have
-                        faster signing but larger signatures. The S (Small) variants produce smaller signatures
-                        at the cost of slower signing. Choose based on your bandwidth vs. latency requirements.
-                    </p>
-                </div>
-
-                <h3 className="text-lg font-semibold text-ink mb-2">Edwards Curves</h3>
+                <h3 className="text-lg font-semibold text-ink mb-2">What is offered where</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>Ed25519</strong> — Edwards curve over Curve25519 (128-bit security)</li>
-                    <li><strong>Ed448</strong> — Edwards curve over Curve448-Goldilocks (224-bit security)</li>
-                </ul>
-
-                <h3 className="text-lg font-semibold text-ink mb-2">Traditional Algorithms</h3>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>RSA-2048, RSA-4096</strong> — RSA with PKCS#1 v1.5 or PSS padding</li>
-                    <li><strong>ECDSA P-256</strong> — secp256r1 / prime256v1</li>
-                    <li><strong>ECDSA P-384</strong> — secp384r1</li>
-                    <li><strong>ECDSA P-521</strong> — secp521r1</li>
-                    <li><strong>Ed25519</strong> — Edwards curve (also listed above)</li>
+                    <li><strong>A new CA in the console</strong> (New certificate authority under Authorities): RSA, ECDSA, Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87 and, of SLH-DSA, the six SHA2 sets (128F, 128S, 192F, 192S, 256F, 256S). The form marks the three S sets as high compute, because a key and every signature made with it take seconds, and warns that few systems can validate a post-quantum certificate yet</li>
+                    <li><strong>The first CA in the setup wizard:</strong> of SLH-DSA, the same six SHA2 sets</li>
+                    <li><strong>The API</strong> accepts every key on the list above for a new CA</li>
+                    <li><strong>A CA key on an HSM</strong> (PKCS#11) can be RSA, ECDSA, Ed25519 or Ed448. ML-DSA and SLH-DSA keys are software keys only</li>
+                    <li><strong>A request with its own key</strong> (a CSR) may carry any key on the list that the two profiles allow. The signing profile made with each CA and the profile editor list the six SHA2 sets of SLH-DSA. The certificate profiles a new install starts with for servers, users and devices list one, SLH-DSA-SHA2-128F; add another set to a profile to issue with it</li>
+                    <li><strong>A profile that already exists is not changed.</strong> One made by a version before 0.4.6 lists SLH-DSA-SHA2-128F as its only SLH-DSA set. Because an intermediate CA&apos;s key is checked against its parent&apos;s signing profile and the CA certificate profile, an intermediate with another set is refused under such a parent until an administrator adds the set to both profiles</li>
+                    <li><strong>A key the server generates</strong> is one of RSA 2048, 3072, 4096, 7680 or 8192, ECDSA P-256, P-384 or P-521, Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87 or SLH-DSA-SHA2-128F, and the request form offers only those the chosen profiles allow</li>
+                    <li><strong>SCEP</strong> is served only by a CA whose key is RSA</li>
                 </ul>
             </section>
 
@@ -396,9 +399,8 @@ export default function CertIssuanceFlow() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">ECDSA Named Curves</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    ECDSA keys are encoded using named curve OIDs rather than explicit parameters. This
-                    ensures compatibility with OpenSSL 3.x, which rejects EC keys with explicit parameters
-                    by default.
+                    ModularCA accepts three elliptic curves, for CA keys and for the keys in requests. A key
+                    on any other curve is refused. Keys the server generates name their curve by its OID.
                 </p>
                 <div className="overflow-x-auto mb-4">
                     <table className="min-w-full text-sm text-ink">
@@ -428,45 +430,44 @@ export default function CertIssuanceFlow() {
                         </tbody>
                     </table>
                 </div>
-                <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
-                    <p className="text-ink text-sm">
-                        <span className="font-semibold">Why named curves?</span> OpenSSL 3.x defaults to
-                        rejecting EC keys that use explicit curve parameters (the full curve definition embedded
-                        in the key). Using named curve OIDs keeps keys compact and interoperable across all
-                        modern TLS stacks.
-                    </p>
-                </div>
             </section>
 
             {/* Key Wrapping */}
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Key Wrapping</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    Private keys generated or stored by ModularCA are encrypted at rest using HKDF-SHA256
-                    key wrapping with AES-256-GCM authenticated encryption.
+                    This is the format of a private key that an earlier version generated and kept with its
+                    certificate. No new key is wrapped this way; a key generated now is held as Server-Side
+                    Key Generation describes. The signer still reads the old format to export such a key, which
+                    is what Export PFX in self-service does. It cannot when the CA that wrapped the key keeps
+                    its own key on an HSM.
                 </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Wrapping Process</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li>A 32-byte random salt is generated for HKDF key derivation</li>
-                    <li>HKDF-SHA256 derives a 256-bit wrapping key from the master key and salt</li>
-                    <li>A 12-byte random IV is generated for AES-256-GCM</li>
-                    <li>The private key is encrypted with AES-256-GCM, producing ciphertext and a 16-byte authentication tag</li>
+                    <li>The private key is encrypted with AES-256-GCM under a random 256-bit AES key and a 12-byte IV</li>
+                    <li>That AES key is then wrapped for the CA. Under an RSA CA it is encrypted with RSA-OAEP (SHA-256)</li>
+                    <li>Under any other CA, HKDF-SHA256 derives a 256-bit wrapping key from the secondary keystore passphrase, a random 32-byte salt and the CA's public key</li>
+                    <li>The AES key is encrypted with AES-256-GCM under that wrapping key and a second 12-byte IV, which adds a 16-byte tag</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Storage Format</h3>
-                <div className="bg-sunken rounded p-4 data-mono overflow-x-auto mb-4">
-                    <pre className="text-ink">{`
-  +------------------+----------+-----------------------------+
-  |  HKDF Salt       |  IV      |  Ciphertext + GCM Auth Tag  |
-  |  (32 bytes)      |  (12 B)  |  (variable length)          |
-  +------------------+----------+-----------------------------+
-`}</pre>
-                </div>
+                <Diagram
+                    label="The wrapped AES key of a non-RSA CA, left to right: a 32-byte HKDF salt, a 12-byte IV, then the 48 bytes of the encrypted AES key and its GCM tag."
+                    width={612} height={82} minWidth={480}
+                    caption={<>
+                        The blob that wraps the AES key under a CA whose key is not RSA is 92 bytes: the 32-byte
+                        HKDF salt, the 12-byte IV of the wrap, then the 32-byte AES key encrypted with AES-256-GCM
+                        and its 16-byte tag. Under an RSA CA the AES key is wrapped with RSA-OAEP instead and has
+                        no such layout.
+                    </>}>
+                    <Node cx={109} y={14} title="HKDF salt" sub="32 bytes" w={190} />
+                    <Node cx={264} y={14} title="IV" sub="12 bytes" w={120} />
+                    <Node cx={461} y={14} title="Wrapped AES key" sub="48 bytes, GCM tag included" w={274} />
+                </Diagram>
                 <p className="text-ink leading-relaxed mb-3">
-                    The salt ensures each wrapped key uses a unique derived key even when the same master key
-                    is used. The GCM authentication tag provides integrity verification, ensuring that
-                    tampered ciphertext is detected during unwrapping.
+                    The salt gives each wrapped key a wrapping key of its own, even though the passphrase is
+                    the same. The GCM tag is checked on unwrapping, so a blob that was altered is refused.
                 </p>
             </section>
 
@@ -474,24 +475,47 @@ export default function CertIssuanceFlow() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Name Constraint Validation</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    When a CA certificate includes the Name Constraints extension (RFC 5280 section 4.2.1.10),
-                    ModularCA validates all DNS Subject Alternative Names against the issuing CA's permitted
-                    and excluded subtrees before signing the certificate.
+                    A CA certificate can carry the Name Constraints extension (RFC 5280 section 4.2.1.10). You
+                    give the permitted and excluded names when you create the CA, in the Name Constraints
+                    field of New certificate authority, and ModularCA writes them into the CA&apos;s certificate
+                    as a critical extension. Before it signs a certificate, ModularCA checks the subject and
+                    every subject alternative name against the permitted and excluded subtrees of every CA in
+                    the path, up to the root.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li>Each DNS SAN must fall within at least one permitted subtree (if any are defined)</li>
-                    <li>No DNS SAN may fall within any excluded subtree</li>
-                    <li>Validation is performed before the CA signing step in the issuance pipeline</li>
-                    <li>Requests that violate name constraints are rejected with a descriptive error</li>
+                    <li>Each name must fall within a permitted subtree of its type, where a CA defines any for that type</li>
+                    <li>No name may fall within any excluded subtree</li>
+                    <li>An email address in the subject is checked as an email name</li>
+                    <li>The check runs before the signing step</li>
+                    <li>A request that breaks a constraint is refused with an error that gives the name, the CA and the subtrees</li>
+                    <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">.example.com</code> covers the names under example.com; <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">example.com</code> covers that name and the names under it</li>
                 </ul>
-                <div className="bg-sunken rounded p-4 data-mono overflow-x-auto mb-4">
-                    <pre className="text-ink">{`
-  Example: CA has permitted subtree ".example.com"
-
-    www.example.com      --> Allowed (within .example.com)
-    api.example.com      --> Allowed (within .example.com)
-    evil.example.org     --> Rejected (not within permitted subtree)
-`}</pre>
+                <div className="overflow-x-auto mb-4">
+                    <table className="min-w-full text-sm text-ink">
+                        <caption className="text-left text-ink-muted pb-2">
+                            Example: the CA permits the DNS subtree <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">.example.com</code>.
+                        </caption>
+                        <thead>
+                            <tr className="border-b border-line-strong">
+                                <th className="text-left py-2 pr-4 font-semibold">Requested name</th>
+                                <th className="text-left py-2 font-semibold">Result</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr className="border-b border-line">
+                                <td className="py-2 pr-4 data-mono">www.example.com</td>
+                                <td className="py-2">Allowed: inside the permitted subtree</td>
+                            </tr>
+                            <tr className="border-b border-line">
+                                <td className="py-2 pr-4 data-mono">api.example.com</td>
+                                <td className="py-2">Allowed: inside the permitted subtree</td>
+                            </tr>
+                            <tr>
+                                <td className="py-2 pr-4 data-mono">evil.example.org</td>
+                                <td className="py-2">Refused: outside every permitted subtree</td>
+                            </tr>
+                        </tbody>
+                    </table>
                 </div>
             </section>
 
@@ -499,8 +523,7 @@ export default function CertIssuanceFlow() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Certificate Extension Builder</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    ModularCA builds X.509v3 extensions based on the effective profile. The following
-                    extensions are included in issued certificates:
+                    These are the extensions ModularCA writes into a certificate, and when:
                 </p>
                 <div className="overflow-x-auto mb-4">
                     <table className="min-w-full text-sm text-ink">
@@ -508,66 +531,85 @@ export default function CertIssuanceFlow() {
                             <tr className="border-b border-line-strong">
                                 <th className="text-left py-2 pr-4 font-semibold">Extension</th>
                                 <th className="text-left py-2 pr-4 font-semibold">Critical</th>
-                                <th className="text-left py-2 font-semibold">Description</th>
+                                <th className="text-left py-2 font-semibold">When it is written, and from what</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr className="border-b border-line">
                                 <td className="py-2 pr-4 data-mono">BasicConstraints</td>
                                 <td className="py-2 pr-4">Yes</td>
-                                <td className="py-2">Indicates whether the subject is a CA and the maximum path length</td>
+                                <td className="py-2">Always. An end-entity certificate says it is not a CA. A CA certificate says it is, with the signing profile&apos;s Max Path Length when one is set; an intermediate CA gets a path length of 0</td>
                             </tr>
                             <tr className="border-b border-line">
                                 <td className="py-2 pr-4 data-mono">KeyUsage</td>
                                 <td className="py-2 pr-4">Yes</td>
-                                <td className="py-2">Permitted key operations (digitalSignature, keyEncipherment, etc.)</td>
+                                <td className="py-2">When the certificate profile names any key usage. A CA certificate always has keyCertSign and cRLSign</td>
                             </tr>
                             <tr className="border-b border-line">
                                 <td className="py-2 pr-4 data-mono">ExtendedKeyUsage</td>
-                                <td className="py-2 pr-4">No</td>
-                                <td className="py-2">Purpose of the certificate (serverAuth, clientAuth, codeSigning, etc.)</td>
+                                <td className="py-2 pr-4">No, unless the signing profile marks it critical</td>
+                                <td className="py-2">When the certificate profile names any that the signing profile allows. Never on a CA certificate</td>
                             </tr>
                             <tr className="border-b border-line">
                                 <td className="py-2 pr-4 data-mono">SubjectKeyIdentifier</td>
                                 <td className="py-2 pr-4">No</td>
-                                <td className="py-2">SHA-1 hash of the subject's public key, used for chain building</td>
+                                <td className="py-2">Always. An identifier made from the subject&apos;s public key</td>
                             </tr>
                             <tr className="border-b border-line">
                                 <td className="py-2 pr-4 data-mono">AuthorityKeyIdentifier</td>
                                 <td className="py-2 pr-4">No</td>
-                                <td className="py-2">Identifies the issuing CA's public key for chain validation</td>
+                                <td className="py-2">Always. Made from the issuing CA&apos;s public key; a root&apos;s names its own key</td>
                             </tr>
                             <tr className="border-b border-line">
                                 <td className="py-2 pr-4 data-mono">SubjectAlternativeNames</td>
-                                <td className="py-2 pr-4">No*</td>
-                                <td className="py-2">DNS names, IP addresses, email addresses, URIs associated with the certificate</td>
+                                <td className="py-2 pr-4">No</td>
+                                <td className="py-2">When the request has any: DNS names, IP addresses, URIs, email addresses and UPNs. A request with SANs and an empty subject is given a common name from its first DNS name</td>
                             </tr>
                             <tr className="border-b border-line">
                                 <td className="py-2 pr-4 data-mono">CRLDistributionPoints</td>
                                 <td className="py-2 pr-4">No</td>
-                                <td className="py-2">URLs where the CA's CRL can be retrieved</td>
+                                <td className="py-2">When the issuing CA has a Public Base URL: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">&lt;public-base-url&gt;/crl/&lt;ca-label&gt;</code>. Not on a root certificate</td>
                             </tr>
                             <tr className="border-b border-line">
                                 <td className="py-2 pr-4 data-mono">AuthorityInfoAccess</td>
                                 <td className="py-2 pr-4">No</td>
-                                <td className="py-2">OCSP responder URL and CA issuer certificate URL</td>
+                                <td className="py-2">On the same condition: the OCSP address <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">&lt;public-base-url&gt;/ocsp</code> and the CA certificate address <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">&lt;public-base-url&gt;/ca/&lt;ca-label&gt;</code>. Not on a root certificate</td>
+                            </tr>
+                            <tr className="border-b border-line">
+                                <td className="py-2 pr-4 data-mono">CertificatePolicies</td>
+                                <td className="py-2 pr-4">No, unless a policy is marked critical</td>
+                                <td className="py-2">When the signing profile lists policy OIDs, each with an optional CPS address and user notice</td>
+                            </tr>
+                            <tr className="border-b border-line">
+                                <td className="py-2 pr-4 data-mono">NameConstraints</td>
+                                <td className="py-2 pr-4">Yes</td>
+                                <td className="py-2">On a CA certificate created with name constraints</td>
+                            </tr>
+                            <tr className="border-b border-line">
+                                <td className="py-2 pr-4 data-mono">InhibitAnyPolicy</td>
+                                <td className="py-2 pr-4">Yes</td>
+                                <td className="py-2">When the signing profile sets Inhibit Any Policy</td>
+                            </tr>
+                            <tr className="border-b border-line">
+                                <td className="py-2 pr-4 data-mono">OCSP no-check</td>
+                                <td className="py-2 pr-4">No</td>
+                                <td className="py-2">On every certificate with the OCSPSigning extended key usage, such as a CA&apos;s OCSP responder certificate</td>
                             </tr>
                             <tr>
-                                <td className="py-2 pr-4 data-mono">CertificatePolicies</td>
-                                <td className="py-2 pr-4">No</td>
-                                <td className="py-2">Policy OIDs and optional qualifier URLs for the certificate</td>
+                                <td className="py-2 pr-4">Extensions the request supplies</td>
+                                <td className="py-2 pr-4">As the request says</td>
+                                <td className="py-2">An extension the profiles govern is refused in a request</td>
                             </tr>
                         </tbody>
                     </table>
                 </div>
-                <p className="text-ink text-sm mb-2">
-                    <strong>*</strong> SAN is marked critical when the Subject DN is empty (per RFC 5280).
-                </p>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
-                        Extension values are controlled by the effective profile, which merges the system-level
-                        profile with the CA-level override. The CA profile can only impose stricter constraints
-                        than the system profile.
+                        Key usage and extended key usage come from the certificate profile as resolved with
+                        its parent, where a child may only be stricter. Path length, the criticality of
+                        extended key usage, policies and Inhibit Any Policy come from the signing profile. The
+                        CRL, OCSP and CA certificate addresses come from the CA&apos;s Public Base URL, on the
+                        Service URLs tab of CA Distribution.
                     </p>
                 </div>
             </section>

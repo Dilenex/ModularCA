@@ -44,7 +44,10 @@ namespace ModularCA.Auth.Services;
 ///     <b>Failed attempts increment and lock.</b> Basic auth over a protocol endpoint is the most
 ///     brute-forceable surface this product has: no CAPTCHA, no interactive delay, and a client
 ///     that retries by design. Sharing the counter with interactive login means an attacker cannot
-///     use EST to grind passwords that the login page would have locked.
+///     use EST to grind passwords that the login page would have locked. The attempt that locks
+///     the account sends the account-locked notification, as at the login page; further wrong
+///     passwords against the locked account send none, so a device retrying a stale password
+///     is reported once per lockout.
 ///   </description></item>
 /// </list>
 /// <para>
@@ -66,12 +69,19 @@ public interface IProtocolCredentialService
 }
 
 /// <inheritdoc />
+/// <param name="db">The main database.</param>
+/// <param name="audit">The audit trail every outcome is written to.</param>
+/// <param name="config">The instance configuration, for the LDAP rule.</param>
+/// <param name="ldapAuth">The directory, asked by the account's password source.</param>
+/// <param name="securityPolicy">The lockout threshold and length.</param>
+/// <param name="notifications">Sends the account-locked notification when a wrong password locks an account.</param>
 public class ProtocolCredentialService(
     ModularCADbContext db,
     IAuditService audit,
     SystemConfig config,
     ILdapAuthService ldapAuth,
-    ISecurityPolicyService securityPolicy) : IProtocolCredentialService
+    ISecurityPolicyService securityPolicy,
+    ModularCA.Core.Services.INotificationService notifications) : IProtocolCredentialService
 {
     /// <inheritdoc />
     public async Task<string?> VerifyAsync(string username, string password, string protocol, string? sourceIp)
@@ -143,15 +153,12 @@ public class ProtocolCredentialService(
             await db.Entry(user).ReloadAsync();
 
             var policy = await securityPolicy.GetAsync();
+            // Sets the lock on the entity when the threshold is reached, and says whether this
+            // attempt caused it.
+            var causedLock = await ModularCA.Core.Helpers.AccountLockout.LockAtThresholdAsync(
+                db, user, policy.MaxFailedLoginAttempts, policy.LockoutMinutes, DateTime.UtcNow);
             if (policy.MaxFailedLoginAttempts > 0 && user.FailedLoginAttempts >= policy.MaxFailedLoginAttempts)
-            {
-                if (policy.LockoutMinutes > 0)
-                    user.LockoutEndUtc = DateTime.UtcNow.AddMinutes(policy.LockoutMinutes);
-                else
-                    user.IsLocked = true;
-
                 await db.SaveChangesAsync();
-            }
 
             await audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username,
                 sourceIp: sourceIp, success: false,
@@ -162,6 +169,12 @@ public class ProtocolCredentialService(
                     attempts = user.FailedLoginAttempts,
                 },
                 errorMessage: "LoginFailed");
+            // The same account-locked notification a lockout at password sign-in sends, and only
+            // for the attempt that locked the account: a client retries by design.
+            if (causedLock)
+                await notifications.NotifyAccountLockedAsync(user.Username,
+                    ModularCA.Core.Helpers.AccountLockout.NotificationReason(
+                        policy.LockoutMinutes, user.FailedLoginAttempts, $"{protocol} password", sourceIp));
             return null;
         }
 

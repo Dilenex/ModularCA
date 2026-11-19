@@ -1,5 +1,6 @@
 import React from 'react';
 import { useAutoFocus } from '../hooks/useAutoFocus';
+import { SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SHA2_VARIANTS, isHighComputeSlhDsa } from '@shared/slhDsa';
 
 export type KeyAlgorithm = 'ECDSA' | 'RSA' | 'Ed25519' | 'ML-DSA' | 'SLH-DSA';
 
@@ -26,7 +27,8 @@ const keySizeOptions: Record<KeyAlgorithm, string[]> = {
     RSA: ['3072', '4096', '7680', '8192'],
     Ed25519: [],
     'ML-DSA': ['44', '65', '87'],
-    'SLH-DSA': ['128f', '128s', '192f', '192s', '256f', '256s'],
+    // The six SHA2 sets, from the list the console shares; kept here as variants ("192s").
+    'SLH-DSA': [...SLH_DSA_SHA2_VARIANTS],
 };
 
 const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, onChange }) => {
@@ -177,7 +179,7 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, onChange }) 
                             >
                                 {keySizeOptions[data.keyAlgorithm].map(size => (
                                     <option key={size} value={size}>
-                                        {(size === '7680' || size === '8192') ? `${size} (high compute)` : size}
+                                        {(size === '7680' || size === '8192' || (data.keyAlgorithm === 'SLH-DSA' && isHighComputeSlhDsa(size))) ? `${size} (high compute)` : size}
                                     </option>
                                 ))}
                             </select>
@@ -190,6 +192,9 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, onChange }) 
                                 <p className="text-xs text-warn mt-1">
                                     ⚠ High-compute RSA — key generation may take 30+ seconds.
                                 </p>
+                            )}
+                            {data.keyAlgorithm === 'SLH-DSA' && isHighComputeSlhDsa(data.keySize) && (
+                                <p className="text-xs text-warn mt-1">{SLH_DSA_HIGH_COMPUTE_NOTICE}</p>
                             )}
                         </div>
                     )}

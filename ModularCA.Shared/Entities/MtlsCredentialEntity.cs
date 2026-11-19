@@ -27,7 +27,7 @@ public class MtlsCredentialEntity
     [MaxLength(128)]
     public string Thumbprint { get; set; } = string.Empty;
 
-    /// <summary>Certificate serial number.</summary>
+    /// <summary>Certificate serial number: upper-case hex in whole octets (<c>CertificateUtil.FormatSerialNumber</c>).</summary>
     [Required]
     [MaxLength(255)]
     public string SerialNumber { get; set; } = string.Empty;

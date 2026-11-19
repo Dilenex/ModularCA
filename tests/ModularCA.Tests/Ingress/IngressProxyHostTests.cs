@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -13,6 +12,8 @@ using Microsoft.Extensions.Logging;
 using ModularCA.Core.Services.Ingress;
 using ModularCA.Shared.Models.Config;
 using Xunit;
+using ModularCA.Tests.TestUtils;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 namespace ModularCA.Tests.Ingress;
 
@@ -108,40 +109,44 @@ internal sealed class IngressHost : IAsyncDisposable
         Table = table;
     }
 
-    /// <summary>A free loopback port; released before use, so a race is possible but unlikely.</summary>
-    public static int FreePort()
+    /// <summary>
+    /// Starts the host. The listener standing for HTTPS binds port 0 and its port is read back.
+    /// <c>UseIngress</c> has to be told the plain-HTTP port before anything is bound, so that
+    /// one is a number from <see cref="TestPorts.Next"/>, and the start is repeated with another
+    /// when the number turns out to be taken.
+    /// </summary>
+    public static Task<IngressHost> StartAsync(IngressConfig config) => TestPorts.StartAsync(async () =>
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
-    }
-
-    public static async Task<IngressHost> StartAsync(IngressConfig config)
-    {
-        var securePort = FreePort();
-        var plainPort = FreePort();
+        var plainPort = TestPorts.Next();
         var table = new IngressRouteTableService(config);
         var trust = Activator.CreateInstance(IngressApi.TrustPolicy, null, false)!;
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = Array.Empty<string>() });
         builder.Logging.ClearProviders();
+        ListenOptions secure = null!;
         builder.WebHost.ConfigureKestrel(k =>
         {
-            k.Listen(IPAddress.Loopback, securePort);
+            k.Listen(IPAddress.Loopback, 0, listen => secure = listen);
             k.Listen(IPAddress.Loopback, plainPort);
         });
         IngressApi.Call(IngressApi.Hosting, "AddIngress", builder.Services, config, table, trust);
 
         var app = builder.Build();
-        IngressApi.Call(IngressApi.Hosting, "UseIngress", app, table, plainPort);
-        app.UseRouting();
-        app.Map("/{**path}", (HttpContext context) => Results.Text("local:" + context.Request.Host.Host));
+        try
+        {
+            IngressApi.Call(IngressApi.Hosting, "UseIngress", app, table, plainPort);
+            app.UseRouting();
+            app.Map("/{**path}", (HttpContext context) => Results.Text("local:" + context.Request.Host.Host));
 
-        await app.StartAsync();
-        return new IngressHost(app, securePort, plainPort, table);
-    }
+            await app.StartAsync();
+            return new IngressHost(app, TestPorts.BoundPort(secure), plainPort, table);
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
+    });
 
     public async ValueTask DisposeAsync()
     {
@@ -162,14 +167,13 @@ public sealed class IngressProxyHostTests : IAsyncLifetime
     private StubNode _secure = null!;
     private StubNode _plain = null!;
     private IngressHost _ingress = null!;
-    private int _closedPort;
+    private readonly ClosedPort _closedPort = TestPorts.Closed();
     private readonly HttpClient _client = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false });
 
     public async Task InitializeAsync()
     {
         _secure = await StubNode.StartAsync("secure");
         _plain = await StubNode.StartAsync("plain");
-        _closedPort = IngressHost.FreePort();
         var config = new IngressConfig
         {
             HealthCheckIntervalSeconds = 1,
@@ -178,7 +182,7 @@ public sealed class IngressProxyHostTests : IAsyncLifetime
             {
                 new IngressRouteConfig { Host = "both.test", Upstream = _secure.Address.ToString(), PlainHttpUpstream = _plain.Address.ToString() },
                 new IngressRouteConfig { Host = "one.test", Upstream = _secure.Address.ToString() },
-                new IngressRouteConfig { Host = "down.test", Upstream = $"http://127.0.0.1:{_closedPort}" },
+                new IngressRouteConfig { Host = "down.test", Upstream = $"http://127.0.0.1:{_closedPort.Port}" },
             },
         };
         _ingress = await IngressHost.StartAsync(config);
@@ -190,6 +194,7 @@ public sealed class IngressProxyHostTests : IAsyncLifetime
         await _ingress.DisposeAsync();
         await _secure.DisposeAsync();
         await _plain.DisposeAsync();
+        _closedPort.Dispose();
     }
 
     private HttpRequestMessage Request(int port, string host, string path, HttpMethod? method = null)

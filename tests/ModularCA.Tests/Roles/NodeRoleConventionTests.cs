@@ -79,14 +79,14 @@ public sealed class NodeRoleConventionTests
         {
             "AcmeDirectoryController", "AcmeAccountController", "AcmeOrderController", "AcmeChallengeController",
             "EstController", "ScepController", "CmpController", "MsaeController", "TsaController",
-            "PublicEnrollmentController", "PublicTemplateController", "CertManagerController", "InfraController",
+            "PublicEnrollmentController", "CertManagerController", "InfraController",
         }, survivors);
         Assert.DoesNotContain("OcspController", survivors);
         Assert.DoesNotContain("PublicCrlController", survivors);
         Assert.DoesNotContain("AuthController", survivors);
         Assert.DoesNotContain("AdminIssuanceController", survivors);
         Assert.DoesNotContain("SetupController", survivors);
-        Assert.Equal(13, survivors.Count);
+        Assert.Equal(12, survivors.Count);
     }
 
     [Fact]

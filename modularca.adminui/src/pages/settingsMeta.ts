@@ -82,8 +82,7 @@ export const CARD_FIELDS: Record<string, readonly string[]> = {
     ipwhitelist: ['ipWhitelist.enabled', 'ipWhitelist.exemptPaths'],
     ldapAuth: [
         'ldapAuth.enabled', 'ldapAuth.host', 'ldapAuth.port', 'ldapAuth.useSsl', 'ldapAuth.searchBaseDn', 'ldapAuth.searchFilter', 'ldapAuth.bindDn',
-        'ldapAuth.bindPassword', 'ldapAuth.groupSyncEnabled', 'ldapAuth.autoProvisionUsers', 'ldapAuth.groupSearchBaseDn',
-        'ldapAuth.groupSearchFilter', 'ldapAuth.groupMemberAttribute',
+        'ldapAuth.bindPassword', 'ldapAuth.groupSyncEnabled', 'ldapAuth.groupSearchBaseDn', 'ldapAuth.groupSearchFilter',
     ],
     certPolicy: ['certPolicy.enabled', 'certPolicy.minRsaKeySize', 'certPolicy.requireSans', 'certPolicy.forbiddenAlgorithms'],
     autoRenewal: ['autoRenewal.enabled', 'autoRenewal.renewDaysBeforeExpiry', 'autoRenewal.autoApprove'],
@@ -91,6 +90,7 @@ export const CARD_FIELDS: Record<string, readonly string[]> = {
     certExpiryNotification: ['certExpiryNotification.enabled', 'certExpiryNotification.warningDaysBeforeExpiry'],
     complianceScan: [
         'complianceScan.enabled', 'complianceScan.minRsaKeySize', 'complianceScan.warnOverValidityDays', 'complianceScan.deprecatedAlgorithms',
+        'complianceScan.scorePublicTlsValidity',
     ],
     email: [
         'email.enabled', 'email.smtpHost', 'email.smtpPort', 'email.useTls', 'email.authMethod', 'email.username', 'email.password',

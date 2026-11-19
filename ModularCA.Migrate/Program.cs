@@ -62,7 +62,7 @@ internal static class Program
         }
         catch (OperationCanceledException)
         {
-            Console.Error.WriteLine("\n(!) Cancelled.");
+            Console.Error.WriteLine("\n(!) Canceled.");
             result = 130;
         }
 

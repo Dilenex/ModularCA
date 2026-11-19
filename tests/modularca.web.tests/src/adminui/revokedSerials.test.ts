@@ -2,14 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { adoptionBody, normalizeSerial, serialProblem, tombstoneBody } from '@adminui/components/revokedSerials';
 
 describe('the serial an administrator types for a certificate the CA does not hold', () => {
-    it('is stored as the server stores serials: no separators, no leading zeros, upper case', () => {
-        expect(normalizeSerial('0a:1b:2c:3d')).toBe('A1B2C3D');
+    it('is stored as the server stores serials: no separators, upper case, whole octets with no zero octet in front', () => {
+        expect(normalizeSerial('0a:1b:2c:3d')).toBe('0A1B2C3D');
         expect(normalizeSerial(' 00-ff 10 ')).toBe('FF10');
         expect(normalizeSerial('A1B2')).toBe('A1B2');
     });
 
+    it('is the same serial whether it is typed in the minimal form of 0.4.5 or in whole octets', () => {
+        expect(normalizeSerial('a1b2c3d')).toBe('0A1B2C3D');
+        expect(normalizeSerial('2C06C00CB8D82FBE8931387809E6DA6')).toBe('02C06C00CB8D82FBE8931387809E6DA6');
+        expect(normalizeSerial('02c06c00cb8d82fbe8931387809e6da6')).toBe('02C06C00CB8D82FBE8931387809E6DA6');
+        expect(normalizeSerial('12G4')).toBe('12G4');
+    });
+
     it('keeps an all-zero serial as zero, so it is refused rather than sent empty', () => {
-        expect(normalizeSerial('00:00')).toBe('0');
+        expect(normalizeSerial('00:00')).toBe('00');
         expect(normalizeSerial('   ')).toBe('');
     });
 
@@ -31,7 +38,7 @@ describe('the serial an administrator types for a certificate the CA does not ho
 describe('the requests the two actions send', () => {
     it('records a serial with its reason and the trimmed note', () => {
         expect(tombstoneBody('0a:1b', 'KeyCompromise', '  issued before the rollback \n')).toEqual({
-            serialNumber: 'A1B', reason: 'KeyCompromise', note: 'issued before the rollback',
+            serialNumber: '0A1B', reason: 'KeyCompromise', note: 'issued before the rollback',
         });
     });
 

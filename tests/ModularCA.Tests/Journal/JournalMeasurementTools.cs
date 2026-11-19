@@ -50,17 +50,20 @@ public class JournalMeasurementTools(ITestOutputHelper output)
     /// For a throwaway test instance only: inserts {1} serials as revoked, with no certificate,
     /// for the CA whose identifier is {0}, straight into the application database. It bypasses
     /// the audit trail, step-up and the queue of facts for the journal, so these revocations
-    /// reach the journal only through the CA's next CRL. Each serial is 32 random hex digits (16
-    /// octets, without leading zeros, upper case, as the product stores them), revoked for
+    /// reach the journal only through the CA's next CRL. Each serial is 32 hex digits (16
+    /// octets), random after the first, upper case and in whole octets as the product stores
+    /// them: the first digit is 7, so no serial is zero, none begins with a zero octet the
+    /// stored form would not have, and none has the top bit set. Each is revoked for
     /// "Superseded" one day ago and listed for a year. <c>docs/architecture/signer-journal.md</c>,
-    /// "Measuring", gives it with the steps around it.
+    /// "Measuring", gives it with the steps around it, and
+    /// <see cref="The_statement_is_the_one_the_design_document_gives"/> holds the two together.
     /// </summary>
     public const string TombstoneInsertSql = """
         INSERT INTO "RevokedSerialTombstones"
             ("Id", "CaCertificateId", "CertificateAuthorityId", "IssuerDN", "SerialNumber",
              "RevocationDate", "RevocationReason", "ListedUntil", "Note", "CreatedByUsername", "CreatedAt")
         SELECT gen_random_uuid(), ca."CertificateId", ca."Id", c."SubjectDN",
-               ltrim(upper(md5(random()::text || g::text)), '0'),
+               '7' || substr(upper(md5(random()::text || g::text)), 2),
                now() - interval '1 day', 'Superseded', now() + interval '1 year',
                'Inserted for timing on a test instance', 'timing-test', now()
         FROM "CertificateAuthorities" ca
@@ -69,6 +72,26 @@ public class JournalMeasurementTools(ITestOutputHelper output)
         WHERE ca."Id" = '{0}'
         ON CONFLICT DO NOTHING;
         """;
+
+    /// <summary>
+    /// The statement in <c>docs/architecture/signer-journal.md</c> is <see cref="TombstoneInsertSql"/>
+    /// with the document's example count and CA identifier in it, line for line. The two once
+    /// differed in the form of the serial, and a reader of the document inserted serials the
+    /// product no longer stores.
+    /// </summary>
+    [Fact]
+    public void The_statement_is_the_one_the_design_document_gives()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory != null && !File.Exists(Path.Combine(directory.FullName, "ModularCA.sln")))
+            directory = directory.Parent;
+        Assert.NotNull(directory);
+        var document = File.ReadAllText(Path.Combine(directory.FullName, "docs", "architecture", "signer-journal.md")).Replace("\r\n", "\n");
+
+        var statement = string.Format(System.Globalization.CultureInfo.InvariantCulture, TombstoneInsertSql,
+            "00000000-0000-0000-0000-000000000000", 100000).Replace("\r\n", "\n").Trim();
+        Assert.Contains("```sql\n" + statement + "\n```", document);
+    }
 
     /// <summary>The instance identifier every generated journal names.</summary>
     public static readonly string GeneratedInstanceId = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("ModularCA journal generated for timing only")));

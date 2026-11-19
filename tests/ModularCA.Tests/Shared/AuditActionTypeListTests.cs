@@ -21,4 +21,17 @@ public class AuditActionTypeListTests
         Assert.Equal(all.OrderBy(n => n, StringComparer.Ordinal), all);
         Assert.True(all.Count > 100);
     }
+
+    /// <summary>
+    /// A name that was only respelled is offered once, under its current spelling.
+    /// </summary>
+    [Fact]
+    public void A_respelled_action_is_listed_once_under_its_current_name()
+    {
+        var all = AuditActionType.All;
+
+        Assert.Contains("KeyCeremonyCanceled", all);
+        Assert.DoesNotContain("KeyCeremonyCancelled", all);
+        Assert.Single(all, n => n.StartsWith("KeyCeremonyCancel", StringComparison.Ordinal));
+    }
 }

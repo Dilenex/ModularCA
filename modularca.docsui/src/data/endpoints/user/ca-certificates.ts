@@ -59,4 +59,16 @@ export const userCaCertificates: ApiEndpoint[] = [
         ],
         responseDescription: 'CRL file download in DER format.',
     },
+    {
+        method: 'GET',
+        path: '/api/v1/user/acme',
+        summary: 'List the CAs that serve ACME and that the caller can see, each with its ACME directory URL.',
+        auth: 'Authorize (CaUser)',
+        category: 'User CA Certificates',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'Array of { name, label, isDefault, directoryUrl, eabRequired }, ordered by name. directoryUrl is the HTTPS URL to give an ACME client. eabRequired is true when a client must register with an external account binding at that CA.',
+        notes: 'A CA is listed when ACME is switched on instance-wide (the ACME.Enabled feature flag), ACME is enabled for the CA, and the CA is inside the spaces of the caller, as for GET /api/v1/user/authorities. With the flag off the array is empty. The self-service ACME page reads this.',
+    },
 ];

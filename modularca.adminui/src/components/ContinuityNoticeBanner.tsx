@@ -61,7 +61,7 @@ const ContinuityNoticeBanner: React.FC = () => {
                             <> The audit trail holds rows from after that time: <Link to="/audit" className="underline hover:no-underline">it may list what was issued and revoked since</Link>.</>
                         )}
                         {' '}A certificate from that time can be revoked from its CA's page, by its serial or by supplying the certificate.
-                        {failed === e.id && <span className="font-semibold"> The acknowledgement was not recorded; try again.</span>}
+                        {failed === e.id && <span className="font-semibold"> The acknowledgment was not recorded; try again.</span>}
                     </span>
                     {mayAcknowledge ? (
                         <button type="button" onClick={() => acknowledge(e.id)} disabled={busy !== null}

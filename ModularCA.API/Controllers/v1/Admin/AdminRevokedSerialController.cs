@@ -320,11 +320,8 @@ public class AdminRevokedSerialController(
     private static RevocationReason ReasonToRecord(int code)
         => Enum.IsDefined(typeof(RevocationReason), code) && code != (int)RevocationReason.CertificateHold ? (RevocationReason)code : RevocationReason.Unspecified;
 
-    private static string PlainSerial(string? serial)
-    {
-        var plain = (serial ?? string.Empty).Replace(":", string.Empty).Replace(" ", string.Empty).Replace("-", string.Empty).TrimStart('0').ToUpperInvariant();
-        return plain.Length == 0 ? "0" : plain;
-    }
+    /// <summary>A serial from a request in the stored form (whole octets), which is how the signer's list names it, so the two compare.</summary>
+    private static string PlainSerial(string? serial) => ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(serial);
 
     /// <summary>
     /// Lists the serials recorded as revoked for the CA with no certificate row, newest first,

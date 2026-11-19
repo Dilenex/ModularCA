@@ -11,8 +11,8 @@ namespace ModularCA.API.Middleware;
 /// <summary>
 /// Rate-limiting middleware that throttles authentication-related endpoints to prevent
 /// brute-force and credential-stuffing attacks. Each endpoint has its own per-IP limit,
-/// and login/change-password endpoints also get a per-username bucket so a botnet
-/// rotating IPs cannot spray a single account.
+/// and login/change-password endpoints also get a per-username bucket of failed attempts so a
+/// botnet rotating IPs cannot spray a single account.
 /// <para>
 /// Per-IP buckets now live in the distributed cache (with a
 /// local fallback when the cache is unavailable), per-username buckets are added on
@@ -35,7 +35,8 @@ public class LoginRateLimitMiddleware
     /// <para>
     /// These are REQUEST budgets, not failure budgets — <see cref="IsRateLimitedAsync"/> records
     /// an attempt before the request runs, so a successful sign-in spends the same allowance as a
-    /// failed one. Matching is also longest-prefix-agnostic (<c>StartsWith</c>, first match wins),
+    /// failed one. (The per-username bucket is the exception: see <see cref="PerUsernamePaths"/>.)
+    /// Matching is also longest-prefix-agnostic (<c>StartsWith</c>, first match wins),
     /// which means the challenge half of a WebAuthn ceremony shares its bucket with the assertion:
     /// <c>/webauthn/assertion-options</c> starts with <c>/webauthn/assertion</c>, and
     /// <c>/verify-stepup/webauthn-options</c> starts with <c>/verify-stepup/webauthn</c>. Budget
@@ -124,7 +125,32 @@ public class LoginRateLimitMiddleware
 
     /// <summary>
     /// Paths where a per-username bucket should also be applied (on top of the
-    /// per-IP bucket). Covers both login and forced password-change flows.
+    /// per-IP bucket). Covers both login and forced password-change flows. Unlike the per-IP
+    /// buckets it is a failure budget: <see cref="SecurityConfig.MaxPerUsernameLoginFailures"/>
+    /// counts the requests for the username that were not answered with success.
+    /// <para>
+    /// The attempt is reserved before the request runs, so concurrent guesses cannot all pass a
+    /// nearly full bucket, and the reservation is given back when the response shows the
+    /// password was right (<see cref="CredentialsAccepted"/>). Per path:
+    /// </para>
+    /// <list type="bullet">
+    /// <item><description><c>/auth/login</c>: 200 is a session, or a password accepted with the
+    /// second factor still pending; both give the reservation back. 401 (wrong password, unknown
+    /// username, malformed username, directory unreachable) stays counted. 403 gives the
+    /// reservation back too: login answers 403 only after the password verified (disabled,
+    /// locked, password change required, password expired, MFA enrollment required), so it is
+    /// not a wrong guess, and a forced password change must not spend the limit.
+    /// </description></item>
+    /// <item><description><c>/auth/change-password</c>: 200 is a changed password and gives the
+    /// reservation back, and so does 403 (disabled, locked, or no change required), which this
+    /// endpoint too answers only after the old password verified. 401 (wrong old password,
+    /// unknown username, Directory account) and 400 (a malformed request, or a new password the
+    /// policy turns down) stay counted.</description></item>
+    /// </list>
+    /// <para>
+    /// Any other status, and a request that throws, stays counted. A success gives back only its
+    /// own reservation; failures already in the window stay until they age out.
+    /// </para>
     /// </summary>
     private static readonly HashSet<string> PerUsernamePaths = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -144,7 +170,8 @@ public class LoginRateLimitMiddleware
     /// <summary>
     /// Checks whether the incoming request matches a rate-limited path (POST table, or the GET
     /// table for the mTLS redirect sign-ins) and, if so, enforces the per-IP and per-username
-    /// limits. Returns 429 when either is exceeded.
+    /// limits. Returns 429 when either is exceeded. The per-IP limits count requests; the
+    /// per-username limit counts failed attempts (see <see cref="PerUsernamePaths"/>).
     /// </summary>
     public async Task InvokeAsync(HttpContext context)
     {
@@ -198,9 +225,21 @@ public class LoginRateLimitMiddleware
                             var userKey = "rl:user:" + HashKey(username.ToLowerInvariant());
                             var userMax = _config.Security.MaxPerUsernameLoginFailures;
                             var userWindow = TimeSpan.FromMinutes(_config.Security.PerUsernameLoginFailureWindowMinutes);
-                            if (userMax > 0 && await IsRateLimitedAsync(context, userKey, userMax, userWindow))
+                            if (userMax > 0)
                             {
-                                await Write429(context, userWindow);
+                                var reservation = await ReserveUsernameAttemptAsync(context, userKey, userMax, userWindow);
+                                if (reservation == null)
+                                {
+                                    await Write429(context, userWindow);
+                                    return;
+                                }
+
+                                // The attempt stays counted unless the request runs to a response
+                                // that shows the credentials were accepted. An exception leaves here
+                                // without giving it back.
+                                await _next(context);
+                                if (CredentialsAccepted(context.Response.StatusCode))
+                                    await ReleaseUsernameAttemptAsync(context, reservation.Value, userWindow);
                                 return;
                             }
                         }
@@ -293,11 +332,135 @@ public class LoginRateLimitMiddleware
     }
 
     /// <summary>
+    /// Whether a response on a <see cref="PerUsernamePaths"/> endpoint shows that the credentials
+    /// were accepted, so the per-username reservation is given back. Any 2xx: on
+    /// <c>/auth/login</c> a session or a pending second factor, on
+    /// <c>/auth/change-password</c> a changed password. A 403 as well: both endpoints answer it
+    /// only after the password verified (the account is disabled or locked, or must change its
+    /// password first), so it is not a wrong guess. Everything else counts as a failed attempt.
+    /// An endpoint added to <see cref="PerUsernamePaths"/> must keep that order of checks.
+    /// </summary>
+    /// <param name="statusCode">The status the endpoint answered with.</param>
+    internal static bool CredentialsAccepted(int statusCode)
+        => statusCode is >= 200 and < 300 or StatusCodes.Status403Forbidden;
+
+    /// <summary>One recorded attempt in a bucket: its key, its timestamp, and which store holds it.</summary>
+    private readonly record struct Reservation(string Key, long Stamp, bool Local);
+
+    // The distributed cache has no atomic "append" or "remove one": a bucket is read, changed and
+    // written back. Per-username reservations and their returns are serialized per key in this
+    // process, so a return cannot overwrite an attempt reserved between its read and its write,
+    // and concurrent guesses cannot all read the same nearly full bucket. Striped, so the set of
+    // locks does not grow with the number of usernames tried. Other nodes sharing a Redis cache
+    // are not covered by it.
+    private static readonly SemaphoreSlim[] UsernameLocks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+    private static SemaphoreSlim UsernameLock(string key) => UsernameLocks[(uint)key.GetHashCode() % (uint)UsernameLocks.Length];
+
+    /// <summary>
+    /// Reserves one attempt in a per-username bucket before the request runs. Returns the
+    /// reservation, or null when the bucket is full and the request must be answered 429.
+    /// </summary>
+    private static async Task<Reservation?> ReserveUsernameAttemptAsync(HttpContext context, string key, int maxAttempts, TimeSpan window)
+    {
+        var gate = UsernameLock(key);
+        await gate.WaitAsync();
+        try
+        {
+            var (limited, reservation) = await ReserveAsync(context, key, maxAttempts, window);
+            return limited ? null : reservation;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Gives one reserved attempt back to its per-username bucket: that entry alone is removed,
+    /// and every other attempt in the window stays. Does nothing when the entry has already aged
+    /// out. If the cache cannot be reached the attempt stays counted.
+    /// </summary>
+    private static async Task ReleaseUsernameAttemptAsync(HttpContext context, Reservation reservation, TimeSpan window)
+    {
+        var gate = UsernameLock(reservation.Key);
+        await gate.WaitAsync();
+        try
+        {
+            if (reservation.Local)
+            {
+                ReleaseLocal(reservation);
+                return;
+            }
+
+            var cache = context.RequestServices.GetService<IDistributedCache>();
+            if (cache == null)
+                return;
+            try
+            {
+                var raw = await cache.GetStringAsync(reservation.Key);
+                if (raw == null)
+                    return;
+                var timestamps = JsonSerializer.Deserialize<List<long>>(raw) ?? new List<long>();
+                var cutoff = DateTime.UtcNow - window;
+                timestamps.RemoveAll(t => DateTime.FromBinary(t) < cutoff);
+                // Removes one entry with this timestamp. Two attempts reserved in the same tick
+                // are interchangeable, so it does not matter which of them goes.
+                timestamps.Remove(reservation.Stamp);
+                if (timestamps.Count == 0)
+                    await cache.RemoveAsync(reservation.Key);
+                else
+                    await cache.SetStringAsync(reservation.Key, JsonSerializer.Serialize(timestamps),
+                        new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = window });
+            }
+            catch
+            {
+                // The attempt stays counted: the limit errs toward refusing.
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Removes one attempt from the local fallback store. A queue has no removal from the middle,
+    /// so it is rebuilt without the first entry carrying the reservation's timestamp.
+    /// </summary>
+    private static void ReleaseLocal(Reservation reservation)
+    {
+        if (!_requestLog.TryGetValue(reservation.Key, out var queue))
+            return;
+        var stamp = DateTime.FromBinary(reservation.Stamp);
+        lock (queue)
+        {
+            var removed = false;
+            for (var remaining = queue.Count; remaining > 0; remaining--)
+            {
+                var entry = queue.Dequeue();
+                if (!removed && entry == stamp)
+                    removed = true;
+                else
+                    queue.Enqueue(entry);
+            }
+        }
+    }
+
+    /// <summary>
     /// Sliding-window rate-limit check backed by the distributed cache when available,
     /// falling back to a process-local dict otherwise. Keys are opaque so multiple
-    /// buckets can share the same implementation.
+    /// buckets can share the same implementation. Records the attempt unless the bucket is full.
     /// </summary>
     private static async Task<bool> IsRateLimitedAsync(HttpContext context, string key, int maxAttempts, TimeSpan window)
+        => (await ReserveAsync(context, key, maxAttempts, window)).Limited;
+
+    /// <summary>
+    /// The sliding-window check behind <see cref="IsRateLimitedAsync"/>: prunes the bucket, and
+    /// either reports it full or records one attempt and returns it as a
+    /// <see cref="Reservation"/>, which <see cref="ReleaseUsernameAttemptAsync"/> can give back.
+    /// </summary>
+    private static async Task<(bool Limited, Reservation Reservation)> ReserveAsync(HttpContext context, string key, int maxAttempts, TimeSpan window)
     {
         var cache = context.RequestServices.GetService<IDistributedCache>();
         if (cache != null)
@@ -319,13 +482,13 @@ public class LoginRateLimitMiddleware
                     // Refresh TTL so the entry doesn't evict under steady abuse.
                     await cache.SetStringAsync(key, JsonSerializer.Serialize(timestamps),
                         new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = window });
-                    return true;
+                    return (true, default);
                 }
 
                 timestamps.Add(now.ToBinary());
                 await cache.SetStringAsync(key, JsonSerializer.Serialize(timestamps),
                     new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = window });
-                return false;
+                return (false, new Reservation(key, now.ToBinary(), Local: false));
             }
             catch
             {
@@ -333,14 +496,14 @@ public class LoginRateLimitMiddleware
             }
         }
 
-        return IsRateLimitedLocal(key, maxAttempts, window);
+        return ReserveLocal(key, maxAttempts, window);
     }
 
     /// <summary>
     /// Local fallback used when the distributed cache isn't resolvable. Maintains
-    /// the prior semantics but scoped per-key.
+    /// the prior semantics but scoped per-key, and returns the recorded attempt.
     /// </summary>
-    private static bool IsRateLimitedLocal(string key, int maxAttempts, TimeSpan window)
+    private static (bool Limited, Reservation Reservation) ReserveLocal(string key, int maxAttempts, TimeSpan window)
     {
         var now = DateTime.UtcNow;
 
@@ -364,10 +527,10 @@ public class LoginRateLimitMiddleware
                 queue.Dequeue();
 
             if (queue.Count >= maxAttempts)
-                return true;
+                return (true, default);
 
             queue.Enqueue(now);
-            return false;
+            return (false, new Reservation(key, now.ToBinary(), Local: true));
         }
     }
 

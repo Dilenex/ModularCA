@@ -940,6 +940,55 @@ public abstract partial class SigningServiceContractTests
         Assert.Equal(SigningRefusalReason.OperationUnsupported, ex.Reason);
     }
 
+    /// <summary>
+    /// A stored end-entity key is unwrapped with the key of the CA its row names by serial
+    /// (<c>EncryptionCertSerialNumber</c>), in whatever form the row holds that serial. The CA's
+    /// serial here is 1: <c>01</c> in whole octets and <c>1</c> in the minimal form the builds
+    /// that wrote the column used, which the 0.4.6 migration rewrites and the signer also reads
+    /// as written. No CA of this world is the "System" fallback, so a miss on the serial is a
+    /// refusal, not a quiet second choice.
+    /// </summary>
+    [Theory]
+    [InlineData("01")]
+    [InlineData("1")]
+    [InlineData("0001")]
+    public async Task A_stored_key_is_unwrapped_whatever_form_its_row_names_the_wrapping_CA_in(string recorded)
+    {
+        var world = SignerTestWorld.Create();
+        Assert.Equal("01", ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(world["ca-rsa"].Certificate.SerialNumber));
+        using (var db = world.OpenDb())
+        {
+            db.Certificates.Single(c => c.CertificateId == world["leaf"].Ref.CertificateId).EncryptionCertSerialNumber = recorded;
+            db.SaveChanges();
+        }
+        var signer = await CreateSignerAsync(world);
+
+        var pkcs12 = await signer.ExportKeyAsync(world["leaf"].Ref, new ExportWrap(ExportWrap.Pkcs12, "pw"), ContextFor(world, "leaf", SigningPurpose.Export));
+
+        var (privateKey, chain) = OpenPkcs12(pkcs12, "pw");
+        Assert.Equal(world["leaf"].Certificate, chain[0]);
+        Assert.Equal(((RsaKeyParameters)world["leaf"].PublicKey).Modulus, ((RsaPrivateCrtKeyParameters)privateKey).Modulus);
+    }
+
+    /// <summary>A row that names a CA the signer holds no key for is refused: the serial is what chooses the unwrapping key.</summary>
+    [Fact]
+    public async Task A_stored_key_wrapped_under_a_CA_the_signer_does_not_hold_is_refused()
+    {
+        var world = SignerTestWorld.Create();
+        using (var db = world.OpenDb())
+        {
+            db.Certificates.Single(c => c.CertificateId == world["leaf"].Ref.CertificateId).EncryptionCertSerialNumber = "0FEE";
+            db.SaveChanges();
+        }
+        var signer = await CreateSignerAsync(world);
+
+        var ex = await Assert.ThrowsAsync<SigningRefusedException>(
+            () => signer.ExportKeyAsync(world["leaf"].Ref, new ExportWrap(ExportWrap.Pkcs12, "pw"), ContextFor(world, "leaf", SigningPurpose.Export)));
+
+        Assert.Equal(SigningRefusalReason.UnknownKey, ex.Reason);
+        Assert.Contains("0FEE", ex.Message);
+    }
+
     [Fact]
     public async Task A_certificate_whose_key_was_never_stored_is_refused_and_says_the_key_was_delivered_once()
     {

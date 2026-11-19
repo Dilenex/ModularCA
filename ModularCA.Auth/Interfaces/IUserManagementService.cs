@@ -9,8 +9,10 @@ namespace ModularCA.Auth.Interfaces
     {
         /// <summary>
         /// Creates a new user and assigns them to the specified groups (none when no groups are given).
+        /// <paramref name="createdByUserId"/> is recorded on each membership as the administrator who
+        /// gave it, which keeps LDAP group sync from removing it.
         /// </summary>
-        Task<(bool Success, string? Error)> CreateUser(CreateUserRequest request);
+        Task<(bool Success, string? Error)> CreateUser(CreateUserRequest request, Guid? createdByUserId = null);
 
         /// <summary>
         /// Updates an existing user's profile fields.
@@ -84,9 +86,11 @@ namespace ModularCA.Auth.Interfaces
         Task<List<GroupMembershipDto>> GetUserGroups(Guid userId);
 
         /// <summary>
-        /// Updates a user's password after verifying the old password.
+        /// Updates a user's password after verifying the old password. A wrong old password counts
+        /// as a failed attempt and can lock the account; <paramref name="sourceIp"/>, the caller's
+        /// address, is named in the account-locked notification that lockout sends.
         /// </summary>
-        Task<bool> UpdateUserPassword(Guid userId, UpdatePasswordRequest request);
+        Task<bool> UpdateUserPassword(Guid userId, UpdatePasswordRequest request, string? sourceIp = null);
 
         /// <summary>
         /// Resets a user's password to a random value and returns the new password.

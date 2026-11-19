@@ -36,7 +36,13 @@
 #                   bootstrap wrote: signer.yaml with only the sections the signer reads, db.yaml
 #                   with only the application database, and keystore.yaml. Once the directory
 #                   holds them it is never filled from the config volume again, so nothing the
-#                   node later writes there reaches the signer.
+#                   node later writes there reaches the signer. After a factory reset given the
+#                   signer's directory, which deletes keystore.yaml and db.yaml there and keeps
+#                   signer.yaml, it writes those two again from the new install and leaves
+#                   signer.yaml untouched. It exits 1 and stops the pod, having written nothing,
+#                   when the kept signer.yaml names other HSM settings than the new install,
+#                   when a keystore.yaml, db.yaml or identity file still there is not the one
+#                   it would write, or when the directory holds some files and no signer.yaml.
 #   3. signer-init  The signer creates its identity CA and its server certificate in its own
 #                   directory. On a second start it finds both, checks they belong together and
 #                   exits 0 having changed nothing; a partial or inconsistent identity exits 1 and

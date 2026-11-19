@@ -228,12 +228,9 @@ public sealed class PostgresRestoreLockTests
     {
         await using var f = await OwnershipFixture.CreateAsync(Server, OwnershipLayout.Fresh);
 
-        // Nothing listens there.
-        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-        listener.Start();
-        var closedPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        var nowhere = new DbInstance { Host = "127.0.0.1", Port = closedPort, Database = f.AppDatabase, Username = f.App.Username, Password = "x", SslMode = "Disable" };
+        // Nothing listens there, and nothing can start to while the port is held.
+        using var closed = TestPorts.Closed();
+        var nowhere = new DbInstance { Host = "127.0.0.1", Port = closed.Port, Database = f.AppDatabase, Username = f.App.Username, Password = "x", SslMode = "Disable" };
         await using (var unreachable = new ServingDatabaseLock(PostgresConnection.Build(nowhere), RestoreLock.NodeKey))
         {
             Assert.Equal(ServingLockAttemptKind.Unreachable, (await unreachable.TryTakeAsync()).Kind);

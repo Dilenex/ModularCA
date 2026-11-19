@@ -50,9 +50,27 @@ public class AdminAuditController : ControllerBase
 
     /// <summary>
     /// Every action name an audit record can carry, sorted, for the console's Action filter.
+    /// An action whose name was only respelled is listed once, under its current name:
+    /// <c>KeyCeremonyCanceled</c> is listed and <c>KeyCeremonyCancelled</c>, which records from
+    /// before 0.4.6 carry, is not. The <c>actionType</c> filter takes both.
     /// </summary>
     [HttpGet("action-types")]
     public IActionResult GetActionTypes() => Ok(AuditActionType.All);
+
+    /// <summary>
+    /// The texts a <c>targetEntityId</c> filter matches: the value as given, and, when it is
+    /// plain hex of at most twenty octets and so may be a certificate serial, the serial's
+    /// stored form (whole octets) and its minimal form. Anything else (a GUID, a name) is
+    /// matched as given only.
+    /// </summary>
+    /// <param name="targetEntityId">The filter value.</param>
+    private static IReadOnlyList<string> TargetIdForms(string targetEntityId)
+    {
+        var given = targetEntityId.Trim();
+        if (given.Length == 0 || given.Length > 41 || !given.All(Uri.IsHexDigit))
+            return [targetEntityId];
+        return ModularCA.Shared.Utils.CertificateUtil.SerialForms(given).Append(targetEntityId).Distinct(StringComparer.Ordinal).ToList();
+    }
 
     /// <summary>The actions whose records carry revoked serials in their details, for the <c>revokedSerial</c> filter.</summary>
     private static readonly string[] RevokedSerialActions =
@@ -67,6 +85,9 @@ public class AdminAuditController : ControllerBase
     /// records of its retired chain from before 0.4.0). Each entry carries its <c>SpaceId</c>.
     /// System admins/auditors see all logs. CA-scoped auditors only see logs for their assigned CAs.
     /// The pre-0.4.0 <c>tenantId</c> query key is refused (400) rather than ignored.
+    /// <c>actionType</c> matches an action under its current name and under the retired name its
+    /// older records carry, whichever of the two is asked for (<see cref="AuditActionType.Synonyms"/>);
+    /// each entry carries the name it was recorded with.
     /// <c>revokedSerial</c> finds the records that name one serial among those that restored
     /// revocations from the signer's journal or recorded serials with no certificate, whether
     /// the record is for that serial alone or for a batch that carries it in its details.
@@ -99,11 +120,15 @@ public class AdminAuditController : ControllerBase
         // serial is looked for in the details text, among those action types only.
         if (!string.IsNullOrWhiteSpace(revokedSerial))
         {
-            var serial = revokedSerial.Replace(":", string.Empty).Replace(" ", string.Empty).Replace("-", string.Empty).TrimStart('0').ToUpperInvariant();
+            var serial = ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(revokedSerial);
             if (serial.Length == 0 || serial.Length > 40 || !serial.All(Uri.IsHexDigit))
                 return BadRequest(new { error = "revokedSerial must be a serial number in hexadecimal." });
+            // Audit records are not rewritten: one written by 0.4.5 or earlier carries the serial
+            // in the minimal form (no leading zero), a later one in whole octets. Both are looked for.
             var quoted = "\"" + serial + "\"";
-            query = query.Where(a => RevokedSerialActions.Contains(a.ActionType) && a.DetailsJson != null && a.DetailsJson.Contains(quoted));
+            var quotedMinimal = "\"" + ModularCA.Shared.Utils.CertificateUtil.MinimalSerial(serial) + "\"";
+            query = query.Where(a => RevokedSerialActions.Contains(a.ActionType) && a.DetailsJson != null
+                && (a.DetailsJson.Contains(quoted) || a.DetailsJson.Contains(quotedMinimal)));
         }
         if (success.HasValue)
             query = query.Where(a => a.Success == success.Value);
@@ -115,7 +140,15 @@ public class AdminAuditController : ControllerBase
             query = query.Where(a => targetTypes.Contains(a.TargetEntityType));
         }
         if (!string.IsNullOrWhiteSpace(targetEntityId))
-            query = query.Where(a => a.TargetEntityId == targetEntityId);
+        {
+            // A target that is a certificate serial is matched in both forms: audit records are
+            // not rewritten, so one written by 0.4.5 or earlier names the serial in the minimal
+            // form (no leading zero) and a later one in whole octets.
+            var targetIds = TargetIdForms(targetEntityId);
+            query = targetIds.Count == 1
+                ? query.Where(a => a.TargetEntityId == targetEntityId)
+                : query.Where(a => a.TargetEntityId != null && targetIds.Contains(a.TargetEntityId));
+        }
 
         // The console's space scope: rows stamped with that space, rows of its retired chain
         // (records before 0.4.0), or rows about one of its CAs, the space itself, or one of its

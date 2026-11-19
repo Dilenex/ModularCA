@@ -19,12 +19,17 @@ const codes = (s: KeyPolicyState, parent?: KeyPolicyLists) => problems(s, { pare
 
 // BootstrapProfileSeeder.SeedInfrastructureCertProfiles, BootstrapModularCA, BootstrapService and
 // SetupController's defaults all store exactly these.
-const SEED_ALGORITHMS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', 'SLH-DSA-SHA2-128F'];
+// The six SLH-DSA SHA2 sets, spelled out here so this pins the shared list, not itself.
+const SLH = ['SLH-DSA-SHA2-128F', 'SLH-DSA-SHA2-128S', 'SLH-DSA-SHA2-192F', 'SLH-DSA-SHA2-192S', 'SLH-DSA-SHA2-256F', 'SLH-DSA-SHA2-256S'];
+const SEED_ALGORITHMS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH];
+// What a profile made before 0.4.6 was seeded with: one SLH-DSA set.
+const OLD_SEED_ALGORITHMS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', 'SLH-DSA-SHA2-128F'];
 const SEED_SIZES = ['2048', '3072', '4096', '7680', '8192', 'P-256', 'P-384', 'P-521'];
 const SEED_SIGNATURES = [
     'SHA256withRSA', 'SHA384withRSA', 'SHA512withRSA', 'SHA256withRSAandMGF1', 'SHA384withRSAandMGF1', 'SHA512withRSAandMGF1',
-    'SHA256withECDSA', 'SHA384withECDSA', 'SHA512withECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', 'SLH-DSA-SHA2-128F',
+    'SHA256withECDSA', 'SHA384withECDSA', 'SHA512withECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH,
 ];
+const OLD_SEED_SIGNATURES = SEED_SIGNATURES.filter((g) => !g.startsWith('SLH-DSA') || g === 'SLH-DSA-SHA2-128F');
 
 describe('key policy catalog', () => {
     it('matches the server seed lists name for name and in order', () => {
@@ -46,6 +51,7 @@ describe('key policy: round trips', () => {
     const fixtures: [string, KeyPolicyLists][] = [
         ['all three empty (Any)', lists([], [], [])],
         ['the seeded full lists', lists(SEED_ALGORITHMS, SEED_SIZES, SEED_SIGNATURES)],
+        ['the lists a profile made before 0.4.6 was seeded with', lists(OLD_SEED_ALGORITHMS, SEED_SIZES, OLD_SEED_SIGNATURES)],
         ['CaCreationService signing AllowedAlgorithms as a cert ceiling', lists(SEED_ALGORITHMS, [], [])],
         ['restricted algorithms with unrestricted sizes and signatures', lists(['RSA', 'ECDSA'], [], [])],
         ['a mixed RSA and ECDSA size list', lists(['RSA', 'ECDSA'], ['2048', 'P-256'], ['SHA256withRSA', 'SHA256withRSAandMGF1', 'SHA256withECDSA'])],

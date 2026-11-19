@@ -145,7 +145,12 @@ public static class WireMapping
 
     private static DateTime FromMicros(long micros) => new(DateTime.UnixEpoch.Ticks + micros * 10, DateTimeKind.Utc);
 
-    /// <summary>Writes the serials a refused CRL left out to the wire; <c>present</c> is false for none.</summary>
+    /// <summary>
+    /// Writes the serials a refused CRL left out to the wire; <c>present</c> is false for none.
+    /// The wire keeps the form it has had since 0.4.5, the minimal one (no leading zero), so a
+    /// node of that build reads a later signer as it always did; <see cref="FromWire(Guid, JournalMissingRevocationsResponse)"/>
+    /// brings it to the stored form.
+    /// </summary>
     public static JournalMissingRevocationsResponse ToWire(SignerJournalMissingRevocations? missing)
     {
         if (missing == null) return new JournalMissingRevocationsResponse { Present = false };
@@ -156,16 +161,20 @@ public static class WireMapping
             JournaledCrlNumber = missing.JournaledCrlNumber,
         };
         foreach (var serial in missing.Serials)
-            response.Serials.Add(new MissingSerial { Serial = serial.Serial, Reason = serial.Reason, RevokedAtUnixMicros = Micros(serial.RevokedAtUtc) });
+            response.Serials.Add(new MissingSerial { Serial = Shared.Utils.CertificateUtil.MinimalSerial(serial.Serial), Reason = serial.Reason, RevokedAtUnixMicros = Micros(serial.RevokedAtUtc) });
         return response;
     }
 
-    /// <summary>Reads the serials a refused CRL left out from the wire; null when no refusal stands.</summary>
+    /// <summary>
+    /// Reads the serials a refused CRL left out from the wire; null when no refusal stands. Each
+    /// serial is brought to the stored form (whole octets): the wire carries the minimal form,
+    /// from a signer of any build.
+    /// </summary>
     public static SignerJournalMissingRevocations? FromWire(Guid caId, JournalMissingRevocationsResponse response)
     {
         if (!response.Present) return null;
         return new SignerJournalMissingRevocations(caId, FromMicros(response.RefusedAtUnixMicros), response.JournaledCrlNumber,
-            response.Serials.Select(s => new SignerJournalMissingSerial(s.Serial, s.Reason, FromMicros(s.RevokedAtUnixMicros))).ToList());
+            response.Serials.Select(s => new SignerJournalMissingSerial(Shared.Utils.CertificateUtil.NormalizeSerialForLookup(s.Serial), s.Reason, FromMicros(s.RevokedAtUnixMicros))).ToList());
     }
 
     /// <summary>The signer's journal report off the wire; null when the signer keeps none.</summary>
@@ -194,7 +203,12 @@ public static class WireMapping
             response.VerificationProgressKnown ? response.VerifyTotalBytes : null);
     }
 
-    /// <summary>Writes a part of the journal's revocations to the wire; <c>present</c> is false for none.</summary>
+    /// <summary>
+    /// Writes a part of the journal's revocations to the wire; <c>present</c> is false for none.
+    /// The wire keeps the form it has had since 0.4.5, the minimal one (no leading zero), so a
+    /// node of that build reads a later signer as it always did; <see cref="FromWire(Guid, JournaledRevocationsResponse)"/>
+    /// brings it to the stored form.
+    /// </summary>
     public static JournaledRevocationsResponse ToWire(SignerJournaledRevocations? list)
     {
         if (list == null) return new JournaledRevocationsResponse { Present = false };
@@ -211,20 +225,24 @@ public static class WireMapping
         foreach (var e in list.Entries)
             response.Entries.Add(new JournaledRevocation
             {
-                Serial = e.Serial, Reason = e.Reason, RevokedAtUnixMicros = Micros(e.RevokedAtUtc), Hold = e.Hold,
+                Serial = Shared.Utils.CertificateUtil.MinimalSerial(e.Serial), Reason = e.Reason, RevokedAtUnixMicros = Micros(e.RevokedAtUtc), Hold = e.Hold,
                 Source = e.Source, SourceNumber = e.SourceNumber, SourceSeq = e.SourceSeq,
             });
         return response;
     }
 
-    /// <summary>Reads a part of the journal's revocations from the wire; null when the journal holds none for the CA.</summary>
+    /// <summary>
+    /// Reads a part of the journal's revocations from the wire; null when the journal holds none
+    /// for the CA. Each serial is brought to the stored form (whole octets): the wire carries
+    /// the minimal form, from a signer of any build.
+    /// </summary>
     public static SignerJournaledRevocations? FromWire(Guid caId, JournaledRevocationsResponse response)
     {
         if (!response.Present) return null;
         return new SignerJournaledRevocations(caId, response.Trusted,
             string.IsNullOrEmpty(response.NotTrustedReason) ? null : response.NotTrustedReason,
             response.CrlKnown ? response.CrlNumber : null, response.CrlKnown ? response.CrlSeq : null, response.Total,
-            response.Entries.Select(e => new SignerJournaledRevocation(e.Serial, e.Reason, FromMicros(e.RevokedAtUnixMicros), e.Hold, e.Source, e.SourceNumber, e.SourceSeq)).ToList());
+            response.Entries.Select(e => new SignerJournaledRevocation(Shared.Utils.CertificateUtil.NormalizeSerialForLookup(e.Serial), e.Reason, FromMicros(e.RevokedAtUnixMicros), e.Hold, e.Source, e.SourceNumber, e.SourceSeq)).ToList());
     }
 
     /// <summary>

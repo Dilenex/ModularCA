@@ -212,7 +212,7 @@ export const MySecurity: React.FC<{ embedded?: boolean }> = ({ embedded = false 
             setWebauthnDeviceName('');
             loadMfaStatus();
         } catch (err: any) {
-            if (err.name === 'NotAllowedError') setError('Security key registration was cancelled or timed out.');
+            if (err.name === 'NotAllowedError') setError('Security key registration was canceled or timed out.');
             else if (err.message !== 'Step-up MFA cancelled') setError(err.message || 'Failed to register security key');
         } finally { setWebauthnLoading(false); }
     };
@@ -583,7 +583,7 @@ const ChangePasswordSection: React.FC<{
             </div>
             {directoryManaged && (
                 <p className="text-sm text-ink-muted">
-                    Your password is managed by your organisation's directory (LDAP). Change it there; ModularCA does not
+                    Your password is managed by your organization's directory (LDAP). Change it there; ModularCA does not
                     keep a password for this account.
                 </p>
             )}

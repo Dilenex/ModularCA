@@ -300,19 +300,20 @@ public class CrlService : ICrlService
                     crlGen.AddCrlEntry(new BigInteger(cert.SerialNumber, 16), revocationDate, extensions);
                 else
                     crlGen.AddCrlEntry(new BigInteger(cert.SerialNumber, 16), revocationDate, reasonCode);
-                listedSerials.Add(cert.SerialNumber);
+                listedSerials.Add(CertificateUtil.NormalizeSerialForLookup(cert.SerialNumber));
             }
 
             // Serials revoked with no certificate row (RevokedSerialService). A tombstone has no
             // notAfter, so it is listed until its own ListedUntil. A serial a certificate row
-            // already lists is not listed twice.
+            // already lists is not listed twice; the two are compared in the stored form, so a
+            // row and a tombstone written in different forms are still one serial.
             var tombstones = await _dbContext.RevokedSerialTombstones
                 .Where(t => scope.Contains(t.CaCertificateId) && t.ListedUntil > now)
                 .AsNoTracking()
                 .ToListAsync(cancellationToken);
             foreach (var tombstone in tombstones)
             {
-                if (!listedSerials.Add(tombstone.SerialNumber))
+                if (!listedSerials.Add(CertificateUtil.NormalizeSerialForLookup(tombstone.SerialNumber)))
                     continue;
                 AddTombstoneEntry(crlGen, tombstone);
                 revokedCount++;
@@ -561,7 +562,7 @@ public class CrlService : ICrlService
                     crlGen.AddCrlEntry(new BigInteger(cert.SerialNumber, 16), revocationDate, extensions);
                 else
                     crlGen.AddCrlEntry(new BigInteger(cert.SerialNumber, 16), revocationDate, GetCrlReasonCode(cert.RevocationReason));
-                listedSerials.Add(cert.SerialNumber);
+                listedSerials.Add(CertificateUtil.NormalizeSerialForLookup(cert.SerialNumber));
             }
 
             // Tombstones recorded after the base, as the certificate rows above.
@@ -573,7 +574,7 @@ public class CrlService : ICrlService
                 .ToListAsync(cancellationToken);
             foreach (var tombstone in tombstonesSinceBase)
             {
-                if (!listedSerials.Add(tombstone.SerialNumber))
+                if (!listedSerials.Add(CertificateUtil.NormalizeSerialForLookup(tombstone.SerialNumber)))
                     continue;
                 AddTombstoneEntry(crlGen, tombstone);
                 revokedCount++;
@@ -597,9 +598,13 @@ public class CrlService : ICrlService
 
                 if (baseSerials.Count > 0)
                 {
-                    // One query — "which base-CRL serials are now not revoked anymore?"
+                    // One query — "which base-CRL serials are now not revoked anymore?" The rows
+                    // are asked for in the stored form and in the minimal form of 0.4.5. The upgrade
+                    // leaves no row in the minimal form; one put in it by other means still gets its
+                    // removeFromCRL entry.
+                    var baseForms = baseSerials.SelectMany(CertificateUtil.SerialForms).Distinct().ToList();
                     var reinstated = await _dbContext.Certificates
-                        .Where(c => baseSerials.Contains(c.SerialNumber)
+                        .Where(c => baseForms.Contains(c.SerialNumber)
                             && !c.Revoked
                             && ((c.IssuerCertificateId != null && scope.Contains(c.IssuerCertificateId.Value))
                                 || (c.IssuerCertificateId == null && c.Issuer == issuerDn)))
@@ -609,7 +614,7 @@ public class CrlService : ICrlService
 
                     foreach (var serialHex in reinstated)
                     {
-                        if (baseEntries.TryGetValue(serialHex, out var entry))
+                        if (baseEntries.TryGetValue(CertificateUtil.NormalizeSerialForLookup(serialHex), out var entry))
                             crlGen.AddCrlEntry(entry.SerialNumber, now, CrlReason.RemoveFromCrl);
                     }
                 }
@@ -762,7 +767,7 @@ public class CrlService : ICrlService
             // Subject DN and serial together: two CAs can share a subject DN.
             caCert = _keystore.GetTrustedAuthorities()
                 .FirstOrDefault(c => c.SubjectDN.ToString() == ca.SubjectDN
-                    && string.Equals(CertificateUtil.FormatSerialNumber(c.SerialNumber), ca.SerialNumber, StringComparison.OrdinalIgnoreCase))
+                    && CertificateUtil.SameSerial(CertificateUtil.FormatSerialNumber(c.SerialNumber), ca.SerialNumber))
                 ?? throw new InvalidOperationException($"CA certificate {ca.CertificateId} not found in keystore.");
         }
 

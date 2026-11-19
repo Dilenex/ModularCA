@@ -58,6 +58,7 @@ public class MtlsController : ControllerBase
     private readonly ISecurityPolicyService _securityPolicy;
     private readonly ICertificateRevocationService _revocation;
     private readonly ModularCA.Auth.Services.IReplayGuard _replayGuard;
+    private readonly ModularCA.Core.Services.INotificationService _notifications;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MtlsController"/> class.
@@ -78,6 +79,7 @@ public class MtlsController : ControllerBase
     /// The atomic single-use claim that makes a pending-MFA token consumable once, across nodes
     /// (<see cref="PendingMfaToken.ConsumeAsync"/>).
     /// </param>
+    /// <param name="notifications">Sends the account-locked notification when a failed certificate locks the account.</param>
     public MtlsController(
         ModularCADbContext db,
         IDistributedCache cache,
@@ -88,7 +90,8 @@ public class MtlsController : ControllerBase
         SystemConfig config,
         ISecurityPolicyService securityPolicy,
         ICertificateRevocationService revocation,
-        ModularCA.Auth.Services.IReplayGuard replayGuard)
+        ModularCA.Auth.Services.IReplayGuard replayGuard,
+        ModularCA.Core.Services.INotificationService notifications)
     {
         _db = db;
         _cache = cache;
@@ -100,6 +103,7 @@ public class MtlsController : ControllerBase
         _securityPolicy = securityPolicy;
         _revocation = revocation;
         _replayGuard = replayGuard;
+        _notifications = notifications;
     }
 
     /// <summary>
@@ -548,7 +552,9 @@ public class MtlsController : ControllerBase
     /// also against concurrent requests on other nodes (<see cref="PendingMfaToken.ConsumeAsync"/>);
     /// a token minted by a certificate login is refused, since one certificate is not two factors.
     /// A credential whose certificate is revoked or on hold is refused and audited, and a valid
-    /// DPoP proof binds the new session's refresh token to the proving key. The session wears the
+    /// DPoP proof binds the new session's refresh token to the proving key. A certificate that
+    /// fails chain validation counts as a failed attempt, and one that locks the account sends the
+    /// account-locked notification, as at password sign-in. The session wears the
     /// user's default access badge when they have one.
     /// </summary>
     /// <remarks>
@@ -615,22 +621,24 @@ public class MtlsController : ControllerBase
             await _db.Entry(user).ReloadAsync();
             var maxAttempts = (await _securityPolicy.GetAsync()).MaxFailedLoginAttempts;
             var lockoutMinutes = (await _securityPolicy.GetAsync()).LockoutMinutes;
-            if (maxAttempts > 0 && user.FailedLoginAttempts >= maxAttempts)
-            {
-                if (lockoutMinutes > 0)
-                    user.LockoutEndUtc = DateTime.UtcNow.AddMinutes(lockoutMinutes);
-                else
-                    user.IsLocked = true;
-            }
+            // Sets the lock on the entity when the threshold is reached, and says whether this
+            // attempt caused it.
+            var causedLock = await ModularCA.Core.Helpers.AccountLockout.LockAtThresholdAsync(_db, user, maxAttempts, lockoutMinutes, DateTime.UtcNow);
             _db.Users.Update(user);
             await _db.SaveChangesAsync();
 
+            var failedFrom = HttpContext.Connection.RemoteIpAddress?.ToString();
             await _audit.LogAsync(
                 Shared.Enums.AuditActionType.UserLoginFailed,
                 user.Id, user.Username,
-                sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
+                sourceIp: failedFrom, success: false,
                 details: new { reason = "cert_chain_validation_failed", thumbprint, signingCaId = credential.SigningCaId },
                 errorMessage: "LoginFailed");
+            // The same account-locked notification a lockout at password sign-in sends, once per
+            // lockout.
+            if (causedLock)
+                await _notifications.NotifyAccountLockedAsync(user.Username,
+                    ModularCA.Core.Helpers.AccountLockout.NotificationReason(lockoutMinutes, user.FailedLoginAttempts, "client certificate", failedFrom));
             return Unauthorized(new { error = "Client certificate failed chain validation" });
         }
 

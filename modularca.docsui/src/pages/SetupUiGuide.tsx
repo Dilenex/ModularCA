@@ -1,3 +1,5 @@
+import { Diagram, Edge, Node } from '../components/Diagrams';
+
 export default function SetupUiGuide() {
     return (
         <div className="max-w-4xl mx-auto">
@@ -36,11 +38,32 @@ export default function SetupUiGuide() {
                     steps are preliminary; the progress indicator visible to the user shows steps 1-7
                     starting from Organization through Review.
                 </p>
-                <div className="bg-sunken rounded p-4 data-mono mb-4">
-                    Step 0: Welcome (token) &rarr; Step 1: Database (auto-skips if configured)<br />
-                    Step 2: Organization &rarr; Step 3: Root CA &rarr; Step 4: Admin<br />
-                    Step 5: Security &rarr; Step 6: Network &rarr; Step 7: Web TLS &rarr; Step 8: Review
-                </div>
+                <Diagram
+                    label="The nine steps of the setup wizard in order: Welcome, Database, Organization, Root CA, Admin, Security, Network, Web TLS, Review."
+                    width={824} height={178} minWidth={680}
+                    caption={<>
+                        The wizard runs Welcome, where the setup token is entered, then Database, which is skipped
+                        when the database is already configured. The seven steps its progress indicator numbers
+                        follow: Organization, Root CA, Admin, Security, Network, Web TLS and Review.
+                    </>}>
+                    <Node cx={84} y={14} title="Welcome" sub="the setup token" w={140} />
+                    <Edge d="M154 41 H176" />
+                    <Node cx={248} y={14} title="Database" sub="skipped if set up" w={140} />
+                    <Edge d="M318 41 H340" />
+                    <Node cx={412} y={14} title="Organization" sub="shown as step 1" w={140} />
+                    <Edge d="M482 41 H504" />
+                    <Node cx={576} y={14} title="Root CA" sub="step 2" w={140} />
+                    <Edge d="M646 41 H668" />
+                    <Node cx={740} y={14} title="Admin" sub="step 3" w={140} />
+                    <Edge d="M740 68 V89 H84 V108" />
+                    <Node cx={84} y={110} title="Security" sub="step 4" w={140} />
+                    <Edge d="M154 137 H176" />
+                    <Node cx={248} y={110} title="Network" sub="step 5" w={140} />
+                    <Edge d="M318 137 H340" />
+                    <Node cx={412} y={110} title="Web TLS" sub="step 6" w={140} />
+                    <Edge d="M482 137 H504" />
+                    <Node cx={576} y={110} title="Review" sub="step 7" w={140} />
+                </Diagram>
                 <p className="text-ink leading-relaxed">
                     Users can navigate back to previous steps to modify values before final submission.
                     The Database step is automatically skipped when the backend reports that database
@@ -150,7 +173,7 @@ export default function SetupUiGuide() {
                     <li><strong>RSA:</strong> 3072, 4096, 7680, 8192. A CA&apos;s RSA key is at least 3072 bits: NIST SP 800-57 accepts RSA 2048 only through 2030, and a root made today is relied on well beyond that</li>
                     <li><strong>Ed25519:</strong> Fixed key size (no size selection)</li>
                     <li><strong>ML-DSA (FIPS 204):</strong> ML-DSA-44, ML-DSA-65, ML-DSA-87 (post-quantum lattice-based, formerly CRYSTALS-Dilithium)</li>
-                    <li><strong>SLH-DSA (FIPS 205):</strong> 128f, 128s, 192f, 192s, 256f, 256s (post-quantum hash-based, formerly SPHINCS+)</li>
+                    <li><strong>SLH-DSA (FIPS 205):</strong> 128f, 128s, 192f, 192s, 256f, 256s (post-quantum hash-based, formerly SPHINCS+). The three s sets are marked high compute: a key, and every signature made with it, takes seconds</li>
                 </ul>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Validity (Years):</strong> Root CA certificate lifetime (default: 10 years)</li>
@@ -313,15 +336,22 @@ export default function SetupUiGuide() {
                     <li><strong>ML-DSA (FIPS 204):</strong> ML-DSA-44, ML-DSA-65, ML-DSA-87 (post-quantum)</li>
                     <li><strong>SLH-DSA (FIPS 205):</strong> 128f, 128s, 192f, 192s, 256f, 256s (post-quantum)</li>
                 </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    Choose ECDSA or RSA unless you are testing. Post-quantum web TLS may not be supported
+                    yet: most browsers and clients refuse an ML-DSA or SLH-DSA server certificate, and some
+                    hosts cannot load an Ed25519 or SLH-DSA key, so the console may be unreachable. The wizard
+                    warns when one is chosen. After setup, a reissue or renewal of this certificate uses
+                    ECDSA or RSA only.
+                </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Validity</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Validity (days):</strong> Certificate lifetime (default: 397 — CA/Browser Forum maximum for publicly-trusted TLS)</li>
                 </ul>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
-                        <span className="font-semibold">Note:</span> The Web TLS certificate is validated against
-                        the Web Server (ACME) request profile, Main Certificate Profile, and the root CA's
-                        signing profile before issuance.
+                        <span className="font-semibold">Note:</span> Setup validates the subject and the names
+                        against the Web TLS (Internal) request profile. The certificate is issued at the first
+                        start, under the Web TLS Certificate Profile and the root CA&apos;s signing profile.
                     </p>
                 </div>
             </section>

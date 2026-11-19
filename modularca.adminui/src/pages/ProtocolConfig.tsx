@@ -11,18 +11,19 @@ import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { StepUpOps } from '@shared/generated';
-import { ToggleField, labelClass } from '@shared/components/forms';
+import { ToggleField, inputClass, labelClass } from '@shared/components/forms';
+import ProtocolMap from './ProtocolMap';
+import { NO_SPACE, caIdOf, filterCas, inSpace, spaceOptions, toMapCa } from './protocolMapModel';
 import { advisoriesOf, openEnrollmentNotice, type ProtocolAdvisory } from './protocolAdvisories';
 import {
     failedProfileLists, initialProtocolConfigState, itemsOf, protocolConfigReducer, saveTarget, settleProtocolConfigPage,
-    shownConfigs, type PageList,
+    shownConfigs, type PageList, ACME_CHALLENGE_OPTIONS, servedChallengeTypes,
 } from './protocolConfigLoad';
 
 // MSAE is Windows autoenrollment (MS-WSTEP over HTTPS). Its own fields are the two authentication
 // modes: username (WS-Security UsernameToken / HTTP Basic) and Kerberos, which needs a realm bound
 // on the space page.
 const PROTOCOLS = ['EST', 'SCEP', 'CMP', 'ACME', 'OCSP', 'MSAE'];
-const ACME_CHALLENGE_OPTIONS = ['http-01', 'dns-01', 'tls-alpn-01'];
 
 /**
  * The advisory for SCEP on an authority whose key is not RSA, written here for the card of a
@@ -48,7 +49,7 @@ const ProtocolConfig: React.FC = () => {
     // list: it shows inline and locks its picker (see settleProtocolConfigPage).
     const [error, setError] = useState<NoticeInput | null>(null);
     const [configError, setConfigError] = useState<NoticeInput | null>(null);
-    const { caId: scopeCaId } = useScope();
+    const { caId: scopeCaId, spaceId: scopeSpaceId } = useScope();
     // The selected CA, its load, and the rows that arrived, held together so a response or a save
     // for a CA that is no longer selected is dropped (see protocolConfigLoad.ts).
     const [configState, dispatchConfig] = useReducer(protocolConfigReducer, scopeCaId ?? '', initialProtocolConfigState);
@@ -59,7 +60,16 @@ const ProtocolConfig: React.FC = () => {
     useEffect(() => {
         if (scopeCaId) { dispatchConfig({ type: 'select', caId: scopeCaId }); setExpandedProtocol(null); }
     }, [scopeCaId]);
+    // The selected protocol: its node in the map is pressed, and with a CA selected its card is open.
     const [expandedProtocol, setExpandedProtocol] = useState<string | null>(null);
+    // The Space dropdown narrows the map's CA column. It follows a space picked in the top-bar
+    // scope, as the CA selection follows a CA picked there, and can then be changed here.
+    const [spaceFilter, setSpaceFilter] = useState<string>(scopeSpaceId ?? '');
+    useEffect(() => { setSpaceFilter(scopeSpaceId ?? ''); }, [scopeSpaceId]);
+    const [caFilter, setCaFilter] = useState('');
+    // The rows each per-CA load returned, by CA. The map reads every CA's protocols from the
+    // authority hierarchy; these are newer than it for a CA that was opened or saved since.
+    const [freshRows, setFreshRows] = useState<Record<string, any[]>>({});
     // Protocols this deployment serves at all. Null until the system says so, and it stays null
     // when the lookup fails, which shows every protocol: a page that hid protocols because one
     // unrelated request failed would read as a system that no longer has them.
@@ -88,10 +98,11 @@ const ProtocolConfig: React.FC = () => {
         return result;
     };
 
-    // Which protocols the system feature flags leave switched on: the same list the public portal
-    // advertises, so a protocol disabled system-wide is not offered for configuration here.
+    // Which protocols the system feature flags leave switched on, so a protocol disabled
+    // system-wide is not offered for configuration here. Read from this page's own signed-in
+    // endpoint: the anonymous instance information no longer names any protocol.
     useEffect(() => {
-        apiGet<any>('/api/v1/public/info')
+        apiGet<any>('/api/v1/admin/protocol-configs/system-protocols')
             .then((info) => {
                 const enabled = info?.enabledProtocols;
                 if (Array.isArray(enabled)) setSystemProtocols(enabled.map((p: string) => String(p).toUpperCase()));
@@ -116,14 +127,9 @@ const ProtocolConfig: React.FC = () => {
                     setLoading(false);
                     return;
                 }
-                const items = page.authorities.items;
-                setAuthorities(items);
-                const flat = flattenCas(items);
-                if (flat.length > 0) {
-                    const firstId = flat[0].id || flat[0].certificateId || flat[0].name || '';
-                    // Keep a scoped CA; otherwise start on the first one.
-                    dispatchConfig({ type: 'selectDefault', caId: firstId });
-                }
+                // No CA is selected for the reader: the page opens on the map's overview of every
+                // CA, unless the console scope names a CA.
+                setAuthorities(page.authorities.items);
                 setLoading(false);
             });
     }, []);
@@ -138,7 +144,9 @@ const ProtocolConfig: React.FC = () => {
         apiGet<any>(`/api/v1/admin/protocol-configs/${caId}`)
             .then((data) => {
                 if (cancelled) return;
-                dispatchConfig({ type: 'loaded', caId, configs: Array.isArray(data) ? data : [] });
+                const configs = Array.isArray(data) ? data : [];
+                dispatchConfig({ type: 'loaded', caId, configs });
+                setFreshRows((rows) => ({ ...rows, [caId]: configs }));
                 setConfigError(null);
             })
             // A failed load must not paint every protocol "Not Configured": that reads as a true
@@ -153,6 +161,24 @@ const ProtocolConfig: React.FC = () => {
 
     const allCasFlat = flattenCas(authorities);
     const selectedCa = allCasFlat.find((ca) => (ca.id || ca.certificateId || ca.name) === selectedCaId) || null;
+
+    // The map's CAs. The hierarchy has no SSH CAs in it (they are managed under SSH, and these
+    // protocols are X.509 only), so there are none to leave out here.
+    const mapCas = allCasFlat.map((ca) => toMapCa(ca, freshRows[caIdOf(ca)]));
+    const selectedMapCa = mapCas.find((ca) => ca.id === selectedCaId) ?? null;
+    const { spaces: spaceChoices, hasUnspaced } = spaceOptions(mapCas);
+    const listedCas = filterCas(mapCas, spaceFilter, caFilter);
+    // The CA dropdown offers the CAs of the chosen space, and the selected CA whatever its space.
+    const dropdownCas = mapCas.filter((ca) => inSpace(ca, spaceFilter) || ca.id === selectedCaId);
+
+    /** Selects a CA, from the map or the dropdown; an empty id deselects. The selected protocol is kept, so its card opens for the new CA. */
+    const selectCa = (caId: string) => dispatchConfig({ type: 'select', caId });
+    /** Narrows the CAs to one space. A selected CA of another space is deselected with it. */
+    const chooseSpace = (value: string) => {
+        setSpaceFilter(value);
+        if (selectedMapCa && !inSpace(selectedMapCa, value)) selectCa('');
+    };
+    const clearSelection = () => { selectCa(''); setExpandedProtocol(null); };
     const caKeyAlgorithm: string = selectedCa?.keyAlgorithm || '';
     // Only the selected CA's own signing profiles: the API refuses any other.
     const caSigningProfiles = selectedCa?.certificateId
@@ -199,7 +225,10 @@ const ProtocolConfig: React.FC = () => {
         try {
             await apiPutWithMfa(`/api/v1/admin/protocol-configs/${caId}/${protocol}`, updates, requireStepUp, StepUpOps.UpdateProtocolConfig, caId);
             const data = await apiGet<any>(`/api/v1/admin/protocol-configs/${caId}`);
-            dispatchConfig({ type: 'loaded', caId, configs: Array.isArray(data) ? data : [] });
+            const configs = Array.isArray(data) ? data : [];
+            dispatchConfig({ type: 'loaded', caId, configs });
+            // The map shows the change too.
+            setFreshRows((rows) => ({ ...rows, [caId]: configs }));
         } catch (err: any) {
             showToast('error', err.message || `Failed to update ${protocol} config`);
         } finally {
@@ -225,41 +254,12 @@ const ProtocolConfig: React.FC = () => {
     const certProfileNotice = profileListNotice('certificate profiles', 'Certificate Profile', certProfileList);
     const profileFailures = failedProfileLists({ signingProfiles: signingProfileList, certProfiles: certProfileList });
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Protocol Configuration</h1>
-
-            {/* CA Selector */}
-            <div className="bg-raised border border-line rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-line">
-                    <h3 className="text-sm font-semibold text-ink">Select Certificate Authority</h3>
-                </div>
-                <div className="p-4">
-                    {loading && <p className="text-sm text-ink-muted">Loading authorities...</p>}
-                    {error && <InlineNotice notice={error} variant="line" />}
-                    {!loading && !error && (
-                        <select
-                            value={selectedCaId}
-                            onChange={(e) => {
-                                dispatchConfig({ type: 'select', caId: e.target.value });
-                                setExpandedProtocol(null);
-                            }}
-                            className="w-full max-w-md px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
-                        >
-                            {allCasFlat.length === 0 && <option value="">No CAs available</option>}
-                            {allCasFlat.map((ca) => {
-                                const id = ca.id || ca.certificateId || ca.name;
-                                return (
-                                    <option key={id} value={id}>
-                                        {ca.name || ca.subjectDN}
-                                    </option>
-                                );
-                            })}
-                        </select>
-                    )}
-                </div>
-            </div>
-
+    /**
+     * The selected CA's settings: the notices about its load and one card per protocol, as before
+     * the map. The map places it: after itself, or inside the CA's row of the narrow list.
+     */
+    const settings = (
+        <>
             {/* A profile list that failed: the page stays usable, and that list's picker is locked. */}
             {!loading && !error && profileFailures.length > 0 && (
                 <>
@@ -289,6 +289,15 @@ const ProtocolConfig: React.FC = () => {
                     <Link to="/settings" className="text-accent-ink hover:underline">Settings &rarr; Features</Link>.
                     Their configuration is kept and returns when the flag does.
                 </p>
+            )}
+            {selectedCaId && expandedProtocol && hiddenProtocols.includes(expandedProtocol) && (
+                <InlineNotice
+                    severity="info"
+                    notice={{
+                        title: `${expandedProtocol} is switched off instance-wide`,
+                        detail: `No CA serves ${expandedProtocol} while its system feature flag is off, so its settings are not shown here. Each CA's ${expandedProtocol} configuration is kept and returns when the flag is turned back on under Settings, Features.`,
+                    }}
+                />
             )}
             {/* Cards only for rows loaded for the selected CA, keyed by that CA so a card's form
                 never carries one CA's edits over to another. */}
@@ -320,8 +329,68 @@ const ProtocolConfig: React.FC = () => {
 
             {!selectedCaId && !loading && !error && (
                 <div className="bg-raised border border-line rounded-lg p-6 text-center">
-                    <p className="text-sm text-ink-muted">Select a Certificate Authority above to view protocol configurations.</p>
+                    <p className="text-sm text-ink-muted">Select a CA to see its protocol settings.</p>
                 </div>
+            )}
+        </>
+    );
+
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            <h1 className="text-xl font-semibold text-ink">Protocol Configuration</h1>
+
+            {/* What narrows the map, and the plain way to pick a CA for a reader who does not use the drawing. */}
+            <div className="bg-raised border border-line rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-line">
+                    <h3 className="text-sm font-semibold text-ink">Select Certificate Authority</h3>
+                </div>
+                <div className="p-4">
+                    {loading && <p className="text-sm text-ink-muted">Loading authorities...</p>}
+                    {error && <InlineNotice notice={error} variant="line" />}
+                    {!loading && !error && (
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div>
+                                <label htmlFor="protocol-space" className={labelClass}>Space</label>
+                                <select id="protocol-space" value={spaceFilter} onChange={(e) => chooseSpace(e.target.value)} className={selectClass}>
+                                    <option value="">All spaces</option>
+                                    {spaceChoices.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
+                                    {hasUnspaced && <option value={NO_SPACE}>No space</option>}
+                                    {/* A space the scope names that holds no CA listed here. */}
+                                    {spaceFilter && spaceFilter !== NO_SPACE && !spaceChoices.some((space) => space.id === spaceFilter) && (
+                                        <option value={spaceFilter}>The space in scope</option>
+                                    )}
+                                </select>
+                            </div>
+                            <div>
+                                <label htmlFor="protocol-ca" className={labelClass}>Certificate Authority</label>
+                                <select id="protocol-ca" value={selectedCaId} onChange={(e) => selectCa(e.target.value)} className={selectClass}>
+                                    <option value="">{mapCas.length === 0 ? 'No CAs available' : 'No CA selected'}</option>
+                                    {dropdownCas.map((ca) => <option key={ca.id} value={ca.id}>{ca.name}</option>)}
+                                </select>
+                            </div>
+                            <div>
+                                <label htmlFor="protocol-ca-filter" className={labelClass}>Filter CAs</label>
+                                <input id="protocol-ca-filter" type="search" value={caFilter} onChange={(e) => setCaFilter(e.target.value)}
+                                    placeholder="Name or space" autoComplete="off" className={inputClass} />
+                            </div>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            {!loading && !error && (
+                <ProtocolMap
+                    cas={listedCas}
+                    selectedCa={selectedMapCa}
+                    protocols={PROTOCOLS}
+                    systemProtocols={systemProtocols}
+                    selectedProtocol={expandedProtocol}
+                    onSelectCa={selectCa}
+                    onSelectProtocol={setExpandedProtocol}
+                    onOpen={(caId, protocol) => { selectCa(caId); setExpandedProtocol(protocol); }}
+                    onClear={clearSelection}
+                    settings={settings}
+                />
             )}
         </div>
     );
@@ -358,7 +427,6 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
         enabled: false,
         signingProfileId: '',
         certProfileId: '',
-        isPublicVisible: true,
         // EST
         estRequireClientCert: false,
         estHttpAuthEnabled: false,
@@ -382,14 +450,13 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                 enabled: config.enabled ?? false,
                 signingProfileId: config.signingProfileId || '',
                 certProfileId: config.certProfileId || '',
-                isPublicVisible: config.isPublicVisible ?? true,
                 estRequireClientCert: config.estRequireClientCert ?? false,
                 estHttpAuthEnabled: config.estHttpAuthEnabled ?? false,
                 scepChallengeRequired: config.scepChallengeRequired ?? true,
                 cmpRequireSignature: config.cmpRequireSignature ?? false,
                 cmpSignerConfigured: config.cmpSignerConfigured ?? true,
                 acmeRequireEab: config.acmeRequireEab ?? false,
-                acmeAllowedChallengeTypes: config.acmeAllowedChallengeTypes || '',
+                acmeAllowedChallengeTypes: servedChallengeTypes(config.acmeAllowedChallengeTypes),
                 acmeAllowPrivateAddressValidation: config.acmeAllowPrivateAddressValidation ?? false,
                 msaeAllowUsernameToken: config.msaeAllowUsernameToken ?? true,
                 msaeAllowKerberos: config.msaeAllowKerberos ?? false,
@@ -397,7 +464,6 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
         } else {
             setForm({
                 enabled: false, signingProfileId: '', certProfileId: '',
-                isPublicVisible: true,
                 estRequireClientCert: false, estHttpAuthEnabled: false,
                 scepChallengeRequired: true,
                 cmpRequireSignature: false, cmpSignerConfigured: true,
@@ -413,7 +479,6 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
             enabled: form.enabled,
             signingProfileId: form.signingProfileId || null,
             certProfileId: form.certProfileId || null,
-            isPublicVisible: form.isPublicVisible,
         };
         if (protocol === 'EST') {
             base.estRequireClientCert = form.estRequireClientCert;
@@ -424,7 +489,8 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
             base.cmpRequireSignature = form.cmpRequireSignature;
         } else if (protocol === 'ACME') {
             base.acmeRequireEab = form.acmeRequireEab;
-            base.acmeAllowedChallengeTypes = form.acmeAllowedChallengeTypes || null;
+            // Always the string: '' removes a restriction, where null would leave the stored one.
+            base.acmeAllowedChallengeTypes = servedChallengeTypes(form.acmeAllowedChallengeTypes);
             base.acmeAllowPrivateAddressValidation = form.acmeAllowPrivateAddressValidation;
         } else if (protocol === 'MSAE') {
             base.msaeAllowUsernameToken = form.msaeAllowUsernameToken;
@@ -519,19 +585,6 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                         )}
                     </div>
 
-                    {/* Visibility & Access Control */}
-                    <div className="border-t border-line pt-3">
-                        <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wider mb-2">Visibility &amp; Access</h4>
-                        <div className="space-y-3">
-                            <ToggleField size="md" labelSide="left"
-                                label="Show on Public Portal"
-                                description="When unchecked, this protocol endpoint won't appear on the public portal for this CA"
-                                checked={form.isPublicVisible}
-                                onChange={(v) => setForm({ ...form, isPublicVisible: v })}
-                            />
-                        </div>
-                    </div>
-
                     {/* Protocol-specific fields */}
                     <div className="border-t border-line pt-3">
                         <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wider mb-2">{protocol} Settings</h4>
@@ -598,7 +651,7 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                                             );
                                         })}
                                     </div>
-                                    <p className="text-[10px] text-ink-muted mt-1">Leave all unchecked to allow all challenge types.</p>
+                                    <p className="text-[10px] text-ink-muted mt-1">Leave both unchecked to allow both challenge types.</p>
                                 </div>
                             </div>
                         )}

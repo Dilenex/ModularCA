@@ -265,6 +265,20 @@ const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, onChange, o
                     </div>
                     )}
                 </div>
+                {/* The console's own certificate: a key the browser or this host cannot use
+                    leaves the console unreachable. The choice stays; the warning says what it risks. */}
+                {(data.keyAlgorithm === 'ML-DSA' || data.keyAlgorithm === 'SLH-DSA') && (
+                    <p id="webTlsKeyWarning" role="note" className="text-xs text-warn">
+                        ⚠ Post-quantum web TLS may not be supported yet: most browsers and clients refuse such a
+                        certificate, and the console may be unreachable. A later reissue or renewal uses ECDSA or RSA.
+                    </p>
+                )}
+                {data.keyAlgorithm === 'Ed25519' && (
+                    <p id="webTlsKeyWarning" role="note" className="text-xs text-warn">
+                        ⚠ Ed25519 web TLS may not be supported: some hosts cannot load the key and many browsers
+                        refuse it, so the console may be unreachable. A later reissue or renewal uses ECDSA or RSA.
+                    </p>
+                )}
             </div>
 
             {/* Validity */}

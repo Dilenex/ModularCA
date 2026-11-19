@@ -1,6 +1,4 @@
 using System.IO.Compression;
-using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -60,7 +58,8 @@ public sealed class UnattendedRestoreDrillTests(ITestOutputHelper output)
             host.Incarnation = "unattended-drill";
             host.TempDirectory = Path.Combine(work, "tmp");
             Directory.CreateDirectory(host.TempDirectory);
-            host.WriteInstallFiles(server.NewLayout(), FreePort(), FreePort());
+            // No node of this install starts: the ports are only written into its files.
+            host.WriteInstallFiles(server.NewLayout(), TestPorts.Next(), TestPorts.Next());
             await host.RunAsync("install", ["--bootstrap"]);
             await host.RunAsync("backup", ["--backup"]);
             var db = host.Databases();
@@ -178,7 +177,9 @@ public sealed class UnattendedRestoreDrillTests(ITestOutputHelper output)
             // The database server does not answer: another status, and still nothing changed.
             var dbYamlPath = Path.Combine(host.ConfigDirectory, "db.yaml");
             var dbYaml = File.ReadAllText(dbYamlPath);
-            File.WriteAllText(dbYamlPath, Regex.Replace(dbYaml, @"(?m)^(\s*Port:\s*)\d+", "${1}" + FreePort()));
+            // The port is held closed for the rest of the drill, so nothing can start answering there.
+            using var noDatabase = TestPorts.Closed();
+            File.WriteAllText(dbYamlPath, Regex.Replace(dbYaml, @"(?m)^(\s*Port:\s*)\d+", "${1}" + noDatabase.Port));
             try
             {
                 var unreachable = await host.ExecuteAsync("restore while the database is unreachable", ["--restore", mounted, "--unattended", "--key-file", keyFile]);
@@ -430,11 +431,4 @@ public sealed class UnattendedRestoreDrillTests(ITestOutputHelper output)
         return (string)(await new NpgsqlCommand(sql, conn).ExecuteScalarAsync())!;
     }
 
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        try { return ((IPEndPoint)listener.LocalEndpoint).Port; }
-        finally { listener.Stop(); }
-    }
 }

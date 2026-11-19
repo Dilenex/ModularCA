@@ -149,8 +149,10 @@ if (args.Contains("--reset", StringComparer.OrdinalIgnoreCase))
     if (!args.Contains("--force", StringComparer.OrdinalIgnoreCase))
     {
         Console.WriteLine("ERROR: --reset requires --force to confirm destructive operation.");
-        Console.WriteLine("Usage: dotnet run --reset --force --confirm-db-name <database-name>");
-        Console.WriteLine("       dotnet run --reset --force --confirm-db-name <database-name> --ci-no-confirm");
+        Console.WriteLine("Usage: ModularCA.API --reset --force --confirm-db-name <database-name>");
+        Console.WriteLine("       ModularCA.API --reset --force --ci-no-confirm");
+        Console.WriteLine("       (on an installed instance, with the service stopped:");
+        Console.WriteLine("        sudo -u modularca /opt/modularca/ModularCA.API --reset --force --confirm-db-name <database-name>)");
         Console.WriteLine("WARNING: This will destroy ALL data (databases, keystores, config).");
         Console.WriteLine("         After reset, run normally to access the web setup wizard.");
         Console.WriteLine();
@@ -202,11 +204,17 @@ if (args.Contains("--reset", StringComparer.OrdinalIgnoreCase))
     // the reset leaves evidence on every configured sink before the data is gone.
     Log.Warning("Operator triggered factory reset (--reset --force) confirmDbName={ConfirmDbName} ciNoConfirm={CiNoConfirm}",
         confirmDbName ?? "(none supplied)", ciNoConfirm);
-    var exitCode = BootstrapModularCA.FactoryReset(confirmDbName);
+    // The signer's own directory holds keystore.yaml and the signer's db.yaml when --role signer
+    // --signer-dir names one; the reset deletes both there, and names what it could not reach
+    // when the signer is apart.
+    var resetWithoutSigner = false;
+    try { resetWithoutSigner = !ModularCA.API.Startup.ProcessRoles.Parse(args).HasFlag(ModularCA.API.Startup.ProcessRole.Signer); }
+    catch (ArgumentException) { /* an unreadable --role says nothing about where the signer is */ }
+    var exitCode = BootstrapModularCA.FactoryReset(confirmDbName, signerPaths, absentSignerDirectory, resetWithoutSigner);
     if (exitCode == 0)
     {
-        Console.WriteLine("\nFactory reset complete. Run the application normally to access the setup wizard.");
-        Console.WriteLine("   dotnet run");
+        Console.WriteLine("\nFactory reset complete. Start the instance normally to access the setup wizard:");
+        Console.WriteLine("   sudo systemctl start modularca      (or run ModularCA.API where it is not a service)");
     }
     Environment.Exit(exitCode);
 }
@@ -1063,6 +1071,11 @@ Log.Information("Process roles: {Roles}", string.Join(",", activeRoles.Names));
 // bootstrap creates the schema. An ingress-only process reads the application database (the
 // listener's trust anchors) and never the audit database, and applies no migration.
 // What the continuity step below found, for /health/ready.
+// The keystores of this process when the settings step below unlocked them for the whole start,
+// or why it could not. See there; the signer further down runs on the same unlock.
+ModularCA.Keystore.Signing.SignerBootstrap? unlockedForStart = null;
+Exception? unlockForStartFailure = null;
+
 var continuityState = new ModularCA.API.Startup.ContinuityStartState();
 // The lock this node holds on the application database for as long as it runs, on a connection
 // of its own: a restore that finds it held is refused, and this start waits for, or gives way
@@ -1108,9 +1121,35 @@ if (!isSetupMode)
             // The secrets come back through a signer: the remote one this node is configured
             // for, or this process's own keystore. An ingress holds no key and uses no secret.
             var settingsSignerIsRemote = !processRoles.HasFlag(ModularCA.API.Startup.ProcessRole.Signer) && config.Signer.IsRemote;
+
+            // One unlock for the whole start. The settings step needs a signer to unwrap the
+            // secrets, and the node needs one to run on; each used to unlock the keystores for
+            // itself, and deriving the keys is slow on purpose, so a start spent twice as long
+            // on it as it had to. When this process will hold the signer over the same files,
+            // they are unlocked here once and both use the result. A failure here decides
+            // nothing: the settings step is told, and the place below that has always decided
+            // between refusing to start and starting locked makes its own attempt and decides.
+            if (!isSetupMode && !ingressOnly && !settingsSignerIsRemote
+                && SameFile(signerPaths.KeystoreYamlPath, Path.Combine(AppContext.BaseDirectory, "config", "keystore.yaml"))
+                && SameFile(signerPaths.KeystoresDirectory, Path.Combine(AppContext.BaseDirectory, "keystores")))
+            {
+                try
+                {
+                    unlockedForStart = ModularCA.Keystore.Signing.SignerBootstrap.Unlock(
+                        yamlPath: Path.Combine(AppContext.BaseDirectory, "config", "keystore.yaml"),
+                        keystorePath: Path.Combine(AppContext.BaseDirectory, "keystores"),
+                        dbConnectionString: appConnStr);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    unlockForStartFailure = ex;
+                }
+            }
+
             var settingsOutcome = await ModularCA.API.Startup.SettingsStartup.RunAsync(config, envOverlay, settingsPersistence, controlActive,
                 ingressOnly ? null : new ModularCA.API.Startup.SettingsStartup.SignerAccess(
-                    settingsSignerIsRemote, signerPaths.KeystoresDirectory, signerPaths.KeystoreYamlPath));
+                    settingsSignerIsRemote, signerPaths.KeystoresDirectory, signerPaths.KeystoreYamlPath,
+                    unlockedForStart, unlockForStartFailure));
             // A node started before its signer listens (a pod or two units started together)
             // reads the wrapped secrets in the background once the signer answers, and its
             // health says not ready until then: SignerSecretsRetryService.
@@ -1265,7 +1304,7 @@ builder.Services.AddSingleton<ModularCA.Shared.Interfaces.IEntitlementService>(s
     {
         // An unreadable file is the free edition, same as an absent one. Logged via the service
         // below rather than here so there is a single place that reports licence state.
-        Serilog.Log.Warning(ex, "Licence file at {Path} could not be read", licensePath);
+        Serilog.Log.Warning(ex, "License file at {Path} could not be read", licensePath);
     }
 
     return new ModularCA.Core.Services.EntitlementService(
@@ -1745,6 +1784,11 @@ if (isSetupMode || signerIsRemote || ingressOnly)
 {
     signerBootstrap = ModularCA.Keystore.Signing.SignerBootstrap.Locked();
 }
+else if (unlockedForStart != null)
+{
+    // Unlocked once already, for the settings step: the same files, the same database.
+    signerBootstrap = unlockedForStart;
+}
 else
 {
     try
@@ -1792,6 +1836,12 @@ else
         signerBootstrap = ModularCA.Keystore.Signing.SignerBootstrap.Locked();
     }
 }
+
+// Whether two paths name the same file or directory, however each was spelled.
+static bool SameFile(string a, string b)
+    => string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+        Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
 // Distinguishes "this keystore failed its integrity checks" from "this keystore could not be
 // read at all". Only the former is fatal — see the catch blocks above. SecurityException covers
@@ -1968,6 +2018,10 @@ builder.Services.AddScoped<ILdapPublisherPolicyService, LdapPublisherPolicyServi
 // ASP.NET Core Data Protection.
 builder.Services.AddScoped<ModularCA.Shared.Interfaces.ILdapSecretProtector,
     ModularCA.API.Services.DataProtectionLdapSecretProtector>();
+// The names the rate-limit middleware has a bucket for, so the reader can tell a stored row that
+// limits nothing and warn about it once, at the first load.
+builder.Services.AddSingleton(new ModularCA.Core.Services.ProtocolRateLimitNames(
+    ModularCA.API.Middleware.ProtocolRateLimitMiddleware.CanonicalProtocolOrNull));
 builder.Services.AddScoped<IProtocolRateLimitService, ProtocolRateLimitService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<IProtocolAuditService, ProtocolAuditService>();

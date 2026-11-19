@@ -63,7 +63,11 @@ public abstract class RestoreDrillTests(ITestOutputHelper output)
     protected async Task DrillAsync(NewHost newHost)
     {
         await using var server = await DrillServer.CreateAsync(Environment.GetEnvironmentVariable(ServerVariable)!);
-        var (httpsPort, httpPort) = (FreePort(), FreePort());
+        // The node is a process of its own and reads its ports from the files written for it,
+        // and the drill starts it on them many times: the numbers come from the allocator, from
+        // outside the range the operating system assigns from, so nothing is given them by
+        // chance between two starts.
+        var (httpsPort, httpPort) = (TestPorts.Next(), TestPorts.Next());
         var work = Path.Combine(Path.GetTempPath(), $"modularca-drill-{Guid.NewGuid():N}"[..40]);
         Directory.CreateDirectory(work);
         DrillHost? old = null, restored = null;
@@ -515,14 +519,6 @@ public abstract class RestoreDrillTests(ITestOutputHelper output)
                 // Not elevated, or the store is not there: nothing this drill can clean.
             }
         }
-    }
-
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        try { return ((IPEndPoint)listener.LocalEndpoint).Port; }
-        finally { listener.Stop(); }
     }
 
     /// <summary>Polls <paramref name="probe"/> until it returns a value; fails with <paramref name="failure"/> when it never does.</summary>

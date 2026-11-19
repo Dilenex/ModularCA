@@ -23,6 +23,47 @@ const CERTBOT_COMMAND = `REQUESTS_CA_BUNDLE=<path-to>/root.pem certbot certonly 
   --server https://<ca-host>:<https-port>/acme/<ca-label>/directory \\
   -d <host.example.com>`;
 
+const ACMESH_ISSUE_COMMAND = `acme.sh --issue --standalone \\
+  --server https://<ca-host>:<https-port>/acme/<ca-label>/directory \\
+  --ca-bundle <path-to>/root.pem \\
+  -d <host.example.com>`;
+
+const ACMESH_EAB_COMMAND = `acme.sh --register-account \\
+  --server https://<ca-host>:<https-port>/acme/<ca-label>/directory \\
+  --ca-bundle <path-to>/root.pem \\
+  --eab-kid <key-id> \\
+  --eab-hmac-key <hmac-key>`;
+
+const ACMESH_INSTALL_COMMAND = `acme.sh --install-cert -d <host.example.com> \\
+  --key-file <path-to>/<host.example.com>.key \\
+  --fullchain-file <path-to>/<host.example.com>-fullchain.pem`;
+
+const ISSUER_DOWNLOAD_COMMAND = `curl -fsS -H 'Accept: application/x-pem-file' \\
+  -o issuer.pem <public-base-url>/ca/<ca-label>
+
+# issued by a root CA: the chain is the root itself
+cp issuer.pem ca-chain.pem
+# issued by an intermediate CA: add the root from step 6
+cat issuer.pem root.pem > ca-chain.pem`;
+
+const OCSP_COMMAND = `# the OCSP address the certificate carries
+openssl x509 -in cert.pem -noout -ocsp_uri
+
+openssl ocsp -issuer issuer.pem -cert cert.pem -CAfile ca-chain.pem \\
+  -url <public-base-url>/ocsp`;
+
+const CRL_COMMAND = `# the CRL address the certificate carries
+openssl x509 -in cert.pem -noout -ext crlDistributionPoints
+
+curl -fsS -H 'Accept: application/x-pem-file' \\
+  -o ca.crl.pem <public-base-url>/crl/<ca-label>
+
+# when it was signed, when the next is due, and the revoked serial numbers
+openssl crl -in ca.crl.pem -noout -text
+
+# check the certificate against it
+openssl verify -crl_check -CAfile ca-chain.pem -CRLfile ca.crl.pem cert.pem`;
+
 function DocLink({ to, children }: { to: string; children: ReactNode }) {
     return <Link to={to} className={proseLinkClass}>{children}</Link>;
 }
@@ -126,6 +167,11 @@ export default function QuickStart() {
                         <li>Select <Ui>Create Intermediate CA</Ui>.</li>
                     </ol>
                     <p>
+                        An <Ui>(i)</Ui> beside each field of the panel opens what the field is for, underneath it:{' '}
+                        <Ui>Space</Ui>, root or intermediate, <Ui>Common Name</Ui>, <Ui>Key Algorithm</Ui>,{' '}
+                        <Ui>Key Size</Ui>, <Ui>Validity</Ui>, <Ui>Label</Ui>, <Ui>Parent CA</Ui> and key ceremonies.
+                    </p>
+                    <p>
                         <Ui>It worked when</Ui> the panel says &ldquo;Intermediate CA created successfully&rdquo; and
                         the table has a new row of type &ldquo;Intermediate&rdquo;. If the button reads{' '}
                         <Ui>Start Intermediate CA Ceremony</Ui> instead, the space requires a key ceremony, and
@@ -184,7 +230,7 @@ export default function QuickStart() {
                             Under <Ui>Step 1: CA and Profiles</Ui>, choose the <Ui>Certificate Authority</Ui>, the{' '}
                             <Ui>Request Profile</Ui> &ldquo;Web Server (ACME)&rdquo; and the{' '}
                             <Ui>Certificate Profile</Ui> &ldquo;TLS Server&rdquo;. The <Ui>Signing Profile</Ui> follows
-                            the CA.
+                            the CA. The <Ui>(i)</Ui> beside each of the four fields says what it is for.
                         </li>
                         <li>
                             Under <Ui>Step 2: Key</Ui>, keep <Ui>Paste CSR</Ui> and paste the contents of the{' '}
@@ -239,6 +285,9 @@ export default function QuickStart() {
                             <Ui>You have the directory URL.</Ui> Open <ConsoleLink to="/admin/acme">ACME</ConsoleLink>,
                             choose the CA in the <Ui>ACME Endpoints</Ui> card, and copy <Ui>Directory URL</Ui>. Its
                             shape is <Code>{'https://<ca-host>:<https-port>/acme/<ca-label>/directory'}</Code>.
+                            People with no administrative role find the same URL on the self-service{' '}
+                            <ConsoleLink to="/user/acme">ACME</ConsoleLink> page, under <Ui>CA Information</Ui>; the
+                            public pages no longer show it.
                         </li>
                         <li>
                             <Ui>The client trusts this instance.</Ui> On a default install the console&rsquo;s own
@@ -251,6 +300,12 @@ export default function QuickStart() {
                         private and loopback addresses. For internal hosts, turn on{' '}
                         <Ui>Allow Private Address Validation (HTTP-01)</Ui> in the ACME card of Protocol Config.
                     </Notice>
+                    <p>
+                        With <Ui>Require External Account Binding</Ui> on in the ACME card of Protocol Config, a
+                        client must register with an EAB key or it is refused. Create one under <Ui>EAB Keys</Ui> on
+                        the <ConsoleLink to="/admin/acme">ACME</ConsoleLink> page and hand its key ID and HMAC key
+                        to whoever runs the client; the self-service ACME page tells them the CA requires it.
+                    </p>
                     <p>Then, on the host that needs the certificate, with port 80 free and reachable from the CA:</p>
                     <CodeBlock label="Command that requests a certificate with certbot">{CERTBOT_COMMAND}</CodeBlock>
                     <p>
@@ -264,6 +319,27 @@ export default function QuickStart() {
                         usual schedule, against the same directory. Each build of ModularCA is tested for first issuance
                         over http-01 with certbot, acme.sh, Caddy and Traefik.
                     </p>
+                    <p>
+                        <Ui>The same with acme.sh.</Ui> <Code>--server</Code> takes the directory URL, and{' '}
+                        <Code>--ca-bundle</Code> the root certificate you downloaded above, so that acme.sh trusts
+                        this instance. Standalone mode answers the http-01 check itself on port 80:
+                    </p>
+                    <CodeBlock label="Command that requests a certificate with acme.sh">{ACMESH_ISSUE_COMMAND}</CodeBlock>
+                    <p>
+                        Where the CA requires external account binding, register the account first, with the key ID
+                        and the HMAC key of an EAB key from the <ConsoleLink to="/admin/acme">ACME</ConsoleLink> page.
+                        The console shows the HMAC key once, when the key is created, and an EAB key registers one
+                        account. Then run the issue command above.
+                    </p>
+                    <CodeBlock label="Command that registers an acme.sh account with an external account binding">{ACMESH_EAB_COMMAND}</CodeBlock>
+                    <p>
+                        <Ui>It worked when</Ui> acme.sh prints the paths of the certificate, the key and the full
+                        chain it saved, and the certificate appears in{' '}
+                        <ConsoleLink to="/admin/certificates">All Certificates</ConsoleLink>. Copy them to where
+                        your server reads them with acme.sh&rsquo;s own install command, not by hand, so that a
+                        renewal puts the new files in the same place:
+                    </p>
+                    <CodeBlock label="Command that copies the issued certificate and key to where a server reads them">{ACMESH_INSTALL_COMMAND}</CodeBlock>
                 </Step>
 
                 <Step number={7} title="Revoke a certificate, and see where its status is published" id="revoke">
@@ -302,6 +378,45 @@ export default function QuickStart() {
                         changed it). Every system that checks your certificates must be able to reach that port, or
                         revocation checking fails.
                     </Notice>
+                    <p>
+                        <Ui>Check a certificate&rsquo;s status with OpenSSL.</Ui> This is what a relying system
+                        does, so it also proves that the addresses can be reached. The CRL and CA certificate
+                        addresses name the CA by its label; the OCSP address is the same for every CA, and the
+                        responder finds the CA from the request. You need the certificate as <Code>cert.pem</Code>,
+                        the certificate of the CA that issued it, and a file with that CA and the root above it:
+                    </p>
+                    <CodeBlock label="Commands that download the issuing CA certificate and build the chain file">{ISSUER_DOWNLOAD_COMMAND}</CodeBlock>
+                    <p>Ask the OCSP responder about the one certificate:</p>
+                    <CodeBlock label="Commands that check a certificate's status over OCSP with OpenSSL">{OCSP_COMMAND}</CodeBlock>
+                    <p>
+                        OpenSSL prints <Code>Response verify OK</Code> when the answer is signed by a responder
+                        the chain file vouches for, then <Code>cert.pem: good</Code>, or{' '}
+                        <Code>cert.pem: revoked</Code> with the revocation time and reason.
+                    </p>
+                    <p>
+                        The answer is signed by the CA&rsquo;s OCSP responder certificate, which that CA issued
+                        itself, and it carries that certificate and the CA&rsquo;s own. (Where the security
+                        policy allows it and a CA has no responder certificate, the CA signs the answer
+                        itself.) That is why the chain
+                        file needs only the CA and, for an intermediate, the root above it. OpenSSL adds a
+                        nonce to its request and the responder sends the same nonce back, so the command needs
+                        no <Code>-no_nonce</Code>.
+                    </p>
+                    <p>Or fetch the CRL and check the certificate against it:</p>
+                    <CodeBlock label="Commands that download a CA's CRL and check a certificate against it with OpenSSL">{CRL_COMMAND}</CodeBlock>
+                    <p>
+                        <Code>openssl verify</Code> ends with <Code>cert.pem: OK</Code> for a certificate that is
+                        not on the list, and reports &ldquo;certificate revoked&rdquo; for one that is. Without
+                        the <Code>Accept</Code> header the CRL address answers in DER, the form relying systems
+                        fetch; read that file with <Code>openssl crl -inform DER</Code>.
+                    </p>
+                    <p>
+                        To find a certificate from OpenSSL&rsquo;s output in the console, use its serial
+                        number. <Code>openssl x509 -in cert.pem -noout -serial</Code> prints it as the console
+                        shows it: upper-case hex in whole octets, such as <Code>02C06F</Code>. A search or an
+                        address in the console takes the serial with or without its leading zero, in either
+                        case, with or without colons.
+                    </p>
                 </Step>
 
                 <Step number={8} title="Take a backup, and move its key off the host" id="backup">
@@ -507,11 +622,24 @@ export default function QuickStart() {
                         <li>
                             <ConsoleLink to="/admin/dashboard">Dashboard</ConsoleLink>: <Ui>Crash course</Ui> visits
                             the pages used most, and <Ui>Walkthrough</Ui>, beside a page's heading, points
-                            out the parts of that page. Neither changes anything.
+                            out the parts of that page. <Ui>Elaborate</Ui>, on a stop that has it, goes through
+                            the parts of that section one at a time. None of them changes anything.
                         </li>
                         <li>
-                            <DocLink to="/ui/admin">Admin UI guide</DocLink>: a page-by-page tour. Parts of it describe
-                            an earlier layout of the navigation.
+                            The console works on a phone: below a width of 768 pixels each row of a table becomes a
+                            card, with the remaining columns behind <Ui>All fields</Ui>.
+                        </li>
+                        <li>
+                            This documentation needs sign-in and shows each account the pages for its role:
+                            administrator, operator, auditor or requester. The book icon in the top bar opens it.
+                        </li>
+                        <li>
+                            The public pages, at <Code>/public</Code>, need no sign-in and show one sentence about
+                            the product, <Ui>CA Certificates</Ui> with each SHA-256 fingerprint, and{' '}
+                            <Ui>CRL Downloads</Ui>. Give relying parties that address.
+                        </li>
+                        <li>
+                            <DocLink to="/ui/admin">Admin UI guide</DocLink>: a page-by-page tour.
                         </li>
                         <li>
                             <DocLink to="/architecture/certificate-issuance">Certificate Issuance</DocLink>: how a

@@ -65,6 +65,25 @@ public class AdminProtocolConfigController(
         "system-signing-ca",
     };
 
+    /// <summary>The protocols that have a per-CA configuration, in the order the console lists them.</summary>
+    private static readonly string[] ConfigurableProtocols = ["EST", "SCEP", "CMP", "ACME", "OCSP", "MSAE"];
+
+    /// <summary>
+    /// The protocols switched on instance-wide, as upper-case names
+    /// (<c>{ enabledProtocols: ["ACME", "EST", ...] }</c>): each protocol this page configures
+    /// whose system feature flag is on. The protocol configuration page reads it to leave out a
+    /// protocol the instance does not serve; it replaces the list the anonymous
+    /// <c>/api/v1/public/info</c> used to carry. A read under the controller's policy.
+    /// </summary>
+    [HttpGet("system-protocols")]
+    public IActionResult GetSystemProtocols()
+        => Ok(new
+        {
+            enabledProtocols = ConfigurableProtocols
+                .Where(p => _featureFlags.IsEnabled(ProtocolCompatibility.FeatureFlagName(p)))
+                .ToArray(),
+        });
+
     /// <summary>
     /// Get the protocol configs for a given CA that this system can actually run: a protocol
     /// turned off by its system feature flag is left out of the listing, and each remaining row
@@ -103,10 +122,6 @@ public class AdminProtocolConfigController(
                 SigningProfileName = c.SigningProfile != null ? c.SigningProfile.Name : null,
                 c.CertProfileId,
                 CertProfileName = c.CertProfile != null ? c.CertProfile.Name : null,
-                // Consumed by PublicCaCertController when deciding what to advertise. It was
-                // absent from this projection, so the admin UI's "Show on Public Portal"
-                // toggle read undefined, defaulted to on, and could never be turned off.
-                c.IsPublicVisible,
                 // EST
                 c.EstRequireClientCert,
                 c.EstHttpAuthEnabled,
@@ -144,7 +159,6 @@ public class AdminProtocolConfigController(
                 x.Config.Id, x.Config.CaId, x.Config.Protocol, x.Config.Enabled,
                 x.Config.SigningProfileId, x.Config.SigningProfileName,
                 x.Config.CertProfileId, x.Config.CertProfileName,
-                x.Config.IsPublicVisible,
                 x.Config.EstRequireClientCert, x.Config.EstHttpAuthEnabled,
                 x.Config.ScepChallengeRequired, x.Config.CmpRequireSignature, x.Config.CmpSignerConfigured,
                 x.Config.AcmeRequireEab, x.Config.AcmeAllowedChallengeTypes, x.Config.AcmeAllowPrivateAddressValidation,
@@ -155,7 +169,8 @@ public class AdminProtocolConfigController(
     }
 
     /// <summary>
-    /// Create or update a protocol config for a CA. A certificate profile outside the CA's scope
+    /// Create or update a protocol config for a CA. A body that still sends
+    /// <c>isPublicVisible</c> is accepted and the field ignored. A certificate profile outside the CA's scope
     /// (<see cref="ModularCA.Core.Authorization.CertProfileScope"/>) is refused (400), and so is a
     /// signing profile that does not issue from this CA's certificate.
     /// Requires step-up MFA verification via the X-MFA-Token header.
@@ -241,7 +256,6 @@ public class AdminProtocolConfigController(
         config.IsEnabled = request.Enabled;
         config.SigningProfileId = request.SigningProfileId ?? config.SigningProfileId;
         config.CertProfileId = request.CertProfileId ?? config.CertProfileId;
-        config.IsPublicVisible = request.IsPublicVisible ?? config.IsPublicVisible;
 
         // Protocol-specific fields
         // Capture the prior EST auth state so we can detect when an admin is turning OFF the
@@ -352,8 +366,9 @@ public class ProtocolConfigUpdateRequest
     public Guid? CertProfileId { get; set; }
 
     /// <summary>
-    /// Whether this protocol endpoint is advertised on the public portal. Null leaves the
-    /// stored value alone.
+    /// No longer read. The public pages list no enrollment endpoint, so there is nothing to show
+    /// or hide; the field is still accepted so a client that sends it is not refused, and its
+    /// value is not stored.
     /// </summary>
     public bool? IsPublicVisible { get; set; }
     // EST
@@ -370,7 +385,11 @@ public class ProtocolConfigUpdateRequest
     // ACME
     /// <summary>ACME: require an external account binding when an account registers (RFC 8555 §7.3.4).</summary>
     public bool? AcmeRequireEab { get; set; }
-    /// <summary>ACME: comma-separated challenge types offered, e.g. <c>http-01,dns-01,tls-alpn-01</c>; empty allows all.</summary>
+    /// <summary>
+    /// ACME: comma-separated challenge types offered, of the two that are served: <c>http-01</c>
+    /// and <c>dns-01</c> (e.g. <c>dns-01</c>). Empty allows both, and clears a restriction; null
+    /// leaves the stored value. Any other name is ignored when the value is read.
+    /// </summary>
     public string? AcmeAllowedChallengeTypes { get; set; }
     /// <summary>ACME: let the http-01 validator connect to private, loopback and link-local addresses, for private PKI.</summary>
     public bool? AcmeAllowPrivateAddressValidation { get; set; }

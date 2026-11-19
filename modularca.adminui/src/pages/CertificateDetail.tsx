@@ -70,7 +70,7 @@ export const REVOCATION_REASON_HELP: Record<string, string> = {
     Unspecified: 'No reason recorded. Permanent, and it cannot be changed later.',
     KeyCompromise: 'The private key may have leaked. Permanent, and some clients hard-fail on it.',
     CACompromise: 'The issuing CA\'s own key is suspected compromised; use it only for CA certificates, and expect every certificate under that CA to be distrusted. Permanent.',
-    AffiliationChanged: 'The subject\'s name or organisation is no longer accurate, but the key itself is not suspected. Permanent.',
+    AffiliationChanged: 'The subject\'s name or organization is no longer accurate, but the key itself is not suspected. Permanent.',
     Superseded: 'Replaced by a new certificate; the normal choice after a reissue. Permanent.',
     CessationOfOperation: 'The service or device this certificate identified has been decommissioned and will not return. Permanent.',
     CertificateHold: 'The only reversible reason. The hold can be lifted from the certificate\'s page.',

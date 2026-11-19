@@ -233,7 +233,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     // would hold that height on every page; there it is the last thing in the page's own scroll,
     // where it is still on every page. One copy is rendered, in one place or the other.
     const sourceFooter = (
-        <footer className={narrow ? 'mt-4 border-t border-line bg-raised px-4 py-3' : 'flex-shrink-0 border-t border-line bg-raised px-4 py-2'}>
+        <footer className={narrow ? 'flex-shrink-0 border-t border-line bg-raised px-4 py-3' : 'flex-shrink-0 border-t border-line bg-raised px-4 py-2'}>
             <SourceNotice version={__APP_VERSION__} commit={__APP_COMMIT__} />
         </footer>
     );
@@ -356,8 +356,13 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                     ends on another page than it began returns focus here. `relative` keeps
                     visually hidden text (`sr-only`, absolutely positioned) inside this scroll
                     region; placed against the page instead, it would make the window scroll. */}
-                <main id="content" role="main" tabIndex={-1} className="relative flex-1 overflow-y-auto bg-ground outline-none">
+                <main id="content" role="main" tabIndex={-1}
+                    className={`relative flex-1 overflow-y-auto bg-ground outline-none ${narrow ? 'flex flex-col' : ''}`}>
                     {children}
+                    {/* On a phone the notice ends the page's own scroll. The spacer takes what a
+                        short page leaves, so the notice sits at the bottom of the screen and not
+                        in the middle of it, under a page that does not fill the screen. */}
+                    {narrow && <div className="flex-1 min-h-4" aria-hidden="true" />}
                     {narrow && sourceFooter}
                 </main>
                 {/* The live audit tail reads admin audit endpoints; self-service users cannot. */}

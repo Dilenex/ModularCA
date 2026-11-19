@@ -137,7 +137,7 @@ const NON_TOGGLEABLE_JOBS = new Set<string>(['AcmeCleanup', 'ProtocolCleanup', '
 function jobResultBadge(result: SchedulerJob['lastResult']): React.ReactElement {
     if (result === 'success') return <StatusBadge status="active" label="success" />;
     if (result === 'failed') return <StatusBadge status="revoked" label="failed" />;
-    if (result === 'cancelled') return <StatusBadge status="held" label="cancelled" />;
+    if (result === 'cancelled') return <StatusBadge status="held" label="canceled" />;
     return <StatusBadge status="disabled" label="never run" />;
 }
 
@@ -553,7 +553,7 @@ const SchedulerConfigSection: React.FC<{ health: SchedulerHealth | null; onChang
                         <input type="text" inputMode="numeric" value={defaultTimeout}
                             onChange={(e) => setDefaultTimeout(e.target.value.replace(/\D/g, ''))} className={inputClass} />
                         {!timeoutOk && <p className="text-[10px] text-crit mt-1">Must be a positive integer.</p>}
-                        <FieldHint>A run longer than this is cancelled and counted as a failure. Applies to jobs without their own timeout; a per-job timeout set on the job page takes precedence.</FieldHint>
+                        <FieldHint>A run longer than this is canceled and counted as a failure. Applies to jobs without their own timeout; a per-job timeout set on the job page takes precedence.</FieldHint>
                     </div>
                     <div>
                         <label className={labelClass}>Consecutive Failure Alert Threshold</label>

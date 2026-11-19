@@ -1,3 +1,5 @@
+import { Sequence } from '../components/Diagrams';
+
 export default function AuthFlowDiagram() {
     return (
         <div className="max-w-4xl mx-auto">
@@ -7,73 +9,37 @@ export default function AuthFlowDiagram() {
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
                 ModularCA uses a multi-layered authentication model combining password-based login (local or LDAP),
                 multi-factor authentication (MFA via TOTP, WebAuthn, and mTLS), JWT tokens with refresh rotation,
-                certificate-based login, and operation-scoped step-up MFA for sensitive actions. All auth endpoints
-                are exposed at both <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/auth/*</code> (canonical
-                short URL) and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/api/v1/auth/*</code> (legacy path).
+                certificate-based login, and operation-scoped step-up MFA for sensitive actions. The sign-in endpoints
+                are served at both <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/auth/*</code>, the
+                short address this page uses, and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/api/v1/auth/*</code>.
             </p>
 
             {/* Flow Diagram */}
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Authentication Sequence</h2>
-                <div className="bg-sunken rounded p-4 data-mono overflow-x-auto mb-4">
-                    <pre className="text-ink">{`
-  Client                        Server                      Database
-    |                              |                            |
-    |  POST /api/v1/auth/login     |                            |
-    |  { username, password }      |                            |
-    |----------------------------->|                            |
-    |                              |  Verify credentials        |
-    |                              |--------------------------->|
-    |                              |<---------------------------|
-    |                              |                            |
-    |  200 { mfaRequired: true }   |                            |
-    |<-----------------------------|                            |
-    |                              |                            |
-    |  POST /api/v1/auth/totp/     |                            |
-    |       verify                 |                            |
-    |  { token, code }             |                            |
-    |----------------------------->|                            |
-    |                              |  Validate TOTP/WebAuthn    |
-    |                              |--------------------------->|
-    |                              |<---------------------------|
-    |                              |                            |
-    |  200 { accessToken,          |                            |
-    |        refreshToken }        |                            |
-    |<-----------------------------|                            |
-    |                              |                            |
-    |  GET /api/v1/user/certificates       |                            |
-    |  Authorization: Bearer {jwt} |                            |
-    |----------------------------->|                            |
-    |                              |  Validate JWT claims       |
-    |  200 { certificates }        |                            |
-    |<-----------------------------|                            |
-    |                              |                            |
-    |  --- Sensitive Operation (e.g. revoke) ---                |
-    |                              |                            |
-    |  POST /api/v1/user/          |                            |
-    |  certificates/{serial}/revoke|                            |
-    |  X-Step-Up-Token: {token}    |                            |
-    |----------------------------->|                            |
-    |                              |                            |
-    |  403 { stepUpRequired: true }|                            |
-    |<-----------------------------|                            |
-    |                              |                            |
-    |  POST /api/v1/auth/mfa/      |                            |
-    |       verify-stepup/totp     |                            |
-    |  { code }                    |                            |
-    |----------------------------->|                            |
-    |                              |  Validate MFA again        |
-    |  200 { stepUpToken }         |                            |
-    |<-----------------------------|                            |
-    |                              |                            |
-    |  POST /api/v1/user/          |                            |
-    |  certificates/{serial}/revoke|                            |
-    |  X-Step-Up-Token: {token}    |                            |
-    |----------------------------->|                            |
-    |  200 { success }             |                            |
-    |<-----------------------------|                            |
-`}</pre>
-                </div>
+                <Sequence
+                    label="Signing in with a password and an authenticator code, then calling the API with the access token."
+                    actors={['Browser', 'ModularCA']} colWidth={300}
+                    steps={[
+                        { from: 0, to: 1, text: 'POST /auth/login', sub: 'username, password' },
+                        { at: 1, note: 'Check the password', sub: 'local hash or the directory' },
+                        { from: 1, to: 0, reply: true, text: '200 requiresMfa: true', sub: 'mfaToken, availableMethods' },
+                        { from: 0, to: 1, text: 'POST /auth/totp/verify', sub: 'mfaToken, code' },
+                        { at: 1, note: 'Check the code', sub: 'the mfaToken is spent' },
+                        { from: 1, to: 0, reply: true, text: '200 token, refreshToken', sub: 'expiresAt' },
+                        { from: 0, to: 1, text: 'GET /api/v1/user/certificates', sub: 'Authorization: Bearer token' },
+                        { from: 1, to: 0, reply: true, text: '200 certificates' },
+                    ]}
+                    caption={<>
+                        The browser posts the username and password. For an account with a second factor the
+                        answer carries no session: it says <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">requiresMfa</code> and
+                        gives a short-lived <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">mfaToken</code>, which the browser
+                        sends back with the authenticator code. Only then does the server return the access token
+                        and the refresh token, and the access token goes on every API request as a Bearer header.
+                        A security key takes the same place as the code, at{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/auth/webauthn/assertion</code>. An account with no
+                        second factor receives its tokens from the first answer.
+                    </>} />
             </section>
 
             {/* Authentication Methods */}
@@ -141,8 +107,8 @@ export default function AuthFlowDiagram() {
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     Local passwords are hashed using
-                    PBKDF2-SHA256 with a minimum of 600,000 iterations (auto-rehashed from legacy 100k hashes on
-                    successful login). The password policy of a new install is the NIST SP 800-63B preset: at least 15
+                    PBKDF2 with HMAC-SHA512 at 600,000 iterations (an older hash at 100,000 iterations is
+                    rehashed at a successful login). The password policy of a new install is the NIST SP 800-63B preset: at least 15
                     characters, no required character classes, no scheduled expiry, and a check of every new password
                     against the bundled blocklist. An install made before 0.4.5 keeps the policy it has stored. The
                     policy applies when a password is set or changed, never at sign-in.
@@ -152,10 +118,11 @@ export default function AuthFlowDiagram() {
                     {`{ "username": "admin", "password": "..." }`}
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The login endpoint applies constant-time response budgets (configurable
-                    via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.LoginResponseDelayMs</code>)
-                    and dummy password hashing on every failure path so that user enumeration via timing
-                    side-channels is infeasible. Input is shape-validated (unicode normalization, homoglyph
+                    A sign-in refused for a wrong username or password, or for a disabled or locked account,
+                    is held to a response budget
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.LoginResponseDelayMs</code>, 500 ms
+                    by default; 0 turns it off), and a dummy password is hashed where there is no hash to check,
+                    so a refusal for an unknown username takes as long as one for a wrong password. Input is shape-validated (unicode normalization, homoglyph
                     rejection) before the database is touched.
                 </p>
 
@@ -163,9 +130,17 @@ export default function AuthFlowDiagram() {
                 <p className="text-ink leading-relaxed mb-3">
                     Software-based MFA using authenticator apps (Google Authenticator, Authy, etc.).
                     A shared secret is generated during enrollment and stored encrypted via ASP.NET Data
-                    Protection. Login-flow TOTP verification tolerates one 30-second step of clock drift either way; step-up
-                    verification tolerates 15 seconds either way, so it accepts at most two codes at a time.
+                    Protection. A code has 6 digits and changes every 30 seconds. A TOTP code is checked in
+                    three places, and how much clock drift is tolerated depends on the place:
                 </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>Sign-in</strong> (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/auth/totp/verify</code>) accepts the current code and the one before or after it: one 30-second step either way, so three codes at any moment</li>
+                    <li><strong>Confirming enrollment</strong> (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/auth/totp/verify-setup</code>) accepts the same three</li>
+                    <li><strong>Step-up</strong> (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/auth/mfa/verify-stepup/totp</code>) tolerates 15 seconds either way: the current code, and the previous one in the first 15 seconds of a step or the next one in its last 15 seconds. It never accepts more than two codes at a time</li>
+                    <li>Changing the password, removing the authenticator app or a security key, and removing a client certificate check no code of their own. They need a step-up, so the 15-second rule is the one that applies to them</li>
+                    <li>A code is good once. A code that was used, or an older one, is refused in all three places, so a code used to sign in cannot be used again for a step-up</li>
+                    <li>Five wrong codes within five minutes at sign-in answer 429, and the sign-in has to start again. Wrong TOTP codes do not count toward account lockout</li>
+                </ul>
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
                     POST /auth/totp/setup&nbsp;&nbsp;(returns QR code + secret)<br />
                     POST /auth/totp/verify-setup&nbsp;&nbsp;(complete enrollment)<br />
@@ -221,23 +196,35 @@ export default function AuthFlowDiagram() {
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Account Lockout</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    All login paths (password, LDAP, cert-login, pre-JWT password change) share the same
-                    account lockout mechanism. Failed login attempts are tracked atomically in the database.
+                    An account keeps one count of failed attempts, in the database, and is locked when the
+                    count reaches <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.MaxFailedLoginAttempts</code> (5
+                    by default). The smallest value is 1, so lockout cannot be turned off: given 0, the security-policy
+                    endpoint keeps the stored value and the bootstrap keeps the default.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Temporary lockout:</strong> When <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.LockoutMinutes &gt; 0</code>,
-                        the account is locked for the configured duration after reaching <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.MaxFailedLoginAttempts</code></li>
-                    <li><strong>Permanent lockout:</strong> When <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LockoutMinutes = 0</code>,
-                        the account is hard-locked and requires admin intervention</li>
-                    <li><strong>Concurrent session limit:</strong> Configurable
-                        via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.MaxConcurrentSessions</code>;
-                        excess sessions are revoked FIFO</li>
-                    <li><strong>Tuning:</strong> These knobs live in the DB-backed <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy</code> table and are edited via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PUT /api/v1/admin/security-policy</code> (step-up MFA required), not config.yaml</li>
-                    <li>Account state (disabled, locked, temp-locked) is only revealed after successful
-                        password verification to prevent user enumeration</li>
-                    <li>Lockout events trigger notifications
-                        via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">INotificationService.NotifyAccountLockedAsync</code></li>
+                    <li><strong>What counts:</strong> a wrong local password, a bind the directory refused, a Directory account the directory no longer has, a wrong old password on the password change before sign-in, a client certificate whose chain does not validate (at certificate sign-in and as a second factor), a wrong recovery code, and a wrong password over HTTP Basic on EST or Windows autoenrollment</li>
+                    <li><strong>What does not count:</strong> an unknown username, an unreachable directory, LDAP turned off for a Directory account, a revoked or unknown client certificate, and wrong TOTP codes, security-key attempts and step-up attempts, which have limits of their own</li>
+                    <li><strong>Temporary lockout:</strong> with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.LockoutMinutes</code> above 0 (15
+                        by default) the account is locked for that many minutes. The lock ends by itself, and the count starts again at the next attempt after it</li>
+                    <li><strong>Hard lock:</strong> with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LockoutMinutes = 0</code> the
+                        account stays locked until an administrator unlocks it on the user&apos;s page, or someone on the host runs <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--unlock-user &lt;username&gt;</code>, which also ends the account&apos;s sessions</li>
+                    <li>A correct password sets the count back to zero. An administrator&apos;s unlock also clears a temporary lock</li>
+                    <li>Whether an account is disabled or locked is told only to someone who gave the right password</li>
+                    <li>Every lockout sends the account-locked notification, whichever of these set it: a wrong password at sign-in, a wrong old password on the password change before sign-in or when a signed-in user changes their password, a client certificate whose chain does not validate (at certificate sign-in and as a second factor), a wrong recovery code, or a wrong password over HTTP Basic on EST or Windows autoenrollment</li>
+                    <li>The notification is sent once per lockout, by the attempt that locks the account. Further failed attempts against an account that is already locked send none, so a device that keeps retrying a wrong password is reported once. A new lockout after the previous one has ended sends it again</li>
+                    <li><strong>Concurrent session limit:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.MaxConcurrentSessions</code> (3
+                        by default); a new sign-in keeps the newest sessions and ends the older ones</li>
+                    <li><strong>Where it is set:</strong> the Security Policy card on the Security tab of Settings, or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PUT /api/v1/admin/security-policy</code>, not config.yaml</li>
                 </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    Apart from lockout, sign-in requests are limited by number, and a request over a limit is
+                    answered 429: 10 sign-ins per 5 minutes from one client address, successful ones included,
+                    and 20 failed sign-in or password-change attempts per 30 minutes for one username, after
+                    which further requests for that username are refused until earlier failures leave the window
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.MaxPerUsernameLoginFailures</code>,{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.PerUsernameLoginFailureWindowMinutes</code>;
+                    the Login Protection card of Settings).
+                </p>
             </section>
 
             {/* JWT Claims */}
@@ -253,17 +240,19 @@ export default function AuthFlowDiagram() {
   "sub": "user-uuid",              // User ID (NameIdentifier)
   "jti": "unique-token-id",        // JWT ID (used for revocation + step-up binding)
   "username": "admin",             // Username
-  "email": "admin@example.com",    // Email address
-  "groups": [                      // Group memberships (CA-scoped + system)
-    { "id": "group-uuid", "role": "Admin" },
-    { "id": "group-uuid", "role": "Operator" }
+  "stamp": "...",                  // The account's security stamp; a disable, lock or reset changes it
+  "ghash": "...",                  // Digest of the group memberships; a membership change invalidates the token
+  "groups": [                      // One entry per group, by name (CA-scoped and system)
+    "system-admin",
+    "acme_webserver-ca_operator"
   ],
-  "mfa_setup_required": true,      // Present when user has no TOTP/WebAuthn enrolled
-  "source_ip": "192.168.1.100",    // IP address at token issuance
+  "ip": "192.0.2.10",              // Only when Security.BindJwtToIp is on, with "ipm", the binding mode
+  "mfa_setup_required": "true",    // Only while the account still has to set up a second factor
+  "badge": "badge-uuid",           // Only while an access badge is worn, with "badgen", its name
   "iat": 1712937600,               // Issued at
-  "exp": 1712941200,               // Expires (configurable via JWT.ExpirationMinutes)
-  "iss": "modularca",              // Issuer (configurable)
-  "aud": "modularca-api"           // Audience (configurable)
+  "exp": 1712938500,               // Expires (JWT.ExpirationMinutes, 15 by default)
+  "iss": "ModularCA",              // Issuer (JWT.Issuer)
+  "aud": "ModularCA-API"           // Audience (JWT.Audience)
 }`}</pre>
                 </div>
 
@@ -279,12 +268,12 @@ export default function AuthFlowDiagram() {
                     <tbody className="text-ink">
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4">Access Token (JWT)</td>
-                            <td className="py-2 pr-4">Configurable (JWT.ExpirationMinutes)</td>
-                            <td className="py-2">Memory (JavaScript variable)</td>
+                            <td className="py-2 pr-4">Configurable (JWT.ExpirationMinutes, 15 by default)</td>
+                            <td className="py-2">The console keeps it in the browser's local storage</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4">Refresh Token</td>
-                            <td className="py-2 pr-4">Configurable (Tokens.RefreshTokenDays); never past SecurityPolicy.MaxSessionLifetimeHours from the sign-in, which wins</td>
+                            <td className="py-2 pr-4">Configurable (Tokens.RefreshTokenDays, 7 by default); never past SecurityPolicy.MaxSessionLifetimeHours from the sign-in, which wins</td>
                             <td className="py-2">Stored SHA-256 hashed in DB; plaintext sent to client</td>
                         </tr>
                         <tr className="border-b border-line">
@@ -305,35 +294,28 @@ export default function AuthFlowDiagram() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Refresh Token Flow</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    When the access token expires, the client automatically uses the refresh token to obtain
-                    a new access token without requiring the user to re-authenticate.
+                    Shortly before the access token expires, the console uses the refresh token to obtain a
+                    new access token, so the person does not sign in again. A request that is answered 401
+                    is not retried: the console drops its tokens and returns to the sign-in page.
                 </p>
-                <div className="bg-sunken rounded p-4 data-mono overflow-x-auto mb-4">
-                    <pre className="text-ink">{`
-  Client                        Server
-    |                              |
-    |  GET /api/v1/user/certificates       |
-    |  Authorization: Bearer {expired-jwt}
-    |----------------------------->|
-    |  401 Unauthorized            |
-    |<-----------------------------|
-    |                              |
-    |  POST /api/v1/auth/refresh   |
-    |  { refreshToken }            |
-    |  DPoP: {proof}               |
-    |----------------------------->|
-    |                              |
-    |  200 { accessToken,          |
-    |        refreshToken }        |
-    |<-----------------------------|
-    |                              |
-    |  GET /api/v1/user/certificates       |
-    |  Authorization: Bearer {new-jwt}
-    |----------------------------->|
-    |  200 { certificates }        |
-    |<-----------------------------|
-`}</pre>
-                </div>
+                <Sequence
+                    label="The console exchanging its refresh token for a new pair shortly before the access token expires."
+                    actors={['Console', 'ModularCA']} colWidth={300}
+                    steps={[
+                        { at: 0, note: 'Access token near its expiry', sub: 'under five minutes left' },
+                        { from: 0, to: 1, text: 'POST /auth/refresh', sub: 'refreshToken, DPoP proof' },
+                        { at: 1, note: 'Revoke it, store its successor', sub: 'same family, one transaction' },
+                        { from: 1, to: 0, reply: true, text: '200 token, refreshToken', sub: 'expiresAt' },
+                        { from: 0, to: 1, text: 'The API request', sub: 'Authorization: Bearer token' },
+                        { from: 1, to: 0, reply: true, text: '200' },
+                    ]}
+                    caption={<>
+                        Before a request, the console looks at the expiry of its access token. With less than five
+                        minutes left it first posts the refresh token, with a DPoP proof from the key the session
+                        is bound to. The server revokes that refresh token, stores its successor in the same
+                        family, and returns a new access token and the new refresh token. The request then goes
+                        out with the new access token.
+                    </>} />
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-4">
                     <p className="text-ink text-sm">
                         <span className="font-semibold">Security note:</span> Refresh tokens are rotated on
@@ -351,18 +333,21 @@ export default function AuthFlowDiagram() {
                         token lifetime: every refresh token, and the access token issued with it, expires at that horizon at the latest</li>
                     <li><strong>Idle timeout:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.SessionIdleTimeoutMinutes</code> revokes
                         tokens that have been inactive too long</li>
-                    <li><strong>IP binding:</strong> Optional
-                        via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.BindRefreshTokenToIp</code> -- rejects
-                        refresh from a different IP (log-only mode available)</li>
-                    <li><strong>Fingerprint binding:</strong> Optional
-                        via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.BindRefreshTokenToFingerprint</code> -- User-Agent
-                        hash binding</li>
+                    <li><strong>Client address:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.BindRefreshTokenToIp</code> (on
+                        by default) records a refresh that comes from another address than the last one in the audit log. It never refuses the refresh</li>
+                    <li><strong>Fingerprint binding:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.BindRefreshTokenToFingerprint</code> (on
+                        by default) binds the token to a hash of the browser&apos;s User-Agent. A refresh from another one is refused and the token revoked, unless <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.AllowRefreshTokenMismatch</code> is on, which logs it and lets it through</li>
                     <li><strong>Account status enforced on refresh:</strong> Locked, disabled, or temporarily locked users cannot refresh</li>
                     <li><strong>Proof of possession (DPoP):</strong> every sign-in that carries a <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">DPoP</code> proof
                         binds the session to the browser&apos;s non-extractable key (password, certificate, TOTP, WebAuthn, and the
                         mTLS redirect sign-in at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /auth/mtls/exchange</code>). A bound session
                         refreshes only with a proof from that key; <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.EnforceRefreshTokenPoP</code> is
-                        on by default from 0.4.3 (off = observe and log only)</li>
+                        on by default (off = observe and log only). Only the refresh token is bound: an access token is a plain bearer token.
+                        The console&apos;s key is an ECDSA P-256 key made by the browser as non-extractable and kept in IndexedDB. A proof names the
+                        method and address of the request, is accepted for 60 seconds after it was made (and up to 60 seconds ahead of the server&apos;s
+                        clock), and is accepted once. The console makes a new proof for each request, so a client whose clock is within a
+                        minute of the server&apos;s is not affected; a bound session on a client whose clock is further off cannot refresh. A sign-in with no proof, from a client that cannot make one, gets a session that is not bound and
+                        is not checked</li>
                     <li><strong>Rate limited:</strong> per client address, 120 refreshes per 5 minutes</li>
                 </ul>
             </section>
@@ -377,9 +362,11 @@ export default function AuthFlowDiagram() {
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Operations Requiring Step-Up (StepUpOps Registry)</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    All step-up operations are defined in a compile-time canonical registry
-                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">StepUpOps</code>). The issuance
-                    endpoint rejects any operation string not in this allow-list.
+                    All step-up operations are defined in one registry
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">StepUpOps</code>), and the endpoint that issues
+                    a step-up token rejects any operation name that is not in it. The list below is a selection by
+                    area, not the whole registry: groups, roles, spaces, schedules, CRL schedules, LDAP publishers,
+                    API keys, SSH signing and the JWT secret have operations of their own.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-4 overflow-x-auto">
                     <pre className="text-ink">{`Certificate:  revoke-cert, hold-cert, unhold-cert, reissue-cert, export-cert,
@@ -431,64 +418,31 @@ MFA enroll:   totp-setup, totp-verify-setup, totp-remove,
                 </ol>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Sequence Diagram</h3>
-                <div className="bg-sunken rounded p-4 data-mono overflow-x-auto mb-6">
-                    <pre className="text-ink">{`
-  User/UI                       API Server                    Cache (Redis)
-    |                              |                              |
-    |  1. Sensitive operation       |                              |
-    |  POST /api/v1/user/            |                              |
-    |  certificates/{serial}/revoke|                              |
-    |  Authorization: Bearer {jwt} |                              |
-    |----------------------------->|                              |
-    |                              |  Check for X-MFA-Token       |
-    |                              |  (none found)                |
-    |  2. 403 Forbidden            |                              |
-    |  { requiresStepUp: true }    |                              |
-    |<-----------------------------|                              |
-    |                              |                              |
-    |  3. UI opens Step-Up         |                              |
-    |     MFA Modal                |                              |
-    |                              |                              |
-    |  4. User enters TOTP code    |                              |
-    |                              |                              |
-    |  5. POST /auth/mfa/           |                              |
-    |     verify-stepup/totp       |                              |
-    |  { code: "123456",           |                              |
-    |    operation: "revoke-cert", |                              |
-    |    targetId: "{cert-id}" }   |                              |
-    |----------------------------->|                              |
-    |                              |  6. Validate TOTP code       |
-    |                              |     Generate scoped token    |
-    |                              |                              |
-    |                              |  7. Cache token              |
-    |                              |  mfa-stepup:{userId}:{jti}: |
-    |                              |    revoke-cert:{cert-id}     |
-    |                              |  TTL: 90s (configurable)     |
-    |                              |----------------------------->|
-    |                              |                              |
-    |  200 { mfaToken: "tok_..." } |                              |
-    |<-----------------------------|                              |
-    |                              |                              |
-    |  8. Retry original request   |                              |
-    |  POST /api/v1/user/            |                              |
-    |  certificates/{serial}/revoke|                              |
-    |  Authorization: Bearer {jwt} |                              |
-    |  X-MFA-Token: tok_...        |                              |
-    |----------------------------->|                              |
-    |                              |  9. Validate token           |
-    |                              |  (scope + single-use check)  |
-    |                              |----------------------------->|
-    |                              |     Token found, valid       |
-    |                              |<-----------------------------|
-    |                              |                              |
-    |                              |  Consume (delete) token      |
-    |                              |----------------------------->|
-    |                              |                              |
-    |                              |  Process revocation          |
-    |  200 { success: true }       |                              |
-    |<-----------------------------|                              |
-`}</pre>
-                </div>
+                <Sequence
+                    label="A sensitive request refused for want of a step-up token, the verification that issues one, and the same request accepted with it."
+                    actors={['Console', 'ModularCA', 'Cache']} colWidth={290}
+                    steps={[
+                        { from: 0, to: 1, text: 'A sensitive request', sub: 'no X-MFA-Token header' },
+                        { from: 1, to: 0, reply: true, text: '403 requiresStepUp: true' },
+                        { at: 0, note: 'Ask for a code or a security key' },
+                        { from: 0, to: 1, text: 'POST /auth/mfa/verify-stepup/totp', sub: 'code, operation, targetId' },
+                        { at: 1, note: 'Check the code' },
+                        { from: 1, to: 2, text: 'Store the step-up token', sub: 'user, session, operation, target' },
+                        { from: 1, to: 0, reply: true, text: '200 mfaToken', sub: 'expiresInSeconds' },
+                        { from: 0, to: 1, text: 'The same request again', sub: 'X-MFA-Token: mfaToken' },
+                        { from: 1, to: 2, text: 'Compare the token and spend it' },
+                        { at: 1, note: 'Carry out the operation' },
+                        { from: 1, to: 0, reply: true, text: '200' },
+                    ]}
+                    caption={<>
+                        The nine steps above, drawn: the first request is refused with 403 and{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">requiresStepUp</code>; the console asks for a
+                        code and posts it with the operation and its target; the server keeps the token it
+                        returns in the cache under the user, the session, the operation and the target; the
+                        console repeats the request with the token in{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">X-MFA-Token</code>; the server compares it,
+                        spends it and carries out the operation.
+                    </>} />
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Key Security Properties</h3>
                 <ul className="list-disc list-inside space-y-2 text-ink mb-4">

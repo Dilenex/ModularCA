@@ -13,9 +13,9 @@ using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.Logging;
 using ModularCA.Core.Services.ProxyProtocol;
 using ModularCA.Shared.Models.Config;
-using ModularCA.Tests.Ingress;
 using ModularCA.Tests.Roles;
 using Xunit;
+using ModularCA.Tests.TestUtils;
 using IPNetwork = System.Net.IPNetwork;
 
 namespace ModularCA.Tests.Api;
@@ -251,7 +251,9 @@ public sealed class NodeReadinessCheckTests : IDisposable
     [Fact]
     public async Task A_closed_port_is_neither_ready_nor_alive()
     {
-        WriteConfig(IngressHost.FreePort(), IngressHost.FreePort());
+        using var https = TestPorts.Closed();
+        using var http = TestPorts.Closed();
+        WriteConfig(https.Port, http.Port);
 
         var (ready, readyOutput) = await RunAsync();
         Assert.True(ready == 1, readyOutput);
@@ -527,17 +529,18 @@ public sealed class NodeReadinessCheckTests : IDisposable
         private readonly X509Certificate2 _certificate;
         private readonly List<SeenRequest> _seen = [];
 
-        private TestNode(WebApplication app, X509Certificate2 certificate, int httpsPort, int httpPort, int healthPort)
+        private TestNode(WebApplication app, X509Certificate2 certificate, int healthPort)
         {
             _app = app;
             _certificate = certificate;
-            HttpsPort = httpsPort;
-            HttpPort = httpPort;
             HealthPort = healthPort;
         }
 
-        public int HttpsPort { get; }
-        public int HttpPort { get; }
+        /// <summary>The HTTPS listener's port, known once the node has started.</summary>
+        public int HttpsPort { get; private set; }
+
+        /// <summary>The plain-HTTP listener's port, known once the node has started.</summary>
+        public int HttpPort { get; private set; }
 
         /// <summary>The loopback-only health port, 0 when the node has none.</summary>
         public int HealthPort { get; }
@@ -552,19 +555,28 @@ public sealed class NodeReadinessCheckTests : IDisposable
 
         public int RequestsOn(int port) => Seen.Count(s => s.LocalPort == port);
 
-        public static async Task<TestNode> StartAsync(bool httpsProxy = false, bool httpProxy = false, IPNetwork[]? trusted = null, bool withHealthPort = false)
+        /// <summary>
+        /// Starts the node. The HTTPS and plain-HTTP listeners bind port 0 and their ports are
+        /// read back once they listen. <c>HealthListener</c> has to be told its port before it
+        /// binds, so the health port is a number from <see cref="TestPorts.Next"/>, and the start
+        /// is repeated with another when the number turns out to be taken.
+        /// </summary>
+        public static Task<TestNode> StartAsync(bool httpsProxy = false, bool httpProxy = false, IPNetwork[]? trusted = null, bool withHealthPort = false)
+            => TestPorts.StartAsync(() => StartOnceAsync(httpsProxy, httpProxy, trusted, withHealthPort));
+
+        private static async Task<TestNode> StartOnceAsync(bool httpsProxy, bool httpProxy, IPNetwork[]? trusted, bool withHealthPort)
         {
             var certificate = SelfSigned("node.example");
-            var httpsPort = IngressHost.FreePort();
-            var httpPort = IngressHost.FreePort();
-            var healthPort = withHealthPort ? IngressHost.FreePort() : 0;
+            var healthPort = withHealthPort ? TestPorts.Next() : 0;
             var listener = ApiAssembly.TypeNamed("ModularCA.API.Startup.HealthListener");
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = Array.Empty<string>() });
             builder.Logging.ClearProviders();
+            ListenOptions https = null!, http = null!;
             builder.WebHost.ConfigureKestrel(k =>
             {
-                k.Listen(IPAddress.Loopback, httpsPort, listen =>
+                k.Listen(IPAddress.Loopback, 0, listen =>
                 {
+                    https = listen;
                     if (httpsProxy)
                         UseProxyProtocol(listen, trusted!, "test HTTPS");
                     listen.UseHttps(new TlsHandshakeCallbackOptions
@@ -572,8 +584,9 @@ public sealed class NodeReadinessCheckTests : IDisposable
                         OnConnection = _ => ValueTask.FromResult(new SslServerAuthenticationOptions { ServerCertificate = certificate }),
                     });
                 });
-                k.Listen(IPAddress.Loopback, httpPort, listen =>
+                k.Listen(IPAddress.Loopback, 0, listen =>
                 {
+                    http = listen;
                     if (httpProxy)
                         UseProxyProtocol(listen, trusted!, "test HTTP");
                 });
@@ -582,7 +595,7 @@ public sealed class NodeReadinessCheckTests : IDisposable
                     Invoke(listener, "Listen", k, healthPort);
             });
             var app = builder.Build();
-            var node = new TestNode(app, certificate, httpsPort, httpPort, healthPort);
+            var node = new TestNode(app, certificate, healthPort);
             // As startup gates it: first of all.
             if (healthPort > 0)
                 Invoke(listener, "UseHealthPortGate", app, healthPort);
@@ -617,7 +630,18 @@ public sealed class NodeReadinessCheckTests : IDisposable
                     await context.Response.WriteAsync("app");
                 }
             });
-            await app.StartAsync();
+            try
+            {
+                await app.StartAsync();
+            }
+            catch
+            {
+                await app.DisposeAsync();
+                certificate.Dispose();
+                throw;
+            }
+            node.HttpsPort = TestPorts.BoundPort(https);
+            node.HttpPort = TestPorts.BoundPort(http);
             return node;
         }
 

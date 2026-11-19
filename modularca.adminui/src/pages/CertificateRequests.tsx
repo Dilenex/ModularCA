@@ -256,11 +256,13 @@ const CertificateRequests: React.FC = () => {
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <div className="flex items-center justify-between flex-wrap gap-2">
                 <h1 className="text-xl font-semibold text-ink">Certificate Requests</h1>
-                <div className="flex gap-2 items-center">
-                    <div className="flex rounded overflow-hidden border border-line-strong">
+                {/* The six filters are wider than a phone: they scroll within their own row there,
+                    and the row wraps under the heading, so the page itself never scrolls sideways. */}
+                <div className="flex gap-2 items-center flex-wrap max-w-full min-w-0">
+                    <div className="flex rounded overflow-x-auto border border-line-strong max-w-full">
                         {STATUS_FILTERS.map((f) => (
-                            <button key={f} onClick={() => setStatusFilter(f)}
-                                className={`px-3 py-1.5 text-xs font-medium transition-colors ${statusFilter === f ? 'bg-accent text-on-accent' : 'bg-sunken text-ink hover:bg-hover'}`}>
+                            <button key={f} onClick={() => setStatusFilter(f)} aria-pressed={statusFilter === f}
+                                className={`shrink-0 px-3 py-1.5 text-xs font-medium transition-colors ${statusFilter === f ? 'bg-accent text-on-accent' : 'bg-sunken text-ink hover:bg-hover'}`}>
                                 {f === 'Cancelled' ? 'Canceled' : f}
                             </button>
                         ))}

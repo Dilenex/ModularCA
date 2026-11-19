@@ -10,8 +10,17 @@ namespace ModularCA.Shared.Entities;
 /// Single-row entity — same pattern as <see cref="PasswordPolicyEntity"/>.
 /// <para>
 /// Login-failure lockout is owned exclusively by this entity's
-/// <see cref="MaxFailedLoginAttempts"/> / <see cref="LockoutMinutes"/>, applied session-wide
-/// across password, LDAP, mTLS, TOTP, and WebAuthn. The previously-duplicated
+/// <see cref="MaxFailedLoginAttempts"/> / <see cref="LockoutMinutes"/>. It is kept per account,
+/// not per session: one count on the user row
+/// (<see cref="UserEntity.FailedLoginAttempts"/>), shared by every path that adds to it. What
+/// adds to it: a wrong local password or a refused directory bind at sign-in, a wrong old
+/// password at a password change (before sign-in or signed in), a wrong password over HTTP Basic
+/// on EST or Windows autoenrollment, a client certificate that fails chain validation (at
+/// certificate sign-in and as a second factor), and a wrong TOTP recovery code. Wrong TOTP
+/// codes, WebAuthn assertions and step-up attempts do not count; they have limits of their own.
+/// When the count reaches <see cref="MaxFailedLoginAttempts"/> the account is locked for
+/// <see cref="LockoutMinutes"/>, or until an administrator unlocks it when that is 0. A
+/// successful sign-in sets the count back to zero. The previously-duplicated
 /// PasswordPolicy lockout columns were dropped.
 /// </para>
 /// <para>
@@ -27,7 +36,10 @@ public class SecurityPolicyEntity
     public Guid Id { get; set; } = Guid.NewGuid();
 
     // ── Session / lockout ───────────────────────────────────────────
-    /// <summary>Failed login attempts before the account is locked. Default 5.</summary>
+    /// <summary>
+    /// Failed attempts on an account before it is locked. Default 5. The lockout code reads 0 as
+    /// "never lock", but the security-policy endpoint and the bootstrap accept only 1 or more.
+    /// </summary>
     public int MaxFailedLoginAttempts { get; set; } = 5;
 
     /// <summary>Lockout duration in minutes. Default 15. 0 = permanent lock (admin unlock required).</summary>

@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Config;
 using ModularCA.Tests.Roles;
 using Xunit;
@@ -9,17 +8,17 @@ using Xunit;
 namespace ModularCA.Tests.Api;
 
 /// <summary>
-/// The base URL the public portal shows for ACME. ACME is served over HTTPS only, and with no
-/// public domain configured the info endpoint answered a plain-HTTP request with an
-/// <c>http://</c> base, so the portal's ACME page showed a directory URL no client can use.
+/// The HTTPS base URL the anonymous info endpoint reports. ACME is served over HTTPS only, and
+/// with no public domain configured the endpoint answered a plain-HTTP request with an
+/// <c>http://</c> base, so a page built on it showed a directory URL no client can use. What
+/// the response no longer carries is pinned in <see cref="PublicDisclosureEndpointTests"/>.
 /// </summary>
 public sealed class PublicInfoEndpointTests
 {
     private static string BaseUrl(SystemConfig config, string scheme, string host)
     {
         var type = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Public.PublicInfoController");
-        var controller = (ControllerBase)Activator.CreateInstance(type, config,
-            InstanceCeremonyEndpointTests.Fake<IFeatureFlagService>.Create())!;
+        var controller = (ControllerBase)Activator.CreateInstance(type, config)!;
         var http = new DefaultHttpContext();
         http.Request.Scheme = scheme;
         http.Request.Host = new HostString(host);

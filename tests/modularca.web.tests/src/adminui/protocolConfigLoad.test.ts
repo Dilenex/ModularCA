@@ -1,8 +1,15 @@
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    failedProfileLists, initialProtocolConfigState, itemsOf, protocolConfigReducer, saveTarget, settleProtocolConfigPage, shownConfigs,
+    ACME_CHALLENGE_OPTIONS, failedProfileLists, initialProtocolConfigState, itemsOf, protocolConfigReducer, saveTarget,
+    servedChallengeTypes, settleProtocolConfigPage, shownConfigs,
     type ProtocolConfigEvent, type ProtocolConfigState,
 } from '@adminui/pages/protocolConfigLoad';
+
+const ROOT = resolve(__dirname, '../../../..');
+// Line endings are normalized: a checkout on Windows has CRLF.
+const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
 
 // Bug hunt 2026-11, admin console: switching CA while a load was in flight let the previous CA's
 // late response overwrite the form, and Save then wrote that CA's settings to the one selected.
@@ -198,5 +205,51 @@ describe('Protocol Configuration opening loads', () => {
         const odd = settleProtocolConfigPage([ok(null), ok({}), ok('nope')]);
         expect(odd.authorities).toEqual({ ok: true, items: [] });
         expect(failedProfileLists(odd)).toEqual([]);
+    });
+});
+
+// The console offered tls-alpn-01, which no challenge is created for: a CA restricted to it alone
+// offered nothing. The box is gone, and a value saved with the name is read without it.
+describe('ACME allowed challenge types', () => {
+    it('offers a box for each type the server creates a challenge for, and no other', () => {
+        expect(ACME_CHALLENGE_OPTIONS).toEqual(['http-01', 'dns-01']);
+        const service = read('ModularCA.Core/Services/Acme/AcmeAuthorizationService.cs');
+        const created = [...service.matchAll(/Type = "([a-z0-9-]+)",/g)].map((m) => m[1]);
+        expect([...new Set(created)].sort()).toEqual([...ACME_CHALLENGE_OPTIONS].sort());
+        const policy = read('ModularCA.Core/Services/Acme/AcmeChallengeTypePolicy.cs');
+        expect(policy).toContain('"http-01", "dns-01",\n');
+        expect(read('modularca.adminui/src/pages/ProtocolConfig.tsx')).not.toContain('tls-alpn-01');
+    });
+
+    it('drops a saved name that has no box, so the form shows what is in force', () => {
+        expect(servedChallengeTypes('tls-alpn-01')).toBe('');
+        expect(servedChallengeTypes('dns-01,tls-alpn-01')).toBe('dns-01');
+        expect(servedChallengeTypes('tls-alpn-01,dns-01,http-01')).toBe('http-01,dns-01');
+        expect(servedChallengeTypes('dsn-01')).toBe('');
+    });
+
+    it('reads the forms the server reads', () => {
+        expect(servedChallengeTypes('["dns-01"]')).toBe('dns-01');
+        expect(servedChallengeTypes(' DNS-01 , ')).toBe('dns-01');
+        expect(servedChallengeTypes('http-01,dns-01,http-01')).toBe('http-01,dns-01');
+    });
+
+    it('is the empty string, never null, for nothing saved or nothing ticked', () => {
+        // The server keeps the stored value for null and removes the restriction for ''.
+        for (const nothing of [null, undefined, '', '   ', '[]', 42])
+            expect(servedChallengeTypes(nothing)).toBe('');
+    });
+
+    it('is what the form loads and what it sends', () => {
+        const page = read('modularca.adminui/src/pages/ProtocolConfig.tsx');
+        expect(page).toContain('acmeAllowedChallengeTypes: servedChallengeTypes(config.acmeAllowedChallengeTypes),');
+        expect(page).toContain('base.acmeAllowedChallengeTypes = servedChallengeTypes(form.acmeAllowedChallengeTypes);');
+        expect(page).not.toContain('form.acmeAllowedChallengeTypes || null');
+    });
+
+    it('is described in the admin guide as it is', () => {
+        const guide = read('modularca.docsui/src/pages/AdminUiGuide.tsx');
+        expect(guide).not.toContain('also has a tls-alpn-01 box');
+        expect(guide).toContain('tls-alpn-01 is not served');
     });
 });

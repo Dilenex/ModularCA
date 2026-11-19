@@ -79,8 +79,11 @@ public class PostgresJournalMergeTests
                     JournalMeasurementTools.TombstoneInsertSql, ca.CaId.ToString("D"), count));
                 Assert.Equal(count, rows);
                 inserted = await db.RevokedSerialTombstones.AsNoTracking().Select(t => t.SerialNumber).OrderBy(x => x).ToListAsync();
-                // Serials as the product stores them: upper-case hex, no leading zero, at most 32 digits.
-                Assert.All(inserted, serial => Assert.Matches("^[1-9A-F][0-9A-F]{0,31}$", serial));
+                // Serials as the product stores them: upper-case hex in whole octets (16 of them), not zero
+                // and with no zero octet in front, so each is exactly what the formatter writes for its number.
+                Assert.All(inserted, serial => Assert.Matches("^7[0-9A-F]{31}$", serial));
+                Assert.All(inserted, serial => Assert.Equal(serial,
+                    ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(new Org.BouncyCastle.Math.BigInteger(serial, 16))));
                 Assert.Equal(count, inserted.Distinct().Count());
                 // It wrote no fact for the journal and no audit row.
                 Assert.Equal(0, await db.SignerFacts.CountAsync());

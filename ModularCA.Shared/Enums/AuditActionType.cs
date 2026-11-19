@@ -353,7 +353,17 @@ public static class AuditActionType
     public const string KeyCeremonyApproved = "KeyCeremonyApproved";
     public const string KeyCeremonyRejected = "KeyCeremonyRejected";
     public const string KeyCeremonyExecuted = "KeyCeremonyExecuted";
-    public const string KeyCeremonyCancelled = "KeyCeremonyCancelled";
+    /// <summary>
+    /// A pending ceremony was canceled by its initiator. Rows recorded before 0.4.6 carry
+    /// <see cref="RetiredKeyCeremonyCancelled"/>; an audit search for either name finds both.
+    /// </summary>
+    public const string KeyCeremonyCanceled = "KeyCeremonyCanceled";
+    /// <summary>
+    /// Retired in 0.4.6: the name <see cref="KeyCeremonyCanceled"/> had until then. Recorded rows
+    /// keep it, because the action name is part of each record's hash. It is never written, and
+    /// <see cref="All"/> leaves it out; <see cref="Synonyms"/> still takes it.
+    /// </summary>
+    public const string RetiredKeyCeremonyCancelled = "KeyCeremonyCancelled";
     public const string KeyCeremonyExpired = "KeyCeremonyExpired";
 
     /// <summary>Retired in 0.4.0: recorded rows keep it. New events use <see cref="SpacePolicyChangeApplied"/>.</summary>
@@ -530,21 +540,39 @@ public static class AuditActionType
         [SpaceUpdated] = TenantUpdated,
         [SpaceDisabled] = TenantDisabled,
         [SpacePolicyChangeApplied] = TenantPolicyChangeApplied,
+        [KeyCeremonyCanceled] = RetiredKeyCeremonyCancelled,
     };
 
     /// <summary>
-    /// The action types an audit search for <paramref name="actionType"/> matches: the type itself,
-    /// plus its retired tenant name for a space event, or its space name for a retired tenant event.
+    /// Retired names that differ from the current name of the same action in spelling only. A list
+    /// of actions to choose from leaves them out, so the action is offered once.
     /// </summary>
-    /// <summary>Every action name declared here, sorted.</summary>
+    private static readonly HashSet<string> RespelledNames = new(StringComparer.Ordinal)
+    {
+        RetiredKeyCeremonyCancelled,
+    };
+
+    /// <summary>
+    /// Every action name declared here, sorted, for a list to choose from. A retired name that
+    /// only respells a current one (<see cref="RetiredKeyCeremonyCancelled"/>) is left out; the
+    /// retired tenant names, which recorded rows carry, are listed.
+    /// </summary>
     public static IReadOnlyList<string> All { get; } = typeof(AuditActionType)
         .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
         .Where(f => f.IsLiteral && f.FieldType == typeof(string))
         .Select(f => (string)f.GetRawConstantValue()!)
+        .Where(n => !RespelledNames.Contains(n))
         .Distinct(StringComparer.Ordinal)
         .OrderBy(n => n, StringComparer.Ordinal)
         .ToList();
 
+    /// <summary>
+    /// The action types an audit search for <paramref name="actionType"/> matches: the type itself,
+    /// plus the retired name recorded rows carry for the same action, or the current name when
+    /// <paramref name="actionType"/> is the retired one. That pairs each space event with the
+    /// name it had before 0.4.0, and <see cref="KeyCeremonyCanceled"/> with
+    /// <see cref="RetiredKeyCeremonyCancelled"/>.
+    /// </summary>
     public static IReadOnlyList<string> Synonyms(string actionType)
     {
         if (RetiredNames.TryGetValue(actionType, out var retired))

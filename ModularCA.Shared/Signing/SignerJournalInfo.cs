@@ -83,7 +83,7 @@ public sealed record SignerJournaledRevocations(Guid CaId, bool Trusted, string?
     IReadOnlyList<SignerJournaledRevocation> Entries);
 
 /// <summary>One revocation the journal holds.</summary>
-/// <param name="Serial">The serial, hex, upper case, no leading zeros.</param>
+/// <param name="Serial">The serial: upper-case hex in whole octets, the form the node stores. On the wire to a remote signer it stays in the minimal form (no leading zero), as in 0.4.5, and is brought to this form where it is read.</param>
 /// <param name="Reason">The RFC 5280 reason code: the journaled CRL's, or the fact's own. 6 for a hold.</param>
 /// <param name="RevokedAtUtc">The revocation date: the journaled CRL's, or the fact's own.</param>
 /// <param name="Hold">Whether it is a hold that stands.</param>
@@ -117,7 +117,7 @@ public sealed record SignerJournalRefusedCrl(Guid? CaId, string CaKey, int Missi
 public sealed record SignerJournalMissingRevocations(Guid CaId, DateTime RefusedAtUtc, long JournaledCrlNumber, IReadOnlyList<SignerJournalMissingSerial> Serials);
 
 /// <summary>One serial a refused CRL left out, as the journaled CRL lists it.</summary>
-/// <param name="Serial">The serial, hex, no leading zeros, upper case.</param>
+/// <param name="Serial">The serial: upper-case hex in whole octets, the form the node stores. On the wire to a remote signer it stays in the minimal form (no leading zero), as in 0.4.5, and is brought to this form where it is read.</param>
 /// <param name="Reason">The RFC 5280 reason code the journaled CRL gives; 0 when it gives none.</param>
 /// <param name="RevokedAtUtc">The revocation date the journaled CRL gives.</param>
 public sealed record SignerJournalMissingSerial(string Serial, int Reason, DateTime RevokedAtUtc);

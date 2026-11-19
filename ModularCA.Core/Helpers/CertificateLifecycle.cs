@@ -147,7 +147,9 @@ public static class CertificateLifecycle
     /// The channel each certificate was issued through, where something on record says: an ACME
     /// order or SCEP transaction in the main database, an issuance row in the EST, CMP, MSAE, SCEP
     /// or ACME protocol audit, or else a console or portal request with a requestor (Manual).
-    /// Meant for a handful of certificates; each lookup is by indexed id or serial.
+    /// Meant for a handful of certificates; each lookup is by indexed id or serial. A protocol
+    /// audit record keeps the form its serial was written in (minimal up to 0.4.5, whole octets
+    /// since), so each serial is asked for in both.
     /// </summary>
     /// <param name="db">The main database.</param>
     /// <param name="audit">The audit database, or null when it is not available.</param>
@@ -174,12 +176,15 @@ public static class CertificateLifecycle
         var open = certs.Where(c => !result.ContainsKey(c.Id)).ToList();
         if (audit != null && open.Count > 0)
         {
-            var serials = open.Select(c => c.Serial).Distinct().ToList();
+            // Audit records are not rewritten, so one written by 0.4.5 or earlier names the serial
+            // in the minimal form (no leading zero) and a later one in whole octets. Both forms
+            // are asked for, and what comes back is compared in the stored form.
+            var serials = open.SelectMany(c => ModularCA.Shared.Utils.CertificateUtil.SerialForms(c.Serial).Append(c.Serial)).Distinct().ToList();
             var bySerial = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             void Take(IEnumerable<string?> found, string channel)
             {
                 foreach (var s in found)
-                    if (s != null) bySerial.TryAdd(s, channel);
+                    if (s != null) bySerial.TryAdd(ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(s), channel);
             }
             // The audit database is separate and only enriches the answer, so its being
             // unavailable leaves those channels unknown rather than failing the caller.
@@ -207,7 +212,7 @@ public static class CertificateLifecycle
             {
             }
             foreach (var c in open)
-                if (bySerial.TryGetValue(c.Serial, out var channel))
+                if (bySerial.TryGetValue(ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(c.Serial), out var channel))
                     result[c.Id] = channel;
         }
 

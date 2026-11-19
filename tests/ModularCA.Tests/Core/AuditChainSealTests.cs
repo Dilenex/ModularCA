@@ -262,6 +262,56 @@ public class AuditChainSealTests
         Assert.IsType<Microsoft.AspNetCore.Mvc.BadRequestObjectResult>(await Find("not a serial"));
     }
 
+    /// <summary>
+    /// Audit records are not rewritten when serials go to whole octets: a record of 0.4.5 names
+    /// a serial in the minimal form (<c>A1B2C</c>), a later one in whole octets (<c>0A1B2C</c>).
+    /// Asked for in either form, the serial filter and the target filter find both, and nothing
+    /// that is another serial.
+    /// </summary>
+    [Theory]
+    [InlineData("0A1B2C")]
+    [InlineData("A1B2C")]
+    [InlineData("0a:1b:2c")]
+    public async Task A_serial_is_found_in_records_written_before_and_after_serials_went_to_whole_octets(string asked)
+    {
+        await using var db = Context();
+        using var mainDb = ModularCA.Tests.TestUtils.InMemoryDbContextFactory.Create();
+        var caId = Guid.NewGuid();
+        AuditLogEntity Row(string action, string type, string? target, object details) => new()
+        {
+            ActionType = action, ActorUsername = "admin", Success = true, TargetEntityType = type, TargetEntityId = target,
+            CertificateAuthorityId = caId, DetailsJson = AuditJsonScrubber.SerializeAndScrub(details),
+        };
+        db.AuditLogs.AddRange(
+            // Written by 0.4.5: the minimal form.
+            Row(ModularCA.Shared.Enums.AuditActionType.RevokedSerialRecorded, "RevokedSerial", "A1B2C", new { SerialNumber = "A1B2C" }),
+            // Written by 0.4.6: whole octets.
+            Row(ModularCA.Shared.Enums.AuditActionType.RevocationMergedFromJournal, "RevokedSerial", "0A1B2C", new { SerialNumber = "0A1B2C" }),
+            Row(ModularCA.Shared.Enums.AuditActionType.RevocationsMergedFromJournalBatch, "CertificateAuthority", caId.ToString(), new { Count = 1, Revocations = new[] { new { Serial = "0A1B2C" } } }),
+            // Other serials that share digits with it.
+            Row(ModularCA.Shared.Enums.AuditActionType.RevokedSerialRecorded, "RevokedSerial", "A1B2C0", new { SerialNumber = "A1B2C0" }),
+            Row(ModularCA.Shared.Enums.AuditActionType.RevokedSerialRecorded, "RevokedSerial", "1B2C", new { SerialNumber = "1B2C" }));
+        await db.SaveChangesAsync();
+
+        var controller = Activator.CreateInstance(
+            ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminAuditController"),
+            mainDb, null, new NoUser(), db, new AuditHashChainService())!;
+        async Task<List<string?>> Targets(string? targetEntityId, string? revokedSerial)
+        {
+            var result = await (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("GetAuditLogs")!
+                .Invoke(controller, [null, null, null, null, null, 1, 50, null, null, null, targetEntityId, null, revokedSerial])!;
+            using var page = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(result).Value));
+            return page.RootElement.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("TargetEntityId").GetString()).OrderBy(a => a, StringComparer.Ordinal).ToList();
+        }
+
+        Assert.Equal(new[] { "0A1B2C", "A1B2C", caId.ToString() }.OrderBy(a => a, StringComparer.Ordinal), await Targets(null, asked));
+        // The target filter takes a serial without separators, as a record's drawer sends it.
+        var target = asked.Replace(":", string.Empty);
+        Assert.Equal(["0A1B2C", "A1B2C"], await Targets(target, null));
+        // A target that is not a serial is matched as it is given.
+        Assert.Equal([caId.ToString()], await Targets(caId.ToString(), null));
+    }
+
     [Fact]
     public async Task Verifying_a_chain_that_never_existed_is_404_not_valid()
     {

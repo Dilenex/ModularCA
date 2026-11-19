@@ -637,7 +637,11 @@ public class CaCreationService(
                 Name = $"{name} Signing Profile",
                 Description = $"Default signing profile for {name}",
                 IssuerId = certEntity.CertificateId,
-                AllowedAlgorithms = JsonSerializer.Serialize(new[] { "RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" }),
+                // The subject keys this CA may sign, for a sub-CA and an end-entity certificate
+                // alike (the certificate profile narrows it further). It does not limit the key
+                // the CA itself holds. The six SLH-DSA SHA2 sets are listed, so an intermediate
+                // can be created under this CA with any set the forms offer.
+                AllowedAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeyAlgorithms),
                 // ServerAuth, ClientAuth — plus the two EKUs this CA needs to issue its OWN
                 // infrastructure certificates.
                 //

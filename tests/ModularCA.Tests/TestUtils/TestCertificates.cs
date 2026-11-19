@@ -188,7 +188,7 @@ internal static class TestCertificates
     /// <param name="ca">The CA that signs it; must carry its private key.</param>
     /// <param name="subject">The leaf's subject.</param>
     /// <param name="crlUrl">Where <paramref name="ca"/>'s CRL is published.</param>
-    public static X509Certificate2 IssueLeafWithCrl(X509Certificate2 ca, string subject, string crlUrl)
+    public static X509Certificate2 IssueLeafWithCrl(X509Certificate2 ca, string subject, string crlUrl, byte[]? serial = null)
     {
         using var leafKey = RSA.Create(2048);
         var req = new CertificateRequest(subject, leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -196,7 +196,7 @@ internal static class TestCertificates
         req.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(ca, true, false));
         req.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension([crlUrl]));
 
-        using var signed = req.Create(ca, NotBefore.AddDays(1), NotAfter.AddDays(-1), NewSerial());
+        using var signed = req.Create(ca, NotBefore.AddDays(1), NotAfter.AddDays(-1), serial ?? NewSerial());
         return X509CertificateLoader.LoadCertificate(signed.Export(X509ContentType.Cert));
     }
 

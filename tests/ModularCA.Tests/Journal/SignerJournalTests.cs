@@ -657,7 +657,7 @@ public class SignerJournalTests
         var refused = Assert.Throws<SigningRefusedException>(() => SignCrl(bench.Signer, ca, 2, [kept]));
 
         Assert.Equal(SigningRefusalReason.CrlNotContinuous, refused.Reason);
-        Assert.Contains("b2", refused.Message, StringComparison.Ordinal);
+        Assert.Contains(": B2.", refused.Message, StringComparison.Ordinal);
         Assert.Contains("leaves out 1 serial", refused.Message, StringComparison.Ordinal);
         Assert.False(ModularCA.Core.Services.CrlService.IsNumberBehindJournal(refused));
         Assert.Single(bench.Records(RecordType.Crl));
@@ -717,10 +717,51 @@ public class SignerJournalTests
         SignCrl(bench.Signer, ca, 2, [all[1], all[2]]);
         // One that is still valid does not.
         var valid = Assert.Throws<SigningRefusedException>(() => SignCrl(bench.Signer, ca, 3, [all[2]]));
-        Assert.Contains("f002", valid.Message, StringComparison.Ordinal);
+        Assert.Contains("F002", valid.Message, StringComparison.Ordinal);
         // Nor one whose row holds a certificate another CA signed.
         var other = Assert.Throws<SigningRefusedException>(() => SignCrl(bench.Signer, ca, 3, [all[1]]));
-        Assert.Contains("f003", other.Message, StringComparison.Ordinal);
+        Assert.Contains("F003", other.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The same proof for serials whose first octet is below 0x10: the row is found whether it
+    /// holds the serial in whole octets, as 0.4.6 stores it, or in the minimal form of 0.4.5,
+    /// and the list of what is missing names each serial in whole octets, upper case. A row
+    /// that was not found would refuse every CRL for a CA with such a certificate expired.
+    /// </summary>
+    [Fact]
+    public async Task A_serial_with_a_low_first_octet_is_proved_expired_by_its_row_in_either_stored_form()
+    {
+        await using var bench = new Bench();
+        var ca = bench.World["ca-ec"];
+        var expiredWhole = IssueLeaf(bench.Signer, ca, BigInteger.ValueOf(0x0F01A2), notBefore: DateTime.UtcNow.AddDays(-10), notAfter: DateTime.UtcNow.AddDays(-1));
+        var expiredMinimal = IssueLeaf(bench.Signer, ca, BigInteger.ValueOf(0x0F01B3), notBefore: DateTime.UtcNow.AddDays(-10), notAfter: DateTime.UtcNow.AddDays(-1));
+        var stillValid = IssueLeaf(bench.Signer, ca, BigInteger.ValueOf(0x0F01C4));
+        Assert.Equal("0F01A2", CertificateUtil.FormatSerialNumber(expiredWhole.SerialNumber));
+        using (var db = bench.World.OpenDb())
+        {
+            foreach (var (certificate, stored) in new[] { (expiredWhole, "0F01A2"), (expiredMinimal, "F01B3"), (stillValid, "0F01C4") })
+                db.Certificates.Add(new CertificateEntity
+                {
+                    CertificateId = Guid.NewGuid(),
+                    SerialNumber = stored,
+                    SubjectDN = certificate.SubjectDN.ToString(), Issuer = ca.Certificate.SubjectDN.ToString(),
+                    RawCertificate = certificate.GetEncoded(), Pem = CertificateUtil.ConvertDerToPem(certificate.GetEncoded(), "CERTIFICATE"),
+                    NotBefore = certificate.NotBefore, NotAfter = certificate.NotAfter, Revoked = true,
+                });
+            db.SaveChanges();
+        }
+        var all = new[] { (expiredWhole.SerialNumber, CrlReason.Superseded), (expiredMinimal.SerialNumber, CrlReason.Superseded), (stillValid.SerialNumber, CrlReason.Superseded) };
+        SignCrl(bench.Signer, ca, 1, all);
+
+        // Both expired ones leave, each proved by its row.
+        SignCrl(bench.Signer, ca, 2, [all[2]]);
+        // The one that is still valid does not, and is named as the node stores it.
+        var refused = Assert.Throws<SigningRefusedException>(() => SignCrl(bench.Signer, ca, 3, []));
+        Assert.Contains("leaves out 1 serial(s)", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("0F01C4", refused.Message, StringComparison.Ordinal);
+        var missing = (await bench.Signer.JournalMissingRevocationsAsync(ca.CaId!.Value))!;
+        Assert.Equal(new[] { "0F01C4" }, missing.Serials.Select(s => s.Serial));
     }
 
     [Fact]

@@ -95,7 +95,7 @@ public static class LicenseVerifier
         {
             return new LicenseLoadResult(
                 LicenseStatus.Malformed, null,
-                "Licence is not in the expected <claims>.<signature> form.");
+                "License is not in the expected <claims>.<signature> form.");
         }
 
         byte[] claimsBytes, signature;
@@ -107,7 +107,7 @@ public static class LicenseVerifier
         catch (FormatException)
         {
             return new LicenseLoadResult(
-                LicenseStatus.Malformed, null, "Licence segments are not valid base64url.");
+                LicenseStatus.Malformed, null, "License segments are not valid base64url.");
         }
 
         if (signerPublicKey is null && !LicenseKeyIsConfigured)
@@ -140,7 +140,7 @@ public static class LicenseVerifier
         {
             return new LicenseLoadResult(
                 LicenseStatus.SignatureInvalid, null,
-                "Licence signature did not verify against this build's licence signing key.");
+                "License signature did not verify against this build's license signing key.");
         }
 
         LicenseClaims? claims;
@@ -157,18 +157,18 @@ public static class LicenseVerifier
         {
             return new LicenseLoadResult(
                 LicenseStatus.Malformed, null,
-                "Licence signature verified but its claims could not be read.");
+                "License signature verified but its claims could not be read.");
         }
 
         return new LicenseLoadResult(
             LicenseStatus.Valid, claims,
-            $"Licence {claims.LicenseId} for {claims.Licensee}, maintenance through {claims.MaintenanceThrough:yyyy-MM-dd}.");
+            $"License {claims.LicenseId} for {claims.Licensee}, maintenance through {claims.MaintenanceThrough:yyyy-MM-dd}.");
     }
 
     /// <summary>The result for every licence while this build has no usable licence signing key.</summary>
     private static LicenseLoadResult NoSigningKey => new(
         LicenseStatus.SignatureInvalid, null,
-        "This build has no licence signing key configured (the vendor key is still the placeholder), so no licence can be verified; running the free edition.");
+        "This build has no license signing key configured (the vendor key is still the placeholder), so no license can be verified; running the free edition.");
 
     /// <summary>Decodes base64url, tolerating the omitted padding the encoding allows.</summary>
     private static byte[] Base64UrlDecode(string value)

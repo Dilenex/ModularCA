@@ -1,3 +1,5 @@
+import { Diagram, Edge, Label, Node } from '../components/Diagrams';
+
 export default function ConfigLifecycle() {
     return (
         <div className="max-w-4xl mx-auto">
@@ -5,30 +7,44 @@ export default function ConfigLifecycle() {
                 Configuration Lifecycle
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
-                ModularCA uses a series of YAML configuration files that are created and modified at different
-                stages of the deployment lifecycle. Understanding which file holds what and when each is
-                written is essential for operations and troubleshooting.
+                ModularCA keeps its configuration in a few YAML files, written at setup, and in the database.
+                The files hold what a host needs before it can reach the database and what differs from host
+                to host; the settings of the whole instance, and its secrets, are stored in the database.
             </p>
 
             {/* Overview Diagram */}
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">File Progression</h2>
-                <div className="bg-sunken rounded p-4 data-mono overflow-x-auto mb-4">
-                    <pre className="text-ink">{`
-  Deployment                Setup Wizard              Runtime
-  (Manual/Automated)        (One-time)                (Ongoing)
-
-  +-------------------+    +------------------+    +------------------+
-  | setup-database    |--->| db.yaml          |--->| config.yaml      |
-  | .yaml             |    | (generated)      |    | (modifiable)     |
-  +-------------------+    +------------------+    +------------------+
-                                 |
-                                 |              +------------------+
-                                 +------------->| bootstrap.yaml   |
-                                                | (sealed)         |
-                                                +------------------+
-`}</pre>
-                </div>
+                <Diagram
+                    label="Setup reads setup-database.yaml, and bootstrap.yaml when run unattended, and writes db.yaml and config.yaml. Every start reads those two files and then the settings stored in the database."
+                    width={818} height={228} minWidth={680}
+                    caption={<>
+                        Setup, by the wizard or by <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--bootstrap</code>, reads the
+                        superuser sign-in from <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">setup-database.yaml</code>, a
+                        file put there by hand or written by the database step of the wizard, and deletes it when
+                        setup is done; the dashed line is{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">bootstrap.yaml</code>, which only an unattended
+                        run reads. Setup writes <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> and{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>. Every start reads{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> to reach the database and{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code> for the settings of that host,
+                        then takes the instance-wide settings and the secrets from the database.
+                    </>}>
+                    <Node cx={109} y={20} title="setup-database.yaml" sub="database superuser sign-in" w={190} />
+                    <Node cx={109} y={110} title="bootstrap.yaml" sub="input to --bootstrap only" w={190} />
+                    <Edge d="M204 47 H219 V83 H232" />
+                    <Edge d="M204 137 H219 V101 H232" dashed />
+                    <Node cx={309} y={65} title="Setup" sub="wizard or --bootstrap" tone="anchor" w={150} />
+                    <Edge d="M384 83 H399 V47 H412" />
+                    <Edge d="M384 101 H399 V137 H412" />
+                    <Node cx={499} y={20} title="db.yaml" sub="database sign-in" w={170} />
+                    <Node cx={499} y={110} title="config.yaml" sub="this host's settings" w={170} />
+                    <Edge d="M584 47 H599 V83 H612" />
+                    <Edge d="M584 137 H599 V101 H612" />
+                    <Node cx={709} y={65} title="A node starts" sub="every start, every host" w={190} />
+                    <Edge d="M709 158 V121" />
+                    <Node cx={709} y={160} title="Stored settings" sub="in the database" tone="leaf" w={190} />
+                </Diagram>
             </section>
 
             {/* setup-database.yaml */}
@@ -40,8 +56,8 @@ export default function ConfigLifecycle() {
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
                     This file provides the initial database connection information needed to start the setup
-                    wizard. It is the only configuration file that must exist before the application starts
-                    for the first time. It can be created manually or by a deployment script.
+                    wizard or an unattended bootstrap. Write it by hand or with a deployment script, or let the
+                    database step of the wizard write it from what you type there.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Contents</h3>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
@@ -64,8 +80,8 @@ SqlAudit:
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
                         <span className="font-semibold">Security note:</span> This file contains the PostgreSQL superuser
-                        password in plain text. It should have restricted file permissions (600) and ideally be
-                        deleted after setup completes. The superuser credentials are not persisted to any other file.
+                        password in plain text. Give it restricted file permissions (600). Setup deletes it when it
+                        finishes, and so does a reset. The superuser sign-in is not written to any other file.
                     </p>
                 </div>
             </section>
@@ -88,14 +104,14 @@ SqlAudit:
 App:
   Host: localhost
   Port: 5432
-  Database: modularca
+  Database: modularca-app
   Username: modularca_app
   Password: "..."
   SslMode: Require           # Disable | Allow | Prefer | Require | VerifyCA | VerifyFull
 Audit:
   Host: localhost
   Port: 5432
-  Database: modularca_audit
+  Database: modularca-audit
   Username: modularca_audit
   Password: "..."
   SslMode: Require`}</pre>
@@ -114,119 +130,180 @@ Audit:
                 <h2 className="text-2xl font-bold text-ink mb-3">config.yaml</h2>
                 <div className="flex items-center gap-2 mb-3">
                     <span className="px-2 py-1 text-xs font-medium bg-ok-soft text-ok rounded">Generated by setup</span>
-                    <span className="px-2 py-1 text-xs font-medium bg-accent-soft text-accent-ink rounded">Runtime modifiable</span>
+                    <span className="px-2 py-1 text-xs font-medium bg-sunken text-ink-muted rounded">One per host</span>
+                    <span className="px-2 py-1 text-xs font-medium bg-crit-soft text-crit rounded">Deleted by reset</span>
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The main runtime configuration file. Initially generated from setup wizard values, but
-                    can be modified at runtime through the Admin UI Settings page or by direct file editing.
+                    Setup writes this file. It holds the settings that belong to one host: its listeners, its
+                    files and paths, its logging to disk, its place behind a proxy, the roles it runs and how
+                    it reaches the signer. Every host of an instance has its own. The settings of the whole
+                    instance are not decided here; they are in the settings store, described in the next
+                    section.
                 </p>
-                <h3 className="text-lg font-semibold text-ink mb-2">Contents (major sections)</h3>
+                <h3 className="text-lg font-semibold text-ink mb-2">What the file decides</h3>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    <pre className="text-ink">{`# config.yaml (abbreviated — see AdminConfigController GET for full structure)
+                    <pre className="text-ink">{`# config.yaml: the settings of this host (an excerpt; the values are examples)
 Http:
-  Port: 8080
-  PublicPort: null              # Falls back to Port when null
-  EnableCors: false             # Explicit opt-in; Development env is NOT enough
-  CorsOrigins: ""               # Comma-separated HTTPS origin allow-list
-  SwaggerEnabled: false
+  Port: 8080                    # plain HTTP listener; 0 opens none
   TrustedProxyCidrs: ""         # address/prefix list; empty = loopback only. A bad entry stops the start
                                 # Only proxies that end TLS: never a passthrough proxy
-  ProxyProtocol: false          # plain-HTTP listener requires a PROXY header (passthrough proxy, the hub)
+  ProxyProtocol: false          # plain HTTP listener requires a PROXY header
   ProxyProtocolTrustedCidrs: "" # who may send it; required when either listener takes it
-  Hsts:
-    MaxAgeSeconds: 31536000
-    IncludeSubDomains: true
-    Preload: false
 
 Https:
   Mode: "SelfIssued"            # SelfIssued | Custom | Pending
-  PublicDomain: "ca.example.com"
-  PublicPort: 443
-  Port: 8443
   ListenAddress: "0.0.0.0"
+  Port: 8443
+  CertificatePath: "config/api-tls.pfx"
+  CertificatePassword: "..."
   ProxyProtocol: false          # HTTPS listener requires a PROXY header, read before TLS
-  RenewalWindow: "P30D"
 
 Health:
-  LoopbackPort: 0               # loopback-only health listener for --check-ready: /health* only, never PROXY; 0 = off
+  LoopbackPort: 0               # loopback-only health listener for --check-ready; 0 = off
 
 Security:
-  # Middleware-wired knobs only — read before the DB is available.
-  # Session/lockout, MFA, OCSP posture, login banner, and approval policy
-  # now live in the DB-backed SecurityPolicy table (see "Security Policy" below).
-  BindJwtToIp: "Off"              # Off | Exact | Subnet24
-  BindRefreshTokenToIp: true
-  BindRefreshTokenToFingerprint: true
-  AllowRefreshTokenMismatch: false
-  MaxPerUsernameLoginFailures: 20
-  PerUsernameLoginFailureWindowMinutes: 30
   BehindReverseProxy: false     # true needs Http.TrustedProxyCidrs, or the start is refused
 
-JWT:
-  Secret: "..."                 # Usually injected via MODULARCA__JWT__SECRET
-  ExpirationMinutes: 15
-  Issuer: "ModularCA"
-  Audience: "ModularCA-API"
-
 Logging:
-  MinLevel: "Information"
-  ConsoleFormat: "Auto"         # Auto | Systemd | Json | Text -- stdout rendering.
-                                # Auto: journald gets one <priority>-prefixed line per
-                                # event (so "journalctl -p err" works), a container gets
-                                # CLEF JSON, a terminal gets the readable template.
-                                # The file sink is always JSON regardless.
   FilePath: "logs/modularca-.log"
   RetentionDays: 30
   MaxFileSizeMb: 100
+  ConsoleFormat: "Auto"         # Auto | Systemd | Json | Text
   VerboseErrors: false
 
-LdapAuth:
-  # Authentication config only. LDAP cert/CRL publishing is DB-backed
-  # (LdapConfigurations table + LdapPublisherPolicy — not YAML).
-  Enabled: false
-  Host: ""
-  Port: 389
-  UseSsl: false
-  RequireTls: false
-  SearchBaseDn: ""
-  SearchFilter: "(&(objectClass=user)(sAMAccountName={0}))"
-  BindDn: ""
-  BindPassword: ""              # Usually MODULARCA__LDAPAUTH__BINDPASSWORD
-  GroupSyncEnabled: false
-  AutoProvisionUsers: false
-  GroupSearchBaseDn: ""
-  GroupSearchFilter: "(&(objectClass=group)(member={0}))"
-  GroupMemberAttribute: "memberOf"
-  GroupToRoleMappings: null     # JSON dict: {"CN=...": "ca-group-name"}
-
-Email:
-  Enabled: false
-  SmtpHost: ""
-  SmtpPort: 587
-  UseTls: true
-  AuthMethod: "Password"        # Password | OAuth2Token | OAuth2ClientCredentials
-
-Acme:
-  ExternalAccountRequired: false
-  EnforceCaa: false
-  TermsOfServiceUrl: ""         # empty = publish no terms, and don't require agreement
-  NonceLifetimeSeconds: 300
-CertPolicy:
-  Enabled: true
-  RsaSignaturePadding: "PSS"
-  MinRsaKeySize: 2048
-  ExpireCheckSchedule: "0 1 * * *"
-  # No MaxValidityDays. Certificate lifetime is capped per space
-  # (Spaces & Quotas -> Max Cert Validity), not installation-wide.
-
-# Audit retention, expiry notifications, vulnerability scan, auto-renewal,
-# and backup schedules are flat cron strings — see "Scheduler Jobs" below.`}</pre>
+Backup:
+  OutputPath: "backups"
+  EncryptionKeyPath: "config/backup.key"`}</pre>
                 </div>
                 <ul className="list-disc list-inside space-y-1 text-ink">
-                    <li>All operational settings live here</li>
-                    <li>Changes via the Admin UI Settings page write back to this file</li>
-                    <li>Supports hot-reload for most settings (no restart required)</li>
-                    <li>Can be managed by configuration management tools (Ansible, etc.)</li>
+                    <li>Also kept here: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Roles</code>, the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Signer</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Ingress</code> sections, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Mtls.TrustedCaCertPaths</code>, the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PolicySync</code> section, the Windows event log names, the audit archive path, the backup encryption mode and password file, and the schema wait times under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Schema</code></li>
+                    <li>A change to one of these on the Settings page is saved to this file, on the host that served the request. The page marks such a field <strong>This host</strong></li>
+                    <li>An instance-wide setting typed into this file is ignored: the start logs a warning that names it, and the control role rewrites the file without it, keeping a copy of the file as it was</li>
+                    <li>The two single API keys, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IntegrationApi.ApiKey</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertManager.ApiKey</code>, are not moved to the settings store</li>
+                    <li>A setting that an environment variable supplies stays as the environment gave it</li>
+                </ul>
+            </section>
+
+            {/* Settings store */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">The settings store</h2>
+                <div className="flex items-center gap-2 mb-3">
+                    <span className="px-2 py-1 text-xs font-medium bg-accent-soft text-accent-ink rounded">In the database</span>
+                    <span className="px-2 py-1 text-xs font-medium bg-sunken text-ink-muted rounded">One value for the instance</span>
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    Every setting that has one value for the whole instance is kept in the application
+                    database: sign-in and token rules, LDAP sign-in, email, ACME, certificate policy, the
+                    schedules, the public name of the instance (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Https.PublicDomain</code>,{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Https.PublicPort</code>), CORS, HSTS and the rest. Only a setting
+                    that differs from its built-in default is stored. Each change gets a revision number and is
+                    kept in a history with who made it, when, and from where, and each change is written to the
+                    audit log.
+                </p>
+                <Diagram
+                    label="Where a setting is kept: the settings of one host in that host's config.yaml, instance-wide settings in the database, and six secrets in the database wrapped by the signer. An environment variable wins over all three."
+                    width={760} height={214} minWidth={640}
+                    caption={<>
+                        A setting is kept in one of three places. A setting of one host stays in that host&apos;s{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>. An instance-wide setting is
+                        a row in the database. A secret the node has to use is also in the database, wrapped by
+                        the signer, so the database never holds it in the clear. A value an environment variable
+                        supplies wins over all three on the node that has the variable.
+                    </>}>
+                    <Node cx={130} y={20} title="Settings page" sub="or --settings on the host" tone="anchor" w={220} />
+                    <Edge d="M130 74 V118" />
+                    <Edge d="M240 47 H380 V118" />
+                    <Edge d="M240 47 H630 V118" />
+                    <Node cx={130} y={120} title="config.yaml" sub="this host's settings" w={220} />
+                    <Node cx={380} y={120} title="Database" sub="instance-wide settings" tone="leaf" w={220} />
+                    <Node cx={630} y={120} title="Database, wrapped" sub="six secrets, by the signer" tone="leaf" w={220} />
+                    <Label x={380} y={200}>An environment variable on a node wins over all three on that node</Label>
+                </Diagram>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">The tags on the Settings page</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    In the console, Settings shows beside each field where it is kept and when a saved change
+                    takes effect:
+                </p>
+                <table className="w-full border-collapse mb-4">
+                    <thead>
+                        <tr className="border-b border-line">
+                            <th className="text-left py-2 pr-4 text-ink font-semibold">Tag</th>
+                            <th className="text-left py-2 text-ink font-semibold">Meaning</th>
+                        </tr>
+                    </thead>
+                    <tbody className="text-ink">
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 font-semibold">Live</td>
+                            <td className="py-2">A saved change takes effect at once on the node that saved it. Other nodes take it at their next start.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 font-semibold">Restart</td>
+                            <td className="py-2">A saved change takes effect when the node next starts.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 font-semibold">This host</td>
+                            <td className="py-2">Kept in this host&apos;s <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>, not in the database. Other hosts have their own value.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 font-semibold">File</td>
+                            <td className="py-2">Read from a file at start and not from the database: a database sign-in setting, or one the signer holds.</td>
+                        </tr>
+                        <tr>
+                            <td className="py-2 pr-4 font-semibold">Environment</td>
+                            <td className="py-2">Set by an environment variable on this node, which wins. The field cannot be changed in the console.</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p className="text-ink leading-relaxed mb-3">
+                    A card&apos;s header sums this up for the fields the card holds. The same descriptions,
+                    without any value, come from{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GET /api/v1/admin/settings</code>.
+                </p>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">Secrets</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    Six secrets the node has to use are stored wrapped by the signer: the JWT secret, the LDAP
+                    bind password, the email password, the email OAuth2 access token, the email OAuth2 client
+                    secret and the webhook endpoints, which carry their signing secrets. A node reads them at
+                    its start by asking the signer to unwrap each one, so the signer must be unlocked and in
+                    reach. The console never shows a secret; it says only whether one is stored.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>Where the signer is another process and does not answer at the start, the node reads the secrets once it does, without a restart, and reports itself not ready until then</li>
+                    <li>The JWT secret is replaced from the console without anyone typing a value (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/admin/settings/jwt-secret/rotate</code>, with step-up MFA). Each node uses the new secret from its next start, when access tokens signed with the old one are refused</li>
+                    <li>A history entry for a secret carries a digest of what was stored, never the value</li>
+                </ul>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">The first start, and an upgrade</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    The control role moves the instance-wide settings and the secrets out of{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code> into the database once, at the first start
+                    that finds them there. It then rewrites the file with this host&apos;s settings only and keeps
+                    the file as it was, less the moved secrets, as{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml.pre-settings-&lt;time&gt;.bak</code>. From then on
+                    the file does not decide an instance-wide setting.
+                </p>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">Changing a setting from the host</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    When a setting has locked the administrators out of the console, change it on the host.
+                    The command writes through the same store as the console, with the same checks, history
+                    entry and audit record, under the name of the host and the operating system user. It asks
+                    for no step-up. Run it as the service account, never as root. A running service takes the
+                    change at its next start.
+                </p>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    <pre className="text-ink">{`sudo -u modularca /opt/modularca/ModularCA.API --settings list
+sudo -u modularca /opt/modularca/ModularCA.API --settings get IpWhitelist.Enabled
+sudo -u modularca /opt/modularca/ModularCA.API --settings set IpWhitelist.Enabled false --reason "locked out"
+sudo -u modularca /opt/modularca/ModularCA.API --settings clear IpWhitelist.Enabled
+sudo -u modularca /opt/modularca/ModularCA.API --settings history IpWhitelist.Enabled`}</pre>
+                </div>
+                <ul className="list-disc list-inside space-y-1 text-ink">
+                    <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">list</code> shows the settings that have been set; <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">get</code> shows one setting with its value, where it comes from and its default; <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">clear</code> puts a setting back to its built-in default</li>
+                    <li>A key is written with dots or with underscores. A value is JSON; plain text is accepted for a text setting</li>
+                    <li>A setting that is kept in a file is refused: edit that host&apos;s <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code> and restart</li>
                 </ul>
             </section>
 
@@ -265,16 +342,16 @@ CertPolicy:
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">bootstrap.yaml</h2>
                 <div className="flex items-center gap-2 mb-3">
-                    <span className="px-2 py-1 text-xs font-medium bg-ok-soft text-ok rounded">Generated by setup</span>
-                    <span className="px-2 py-1 text-xs font-medium bg-crit-soft text-crit rounded">Sealed / read-only</span>
+                    <span className="px-2 py-1 text-xs font-medium bg-sunken text-ink-muted rounded">Written by the operator</span>
+                    <span className="px-2 py-1 text-xs font-medium bg-sunken text-ink-muted rounded">Input only</span>
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
                     Supplies the values an unattended <code>--bootstrap</code> run would otherwise collect
                     interactively: the root CA subject and key parameters, the default signing profile, the
                     HTTPS API certificate, and which enrollment protocols start enabled. It is an INPUT file,
                     read at bootstrap time and never written back. It records no state, and its presence does
-                    not gate the setup wizard -- that decision is made from the database. It is also the one
-                    config file a factory reset preserves.
+                    not gate the setup wizard -- that decision is made from the database. A factory reset
+                    keeps it.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Contents</h3>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
@@ -359,78 +436,295 @@ Acme:
                     console under the CA&apos;s protocol settings.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink">
-                    <li>Written once during setup, never modified</li>
-                    <li>Presence of this file with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">completed: true</code> disables the setup wizard</li>
-                    <li>Records the IDs and thumbprints of bootstrap-created CAs</li>
-                    <li>Deleting this file does NOT re-enable setup (database state is checked too)</li>
+                    <li>Written by you, read by <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--bootstrap</code>, and never written by the product</li>
+                    <li>It records nothing about the instance: no state, no CA identifiers</li>
+                    <li>Whether the setup wizard is offered does not depend on this file</li>
+                    <li>A reset keeps it, as input for the next bootstrap</li>
                 </ul>
             </section>
 
-            {/* What Survives Reset */}
-            <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">What Survives a Reset</h2>
+            {/* Resetting an instance */}
+            <section className="mb-10" id="reset">
+                <h2 className="text-2xl font-bold text-ink mb-3">Resetting an Instance</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    If you need to re-bootstrap the system (e.g., to recreate the root CA or admin account),
-                    here is what is preserved versus what is regenerated:
+                    A reset takes an instance back to before setup. It destroys every CA key and every
+                    record in the application database, and it cannot be undone. What follows it is a new
+                    instance, with a new root CA that nothing trusts yet. Use it to start over on a test
+                    host, or to rebuild a host whose CA is to be replaced. It is a command on the host; the
+                    console has no reset.
                 </p>
+                <Diagram
+                    label="A reset: stop the service, run the reset command, then set the instance up again with the wizard or with bootstrap. The application data, the keystores and the generated configuration files are removed; the audit database, bootstrap.yaml and the backups are kept."
+                    width={800} height={236} minWidth={680}
+                    caption={<>
+                        Stop the service, run the reset, then set the instance up again. The reset drops the
+                        tables of the application database and deletes the keystores and the generated
+                        configuration files. It keeps the audit database,{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">bootstrap.yaml</code> and the backup archives, and
+                        it renames the backup key so that those archives can still be opened.
+                    </>}>
+                    <Node cx={100} y={20} title="Stop the service" sub="and take a backup" w={170} />
+                    <Edge d="M185 47 H213" />
+                    <Node cx={300} y={20} title="--reset --force" sub="names the database" tone="anchor" w={170} />
+                    <Edge d="M385 47 H413" />
+                    <Node cx={500} y={20} title="Set up again" sub="wizard or --bootstrap" w={170} />
+                    <Edge d="M585 47 H613" />
+                    <Node cx={700} y={20} title="A new instance" sub="new root CA, new keys" w={170} />
+                    <Edge d="M260 74 V138" />
+                    <Edge d="M340 74 V108 H590 V138" />
+                    <Node cx={200} y={140} title="Removed" sub="application data, keystores, generated files" tone="internal" w={330} h={64} />
+                    <Node cx={590} y={140} title="Kept" sub="audit database, bootstrap.yaml, backups" tone="leaf" w={330} h={64} />
+                </Diagram>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">The command</h3>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    <pre className="text-ink">{`sudo systemctl stop modularca
+sudo -u modularca /opt/modularca/ModularCA.API --reset --force --confirm-db-name <application database>`}</pre>
+                </div>
                 <table className="w-full border-collapse mb-4">
                     <thead>
                         <tr className="border-b border-line">
-                            <th className="text-left py-2 pr-4 text-ink font-semibold">File</th>
-                            <th className="text-left py-2 pr-4 text-ink font-semibold">Survives Reset</th>
+                            <th className="text-left py-2 pr-4 text-ink font-semibold">Option</th>
+                            <th className="text-left py-2 text-ink font-semibold">What it does</th>
+                        </tr>
+                    </thead>
+                    <tbody className="text-ink">
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--force</td>
+                            <td className="py-2">Required. Without it the command prints its usage and changes nothing.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--confirm-db-name &lt;name&gt;</td>
+                            <td className="py-2">Required. The name of the application database, as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> on this host has it under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">App.Database</code>. A name that does not match stops the reset before anything is deleted. <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--expected-db</code> is an older spelling of the same option.</td>
+                        </tr>
+                        <tr>
+                            <td className="py-2 pr-4 data-mono">--ci-no-confirm</td>
+                            <td className="py-2">Lets a pipeline leave the database name out. The reset then runs against whatever database <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> names.</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p className="text-ink leading-relaxed mb-3">
+                    The reset asks no question once it has these options. It reads the database sign-in
+                    from <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> and signs in as the application role,
+                    so it needs no superuser password. It has no option that erases the audit history; that
+                    belongs to the setup that follows, described below.
+                </p>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">What the reset does, in order</h3>
+                <ol className="list-decimal list-inside space-y-1 text-ink mb-3">
+                    <li>Appends a line to <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/factory-reset.log</code> with the time, the operating system user, the host and the database name given.</li>
+                    <li>Checks the database name, then connects to the database. If it cannot connect it stops, and nothing has been deleted.</li>
+                    <li>Checks that the application role owns the tables. If it does not, the reset stops with the command that repairs ownership, and nothing has been deleted.</li>
+                    <li>Drops every table of the application database in one transaction. If a drop fails, all of them are rolled back and the keystores are untouched.</li>
+                    <li>Deletes the three keystore files in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystores/</code>: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ca-certs.keystore</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ca-trust.keystore</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ssh-ca.keystore</code>. It sets the signer&apos;s journal aside as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">set-aside-reset-&lt;time&gt;</code> and does not delete it.</li>
+                    <li>Overwrites and deletes any SSH CA key files still on the node from before 0.4.2.</li>
+                    <li>Deletes the web certificate <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/api-tls.pfx</code>, and renames <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/backup.key</code> to <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">backup.key.pre-reset-&lt;time&gt;</code>.</li>
+                    <li>Deletes every <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">*.yaml</code> file in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/</code> except <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">bootstrap.yaml</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">bootstrap.yaml.example</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">OIDSeed.yaml</code>.</li>
+                </ol>
+                <p className="text-ink leading-relaxed mb-3">
+                    <span className="font-semibold">Where the signer runs apart from the node,</span> the keystores and the
+                    signer&apos;s <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystore.yaml</code> and{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> belong to the signer&apos;s
+                    account, and the node&apos;s account cannot reach them. The reset removes what it can reach and ends with a
+                    list headed <span className="font-semibold">ACTION REQUIRED</span> that names each of the signer&apos;s files
+                    still in place. Remove exactly those on the signer&apos;s host and leave the signer&apos;s journal where it is.
+                    Run with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--role signer --signer-dir &lt;dir&gt;</code> by an
+                    account that can write that directory, the reset deletes{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystore.yaml</code> and{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> there itself and nothing else in it.
+                    The deployment guide has the commands under &ldquo;A factory reset on a split install&rdquo;.
+                </p>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">What is removed and what is kept</h3>
+                <table className="w-full border-collapse mb-4">
+                    <thead>
+                        <tr className="border-b border-line">
+                            <th className="text-left py-2 pr-4 text-ink font-semibold">Item</th>
+                            <th className="text-left py-2 pr-4 text-ink font-semibold">After a reset</th>
                             <th className="text-left py-2 text-ink font-semibold">Notes</th>
                         </tr>
                     </thead>
                     <tbody className="text-ink">
                         <tr className="border-b border-line">
-                            <td className="py-2 pr-4 data-mono">setup-database.yaml</td>
-                            <td className="py-2 pr-4">N/A</td>
-                            <td className="py-2">Should be deleted after initial setup</td>
+                            <td className="py-2 pr-4">Application database</td>
+                            <td className="py-2 pr-4">Tables dropped</td>
+                            <td className="py-2">CAs, certificates, requests, users, groups, profiles, spaces and the stored settings are gone. The database itself, its roles and their grants stay.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4">Audit database</td>
+                            <td className="py-2 pr-4">Kept</td>
+                            <td className="py-2">Audit history carries into the next instance unless the setup that follows is told to erase it.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4">Keystore files</td>
+                            <td className="py-2 pr-4">Deleted</td>
+                            <td className="py-2">Every CA private key and every SSH CA key. Only a backup taken before the reset still holds them.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">keystore.yaml</td>
+                            <td className="py-2 pr-4">Deleted</td>
+                            <td className="py-2">It describes the keystores that were just deleted. Setup writes a new one.</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">db.yaml</td>
-                            <td className="py-2 pr-4">No &mdash; deleted</td>
-                            <td className="py-2">Regenerated by the next setup run; DB users and grants are left in place</td>
+                            <td className="py-2 pr-4">Deleted</td>
+                            <td className="py-2">Setup writes it again, with new passwords for both database roles.</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">config.yaml</td>
-                            <td className="py-2 pr-4">No &mdash; deleted</td>
-                            <td className="py-2">Every operational setting returns to its default</td>
+                            <td className="py-2 pr-4">Deleted</td>
+                            <td className="py-2">The settings of this host go back to what setup writes. The instance-wide settings went with the application database.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">setup-database.yaml</td>
+                            <td className="py-2 pr-4">Deleted, if present</td>
+                            <td className="py-2">The superuser sign-in does not outlive a reset. Setup needs it again.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">api-tls.pfx</td>
+                            <td className="py-2 pr-4">Deleted</td>
+                            <td className="py-2">The web certificate was issued by a CA that no longer exists.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">backup.key</td>
+                            <td className="py-2 pr-4">Renamed</td>
+                            <td className="py-2">Kept as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">backup.key.pre-reset-&lt;time&gt;</code>, so archives made before the reset can still be opened.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">bootstrap.yaml, bootstrap.yaml.example, OIDSeed.yaml</td>
+                            <td className="py-2 pr-4">Kept</td>
+                            <td className="py-2">Input for the next setup.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4">Signer journal</td>
+                            <td className="py-2 pr-4">Set aside</td>
+                            <td className="py-2">Renamed inside its directory. Nothing removes a journal that was set aside; delete it yourself when you no longer need it.</td>
                         </tr>
                         <tr>
-                            <td className="py-2 pr-4 data-mono">bootstrap.yaml</td>
-                            <td className="py-2 pr-4">Yes &mdash; preserved</td>
-                            <td className="py-2">Kept as input for the next bootstrap, alongside bootstrap.yaml.example and OIDSeed.yaml</td>
+                            <td className="py-2 pr-4">Backup archives, logs, other files</td>
+                            <td className="py-2 pr-4">Kept</td>
+                            <td className="py-2">The reset touches nothing else under the install directory.</td>
                         </tr>
                     </tbody>
                 </table>
-                <div className="border-l-4 border-crit bg-crit-soft p-4 rounded-r">
+                <div className="border-l-4 border-crit bg-crit-soft p-4 rounded-r mb-4">
                     <p className="text-ink text-sm">
-                        <span className="font-semibold">Warning:</span> <code>--reset</code> deletes
-                        <em>every</em> <code>*.yaml</code> in the config directory except
-                        <code>bootstrap.yaml</code>, <code>bootstrap.yaml.example</code> and
-                        <code>OIDSeed.yaml</code>. Anything else you keep there &mdash; including
-                        <code>db.yaml</code> and <code>config.yaml</code> &mdash; is removed. Back the
-                        directory up first if it holds anything you cannot regenerate.
+                        <span className="font-semibold">Warning:</span> the reset deletes every{' '}
+                        <code>*.yaml</code> file in <code>config/</code> that is not one of the three it
+                        keeps, including files of your own. Copy anything you want to keep out of that
+                        directory first.
                     </p>
                 </div>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">Before you reset</h3>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><span className="font-semibold">Take a backup</span> if anything of this instance may be needed again: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--backup</code>, or Backup in the console. After the reset the old CA keys exist nowhere else.</li>
+                    <li><span className="font-semibold">Know what stops working.</span> Certificates this instance issued can no longer be revoked, and it no longer publishes a CRL or answers OCSP for them. ACME accounts, enrollment tokens and user accounts are gone.</li>
+                    <li><span className="font-semibold">Stop the service</span> on this host, and every other node of the instance, so that nothing is using the tables or the keystores.</li>
+                    <li><span className="font-semibold">Read the database name</span> from <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/db.yaml</code>. The reset needs that file: with neither <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> nor <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code> it cannot find the database and stops.</li>
+                    <li><span className="font-semibold">Where the signer has a directory of its own</span> (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--signer-dir</code>, or a signer on another host), the reset does not reach it. It deletes the keystores and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystore.yaml</code> under the install directory it runs from. Remove the signer&apos;s own keystore files yourself.</li>
+                </ul>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">After the reset: set up again</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    The host is now as it was before setup, apart from what the table above lists as kept.
+                    Set it up in one of two ways.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><span className="font-semibold">The wizard.</span> Start the service and open the setup wizard. It asks for the one-time setup token from the service log and for the database superuser sign-in again.</li>
+                    <li><span className="font-semibold">Unattended.</span> Put <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/setup-database.yaml</code> back, check <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/bootstrap.yaml</code>, and run <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--bootstrap</code>. Because the application database still exists, bootstrap lists what it will destroy and asks you to type three confirmations before it goes on.</li>
+                </ul>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    <pre className="text-ink">{`# keeps the audit history
+sudo -u modularca /opt/modularca/ModularCA.API --bootstrap
+
+# erases the audit history as well
+sudo -u modularca /opt/modularca/ModularCA.API --bootstrap --wipe-audit`}</pre>
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    Then start the service, sign in as the first administrator, and give every client the
+                    new root CA certificate. Enrollment clients, ACME accounts, users and profiles have to
+                    be made again.
+                </p>
+
+                <h3 className="text-lg font-semibold text-ink mb-2">The audit history</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    The reset never drops the audit database, and the setup that follows keeps it too. The
+                    records of the old instance are then readable in the new one. Erasing them is a separate
+                    decision, and it is taken in exactly three places:
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--wipe-audit</code> on a <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--bootstrap</code> run. It has no effect on <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--reset</code>.</li>
+                    <li>The <strong>Erase existing audit history</strong> checkbox on the database step of the setup wizard, which the wizard shows when it finds a database from a previous installation. Ticked, the wizard drops both databases; left clear, it drops the application database only.</li>
+                    <li>The same checkbox, carried into the setup the wizard then runs: the audit database is made new when it was ticked and kept otherwise.</li>
+                </ul>
+                <p className="text-ink leading-relaxed">
+                    A restore from a backup keeps the audit database in the same way, unless it is run with{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--restore-audit</code>.
+                </p>
             </section>
 
             {/* Rate Limiting */}
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Rate Limiting</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    Protocol rate limits are DB-backed (one <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ProtocolRateLimits</code> row per
-                    protocol) and managed via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/api/v1/admin/rate-limit-policy</code> — not
-                    via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>. When no row exists for a protocol the
-                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded"> ProtocolRateLimitMiddleware</code> falls back to its built-in defaults.
+                    The protocol endpoints are limited per client address. Each limit is a number of requests
+                    in a sliding window of minutes. The limits are rows of the{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ProtocolRateLimits</code> table, not settings
+                    in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>. A protocol with no row
+                    uses its built-in default. In the console they are the <strong>Rate Limiting</strong> card
+                    on the Security tab of Settings, which edits the rows that exist; adding or removing a row
+                    needs the API.
+                </p>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    GET /api/v1/admin/rate-limit-policy<br />
+                    PUT /api/v1/admin/rate-limit-policy<br />
+                    DELETE /api/v1/admin/rate-limit-policy/&#123;protocol&#125;
+                </div>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>All three need a system operator. PUT and DELETE also need step-up MFA and are written to the audit log as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RateLimitPolicyUpdated</code></li>
+                    <li>A row carries <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MaxRequests</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">WindowMinutes</code>, each 1 or more. DELETE removes a row, which puts that protocol back on its default</li>
+                    <li>PUT refuses a protocol name that has no limit of its own with 400 and changes nothing. The names are EST, EST_SHORT, EST_WELLKNOWN, SCEP, SCEP_SHORT, CMP, CMP_SHORT, MSAE, MSAE_SHORT, ACME, PUBLIC_ENROLL, OCSP, OCSP_SHORT, TSA, TSA_SHORT, Integration, CRL, CRL_SHORT, CA, CA_SHORT and HEALTH</li>
+                    <li>GET lists the rows in effect, one per name in that spelling. A row stored by an earlier build under another name, or a second row for a name in different case, is not listed and limits nothing. The log names such rows in one warning when the limits are first read, and DELETE removes one by its stored name, with the case it was stored in. Of two rows for one name, the one updated last applies</li>
+                    <li>Setup writes six rows, each for a window of one minute: EST 100, SCEP 50, CMP 100, ACME 200, OCSP 1000 and TSA 500</li>
+                    <li>A change applies to the next request. No restart is needed</li>
+                    <li>A request over the limit is answered 429 with a <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Retry-After</code> header that gives the length of the window in seconds. A limited address also answers with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">X-RateLimit-Limit</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">X-RateLimit-Remaining</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">X-RateLimit-Reset</code></li>
+                    <li>The client address is the address of the connection. Behind a reverse proxy it is the forwarded address only when the proxy is trusted (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Http.TrustedProxyCidrs</code>)</li>
+                </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    A row is named after one address prefix, and the short addresses clients use have rows of
+                    their own: a row named <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">EST</code> does not limit the
+                    short address <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/est/</code>, which
+                    is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">EST_SHORT</code>. A name that is not in
+                    this table limits nothing, and PUT refuses it. The defaults are per minute:
+                </p>
+                <table className="w-full border-collapse mb-4">
+                    <thead>
+                        <tr className="border-b border-line">
+                            <th className="text-left py-2 pr-4 text-ink font-semibold">Row names</th>
+                            <th className="text-left py-2 text-ink font-semibold">Default requests per minute</th>
+                        </tr>
+                    </thead>
+                    <tbody className="text-ink">
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">EST, EST_SHORT, EST_WELLKNOWN</td><td className="py-2">100</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">SCEP, SCEP_SHORT</td><td className="py-2">50</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">CMP, CMP_SHORT</td><td className="py-2">100</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">MSAE, MSAE_SHORT</td><td className="py-2">100</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">ACME</td><td className="py-2">200</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">OCSP</td><td className="py-2">1000</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">OCSP_SHORT</td><td className="py-2">120</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">TSA</td><td className="py-2">500</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">TSA_SHORT, CRL, CRL_SHORT, CA, CA_SHORT, Integration</td><td className="py-2">60</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">HEALTH</td><td className="py-2">120</td></tr>
+                        <tr><td className="py-2 pr-4 data-mono">PUBLIC_ENROLL</td><td className="py-2">30</td></tr>
+                    </tbody>
+                </table>
+                <p className="text-ink leading-relaxed mb-3">
+                    Sign-in has limits of its own, which are not in this table:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink">
-                    <li>Rows are keyed by protocol name (EST, SCEP, CMP, ACME, OCSP, TSA, CRL, CA, Integration, HEALTH)</li>
-                    <li>Each row carries <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MaxRequests</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">WindowMinutes</code>, applied per source IP</li>
-                    <li>Exceeding the limit returns HTTP 429 with a <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Retry-After</code> header</li>
-                    <li>The separate per-username login-failure floor lives in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.MaxPerUsernameLoginFailures</code> / <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PerUsernameLoginFailureWindowMinutes</code> in config.yaml</li>
-                    <li>Changes via the admin API take effect on the next middleware tick — no restart</li>
+                    <li>Fixed limits per client address, which have no setting: for example 10 sign-ins per 5 minutes and 120 token refreshes per 5 minutes</li>
+                    <li>A limit per username: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.MaxPerUsernameLoginFailures</code> (20) failed attempts in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.PerUsernameLoginFailureWindowMinutes</code> (30) minutes. It counts the sign-in and password-change requests for the username whose password was wrong, an unknown username included. A right password is not counted, even when the account is then refused as locked or sent to change its password, and it does not clear earlier failures. 0 turns it off. Both are on the Login Protection card of the Security tab of Settings</li>
                 </ul>
             </section>
 
@@ -438,8 +732,8 @@ Acme:
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Security Headers</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    ModularCA applies strict security headers on all responses. These are not configurable
-                    to prevent accidental weakening of the security posture.
+                    ModularCA sets these headers on its responses. Only HSTS and CORS have settings; the
+                    others are fixed.
                 </p>
                 <table className="w-full border-collapse mb-4">
                     <thead>
@@ -451,53 +745,70 @@ Acme:
                     <tbody className="text-ink">
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">Content-Security-Policy</td>
-                            <td className="py-2 text-sm">No <code className="bg-sunken px-1.5 py-0.5 rounded">unsafe-inline</code>; scripts and styles served from same origin only; nonce-based inline exceptions for the UI</td>
+                            <td className="py-2 text-sm">Sent where the console is served. Scripts, connections and forms from the same origin only; no inline scripts; no framing by any site. Inline styles are still allowed (<code className="bg-sunken px-1.5 py-0.5 rounded">style-src &apos;self&apos; &apos;unsafe-inline&apos;</code>).</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">CORS</td>
-                            <td className="py-2 text-sm">Off by default. An operator must set <code className="bg-sunken px-1.5 py-0.5 rounded">Http.EnableCors=true</code> AND populate <code className="bg-sunken px-1.5 py-0.5 rounded">Http.CorsOrigins</code> with an HTTPS allow-list. <code className="bg-sunken px-1.5 py-0.5 rounded">AllowCredentials</code> is never attached.</td>
-                        </tr>
-                        <tr className="border-b border-line">
-                            <td className="py-2 pr-4 data-mono">CSRF Protection</td>
-                            <td className="py-2 text-sm">Double-submit cookie pattern; all state-changing API calls require a matching <code className="bg-sunken px-1.5 py-0.5 rounded">X-CSRF-TOKEN</code> header</td>
+                            <td className="py-2 text-sm">Off by default. An administrator must set <code className="bg-sunken px-1.5 py-0.5 rounded">Http.EnableCors</code> and fill <code className="bg-sunken px-1.5 py-0.5 rounded">Http.CorsOrigins</code> with a list of HTTPS origins.</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">X-Content-Type-Options</td>
                             <td className="py-2 text-sm">nosniff</td>
                         </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">X-Frame-Options</td>
+                            <td className="py-2 text-sm">DENY</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">Referrer-Policy</td>
+                            <td className="py-2 text-sm">strict-origin-when-cross-origin</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">Permissions-Policy</td>
+                            <td className="py-2 text-sm">camera, microphone and geolocation are off</td>
+                        </tr>
                         <tr>
                             <td className="py-2 pr-4 data-mono">Strict-Transport-Security</td>
-                            <td className="py-2 text-sm">max-age=31536000; includeSubDomains</td>
+                            <td className="py-2 text-sm">On HTTPS responses only. Set by <code className="bg-sunken px-1.5 py-0.5 rounded">Http.Hsts</code>: by default a max-age of 31536000 seconds with includeSubDomains and without preload. A max-age of 0 sends no header.</td>
                         </tr>
                     </tbody>
                 </table>
+                <p className="text-ink leading-relaxed">
+                    State-changing API calls from the console also carry a CSRF token in the{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">X-CSRF-Token</code> header, which must match the
+                    CSRF cookie.
+                </p>
             </section>
 
             {/* LDAP Authentication */}
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">LDAP Authentication</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    ModularCA can authenticate users against Active Directory or any LDAPv3 directory.
-                    Authentication uses sAMAccountName bind by default.
+                    ModularCA can check a password against Active Directory or another LDAPv3 directory, with a
+                    simple bind. The default filters are written for Active Directory
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">sAMAccountName</code>); another directory needs its
+                    own. With a service account (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">BindDn</code>), that account
+                    searches for the user and the user is then bound by the DN found. With none, the typed
+                    username is bound directly and the search filter is not used.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    <pre className="text-ink">{`# config.yaml — LDAP authentication (LdapAuth section)
+                    <pre className="text-ink">{`# The LdapAuth settings (instance-wide: change them in the console under Settings)
 LdapAuth:
   Enabled: true
   Host: "ldap.example.com"
   Port: 636
   UseSsl: true
-  RequireTls: true              # AUTH-019: reject non-TLS binds
+  RequireTls: true              # the default: reject binds that are not over TLS
   BindDn: "CN=svc-modularca,OU=Service Accounts,DC=example,DC=com"
-  BindPassword: ""              # Usually MODULARCA__LDAPAUTH__BINDPASSWORD
+  BindPassword: "..."           # a secret: stored wrapped by the signer, or MODULARCA__LDAPAUTH__BINDPASSWORD
   SearchBaseDn: "DC=example,DC=com"
   SearchFilter: "(&(objectClass=user)(sAMAccountName={0}))"`}</pre>
                 </div>
                 <ul className="list-disc list-inside space-y-1 text-ink">
                     <li>Users authenticate with their AD username and password</li>
                     <li>The service account bind DN is used for search operations only</li>
-                    <li>Bind password should be provided via the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MODULARCA__LDAPAUTH__BINDPASSWORD</code> environment variable</li>
-                    <li>Set <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RequireTls: true</code> to reject binds that don't negotiate TLS</li>
+                    <li>The bind password is one of the wrapped secrets of the settings store. The <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MODULARCA__LDAPAUTH__BINDPASSWORD</code> environment variable, where set, wins on that node</li>
+                    <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RequireTls</code> is on by default and rejects binds that are not over TLS</li>
                     <li>
                         <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Enabled</code> is the instance setting; each account&apos;s
                         password source can override it: <strong>Inherit</strong> (the default) follows it, <strong>Local</strong> checks the
@@ -513,34 +824,56 @@ LdapAuth:
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">LDAP Group Synchronization</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    AD groups can be mapped to ModularCA CA-scoped groups via a JSON mapping. When a user
-                    authenticates via LDAP, their AD group memberships are resolved and translated into
-                    ModularCA group assignments.
+                    Group sync gives a user memberships in ModularCA groups from the groups the directory puts
+                    them in. A mapping names a directory group by its DN and the ModularCA group it stands for.
+                    In the console the settings are on the <strong>LDAP Authentication</strong> card of the
+                    Security tab of Settings, with the mappings in the table <strong>Group to Role
+                    Mappings</strong> (columns LDAP group DN and Local group).
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    <pre className="text-ink">{`# config.yaml — LDAP group sync (flat under LdapAuth)
+                    <pre className="text-ink">{`# The LdapAuth settings for group sync (instance-wide)
 LdapAuth:
   GroupSyncEnabled: true
-  AutoProvisionUsers: false
+  GroupSyncSchedule: "*/10 * * * *"
   GroupSearchBaseDn: "OU=Groups,DC=example,DC=com"
   GroupSearchFilter: "(&(objectClass=group)(member={0}))"
-  GroupMemberAttribute: "memberOf"
-  # JSON dict mapping LDAP group DNs to CaGroup names.
+  # A JSON object: the DN of a directory group, then the name of a ModularCA group.
   GroupToRoleMappings: |
     {
-      "CN=PKI-Admins,OU=Groups,DC=example,DC=com": "system-admin",
-      "CN=PKI-Auditors,OU=Groups,DC=example,DC=com": "system-auditor",
-      "CN=PKI-WebServer-Operators,OU=Groups,DC=example,DC=com": "acme_webserver-ca_operator",
-      "CN=PKI-UserCert-Operators,OU=Groups,DC=example,DC=com": "acme_usercert-ca_operator"
+      "CN=PKI-WebServer-Users,OU=Groups,DC=example,DC=com": "acme_webserver-ca_user",
+      "CN=PKI-WebServer-Auditors,OU=Groups,DC=example,DC=com": "acme_webserver-ca_auditor"
     }`}</pre>
                 </div>
-                <ul className="list-disc list-inside space-y-1 text-ink">
-                    <li>Mappings link full AD group DNs to ModularCA <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CaGroup</code> names</li>
-                    <li>System groups (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">system-admin</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">system-auditor</code>) grant global access</li>
-                    <li>CA-scoped groups (e.g., <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">acme_webserver-ca_operator</code>) restrict access to a specific CA</li>
-                    <li>Sync runs on each LDAP login; the scheduled group-refresh job honors the global <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Scheduler.JobTimeouts.LdapGroupSync</code> timeout</li>
-                    <li>Users not matching any mapping receive no group memberships</li>
+                <h3 className="text-lg font-semibold text-ink mb-2">How a user&apos;s groups are found</h3>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>The user&apos;s DN is found with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SearchFilter</code>. Then <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GroupSearchBaseDn</code> (or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SearchBaseDn</code> when it is empty) is searched with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GroupSearchFilter</code>, where <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">&#123;0&#125;</code> is the user&apos;s DN</li>
+                    <li>A mapping matches the whole DN of a group as text, ignoring case. One DN maps to one group</li>
+                    <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GroupMemberAttribute</code> is a setting that group sync does not read. The card has no field for it</li>
+                    <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">AutoProvisionUsers</code> has no effect: an LDAP sign-in never creates an account. The card has no field for it</li>
+                    <li>Both are still settings and still in the API, and saving the card leaves their values as they were</li>
                 </ul>
+                <h3 className="text-lg font-semibold text-ink mb-2">When it runs</h3>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>At each password sign-in the directory accepted</li>
+                    <li>On <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LdapAuth.GroupSyncSchedule</code>, every 10 minutes by default, as the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LdapGroupSync</code> job, for every active account that has signed in. Its timeout is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Scheduler.JobTimeouts.LdapGroupSync</code>, 120 seconds by default</li>
+                    <li>On request: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/admin/ldap/sync</code> for everyone, or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/admin/ldap/sync/&#123;userId&#125;</code> for one user</li>
+                </ul>
+                <h3 className="text-lg font-semibold text-ink mb-2">What it grants and what it takes away</h3>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>A CA&apos;s own groups are named <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">&#123;space&#125;_&#123;ca-label&#125;_&#123;role&#125;</code>, where the role is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">admin</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">operator</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">auditor</code> or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">user</code> (the Requester role)</li>
+                    <li>A mapping cannot name a system group (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">system-super</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">system-admin</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">system-operator</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">system-auditor</code>) or a controlled group, which is one that lets its members manage a CA or the system. Saving such a mapping is refused, and the console does not offer those groups. Privileged memberships are given in the console</li>
+                    <li>Sync grants only a group that belongs to a space, and only in a space the user is already a member of. An account with no membership yet is placed in the one enabled space when the instance has exactly one</li>
+                    <li>Sync also removes, but only what it gave: a membership records what wrote it, and a membership sync wrote in a CA&apos;s own group is taken away when the directory no longer gives that group. Memberships in system groups, controlled groups and groups you created yourself are left alone</li>
+                    <li>A membership from anywhere else is kept whatever the directory says: one an administrator gave, one given when the account was created, one from the first-time setup. When the directory gives a group the user already has, that membership does not become sync&apos;s own</li>
+                    <li>The upgrade to 0.4.6 marks an existing membership as sync&apos;s own when nobody is recorded as having given it, the account&apos;s password source is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Directory</code>, and the group is one sync removes from. Every other existing membership is kept from then on, including one sync wrote for an account with another password source; remove such a membership in the console</li>
+                    <li>A user whose directory groups match no mapping is therefore given nothing, and loses the memberships sync gave them</li>
+                    <li>When the directory cannot be asked, or does not know the user, nothing is changed</li>
+                    <li>A removal revokes the SSH certificates that carried a login name only through that group</li>
+                </ul>
+                <div className="bg-sunken rounded p-4 data-mono">
+                    GET /api/v1/admin/ldap/group-mappings<br />
+                    PUT /api/v1/admin/ldap/group-mappings
+                </div>
             </section>
 
             {/* LDAP Certificate/CRL Publishing */}
@@ -566,123 +899,112 @@ LdapAuth:
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Scheduler Jobs</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    ModularCA runs several background scheduler jobs that handle automated maintenance tasks.
-                    All jobs are enabled by default and can be individually configured or disabled.
+                    ModularCA runs its maintenance as scheduled jobs. One node at a time holds the
+                    scheduler&apos;s lease in the database and runs them. The settings below are instance-wide,
+                    so they are in the settings store, not in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    <pre className="text-ink">{`# config.yaml — Scheduler (flat: orchestration knobs + per-job timeouts)
-Scheduler:
-  Enabled: true                 # Master opt-out for API-only replicas in HA
-  PollIntervalSeconds: 30
-  LeaseTtlSeconds: 60           # DB lease controlling the active leader
-  MissedRunPolicy: "RunOnce"    # SkipMissed | RunOnce | RunAll
-  DefaultJobTimeoutSeconds: 120
-  ConsecutiveFailureAlertThreshold: 3
-  JobTimeouts:
-    LdapGroupSync: 120
-    Compliance: 600
-    AutoRenewal: 300
-    BackupVerification: 120
-    AuditRetention: 600
-    CrlExport: 300
-    CertExpire: 120
-    AcmeCleanup: 120
-    ProtocolCleanup: 120
-    SshLoginNameSweep: 120
-    CertExpiryNotification: 120
-    TlsRenewal: 300
-
-# Per-job cron schedules live on the job's own config section:
-Audit:
-  Retention:
-    Schedule: "0 3 * * *"       # Daily 03:00 UTC
-CertExpiryNotification:
-  Schedule: "0 6 * * *"         # Daily 06:00 UTC
-ComplianceScan:
-  Schedule: "0 3 * * *"         # Daily 03:00 UTC
-CertPolicy:
-  ExpireCheckSchedule: "0 1 * * *"  # CertExpireJob — auto-revoke past NotAfter
-AutoRenewal:
-  Schedule: "0 4 * * *"         # Daily 04:00 UTC
-Backup:
-  Schedule: "0 2 * * *"         # Daily 02:00 UTC`}</pre>
+                    <pre className="text-ink">{`# Settings of the scheduler itself, with their defaults
+Scheduler.LeaseTtlSeconds: 60                 # the database lease of the node that runs the jobs
+Scheduler.MissedRunPolicy: "RunOnce"          # SkipMissed | RunOnce | RunAll
+Scheduler.DefaultJobTimeoutSeconds: 120
+Scheduler.ConsecutiveFailureAlertThreshold: 3
+Scheduler.JobTimeouts:                        # seconds, by job name
+  LdapGroupSync: 120
+  Compliance: 600
+  AutoRenewal: 300
+  BackupVerification: 120
+  AuditRetention: 600
+  CrlExport: 300
+  CertExpire: 120
+  AcmeCleanup: 120
+  ProtocolCleanup: 120
+  SshLoginNameSweep: 120
+  CertExpiryNotification: 120
+  TlsRenewal: 300`}</pre>
                 </div>
                 <table className="w-full border-collapse mb-4">
                     <thead>
                         <tr className="border-b border-line">
                             <th className="text-left py-2 pr-4 text-ink font-semibold">Job</th>
-                            <th className="text-left py-2 pr-4 text-ink font-semibold">Default Schedule</th>
+                            <th className="text-left py-2 pr-4 text-ink font-semibold">Schedule setting, and its default</th>
                             <th className="text-left py-2 text-ink font-semibold">Description</th>
                         </tr>
                     </thead>
                     <tbody className="text-ink">
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">AuditRetention</td>
-                            <td className="py-2 pr-4 data-mono">0 3 * * *</td>
-                            <td className="py-2">Batched delete of past-due audit rows per <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Audit.Retention</code> policy</td>
+                            <td className="py-2 pr-4 data-mono">Audit.Retention.Schedule<br />0 3 * * *</td>
+                            <td className="py-2">Deletes audit rows that are past the retention the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Audit.Retention</code> settings give</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">CertExpire</td>
-                            <td className="py-2 pr-4 data-mono">0 1 * * *</td>
-                            <td className="py-2">Sweeps certificates past <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">NotAfter</code> and auto-revokes them for CRL/OCSP</td>
+                            <td className="py-2 pr-4 data-mono">CertPolicy.ExpireCheckSchedule<br />0 1 * * *</td>
+                            <td className="py-2">Notes the certificates that have passed their <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">NotAfter</code> in one audit record for each run. It does not revoke them: an expired certificate is not a revoked one</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">CertExpiryNotification</td>
-                            <td className="py-2 pr-4 data-mono">0 6 * * *</td>
+                            <td className="py-2 pr-4 data-mono">CertExpiryNotification.Schedule<br />0 6 * * *</td>
                             <td className="py-2">Emails subscribers once when a certificate&apos;s expiry warning starts and once when its alert starts (both set by its certificate profile), plus one reminder for each warning day that falls inside the warning; each at most once per certificate</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">Compliance</td>
-                            <td className="py-2 pr-4 data-mono">0 3 * * *</td>
-                            <td className="py-2">Flags weak keys, deprecated sigalgs, missing SANs, over-long validity, and certificates in their expiry warning with no renewal request</td>
+                            <td className="py-2 pr-4 data-mono">ComplianceScan.Schedule<br />0 3 * * *</td>
+                            <td className="py-2">Flags weak keys, deprecated signature algorithms, missing SANs, over-long validity, and certificates in their expiry warning with no renewal request. The health score of a certificate is worked out apart from the scan. One of its factors is switched by <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ComplianceScan.ScorePublicTlsValidity</code>, off by default: when on, a TLS server certificate valid for more than 398 days loses 15 points. It is <strong>Score against public TLS validity</strong> on the Compliance Scan card of the Certificates tab of Settings</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">AutoRenewal</td>
-                            <td className="py-2 pr-4 data-mono">0 4 * * *</td>
-                            <td className="py-2">Auto-renews certs within <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RenewDaysBeforeExpiry</code>; rotates keys by default</td>
+                            <td className="py-2 pr-4 data-mono">AutoRenewal.Schedule<br />0 4 * * *</td>
+                            <td className="py-2">Renews certificates within <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">AutoRenewal.RenewDaysBeforeExpiry</code> of their expiry, when auto-renewal is on</td>
                         </tr>
                         <tr className="border-b border-line">
-                            <td className="py-2 pr-4 data-mono">Backup</td>
-                            <td className="py-2 pr-4 data-mono">0 2 * * *</td>
-                            <td className="py-2">Creates and/or verifies encrypted backup archives per <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CreateOnSchedule</code> / <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">VerifyOnSchedule</code></td>
+                            <td className="py-2 pr-4 data-mono">BackupCreation, BackupVerification</td>
+                            <td className="py-2 pr-4 data-mono">Backup.Schedule<br />0 2 * * *</td>
+                            <td className="py-2">Create an encrypted backup archive and check the archives that exist, on one schedule. <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Backup.CreateOnSchedule</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Backup.VerifyOnSchedule</code> turn each half on or off</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">TlsRenewal</td>
-                            <td className="py-2 pr-4">poll-driven</td>
-                            <td className="py-2">Renews the server's own Web TLS cert before <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Https.RenewalWindow</code></td>
+                            <td className="py-2 pr-4 data-mono">Https.RenewalCheckSchedule<br />0 5 * * *</td>
+                            <td className="py-2">Renews the server&apos;s own web certificate once it is inside <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Https.RenewalWindow</code></td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">CrlExport</td>
-                            <td className="py-2 pr-4">per-CA schedule</td>
-                            <td className="py-2">Regenerates and exports CRL files; cadence set per CA</td>
+                            <td className="py-2 pr-4">Set per CA</td>
+                            <td className="py-2">Generates and publishes each CA&apos;s CRL at the interval that CA&apos;s CRL configuration gives</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">AcmeCleanup</td>
-                            <td className="py-2 pr-4">poll-driven</td>
-                            <td className="py-2">Removes expired ACME orders, authorizations, and stale nonces</td>
+                            <td className="py-2 pr-4 data-mono">Acme.CleanupSchedule<br />*/5 * * * *</td>
+                            <td className="py-2">Removes expired ACME orders and nonces, and settles challenges that were left in progress</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">ProtocolCleanup</td>
-                            <td className="py-2 pr-4">poll-driven</td>
+                            <td className="py-2 pr-4 data-mono">ProtocolCleanup.Schedule<br />*/15 * * * *</td>
                             <td className="py-2">Removes enrollment request rows a failed protocol issuance left behind (EST, MSAE, SCEP, CMP, ACME) after <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ProtocolCleanup.OrphanRequestGraceMinutes</code>, and sweeps expired SCEP and CMP transactions</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">SshLoginNameSweep</td>
-                            <td className="py-2 pr-4 data-mono">*/15 * * * *</td>
-                            <td className="py-2">Revokes the live SSH certificates whose user is disabled, renamed or deleted or may no longer request from the SSH CA, or that carry a login name their user no longer holds. The change itself normally revokes them at once; the sweep catches what a stopped node left behind, and a right lost in a way that revokes nothing by itself. Set the cadence with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SshLoginNameSweep.Schedule</code></td>
+                            <td className="py-2 pr-4 data-mono">SshLoginNameSweep.Schedule<br />*/15 * * * *</td>
+                            <td className="py-2">Revokes the live SSH certificates whose user is disabled, renamed or deleted or may no longer request from the SSH CA, or that carry a login name their user no longer holds. The change itself normally revokes them at once; the sweep catches what a stopped node left behind, and a right lost in a way that revokes nothing by itself</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">LdapGroupSync</td>
+                            <td className="py-2 pr-4 data-mono">LdapAuth.GroupSyncSchedule<br />*/10 * * * *</td>
+                            <td className="py-2">Refreshes group memberships from the directory, when <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LdapAuth.GroupSyncEnabled</code> is on</td>
                         </tr>
                         <tr>
-                            <td className="py-2 pr-4 data-mono">LdapGroupSync / LdapPublisher</td>
-                            <td className="py-2 pr-4">poll-driven</td>
-                            <td className="py-2">Group refresh (YAML) and cert/CRL publishing (DB-backed via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LdapPublisherPolicy</code>)</td>
+                            <td className="py-2 pr-4 data-mono">LdapPublisher</td>
+                            <td className="py-2 pr-4">Set per directory</td>
+                            <td className="py-2">Publishes CA certificates and CRLs to LDAP directories, when the LDAP publisher policy is on</td>
                         </tr>
                     </tbody>
                 </table>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
-                        <span className="font-semibold">Note:</span> All scheduler jobs log their execution to the audit
-                        database. Failed jobs are retried on the next interval with an exponential backoff up to
-                        3 consecutive failures, after which an alert is raised.
+                        <span className="font-semibold">Note:</span> A job that fails raises a scheduler alert. It
+                        is a warning until the job has failed{' '}
+                        <code>Scheduler.ConsecutiveFailureAlertThreshold</code> times in a row (3 by default),
+                        and critical from then on. In the console, Schedules lists the jobs and can run one now.
                     </p>
                 </div>
             </section>
@@ -691,17 +1013,20 @@ Backup:
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Environment Variable Overlay</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    After YAML config is loaded, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">EnvVarConfigOverlay</code> checks
-                    for known environment variables and applies any that are set. This allows secrets to be injected
-                    without writing them to disk. The overlay tracks which config paths were sourced from env vars
-                    so <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PersistConfig()</code> avoids
-                    writing them back to config.yaml.
+                    After the files are read, a node checks for the environment variables below and applies
+                    any that are set. This lets a secret be supplied without writing it to disk or to the
+                    database. A value the environment supplies wins on that node: it is not written back to{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>, the settings store does not replace it,
+                    and the Settings page shows the field with an <strong>Environment</strong> tag and does not
+                    let it be changed.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    <pre className="text-ink">{`# Supported environment variables
+                    <pre className="text-ink">{`# Secrets and database settings
 MODULARCA__JWT__SECRET              -> JWT.Secret
 MODULARCA__DB__APP__PASSWORD        -> DB.App.Password
 MODULARCA__DB__AUDIT__PASSWORD      -> DB.Audit.Password
+MODULARCA__DB__APP__SSLMODE         -> DB.App.SslMode
+MODULARCA__DB__AUDIT__SSLMODE       -> DB.Audit.SslMode
 MODULARCA__LDAPAUTH__BINDPASSWORD   -> LdapAuth.BindPassword
 MODULARCA__EMAIL__PASSWORD          -> Email.Password
 MODULARCA__EMAIL__OAUTH2CLIENTSECRET -> Email.OAuth2ClientSecret
@@ -709,43 +1034,59 @@ MODULARCA__EMAIL__OAUTH2ACCESSTOKEN -> Email.OAuth2AccessToken
 MODULARCA__EMAIL__OAUTH2CLIENTID    -> Email.OAuth2ClientId
 MODULARCA__INTEGRATIONAPI__APIKEY   -> IntegrationApi.ApiKey
 MODULARCA__CERTMANAGER__APIKEY      -> CertManager.ApiKey
-MODULARCA__HSM__PIN                 -> Hsm.Pin`}</pre>
+MODULARCA__HSM__PIN                 -> Hsm.Pin
+
+# Settings of one host
+MODULARCA__HEALTH__LOOPBACKPORT             -> Health.LoopbackPort
+MODULARCA__HTTP__PROXYPROTOCOL              -> Http.ProxyProtocol
+MODULARCA__HTTPS__PROXYPROTOCOL             -> Https.ProxyProtocol
+MODULARCA__HTTP__PROXYPROTOCOLTRUSTEDCIDRS  -> Http.ProxyProtocolTrustedCidrs
+MODULARCA__SIGNER__JOURNAL__DIRECTORY       -> Signer.Journal.Directory`}</pre>
                 </div>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r mb-4">
                     <p className="text-ink text-sm">
-                        <span className="font-semibold">Note:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Https.CertificatePassword</code> is
-                        intentionally excluded. The PFX password is regenerated on TLS cert reissue; overriding it
-                        via env var would cause failures after auto-renewal.
+                        <span className="font-semibold">Note:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Https.CertificatePassword</code> has
+                        no environment variable, on purpose. It is the password of the web certificate file
+                        (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">api-tls.pfx</code>) and is kept in{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code> beside the path of that file.
+                        The instance writes the file under a new random password when it issues the web
+                        certificate at start, and when a reissue from the console finds a file that the
+                        password in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code> does not open,
+                        so a password fixed in the environment would no longer open the file at the next
+                        start. Otherwise a reissue keeps the password the file already has, as the scheduled
+                        renewal does, and changes that one file alone.
                     </p>
                 </div>
             </section>
 
             {/* Runtime Config API */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Runtime Config API</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Settings API</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    The <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">AdminConfigController</code> at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/api/v1/admin/config</code> (requires
-                    SystemOperator policy) exposes per-section PUT endpoints that apply changes to the in-memory
-                    config and persist them to config.yaml. Secrets are redacted in GET responses; env-var-sourced
-                    values are excluded from persistence.
+                    The Settings page works through <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/api/v1/admin/config</code>,
+                    which needs a system administrator. One read returns the configuration in force with
+                    secrets redacted, and each card has a write of its own. A write changes the running
+                    configuration, then saves it: an instance-wide setting to the settings store, a setting
+                    of the host to that host&apos;s <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>. Every write needs
+                    step-up MFA and is written to the audit log.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    <pre className="text-ink">{`GET  /api/v1/admin/config            -- Full config (secrets redacted)
-PUT  /api/v1/admin/config/logging    -- Min level applied immediately via LoggingLevelSwitch
-PUT  /api/v1/admin/config/http       -- CORS applied immediately; Port, Swagger (restart required)
-PUT  /api/v1/admin/config/security
-PUT  /api/v1/admin/config/scheduler
-PUT  /api/v1/admin/config/security
-PUT  /api/v1/admin/config/email
+                    <pre className="text-ink">{`GET  /api/v1/admin/config            -- the configuration in force (secrets redacted)
+GET  /api/v1/admin/settings          -- where each setting is kept and when a change applies (no values)
+PUT  /api/v1/admin/config/logging
+PUT  /api/v1/admin/config/http
 PUT  /api/v1/admin/config/https
+PUT  /api/v1/admin/config/security
+PUT  /api/v1/admin/config/tokens
+PUT  /api/v1/admin/config/scheduler
+PUT  /api/v1/admin/config/email
 PUT  /api/v1/admin/config/ldap-auth
 ...`}</pre>
                 </div>
                 <ul className="list-disc list-inside space-y-1 text-ink">
-                    <li>Log level changes take effect immediately (no restart) via Serilog LoggingLevelSwitch</li>
-                    <li>Listener ports, Swagger, trusted proxies and HTTPS changes require a restart; the Settings page marks each field Live or Restart</li>
-                    <li>All config changes are audit-logged with the previous and new values</li>
-                    <li>Security-sensitive changes (disabling MFA, reducing lockout thresholds) trigger security alerts</li>
+                    <li>Whether a change is live or waits for a restart is a property of each setting; the Settings page shows it as the Live or Restart tag, from <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GET /api/v1/admin/settings</code></li>
+                    <li>A change the settings store refuses is answered 400, or 409 when other writes kept getting in first, and nothing is saved</li>
+                    <li>The session, lockout, MFA and OCSP responder rules are not here: they are the security policy, above</li>
                 </ul>
             </section>
 
@@ -765,11 +1106,11 @@ PUT  /api/v1/admin/config/ldap-auth
                     <tbody className="text-ink">
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">--reset --force --confirm-db-name {'{name}'}</td>
-                            <td className="py-2">Factory reset: drops all tables, deletes keystores and config. The keystores include the signer&rsquo;s SSH keystore (ssh-ca.keystore); SSH CA key files left on the node from before 0.4.2 are overwritten and deleted too. Audit DB is NOT dropped (retention by design). Requires explicit DB name confirmation.</td>
+                            <td className="py-2">Factory reset: drops the tables of the application database and deletes the keystores, keystore.yaml, db.yaml and config.yaml. The audit database is kept. See Resetting an Instance, above, for everything it removes and keeps.</td>
                         </tr>
                         <tr className="border-b border-line">
-                            <td className="py-2 pr-4 data-mono">--bootstrap</td>
-                            <td className="py-2">Run the CA bootstrap procedure (headless/CLI mode)</td>
+                            <td className="py-2 pr-4 data-mono">--bootstrap [--wipe-audit]</td>
+                            <td className="py-2">Set the instance up unattended, from bootstrap.yaml and setup-database.yaml. An audit database that already exists is kept unless --wipe-audit is given.</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">--backup [output-path]</td>
@@ -784,8 +1125,12 @@ PUT  /api/v1/admin/config/ldap-auth
                             <td className="py-2">Report whether this build can upgrade the installed databases, and change nothing. Run it as the service account, never as root; install.sh runs it before it replaces anything. From 0.4.2 it also reports the SSH CA keys that are still files on the node, and the SSH signing profiles whose certificates become narrower (see Upgrading to 0.4.2). It exits 0 on a pass, 3 when the upgrade is refused and 75 when a database could not be reached. Its dry run holds the migrations&rsquo; locks, so run it with the service stopped. With --read-only it rehearses nothing and takes no migration lock, so it can run beside a serving node: it then exits 5, with a last line starting &ldquo;UPGRADE PENDING, NOT REHEARSED&rdquo; that lists the pending migrations, when the check must still be run without --read-only, with the service stopped.</td>
                         </tr>
                         <tr className="border-b border-line">
-                            <td className="py-2 pr-4 data-mono">--setup-local</td>
-                            <td className="py-2">Allow setup wizard connections from RFC 1918 private networks</td>
+                            <td className="py-2 pr-4 data-mono">--settings list | get | set | clear | history</td>
+                            <td className="py-2">Read and change the stored settings from the host. See The settings store, above.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--setup-loopback-only</td>
+                            <td className="py-2">Serve the setup wizard to this machine only. Without it the wizard also answers private networks. --setup-local is still accepted and does nothing: it asked for what is now the default.</td>
                         </tr>
                         <tr>
                             <td className="py-2 pr-4 data-mono">--backfill-keystore-pins [--write]</td>
@@ -797,58 +1142,32 @@ PUT  /api/v1/admin/config/ldap-auth
 
             {/* Setup Wizard vs CLI */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Setup Wizard vs. CLI Bootstrap</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Setup Wizard vs. Unattended Bootstrap</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    ModularCA supports two bootstrap methods that produce identical results:
+                    An instance is set up in one of two ways. Both create the databases and their roles,
+                    the root CA, the keystores and the first administrator, and both write{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> and{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>.
                 </p>
 
-                <h3 className="text-lg font-semibold text-ink mb-2">Setup Wizard (Interactive)</h3>
+                <h3 className="text-lg font-semibold text-ink mb-2">Setup wizard</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li>Web-based wizard at /setup</li>
-                    <li>6-step guided process with validation</li>
-                    <li>Protected by a one-time setup token printed to the server console (prevents network-adjacent attackers from accessing the wizard)</li>
-                    <li>Best for first-time setup and learning</li>
-                    <li>Requires a browser</li>
-                    <li>Use <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--setup-local</code> to allow access from private networks</li>
+                    <li>A node that finds no finished setup starts in setup mode and serves the wizard at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/setup</code></li>
+                    <li>The wizard asks for a one-time setup token, which the node prints to its log at that start and nowhere else. The token is good for 30 minutes; restart the service for a new one</li>
+                    <li>The wizard is reachable from private networks by default. Start the node with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--setup-loopback-only</code> to serve it to the host itself only</li>
+                    <li>The Setup UI guide describes each step</li>
                 </ul>
 
-                <h3 className="text-lg font-semibold text-ink mb-2">CLI Bootstrap (Automated)</h3>
+                <h3 className="text-lg font-semibold text-ink mb-2">Unattended bootstrap</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li>Command-line driven using a pre-written configuration file</li>
-                    <li>Suitable for automated deployments (Docker, Kubernetes, CI/CD)</li>
-                    <li>All setup values provided in a single YAML file</li>
-                    <li>No browser required</li>
+                    <li>Reads <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/bootstrap.yaml</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/setup-database.yaml</code>; no browser is needed</li>
+                    <li>Checks what it can before it changes anything, and says why when it refuses: for example a database sign-in that is not a superuser</li>
+                    <li>Where a keystore or the application database already exists, it lists what it will destroy and asks for three typed confirmations</li>
+                    <li>The first administrator is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">superadmin</code>. Its password is never printed: bootstrap leaves a generated one in the file <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/initial-admin-password</code>, readable by the service account only, and the account must change it at first sign-in. With <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Administration.ClaimTokenSha256</code> in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">bootstrap.yaml</code> the account has no password, and whoever holds the claim token sets one at the sign-in page</li>
                 </ul>
 
                 <div className="bg-sunken rounded p-4 data-mono">
-                    <pre className="text-ink">{`# CLI bootstrap command
-modularca bootstrap --config bootstrap-input.yaml
-
-# bootstrap-input.yaml combines all setup wizard fields:
-database:
-  host: localhost
-  port: 5432
-  rootUsername: postgres
-  rootPassword: "secret"
-  appDatabase: modularca
-  appUsername: modularca_app
-  auditDatabase: modularca_audit
-  auditUsername: modularca_audit
-organization:
-  name: "Example Corp"
-rootCa:
-  commonName: "Example Corp Root CA"
-  keyAlgorithm: ECDSA
-  keySize: 384
-  validityYears: 10
-admin:
-  username: admin
-  email: admin@example.com
-  password: "S3cure!P@ssw0rd!!"
-features:
-  enableCrl: true
-  enableOcsp: true
-  enableAcme: true`}</pre>
+                    <pre className="text-ink">{`sudo -u modularca /opt/modularca/ModularCA.API --bootstrap`}</pre>
                 </div>
             </section>
 
@@ -856,84 +1175,72 @@ features:
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Upgrading to 0.4.2</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    Release 0.4.2 moves SSH CA keys into the signer. Before it, each SSH CA key was a plaintext file on
-                    the node, under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/ssh-ca-keys</code>, and the node ran
-                    the OpenSSH key tool to sign. From 0.4.2 the signer holds the keys in a third keystore
-                    file, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystores/ssh-ca.keystore</code>, and builds and signs
-                    every SSH certificate itself. The node holds no SSH CA key and starts no OpenSSH program. The release
-                    also changes what an SSH certificate request may name: the CA writes the name hosts log, and a user
-                    gets only the login names they hold. An install with no SSH CA has nothing to do here.
+                    This section is for an install that still runs a release older than 0.4.2 and has an SSH CA.
+                    Any other install has nothing to do here. The deploy guide,{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">packaging/README-DEPLOY.md</code>, has the steps of
+                    each upgrade in order; this section explains what the upgrade does with SSH CA keys, which
+                    the product still does at every start.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Before 0.4.2 each SSH CA key was a plaintext file on the node. Since then the signer holds
+                    the keys in a keystore file of its own,{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystores/ssh-ca.keystore</code>, and signs every SSH
+                    certificate itself. The Admin UI guide describes how SSH works now, under SSH: where keys
+                    are held, login names, exact extensions and the revocation list.
                 </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Before you upgrade</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><span className="font-semibold">Upgrade the signer before the node.</span> Where the signer runs as its own unit or on its own host, install 0.4.2 there first. A 0.4.2 node in front of an older signer imports no key and creates no SSH CA: every SSH CA key stays &ldquo;awaiting import&rdquo; with the reason &ldquo;The signer predates the SSH keystore and must be upgraded first&rdquo;, and SSH signing answers 503 until the signer is upgraded. X.509 issuance is not affected.</li>
+                    <li><span className="font-semibold">Upgrade the signer before the node.</span> In front of a signer older than 0.4.2 the node imports no key: every SSH CA key stays &ldquo;awaiting import&rdquo; with the reason &ldquo;The signer predates the SSH keystore and must be upgraded first&rdquo;, and SSH signing answers 503 until the signer is upgraded.</li>
                     <li><span className="font-semibold">Run the upgrade check</span> on the host that runs the control role, since that is where the key files are. install.sh runs it for you.</li>
-                    <li><span className="font-semibold">Take a backup, and dump both databases.</span> Keep in mind that this backup, like every one before it, still holds the SSH CA keys as they were.</li>
+                    <li><span className="font-semibold">Take a backup.</span> Keep in mind that this backup, like every one before it, still holds the SSH CA keys as plaintext files.</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     <pre className="text-ink">{`sudo -u modularca <new build>/ModularCA.API --upgrade-check --config-dir /opt/modularca/config`}</pre>
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The check has a finding named &ldquo;SSH CA keys&rdquo;:
+                    The check reports three things about SSH:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>No SSH CA key is a file on the node: nothing to import.</li>
-                    <li>Every key file is present and holds its SSH CA&apos;s key: the finding says how many keys will be imported into the signer at first start and their files deleted, and that archives made before the upgrade still contain them in plaintext.</li>
-                    <li>A key file of an enabled SSH CA is missing, unreadable, protected by a passphrase or holds another key: the upgrade is <span className="font-semibold">refused</span>, and the finding names each SSH CA, its id and the path the file is expected at. Put the files in place on that host, or disable those SSH CAs, and run the check again. For a disabled SSH CA such a file is mentioned and does not refuse.</li>
+                    <li><span className="font-semibold">SSH CA keys:</span> the keys that will be imported into the signer. A key file that is missing or does not hold its SSH CA&apos;s key refuses the upgrade; put the file in place and run the check again.</li>
+                    <li><span className="font-semibold">SSH signing profiles:</span> a note. It lists the signing profiles whose user certificates will carry fewer permits, because none of permit-X11-forwarding, permit-agent-forwarding, permit-port-forwarding, permit-pty and permit-user-rc is added by default any more. To keep a permit, name it in the signing profile&apos;s default extensions.</li>
+                    <li><span className="font-semibold">SSH login names:</span> a note about what a request may name from now on. See Login names in the Admin UI guide.</li>
                 </ul>
-                <p className="text-ink leading-relaxed mb-3">
-                    A second part, &ldquo;SSH signing profiles&rdquo;, is a note and never refuses. It lists the signing
-                    profiles for user certificates whose certificates will be narrower after the upgrade; see Exact
-                    extensions below. A third part, &ldquo;SSH login names&rdquo;, is also a note and never refuses. It says
-                    what a request may name from now on, and how many of the live user certificates carry a name other
-                    than the one hosts log for them; see Login names and the name in host logs below.
-                </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">The import at first start</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    At the first start of 0.4.2 the node with the control role imports each SSH CA key file into the signer,
-                    once the signer is unlocked. No key ceremony is needed: the keys exist already and servers already trust
-                    them. For each key the node:
+                    At a start, the node with the control role imports each SSH CA key that is still a file. For
+                    each key the node:
                 </p>
                 <ol className="list-decimal list-inside space-y-1 text-ink mb-3">
                     <li>reads the file, which must be an unencrypted OpenSSH private key whose public half is the one the SSH CA publishes;</li>
-                    <li>hands the key to the signer, which stores it in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ssh-ca.keystore</code>;</li>
+                    <li>hands the key to the signer;</li>
                     <li>checks that the signer now lists that key for the SSH CA;</li>
-                    <li>records the SSH CA as held by the signer, and records the import;</li>
-                    <li>overwrites the key file with zeros, deletes it and its <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">.pub</code>, removes the directory when that leaves it empty, and writes the audit entry <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SshCaKeyImported</code>.</li>
+                    <li>records the SSH CA as held by the signer, and records the import with the path the file had;</li>
+                    <li>overwrites the key file with zeros, deletes it and its <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">.pub</code>, and writes the audit entry <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SshCaKeyImported</code>.</li>
                 </ol>
                 <p className="text-ink leading-relaxed mb-3">
-                    Every step can be repeated, so a node that stops part way finishes at its next start. If the signer is
-                    locked or out of reach at start, no file is read; the import runs by itself once the signer is unlocked,
-                    without a restart of the node. Nothing here stops the node from starting.
+                    Every step can be repeated, so a node that stops part way finishes at a later pass. A key
+                    whose file is missing, unreadable, encrypted or holds another key stays as it is, with its
+                    reason, and the other keys are imported all the same. The node tries again later without a
+                    restart.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
-                    A key that was not imported is <span className="font-semibold">awaiting import</span>. The file and the
-                    SSH CA&apos;s record are left exactly as they were, and the SSH CA signs nothing until the key is
-                    imported: signing with it answers 503, &ldquo;SSH CA key awaiting import into the signer&rdquo;. Its
-                    public key and its KRL are still served, and its certificates can still be revoked. The console shows
-                    such a key on the SSH tab of Authorities, on the key&apos;s own page with the reason, the expected path and
-                    what to do, and on System Health; the readiness payload lists it under
-                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded"> checks.signer.sshKeys.awaitingImport</code>. The usual
-                    reasons are a missing or unreadable file, a file protected by a passphrase, a file that holds another
-                    key, a locked signer, and a signer that has not been upgraded. Once you have put the file right the node
-                    takes it within a few minutes; there is no fallback that signs with the file.
+                    A key that was not imported is <span className="font-semibold">awaiting import</span>. It
+                    signs nothing until it is imported: signing with it answers 503, &ldquo;SSH CA key awaiting
+                    import into the signer&rdquo;. The console shows such a key on the SSH tab of Authorities and
+                    on the key&apos;s own page, with the reason, and the readiness payload lists it
+                    under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">checks.signer.sshKeys.awaitingImport</code>.
                 </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">The plaintext notice</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    Importing a key does not undo the time it spent in plaintext. The file is overwritten before it is
-                    deleted, and that is all the software can do: on solid-state drives, copy-on-write filesystems,
-                    virtual machine snapshots and filesystem backups an overwrite does not guarantee that the data is gone.
-                    Every backup archive and every pre-restore snapshot made before the import still holds the keys.
-                </p>
-                <p className="text-ink leading-relaxed mb-3">
-                    The SSH tab of Authorities therefore shows a notice on any install that had such keys: which keys were
-                    imported and when, where each file was and whether it has been removed, and the archives and
-                    snapshots in the backup directory that were written before the last import. The same is available
-                    from <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GET /api/v1/admin/ssh/plaintext-notice</code>. Only the
-                    backup directory is searched: copies you keep elsewhere are yours to find.
+                    Importing a key does not undo the time it spent in plaintext. The file is overwritten before
+                    it is deleted, and that is all the software can do: on solid-state drives, copy-on-write
+                    filesystems, snapshots and filesystem backups an overwrite does not guarantee that the data
+                    is gone, and every backup made before the import still holds the keys. The SSH tab of
+                    Authorities shows a notice on an install that had such keys; the same is available
+                    from <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GET /api/v1/admin/ssh/plaintext-notice</code>.
                 </p>
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
                     <p className="text-ink text-sm">
@@ -941,92 +1248,34 @@ features:
                         of a key that was stored in plaintext remains, so the only way to be rid of the exposure is to
                         stop trusting the key: create a new SSH CA, replace the old public key with the new one in your
                         servers&apos; <code>TrustedUserCAKeys</code> and your clients&apos; <code>@cert-authority</code> lines,
-                        reissue the certificates, and disable the old SSH CA. It is recommended, and it is your decision.
-                        This release tells you and does not rotate for you; deleting old archives is likewise yours to
-                        decide.
+                        reissue the certificates, and disable the old SSH CA. The product tells you and does not
+                        rotate for you.
                     </p>
                 </div>
 
-                <h3 className="text-lg font-semibold text-ink mb-2">Exact extensions</h3>
-                <p className="text-ink leading-relaxed mb-3">
-                    A certificate now carries exactly the extensions its profiles and its request name. Before 0.4.2 the
-                    OpenSSH key tool added five permits to every user certificate by default, unless the profile withheld
-                    one with a no-* name: permit-X11-forwarding, permit-agent-forwarding, permit-port-forwarding, permit-pty
-                    and permit-user-rc. None is added now. A signing profile whose default extensions name only permit-pty issued all five
-                    before and issues permit-pty alone afterwards; a profile that names none issues a certificate that
-                    opens no terminal and forwards nothing.
-                </p>
+                <h3 className="text-lg font-semibold text-ink mb-2">What scripts and people notice</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>The &ldquo;SSH signing profiles&rdquo; note of the upgrade check lists each affected profile, the permits it names and the ones its certificates will no longer carry. It never refuses the upgrade.</li>
-                    <li>To keep a permit, add it to the signing profile&apos;s default extensions. A cert profile&apos;s required extensions are added to every certificate too.</li>
-                    <li>A request that names its own extensions carries those and the required ones, and nothing by default.</li>
-                    <li>The no-* names (no-pty and the like) put nothing into a certificate. Each only withholds the permit-* of the same name, even where the same list names it.</li>
-                    <li>Certificates issued before the upgrade keep the extensions they have.</li>
-                </ul>
-                <p className="text-ink leading-relaxed mb-3">
-                    Three smaller changes come with the signer&apos;s own rules. A certificate needs at least one principal;
-                    one with none is refused. A DSA public key is refused. And a KRL download always answers 200 with a
-                    valid KRL, also when nothing is revoked, where the public route used to answer 204 with no body.
-                    That list is now the same bytes until a certificate of the key is revoked, and a request that names
-                    its ETag is answered 304, so a host can poll it often. The Admin UI guide has how a host is given
-                    the list under &ldquo;Getting the revocation list to hosts&rdquo;.
-                </p>
-
-                <h3 className="text-lg font-semibold text-ink mb-2">Login names and the name in host logs</h3>
-                <p className="text-ink leading-relaxed mb-3">
-                    Before 0.4.2 a request chose two things it should not have. It chose the certificate&apos;s key id, which is
-                    the name sshd logs with every login, and it chose its principals, the accounts the certificate may log
-                    in as, held back only by the certificate profile&apos;s patterns. Anyone who could request could get a
-                    certificate for root, or for a colleague&apos;s account, under any name. From 0.4.2:
-                </p>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><span className="font-semibold">The CA writes the key id.</span> It is the username of the user the certificate is for, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">svc:</code> and the label of a service identity, or the first hostname of a host certificate. A <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keyId</code> in an API request is refused with 400, unless it is exactly what the CA would write. Scripts and older consoles that send one have to stop sending it.</li>
-                    <li><span className="font-semibold">A self-service request may only name login names the requester holds:</span> their own username, and the names granted to them, or to a group they are in, on the SSH CA key. A request for any other account is refused with 400, naming it. A login name is what OpenSSH calls a principal.</li>
-                    <li><span className="font-semibold">The admin form signs for a user or for a service identity.</span> For a user, the names are that user&apos;s own login names; an administrator grants a name first and cannot add one while signing. The user must also be allowed to request from the SSH CA themselves, so a certificate is no longer signed for someone who holds no such right. For a service identity, with no account, the names are typed and checked against the certificate profile. An API request names exactly one of <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">subjectUserId</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">serviceLabel</code>, and signing a user or a host certificate through the admin routes now asks for step-up MFA.</li>
-                    <li><span className="font-semibold">Every SSH CA key lets everyone log in as their own username</span> after the upgrade, until that is turned off on the key. So a user whose certificates only ever named their own username notices nothing, unless that username is root: root is never counted as an own username and always needs a grant. Every other account has to be granted, on the SSH CA key&apos;s page under Login names, before a certificate for it is next asked for.</li>
-                    <li><span className="font-semibold">Existing certificates are untouched.</span> The upgrade revokes none; each stays valid until it expires. The &ldquo;SSH login names&rdquo; note of the upgrade check reports how many of the live user certificates carry a name other than their key id: those are the ones their holders could not get again as they are. Use the count to plan the grants.</li>
-                    <li><span className="font-semibold">A validity left out now means the most allowed:</span> the smallest limit among the profiles, the SSH CA key and the login names asked for, and never past the end of a grant. It used to mean the signing profile&apos;s maximum, and failed when that was over the certificate profile&apos;s.</li>
-                    <li><span className="font-semibold">Afterwards, a certificate follows its login names.</span> Removing a grant, taking a user out of a group, turning own usernames off on a key, and disabling, renaming or deleting a user revoke the certificates that depended on it. So does taking away the right to request: a user who may no longer request from an SSH CA loses every live certificate they have on it, whether the right went with a group, a role, a capability or a change to a role. That applies to certificates issued from 0.4.2 on; an older certificate is revoked only when its user is disabled, renamed or deleted or may no longer request, and only where the upgrade could tell whose it was. A sweep, the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SshLoginNameSweep</code> job, runs every 15 minutes and revokes what such a change should have revoked and did not, because the node stopped first. It also revokes the live certificates of a user who is disabled now, or who may not request from the SSH CA now, so a user who was already disabled before the upgrade, or had already lost the right, loses theirs at the first sweep after it.</li>
-                </ul>
-                <p className="text-ink leading-relaxed mb-3">
-                    The self-service portal now has an SSH request form that offers exactly the login names a user
-                    holds, and the admin console can find a certificate from the line a host logged. The Admin UI Guide
-                    describes both, with a recipe for shared accounts.
-                </p>
-
-                <h3 className="text-lg font-semibold text-ink mb-2">SSH moved into tabs, and profiles have a type</h3>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><span className="font-semibold">SSH has no menu entry of its own.</span> In the administration console the SSH CA keys are the SSH tab of Authorities, the SSH certificates the SSH tab of All Certificates, and Sign key the SSH tab of Request Certificate. In self-service the request form is the SSH tab of Request Certificate and the list the SSH tab of My Certificates. A tab is shown only to whoever can use it. The old addresses (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin/ssh</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin/ssh/ca-keys/&#123;id&#125;</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin/ssh/certs/&#123;id&#125;</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user/ssh</code>) redirect to the new ones until 0.5.</li>
-                    <li><span className="font-semibold">The SSH certificate list covers every key.</span> It lists the certificates of every SSH CA key you may view, with the key as a column and as a filter, through <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GET /api/v1/admin/ssh/certificates</code>. The list of one key is kept.</li>
-                    <li><span className="font-semibold">SSH request and certificate profiles have a type:</span> user, host, or either. The upgrade sets it on the five profiles a new install is seeded with, where they still have their seeded names: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SSH User Cert - Standard</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SSH User Cert - Forwarding</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SSH User Request - Default</code> become user; <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SSH Host Cert - Standard</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SSH Host Request - Default</code> become host. Every other profile, a renamed one included, stays either and works as it did. A profile whose type is set is refused, with 400, for a certificate of the other type, and the self-service form no longer offers a host profile. A script that signs a user key through the seeded host request or host certificate profile, or a host key through a seeded user certificate profile, is refused after the upgrade: use a profile of the right type, or set the profile to either.</li>
+                    <li><span className="font-semibold">The CA writes the name hosts log.</span> A <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keyId</code> in an API request is refused with 400, unless it is exactly what the CA would write. Scripts that send one have to stop sending it.</li>
+                    <li><span className="font-semibold">A user gets only the login names they hold.</span> Grant the accounts people use, on the SSH CA key&apos;s page under Login names, before they next ask for a certificate.</li>
+                    <li><span className="font-semibold">A certificate follows its login names.</span> The <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SshLoginNameSweep</code> job runs every 15 minutes by default and revokes certificates whose holder no longer holds the name.</li>
+                    <li><span className="font-semibold">The revocation list is always served.</span> The public KRL address answers 200 with a valid list, also when nothing is revoked, and answers 304 to a request that names its ETag, so a host can poll it often.</li>
+                    <li><span className="font-semibold">SSH has no menu entry of its own.</span> It is a tab on Authorities, All Certificates and Request Certificate. The old addresses under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin/ssh</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user/ssh</code> redirect to the new ones until 0.5.</li>
+                    <li><span className="font-semibold">The SSH CA settings are gone.</span> An <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SshCa</code> section left in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code> is not used.</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Backup and restore</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><span className="font-semibold">A backup now carries <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ssh-ca.keystore</code>.</span> The signer exports it with its other two keystore files. A new archive never holds a plaintext SSH CA key: a key file that is still awaiting import travels wrapped by the signer.</li>
-                    <li><span className="font-semibold">Restoring an archive made before 0.4.2</span> is another migration. Such an archive has SSH CA key files and no SSH keystore, and its database records the keys as files. The restore puts the files back; if the signer still holds an SSH keystore from after the upgrade, it moves that file aside as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ssh-ca.keystore.bak.&lt;timestamp&gt;</code>, so that the keystore and the database agree; where it cannot, the restore prints a warning that says what to do by hand. The next start imports the restored files as described above. Key files that an archive carries wrapped by the signer are unwrapped only at a start with the signer unlocked, so if the signer is locked at that start the import finds them at the start after it.</li>
-                    <li><span className="font-semibold">The SSH keystore and the application database belong together.</span> The restore brings the database first, and refuses an SSH keystore the database has no record of.</li>
-                    <li><span className="font-semibold">A factory reset</span> deletes the SSH keystore with the other keystores, and overwrites and deletes any SSH CA key files left on the node.</li>
+                    <li><span className="font-semibold">A backup carries <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ssh-ca.keystore</code>.</span> The signer exports it with its other keystore files.</li>
+                    <li><span className="font-semibold">An archive made before 0.4.2</span> holds SSH CA key files and no SSH keystore. Restoring it brings the files back, and the import described above takes them at the next start.</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Break-glass</h3>
                 <p className="text-ink leading-relaxed mb-3">
                     The break-glass keystore tool, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ModularCA.Keystore.Unlocker</code>,
                     opens <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ssh-ca.keystore</code> too, with one difference: it needs
-                    the application database. The signer generated this keystore&apos;s main passphrase and keeps it only in the
-                    application database, wrapped under the secondary passphrase the file shares with
-                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded"> ca-certs.keystore</code>. Without the application database the
-                    SSH keystore cannot be opened, by this tool or any other, so a backup that holds the SSH keystore is only
-                    as good as the database dump beside it. If you keep secondary passphrases in
-                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded"> MODULARCA_KEYSTORE_SECONDARY_PASSPHRASE</code>, there is nothing
-                    to add for the SSH keystore.
+                    the application database, so a backup that holds the SSH keystore is only as good as the
+                    database dump beside it. The deploy guide describes the tool under Break-glass.
                 </p>
-
-                <h3 className="text-lg font-semibold text-ink mb-2">Settings and the container image</h3>
-                <ul className="list-disc list-inside space-y-1 text-ink">
-                    <li>The SSH CA settings are gone: the path of the OpenSSH key tool and the key directory, the Settings card that held them, and the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ssh-ca</code> section of the configuration API. An <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SshCa</code> section left in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code> is ignored; the node warns about it only when it holds a value you chose.</li>
-                    <li>The container image no longer installs OpenSSH. Nothing in the product starts an OpenSSH program. If your own scripts ran <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ssh-keygen</code> inside the container, run them elsewhere or add the package to an image of your own.</li>
-                </ul>
             </section>
         </div>
     );

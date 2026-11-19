@@ -1,45 +1,33 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
-import { apiGet } from '../api/client';
 
+/**
+ * The public home page. It is shown to anyone, signed in or not, so it says only what the
+ * product is and links to what a relying party needs: the CA certificates and the CRLs. It
+ * names no protocol and reads nothing about the instance.
+ */
 const cards = [
     {
         title: 'CA Certificates',
         description: 'Download root and intermediate CA certificates to establish trust.',
         path: '/certificates',
-        icon: '\u2387',
+        icon: '⎇',
     },
     {
         title: 'CRL Downloads',
         description: 'Download Certificate Revocation Lists to verify certificate status.',
         path: '/crl',
-        icon: '\u2716',
-    },
-    {
-        title: 'ACME Directory',
-        description: 'Automated certificate management via the ACME protocol.',
-        path: '/acme',
-        icon: 'A',
+        icon: '✖',
     },
 ];
 
-const Landing: React.FC = () => {
-    const [protocols, setProtocols] = useState<string[]>([]);
-
-    useEffect(() => {
-        apiGet<{ enabledProtocols?: string[] }>('/api/v1/public/info')
-            .then((info) => setProtocols(info?.enabledProtocols ?? []))
-            .catch(() => { /* non-blocking — just hide the section on failure */ });
-    }, []);
-
-    return (
+const Landing: React.FC = () => (
     <div className="space-y-12">
         {/* Hero */}
         <div className="text-center py-12">
             <h1 className="text-4xl font-bold text-ink mb-4">ModularCA</h1>
             <p className="text-lg text-ink-muted max-w-2xl mx-auto">
-                An open-source Certificate Authority providing automated certificate management
-                via ACME, EST, SCEP, CMP, and Windows autoenrollment (MSAE) protocols.
+                An open source Certificate Authority providing automated certificate management.
             </p>
         </div>
 
@@ -65,22 +53,7 @@ const Landing: React.FC = () => {
                 </Link>
             ))}
         </div>
-
-        {/* Supported Protocols — only the ones actually enabled on this deployment */}
-        {protocols.length > 0 && (
-            <div className="bg-raised border border-line rounded-lg p-6">
-                <h2 className="text-lg font-semibold text-ink mb-4">Supported Protocols</h2>
-                <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-                    {protocols.map((p) => (
-                        <div key={p} className="bg-ground rounded-lg p-3 text-center">
-                            <span className="data-mono font-semibold text-accent-ink">{p}</span>
-                        </div>
-                    ))}
-                </div>
-            </div>
-        )}
     </div>
-    );
-};
+);
 
 export default Landing;

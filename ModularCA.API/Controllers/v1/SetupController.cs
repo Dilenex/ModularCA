@@ -614,16 +614,10 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
 
         var defaults = new SetupDefaultsResponse
         {
-            Algorithms = new List<string> { "RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" },
-            KeySizes = new List<string> { "2048", "3072", "4096", "7680", "8192", "P-256", "P-384", "P-521" },
-            SignatureAlgorithms = new List<string>
-            {
-                "SHA256withRSA", "SHA384withRSA", "SHA512withRSA",
-                "SHA256withRSAandMGF1", "SHA384withRSAandMGF1", "SHA512withRSAandMGF1",
-                "SHA256withECDSA", "SHA384withECDSA", "SHA512withECDSA",
-                "Ed25519", "Ed448",
-                "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"
-            },
+            // The lists the profiles are seeded with, so the three never drift apart.
+            Algorithms = [.. KeyAlgorithmPolicy.SeededKeyAlgorithms],
+            KeySizes = [.. KeyAlgorithmPolicy.SeededKeySizes],
+            SignatureAlgorithms = [.. KeyAlgorithmPolicy.SeededSignatureAlgorithms],
             DefaultRootCa = new SetupRootCa
             {
                 Algorithm = "RSA",

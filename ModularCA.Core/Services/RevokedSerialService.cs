@@ -180,20 +180,22 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             if (wanted.Count == 0)
                 continue;
 
-            var plain = wanted.Select(w => w.Serial).ToList();
-            var forms = plain.SelectMany(x => new[] { x, "0" + x, "00" + x }).ToList();
+            // The serials as the tables store them (whole octets), and in the two forms a row an
+            // older build wrote may still have: minimal, and with a zero octet in front.
+            var forms = wanted.SelectMany(w => CertificateUtil.SerialForms(w.Serial).Append("00" + w.Serial)).Distinct().ToList();
             var held = (await db.Certificates.AsNoTracking()
                     .Where(c => EF.Parameter(forms).Contains(c.SerialNumber))
                     .Where(c => (c.IssuerCertificateId != null && scope.Contains(c.IssuerCertificateId.Value))
                              || (c.IssuerCertificateId == null && c.Issuer == ca.IssuerDn))
                     .Select(c => c.SerialNumber)
                     .ToListAsync(cancellationToken))
-                .Select(s => { var t = s.TrimStart('0'); return t.Length == 0 ? "0" : t; })
+                .Select(CertificateUtil.NormalizeSerialForLookup)
                 .ToHashSet(StringComparer.Ordinal);
             var already = (await db.RevokedSerialTombstones.AsNoTracking()
-                    .Where(t => scope.Contains(t.CaCertificateId) && EF.Parameter(plain).Contains(t.SerialNumber))
+                    .Where(t => scope.Contains(t.CaCertificateId) && EF.Parameter(forms).Contains(t.SerialNumber))
                     .Select(t => t.SerialNumber)
                     .ToListAsync(cancellationToken))
+                .Select(CertificateUtil.NormalizeSerialForLookup)
                 .ToHashSet(StringComparer.Ordinal);
 
             var now = DateTime.UtcNow;
@@ -307,8 +309,9 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// <summary>
     /// Of <paramref name="serials"/>, those for which CA <paramref name="caId"/> holds a
     /// certificate row its CRL answers for: such a serial is revoked by revoking the
-    /// certificate, not by recording the serial alone. Serials are compared without leading
-    /// zeros and without case.
+    /// certificate, not by recording the serial alone. Serials are compared as numbers: either
+    /// form (minimal or whole octets) and either case names the same serial. The answer names
+    /// each in the stored form (<see cref="CertificateUtil.NormalizeSerialForLookup"/>).
     /// </summary>
     public async Task<IReadOnlySet<string>> HeldAsync(Guid caId, IReadOnlyCollection<string> serials, CancellationToken cancellationToken = default)
     {
@@ -319,7 +322,7 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         var scope = await IssuerChainResolver.SameKeyCaCertificateIdsAsync(db, ca.CertificateId, ca.Certificate, cancellationToken);
         foreach (var chunk in serials.Select(Plain).Distinct(StringComparer.Ordinal).Chunk(500))
         {
-            var forms = chunk.SelectMany(x => new[] { x, "0" + x, "00" + x }).ToList();
+            var forms = chunk.SelectMany(x => CertificateUtil.SerialForms(x).Append("00" + x)).Distinct().ToList();
             var found = await db.Certificates.AsNoTracking()
                 .Where(c => forms.Contains(c.SerialNumber))
                 .Where(c => (c.IssuerCertificateId != null && scope.Contains(c.IssuerCertificateId.Value))
@@ -331,11 +334,7 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         }
         return held;
 
-        static string Plain(string serial)
-        {
-            var trimmed = serial.Trim().TrimStart('0').ToUpperInvariant();
-            return trimmed.Length == 0 ? "0" : trimmed;
-        }
+        static string Plain(string serial) => CertificateUtil.NormalizeSerialForLookup(serial);
     }
 
     /// <summary>
@@ -518,7 +517,11 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         return longest;
     }
 
-    /// <summary>The serial in stored form, or a 400 when it is not a positive hex number of at most twenty octets.</summary>
+    /// <summary>
+    /// The serial in stored form (upper-case hex in whole octets), or a 400 when it is not a
+    /// positive hex number of at most twenty octets. The minimal form of 0.4.5 and earlier,
+    /// lower case and separators are all accepted.
+    /// </summary>
     internal static string NormalizeSerial(string? serialNumber)
     {
         var serial = CertificateUtil.NormalizeSerialForLookup(serialNumber);
@@ -526,7 +529,7 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             throw new InvalidRequestException("A serial number is required.");
         if (!HexPattern().IsMatch(serial))
             throw new InvalidRequestException("The serial number must be hexadecimal, as the certificate shows it.");
-        if (serial == "0")
+        if (serial == "00")
             throw new InvalidRequestException("A serial number is a positive number; zero is not one.");
         if (serial.Length > MaxSerialHexLength)
             throw new InvalidRequestException("The serial number is longer than the twenty octets a certificate serial can have.");

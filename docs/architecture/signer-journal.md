@@ -1220,7 +1220,7 @@ INSERT INTO "RevokedSerialTombstones"
     ("Id", "CaCertificateId", "CertificateAuthorityId", "IssuerDN", "SerialNumber",
      "RevocationDate", "RevocationReason", "ListedUntil", "Note", "CreatedByUsername", "CreatedAt")
 SELECT gen_random_uuid(), ca."CertificateId", ca."Id", c."SubjectDN",
-       ltrim(upper(md5(random()::text || g::text)), '0'),
+       '7' || substr(upper(md5(random()::text || g::text)), 2),
        now() - interval '1 day', 'Superseded', now() + interval '1 year',
        'Inserted for timing on a test instance', 'timing-test', now()
 FROM "CertificateAuthorities" ca
@@ -1231,9 +1231,9 @@ ON CONFLICT DO NOTHING;
 ```
 
 Put the CA's identifier (the one in the address of its page in the console) in the last line
-but one and the count in `generate_series`. Each serial is 32 random hex digits (16 octets),
-upper case and without leading zeros as the product stores them, revoked as `Superseded` one
-day ago and listed for a year.
+but one and the count in `generate_series`. Each serial is 32 hex digits (16 octets), random
+after the first, upper case and in whole octets as the product stores them, revoked as
+`Superseded` one day ago and listed for a year.
 
 1. Run the statement in the test instance's application database.
 2. Have a CRL generated for the CA, so that the journal holds the serials: in the console,

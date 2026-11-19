@@ -4,18 +4,20 @@ export const publicCore: ApiEndpoint[] = [
     {
         method: 'GET',
         path: '/api/v1/public/info',
-        summary: 'Return the operator-configured public domain and canonical HTTPS base URL for clients that need to display URLs behind a reverse proxy.',
+        summary: 'Return the operator-configured public domain, the canonical HTTPS base URL and the source code offer. Names no protocol.',
         auth: 'Anonymous',
         category: 'Public',
-        responseDescription: 'JSON { publicDomain, publicHttpsBaseUrl, enabledProtocols, sourceCodeUrl, license }. publicHttpsBaseUrl is always an https:// URL. When PublicDomain is unset it is the request host: as requested over HTTPS, and over plain HTTP the HTTPS origin a plain-HTTP request is redirected to (the same host on the public HTTPS port: Https.PublicPort, else the HTTPS listener port). Before 0.4.3 a plain-HTTP request without PublicDomain was answered with an http:// base.',
+        responseDescription: 'JSON { publicDomain, publicHttpsBaseUrl, sourceCodeUrl, license }. publicHttpsBaseUrl is always an https:// URL. When PublicDomain is unset it is the request host: as requested over HTTPS, and over plain HTTP the HTTPS origin a plain-HTTP request is redirected to (the same host on the public HTTPS port: Https.PublicPort, else the HTTPS listener port). Before 0.4.3 a plain-HTTP request without PublicDomain was answered with an http:// base.',
+        notes: 'Since 0.4.6 the response has no enabledProtocols list: which protocols the instance serves is not told to an anonymous caller. The protocol configuration page reads GET /api/v1/admin/protocol-configs/system-protocols instead.',
     },
     {
         method: 'GET',
         path: '/api/v1/public/ca',
-        summary: 'List all public CA certificates.',
+        summary: 'List the enabled CAs with what a relying party needs to trust and check certificates.',
         auth: 'Anonymous',
         category: 'Public',
-        responseDescription: 'Array of CA certificates with subject, serial, validity, and PEM.',
+        responseDescription: 'Array of { name, label, type, isDefault, isRoot, serialNumber, subjectDN, issuer, notBefore, notAfter, lastCrlGenerated, keyAlgorithm, keySize, signatureAlgorithm, sha256Fingerprint, cdpUrls, ocspUrls, caIssuerUrls }. sha256Fingerprint is the SHA-256 of the DER certificate as 64 uppercase hex digits, empty when the stored certificate cannot be read.',
+        notes: 'Since 0.4.6 the response has no protocols list (the enrollment endpoint URLs of each CA). A signed-in caller reads the ACME directory URLs from GET /api/v1/user/acme. The certificate itself is downloaded from GET /api/v1/public/ca/{serial}.',
     },
     {
         method: 'GET',
@@ -65,13 +67,5 @@ export const publicCore: ApiEndpoint[] = [
         category: 'Public',
         responseDescription: 'TSA response (application/timestamp-reply).',
         notes: 'Tokens name the TSA policy in TSTInfo.policy: the instance-wide setting Tsa.PolicyOid, by default 1.3.6.1.4.1.66874.1.5.1 (from 0.4.3; tokens issued before name 1.2.3.4.1). A request whose reqPolicy names another policy is answered with status rejection and failInfo unacceptedPolicy. The message imprint must be SHA-256, SHA-384 or SHA-512.',
-    },
-    {
-        method: 'GET',
-        path: '/api/v1/public/templates',
-        summary: 'List publicly visible certificate templates.',
-        auth: 'Anonymous',
-        category: 'Public',
-        responseDescription: 'Array of public certificate templates.',
     },
 ];

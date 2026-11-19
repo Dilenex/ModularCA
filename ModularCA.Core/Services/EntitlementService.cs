@@ -44,7 +44,7 @@ public sealed class EntitlementService : IEntitlementService
             : new HashSet<string>(StringComparer.Ordinal);
 
         if (License.Status == LicenseStatus.Valid)
-            logger?.LogInformation("Licence loaded: {Diagnostic}", License.Diagnostic);
+            logger?.LogInformation("License loaded: {Diagnostic}", License.Diagnostic);
         else if (License.Status == LicenseStatus.Absent)
             logger?.LogInformation("{Diagnostic}", License.Diagnostic);
         else
@@ -68,7 +68,7 @@ public sealed class EntitlementService : IEntitlementService
                 EntitlementDenialReason.NotEntitled,
                 featureKey,
                 $"This installation is not licensed for '{featureKey}'.",
-                "Purchase the feature, then install the updated licence and restart the service.");
+                "Purchase the feature, then install the updated license and restart the service.");
         }
 
         var maintenance = License.Claims!.MaintenanceThrough;
@@ -80,7 +80,7 @@ public sealed class EntitlementService : IEntitlementService
             return new EntitlementDenial(
                 EntitlementDenialReason.MaintenanceLapsed,
                 featureKey,
-                $"'{featureKey}' shipped on {shipped}, after this licence's maintenance ended on "
+                $"'{featureKey}' shipped on {shipped}, after this license's maintenance ended on "
                 + $"{maintenance:yyyy-MM-dd}. The entitlement itself does not expire.",
                 "Renew maintenance to use features released after that date. Everything you were "
                 + "already using stays available, and security updates are unaffected.");

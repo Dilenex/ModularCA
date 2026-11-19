@@ -208,7 +208,7 @@ export const DurationHint: React.FC<{ value: string; id?: string }> = ({ value, 
             </FieldHint>
             {trimmed && !parsed && (
                 <FieldHint tone="warn">
-                    &ldquo;{trimmed}&rdquo; is not a recognised ISO 8601 duration. It must start with P, use whole numbers, and put time units after a T (for example P1Y6M or PT36H).
+                    &ldquo;{trimmed}&rdquo; is not a recognized ISO 8601 duration. It must start with P, use whole numbers, and put time units after a T (for example P1Y6M or PT36H).
                 </FieldHint>
             )}
         </>

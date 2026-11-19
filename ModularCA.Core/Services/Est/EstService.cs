@@ -312,7 +312,7 @@ public class EstService : IEstService, IEnrollmentProtocol
                 throw new InvalidOperationException(failed.Message);
 
             default:
-                throw new InvalidOperationException("Unrecognised enrollment outcome.");
+                throw new InvalidOperationException("Unrecognized enrollment outcome.");
         }
     }
 
@@ -692,7 +692,9 @@ public class EstService : IEstService, IEnrollmentProtocol
     /// certificate from a third party, such as a manufacturer-installed identity. That is a
     /// deliberately narrower policy here: a third-party certificate is accepted only where an
     /// operator has made that CA an EST-enabled CA of this system. Deployments that need
-    /// manufacturer certificates bootstrap with HTTP Basic or an enrollment token instead.
+    /// manufacturer certificates bootstrap with HTTP Basic instead. EST reads no enrollment
+    /// token: those are redeemed on the public enrollment page and as a SCEP challenge password
+    /// only (<c>EnrollmentTokenService.ConsumedProtocols</c>).
     /// </para>
     /// </remarks>
     /// <returns>The <c>CertificateId</c> of the verified issuing CA certificate.</returns>

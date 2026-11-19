@@ -133,6 +133,41 @@ public class OcspResponderTests
         return single.GetCertStatus();   // null == good
     }
 
+    /// <summary>
+    /// Whether the responder reports a revoked certificate revoked, before and after
+    /// <paramref name="upgrade"/>, when the certificate is recorded twice: revoked on a row in the
+    /// minimal form of 0.4.5 and good on a row in whole octets (<see cref="SerialRecordedTwice"/>).
+    /// Any answer other than good or revoked fails.
+    /// </summary>
+    /// <param name="upgrade">The upgrade to 0.4.6, applied to this fixture's database.</param>
+    internal static async Task<(bool Before, bool After)> RevokedAcrossAsync(SerialUpgrade upgrade)
+    {
+        var serial = new BigInteger("02C06F12AB34", 16);
+        var ca = TestCaMaterial.CreateCa();
+        (Guid Revoked, Guid Duplicate) pair = default;
+        var (db, service) = Build(ca, (d, caId) =>
+        {
+            var row = Row(ca, caId, serial, "CN=leaf.example.test", isCa: false);
+            d.Certificates.Add(row);
+            pair = SerialRecordedTwice.Record(d, row);
+        });
+
+        using (db)
+        {
+            var before = Revoked(await StatusForAsync(service, ca, serial));
+            await upgrade(db, pair.Revoked, pair.Duplicate);
+            return (before, Revoked(await StatusForAsync(service, ca, serial)));
+        }
+
+        static bool Revoked(object? status)
+        {
+            if (status == null)
+                return false;
+            Assert.IsType<RevokedStatus>(status);
+            return true;
+        }
+    }
+
     // ── The regression ───────────────────────────────────────────────────────
 
     /// <summary>
@@ -278,6 +313,60 @@ public class OcspResponderTests
         {
             var revoked = Assert.IsType<RevokedStatus>(await StatusForAsync(service, ca, LeafSerial));
             Assert.Equal(revokedAt, revoked.RevocationTime.ToUniversalTime());
+        }
+    }
+
+    /// <summary>
+    /// The row holds the serial in whole octets, written here as text and not through the
+    /// formatter, so the test fails if the responder ever looks under another form. A first
+    /// octet below 0x10 is the case the minimal form of 0.4.5 wrote differently (about one
+    /// serial in sixteen), and a miss on this path reads as "never issued" or, worse, lets a
+    /// stale "good" stand; a serial with the top bit set is the case DER puts a zero octet on.
+    /// </summary>
+    [Theory]
+    [InlineData("02C06F12AB34")]
+    [InlineData("0F")]
+    [InlineData("0100")]
+    [InlineData("FF0102")]
+    public async Task A_revoked_certificate_is_reported_revoked_whatever_its_first_octet(string storedSerial)
+    {
+        var serial = new BigInteger(storedSerial, 16);
+        Assert.Equal(storedSerial, CertificateUtil.FormatSerialNumber(serial));
+        var ca = TestCaMaterial.CreateCa();
+        var revokedAt = new DateTime(2026, 3, 2, 9, 30, 0, DateTimeKind.Utc);
+        var (db, service) = Build(ca, (d, caId) =>
+        {
+            var row = Row(ca, caId, serial, "CN=leaf.example.test", isCa: false, revoked: true, revokedAt: revokedAt);
+            row.SerialNumber = storedSerial;
+            d.Certificates.Add(row);
+        });
+
+        using (db)
+        {
+            var revoked = Assert.IsType<RevokedStatus>(await StatusForAsync(service, ca, serial));
+            Assert.Equal(revokedAt, revoked.RevocationTime.ToUniversalTime());
+        }
+    }
+
+    /// <summary>The same serials, not revoked, are good: the row is found, not answered as never issued.</summary>
+    [Theory]
+    [InlineData("02C06F12AB34")]
+    [InlineData("0F")]
+    [InlineData("FF0102")]
+    public async Task An_unrevoked_certificate_is_reported_good_whatever_its_first_octet(string storedSerial)
+    {
+        var serial = new BigInteger(storedSerial, 16);
+        var ca = TestCaMaterial.CreateCa();
+        var (db, service) = Build(ca, (d, caId) =>
+        {
+            var row = Row(ca, caId, serial, "CN=leaf.example.test", isCa: false);
+            row.SerialNumber = storedSerial;
+            d.Certificates.Add(row);
+        });
+
+        using (db)
+        {
+            Assert.Null(await StatusForAsync(service, ca, serial));
         }
     }
 

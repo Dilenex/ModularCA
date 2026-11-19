@@ -29,6 +29,62 @@ public static class KeyAlgorithmPolicy
         "RSA 2048, 3072, 4096, 7680 or 8192; ECDSA P-256, P-384 or P-521; Ed25519; Ed448; ML-DSA; SLH-DSA";
 
     /// <summary>
+    /// The SLH-DSA parameter sets a seeded profile lists and the consoles and the setup wizard
+    /// offer: the six SHA2 sets of FIPS 205. <see cref="IsAllowed(string, string)"/> also accepts
+    /// the six SHAKE sets, which the API takes and no profile is seeded with. The "S" (small
+    /// signature) sets take seconds per key and per signature. Held equal to
+    /// <c>shared/common/src/slhDsa.ts</c> by <c>SlhDsaSetListTests</c>.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SeededSlhDsaSets =
+    [
+        "SLH-DSA-SHA2-128F", "SLH-DSA-SHA2-128S",
+        "SLH-DSA-SHA2-192F", "SLH-DSA-SHA2-192S",
+        "SLH-DSA-SHA2-256F", "SLH-DSA-SHA2-256S",
+    ];
+
+    /// <summary>
+    /// The key algorithms a CA's own profiles are seeded with: a CA's signing profile
+    /// (<c>AllowedAlgorithms</c>, the subject keys the CA may sign), the CA certificate profile
+    /// and the infrastructure certificate profiles (<c>AllowedKeyAlgorithms</c>), whose
+    /// certificates a CA issues to itself. The end-entity profiles take the narrower
+    /// <see cref="SeededEndEntityKeyAlgorithms"/>. A profile that already exists is never
+    /// rewritten from this list.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SeededKeyAlgorithms =
+    [
+        "RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
+        .. SeededSlhDsaSets,
+    ];
+
+    /// <summary>
+    /// The key algorithms an end-entity certificate profile is seeded with
+    /// (<c>AllowedKeyAlgorithms</c>): those of <see cref="SeededKeyAlgorithms"/> with one SLH-DSA
+    /// set, SLH-DSA-SHA2-128F. A CA may hold any of the six seeded sets, and such a CA signs under
+    /// these profiles because <see cref="SeededSignatureAlgorithms"/> lists all six; a server,
+    /// user or device certificate with another SLH-DSA key needs an administrator to add the set.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SeededEndEntityKeyAlgorithms =
+        ["RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"];
+
+    /// <summary>The key sizes and curves a certificate profile is seeded with (<c>AllowedKeySizes</c>).</summary>
+    public static readonly IReadOnlyList<string> SeededKeySizes =
+        ["2048", "3072", "4096", "7680", "8192", "P-256", "P-384", "P-521"];
+
+    /// <summary>
+    /// The signature algorithms a certificate profile is seeded with
+    /// (<c>AllowedSignatureAlgorithms</c>). EdDSA, ML-DSA and SLH-DSA sign under their key
+    /// algorithm's own name, so the tail of this list follows <see cref="SeededKeyAlgorithms"/>.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SeededSignatureAlgorithms =
+    [
+        "SHA256withRSA", "SHA384withRSA", "SHA512withRSA",
+        "SHA256withRSAandMGF1", "SHA384withRSAandMGF1", "SHA512withRSAandMGF1",
+        "SHA256withECDSA", "SHA384withECDSA", "SHA512withECDSA",
+        "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
+        .. SeededSlhDsaSets,
+    ];
+
+    /// <summary>
     /// The rule name a certificate-policy refusal of a subject key carries, as <c>[KeyAlgorithmPolicy]</c>
     /// at the start of the violation.
     /// </summary>

@@ -12,7 +12,6 @@ const SUFFIX = 'ModularCA';
 const ROUTE_TITLES: Array<[string, string]> = [
     ['/certificates', 'CA Certificates'],
     ['/crl', 'CRL'],
-    ['/acme', 'ACME'],
     ['/', 'Home'],
 ];
 

@@ -626,14 +626,22 @@ const BackupRestore: React.FC = () => {
                         <p className="text-ink">{new Date().toUTCString()}</p>
                     </div>
                 </div>
+                {/* The commands are a plain notice (the console's info style). Only the instruction
+                    to stop the service is a warning, in its own amber box underneath. */}
+                <div className="bg-info-soft border border-info/40 rounded p-3 text-sm text-info">
+                    <strong>CLI alternative:</strong> On the host, a backup or a restore can also be run from the command line,
+                    as the service account.
+                    <code className="block mt-1 bg-sunken p-2 rounded data-mono">
+                        sudo -u modularca /opt/modularca/ModularCA.API --backup
+                    </code>
+                    <code className="block mt-1 bg-sunken p-2 rounded data-mono">
+                        sudo -u modularca /opt/modularca/ModularCA.API --restore /opt/modularca/backups/&lt;archive&gt;.enc [--restore-audit]
+                    </code>
+                </div>
                 <div className="bg-warn-soft border border-warn/40 rounded p-3 text-sm text-warn">
-                    <strong>CLI alternative:</strong> Backups can also be managed via the command line:
-                    <code className="block mt-1 bg-sunken p-2 rounded data-mono">
-                        dotnet run --backup [output-path.zip]
-                    </code>
-                    <code className="block mt-1 bg-sunken p-2 rounded data-mono">
-                        dotnet run --restore backup-archive.zip [--restore-audit]
-                    </code>
+                    Stop the service before a restore, with <span className="data-mono">sudo systemctl stop modularca</span>,
+                    and start it again afterward. A restore is refused while a node or the signer service is still
+                    running on the database.
                 </div>
             </div>
         </div>

@@ -70,10 +70,6 @@ export default defineConfig({
         // one level up.
         fs: { allow: ['..'] },
         proxy: {
-            '/acme': {
-                ...proxyBase,
-                rewrite: (path: string) => path.replace(/^\/acme/, '/api/v1/acme'),
-            },
             '/crl': {
                 ...proxyBase,
                 rewrite: (path: string) => path.replace(/^\/crl/, '/api/v1/public/crl'),

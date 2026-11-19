@@ -69,6 +69,39 @@ public class ProtocolRateLimitMiddleware
         { "HEALTH", "/health" },
     };
 
+    /// <summary>
+    /// The protocol names a <c>ProtocolRateLimits</c> row can carry, in the spelling this
+    /// middleware keys its buckets by. A row under any other name limits nothing.
+    /// </summary>
+    public static IReadOnlyCollection<string> KnownProtocols => ProtocolPrefixes.Keys;
+
+    /// <summary>
+    /// Whether <paramref name="protocol"/> names a bucket, compared without case as the row lookup
+    /// is; <paramref name="canonical"/> is then the name as <see cref="KnownProtocols"/> spells it.
+    /// </summary>
+    public static bool TryGetKnownProtocol(string? protocol, out string canonical)
+    {
+        canonical = string.Empty;
+        if (string.IsNullOrWhiteSpace(protocol))
+            return false;
+        foreach (var known in ProtocolPrefixes.Keys)
+        {
+            if (string.Equals(known, protocol, StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = known;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The name of the bucket <paramref name="protocol"/> names, as <see cref="KnownProtocols"/>
+    /// spells it, or null when it names none. The form the rate-limit reader takes its names in.
+    /// </summary>
+    public static string? CanonicalProtocolOrNull(string? protocol)
+        => TryGetKnownProtocol(protocol, out var canonical) ? canonical : null;
+
     // Default rate limits for protocols not explicitly configured via the DB.
     // Generous per-IP per-minute caps for each plain-HTTP bucket.
     // 60 req/min is comfortable for legitimate clients (CRL refresh is typically

@@ -933,9 +933,9 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                 <div className="flex items-center gap-2 pt-2"><h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide">Per-Username Rate Limit</h4><AppliesTag fields={['security.maxPerUsernameLoginFailures', 'security.perUsernameLoginFailureWindowMinutes']} /></div>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                     <ConfigNumber label="Per-Username Failure Limit" value={config.security.maxPerUsernameLoginFailures} path="security.maxPerUsernameLoginFailures" onChange={(v) => update('security', 'maxPerUsernameLoginFailures', v)}
-                                        hint="Failed logins allowed for one username from any number of IPs within the window before further attempts are refused. Catches many-IP attacks on a single account, which per-IP limits miss." />
+                                        hint="Failed sign-in and password-change attempts allowed for one username from any number of IPs within the window; further requests are then refused. Successful sign-ins do not count. Catches many-IP attacks that per-IP limits miss. 0 turns it off." />
                                     <ConfigNumber label="Per-Username Failure Window (min)" value={config.security.perUsernameLoginFailureWindowMinutes} path="security.perUsernameLoginFailureWindowMinutes" onChange={(v) => update('security', 'perUsernameLoginFailureWindowMinutes', v)}
-                                        hint="Length of the sliding window the failure count is measured over." />
+                                        hint="Length of the sliding window the failed attempts are counted over." />
                                 </div>
                                 <SaveButton saving={saving === 'securityRateLimit'} onClick={() => saveSecurityFields(['maxPerUsernameLoginFailures', 'perUsernameLoginFailureWindowMinutes'], 'securityRateLimit')} label="Save Per-Username Limit" />
                             </div>
@@ -975,12 +975,12 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                         <FieldHint>Ties every access token to the address it was issued to. Exact logs users out whenever their IP changes (mobile, VPN reconnects); Subnet /24 tolerates movement within one IPv4 /24 or IPv6 /64.</FieldHint>
                                     </div>
                                     <ConfigToggle label="Bind Refresh Token to IP" checked={config.security.bindRefreshTokenToIp ?? true} path="security.bindRefreshTokenToIp" onChange={(v) => update('security', 'bindRefreshTokenToIp', v)}
-                                        hint="A refresh attempted from a different IP than the one the token was issued to is refused and the user must log in again." />
+                                        hint="Audit only: a refresh from a different IP than the one the token was issued to is written to the audit log and still succeeds. Nothing is refused, so roaming and dual-stack clients keep working." />
                                     <ConfigToggle label="Bind Refresh Token to Fingerprint" checked={config.security.bindRefreshTokenToFingerprint ?? true} path="security.bindRefreshTokenToFingerprint" onChange={(v) => update('security', 'bindRefreshTokenToFingerprint', v)}
                                         hint="A refresh from a different browser or User-Agent than the issuing one is refused." />
                                     <ConfigToggle label="Allow Refresh Token Mismatch (forensic)" checked={config.security.allowRefreshTokenMismatch ?? false} path="security.allowRefreshTokenMismatch" onChange={(v) => update('security', 'allowRefreshTokenMismatch', v)}
                                         hintTone={config.security.allowRefreshTokenMismatch ? 'warn' : 'muted'}
-                                        hint="Mismatches are written to the audit log but the refresh still succeeds. While on, the two bindings above protect nothing; use it to observe before enforcing." />
+                                        hint="Fingerprint mismatches are written to the audit log but the refresh still succeeds. While on, the fingerprint binding above protects nothing; use it to observe before enforcing. The IP setting is audit only either way." />
                                 </div>
                                 <SaveButton saving={saving === 'securityBinding'} onClick={() => saveSecurityFields(['bindJwtToIp', 'bindRefreshTokenToIp', 'bindRefreshTokenToFingerprint', 'allowRefreshTokenMismatch'], 'securityBinding')} label="Save Binding Rules" />
                             </div>
@@ -1445,7 +1445,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     <p className="text-[11px] text-ink-muted">
                                         Only a system super-administrator can change the server, TLS, bind identity, search settings or group mappings, or turn LDAP sign-in on.
                                         A directory bind signs in as the local account of the same name, so whoever controls the directory can sign in as any account.
-                                        You can turn LDAP sign-in off and change group sync and auto-provisioning.
+                                        You can turn LDAP sign-in off, and turn group sync on or off.
                                     </p>
                                 )}
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1470,15 +1470,14 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     <ConfigInput label="Bind Password" value={config.ldapAuth.bindPassword} path="ldapAuth.bindPassword" onChange={(v) => update('ldapAuth', 'bindPassword', v)} type="password" placeholder="Leave unchanged to keep current" disabled={!user?.isSuper}
                                         hint="Shown as *** when one is stored. Leave it as-is to keep the current password; type a new one to replace it." />
                                     <ConfigToggle label="Group Sync Enabled" checked={config.ldapAuth.groupSyncEnabled} path="ldapAuth.groupSyncEnabled" onChange={(v) => update('ldapAuth', 'groupSyncEnabled', v)}
-                                        hint="The LdapGroupSync job periodically re-reads each LDAP user's groups and applies the mappings below, granting and revoking local group membership to match." />
-                                    <ConfigToggle label="Auto Provision Users" checked={config.ldapAuth.autoProvisionUsers} path="ldapAuth.autoProvisionUsers" onChange={(v) => update('ldapAuth', 'autoProvisionUsers', v)}
-                                        hint="Has no effect: an LDAP login never creates an account. Every account is created here by an administrator, and a directory bind signs in only as the existing local account of the same name." />
+                                        hint="The LdapGroupSync job periodically re-reads each LDAP user's groups and applies the mappings below, granting local group memberships to match. It revokes only memberships it granted itself; one from an administrator or the first-time setup is kept." />
+                                    {/* LdapAuth.AutoProvisionUsers and GroupMemberAttribute have no input: nothing
+                                        acts on either. Save still sends config.ldapAuth whole, with both as the
+                                        GET returned them, because PUT /config/ldap-auth would reset a missing one. */}
                                     <ConfigInput label="Group Search Base DN" value={config.ldapAuth.groupSearchBaseDn} path="ldapAuth.groupSearchBaseDn" onChange={(v) => update('ldapAuth', 'groupSearchBaseDn', v)} disabled={!user?.isSuper}
                                         hint="Subtree searched for groups during sync." />
                                     <ConfigInput label="Group Search Filter" value={config.ldapAuth.groupSearchFilter} path="ldapAuth.groupSearchFilter" onChange={(v) => update('ldapAuth', 'groupSearchFilter', v)} disabled={!user?.isSuper}
                                         hint="Filter selecting the groups a user belongs to; {0} is replaced with the user's DN." />
-                                    <ConfigInput label="Group Member Attribute" value={config.ldapAuth.groupMemberAttribute} path="ldapAuth.groupMemberAttribute" onChange={(v) => update('ldapAuth', 'groupMemberAttribute', v)} disabled={!user?.isSuper}
-                                        hint="Attribute on the user entry listing its groups (memberOf on Active Directory)." />
                                     <div className="md:col-span-2">
                                         <LdapMappingsEditor value={config.ldapAuth.groupToRoleMappings} savedValue={savedConfig()?.ldapAuth?.groupToRoleMappings}
                                             onChange={(v) => update('ldapAuth', 'groupToRoleMappings', v)}
@@ -1613,6 +1612,10 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     <div>
                                         <ConfigNumber label="Warn Over Validity Days" value={config.complianceScan?.warnOverValidityDays} path="complianceScan.warnOverValidityDays" onChange={(v) => update('complianceScan', 'warnOverValidityDays', v)} fallback={0} />
                                         <p className="text-[10px] text-ink-muted mt-1">Reports only — it never blocks issuance. The enforced ceiling is per space, under Spaces &amp; Quotas.</p>
+                                    </div>
+                                    <div className="md:col-span-2">
+                                        <ConfigToggle label="Score against public TLS validity" checked={config.complianceScan?.scorePublicTlsValidity ?? false} path="complianceScan.scorePublicTlsValidity" onChange={(v) => update('complianceScan', 'scorePublicTlsValidity', v)}
+                                            hint="Off by default. When on, a TLS server certificate valid for more than 398 days loses health score points, as public web CAs require. A private CA can leave this off." />
                                     </div>
                                     <div className="md:col-span-2">
                                         <ConfigChips label="Deprecated Algorithms" value={listFromValue(config.complianceScan?.deprecatedAlgorithms)} path="complianceScan.deprecatedAlgorithms" onChange={(v) => update('complianceScan', 'deprecatedAlgorithms', v)}

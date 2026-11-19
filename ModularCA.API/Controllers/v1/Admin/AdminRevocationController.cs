@@ -139,6 +139,8 @@ public class AdminRevocationController(
     /// Audit findings #32: emits <see cref="AuditActionType.CertificateRevoked"/> with
     /// <c>success=false</c> when the revocation service throws so SIEM can correlate
     /// failed revocation attempts.
+    /// The serial in the URL and the one in the body must name the same number; either may be in
+    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("serial/{serial}/revoke")]
@@ -153,8 +155,10 @@ public class AdminRevocationController(
         // every access log, proxy trace and metric recorded AAAA. Step-up is validated against the
         // body value too, so this was never an authorization bypass — but on a CA, an audit trail
         // that names the wrong certificate is its own problem. Bind it and require agreement.
+        // Agreement is of the number, not the text: the URL may carry the minimal form of 0.4.5
+        // (an old link) and the body whole octets, or the other way round.
         if (!string.IsNullOrWhiteSpace(serial)
-            && !string.Equals(serial, request.SerialNumber, StringComparison.OrdinalIgnoreCase))
+            && !ModularCA.Shared.Utils.CertificateUtil.SameSerial(serial, request.SerialNumber))
             return BadRequest(new { error = "Serial number in the URL does not match the request body." });
 
         // Resolve the target ONCE, then key every subsequent step off the primary key.
@@ -371,6 +375,8 @@ public class AdminRevocationController(
     /// Places a certificate on hold by its serial number. Requires step-up MFA verification.
     /// Audit findings #32: emits <see cref="AuditActionType.CertificateHeld"/> with
     /// <c>success=false</c> when the hold service call throws.
+    /// The serial in the URL and the one in the body must name the same number; either may be in
+    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("serial/{serial}/hold")]
@@ -381,7 +387,7 @@ public class AdminRevocationController(
         if (_currentUser.User == null) return Unauthorized();
         // Route/body agreement — see RevokeByCertSerial for why the {serial} segment is bound.
         if (!string.IsNullOrWhiteSpace(serial)
-            && !string.Equals(serial, request.SerialNumber, StringComparison.OrdinalIgnoreCase))
+            && !ModularCA.Shared.Utils.CertificateUtil.SameSerial(serial, request.SerialNumber))
             return BadRequest(new { error = "Serial number in the URL does not match the request body." });
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.HoldCert, request.SerialNumber))
@@ -484,6 +490,8 @@ public class AdminRevocationController(
     /// Removes a certificate from hold by its serial number. Requires step-up MFA verification.
     /// Audit findings #32: emits <see cref="AuditActionType.CertificateUnheld"/> with
     /// <c>success=false</c> when the unhold service call throws.
+    /// The serial in the URL and the one in the body must name the same number; either may be in
+    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("serial/{serial}/unhold")]
@@ -494,7 +502,7 @@ public class AdminRevocationController(
         if (_currentUser.User == null) return Unauthorized();
         // Route/body agreement — see RevokeByCertSerial for why the {serial} segment is bound.
         if (!string.IsNullOrWhiteSpace(serial)
-            && !string.Equals(serial, request.SerialNumber, StringComparison.OrdinalIgnoreCase))
+            && !ModularCA.Shared.Utils.CertificateUtil.SameSerial(serial, request.SerialNumber))
             return BadRequest(new { error = "Serial number in the URL does not match the request body." });
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UnholdCert, request.SerialNumber))

@@ -83,6 +83,41 @@ public sealed class ReissueRouteBindingTests
         Assert.IsNotType<BadRequestObjectResult>(result);
     }
 
+    /// <summary>
+    /// The route's serial and the body's agree when they name the same number, whichever form
+    /// each is in: the minimal form of 0.4.5, whole octets, lower case with separators, or with
+    /// the zero octet DER puts in front of a top bit. The request then goes past the route check
+    /// (and, in this dependency-free controller, fails on the first service it touches).
+    /// </summary>
+    [Theory]
+    [InlineData("2C06F", "02C06F")]
+    [InlineData("02C06F", "2C06F")]
+    [InlineData("02:c0:6f", "02C06F")]
+    [InlineData("00FF0102", "FF0102")]
+    [InlineData("ff0102", "00FF0102")]
+    public async Task A_serial_reissue_accepts_the_same_serial_in_either_form(string route, string body)
+    {
+        var request = new ReissueCertificateRequestByCertSn { SerialNumber = body };
+
+        var result = await InvokeAsync("ReissueCertSn", route, request, null);
+
+        Assert.IsNotType<BadRequestObjectResult>(result);
+    }
+
+    /// <summary>Serials one digit apart, in forms that would hide the difference from a careless comparison, are still refused.</summary>
+    [Theory]
+    [InlineData("2C06F", "02C06E")]
+    [InlineData("02C06F", "2C06F0")]
+    [InlineData("02C06F", "20C06F")]
+    [InlineData("FF0102", "0FF0102F")]
+    [InlineData("02C06F", "")]
+    public async Task A_serial_reissue_refuses_different_serials_in_different_forms(string route, string body)
+    {
+        var request = new ReissueCertificateRequestByCertSn { SerialNumber = body };
+
+        AssertRefused(await InvokeAsync("ReissueCertSn", route, request, null));
+    }
+
     [Fact]
     public async Task A_request_reissue_refuses_a_body_naming_another_request()
     {

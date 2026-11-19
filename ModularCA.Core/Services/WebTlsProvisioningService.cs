@@ -21,7 +21,7 @@ namespace ModularCA.Core.Services;
 /// Registered as an IHostedService only when <see cref="NeedsProvisioning"/> says so:
 /// <c>Https.Mode = "Pending"</c>, or <c>"SelfIssued"</c> with the PFX gone, which is a restore
 /// onto a new host, since no backup carries the PFX. The replacement then takes the subject,
-/// names and lifetime of the last Web TLS certificate in the database.
+/// names, lifetime and key type of the last Web TLS certificate in the database.
 /// After successful issuance, updates config.yaml to <c>Mode = "SelfIssued"</c> and
 /// hot-swaps the cert into <see cref="ApiCertificateProvider"/>.
 /// </summary>
@@ -35,6 +35,12 @@ public class WebTlsProvisioningService(
     Settings.SettingsPersistence? settingsPersistence = null) : IHostedService
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    /// <summary>
+    /// The directory whose <c>config</c> folder holds <c>api-tls.pfx</c>: the application
+    /// directory in the product. A test points it at a directory of its own.
+    /// </summary>
+    internal string BaseDirectory { get; set; } = AppContext.BaseDirectory;
 
     /// <summary>
     /// Whether the Web TLS certificate has to be issued at start: the mode is Pending, or it is
@@ -68,12 +74,13 @@ public class WebTlsProvisioningService(
     /// profile <see cref="ResolveSigningProfileAsync"/> picks, writes the PFX, switches the config
     /// to SelfIssued and hot-swaps the certificate. The subject and SANs (DNS and IP only,
     /// <see cref="EnsureDnsOrIpSans"/>) are the pending ones; without those, the last Web TLS
-    /// certificate's; without one, the public name. A failure is logged and the temporary
-    /// certificate stays.
+    /// certificate's; without one, the public name. The key is the pending one; without it, the
+    /// last Web TLS certificate's key type (<see cref="ReplacementKeyAsync"/>); without one,
+    /// ECDSA P-256. A failure is logged and the temporary certificate stays.
     /// </summary>
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        if (!NeedsProvisioning(config.Https, AppContext.BaseDirectory))
+        if (!NeedsProvisioning(config.Https, BaseDirectory))
             return;
         var replacing = !string.Equals(config.Https.Mode?.Trim(), "Pending", StringComparison.OrdinalIgnoreCase);
 
@@ -117,8 +124,13 @@ public class WebTlsProvisioningService(
             EnsureDnsOrIpSans(sans);
             var validityDays = config.Https.PendingValidityDays
                 ?? (previous == null ? 365 : Math.Max(1, (int)Math.Round((previous.NotAfter - previous.NotBefore).TotalDays)));
-            var keyAlgorithm = config.Https.PendingKeyAlgorithm ?? "ECDSA";
-            var keySize = config.Https.PendingKeySize ?? 256;
+            // The key: the pending one, else the key type of the last Web TLS certificate, as the
+            // scheduled renewal reads it. A replacement after a restore used to be ECDSA P-256
+            // whatever it replaced, while it carried over the subject, the names and the lifetime.
+            var (keyAlgorithm, keySize) = config.Https.PendingKeyAlgorithm == null && previous != null
+                ? await ReplacementKeyAsync(db, previous, cancellationToken)
+                : (config.Https.PendingKeyAlgorithm ?? SchedulerJobs.TlsRenewalJob.DefaultKeyAlgorithm,
+                    config.Https.PendingKeySize ?? SchedulerJobs.TlsRenewalJob.DefaultKeySize);
 
             // Generate CSR via the infrastructure pipeline
             var (csrId, keyPair) = await csrService.GenerateInfrastructureCsrAsync(
@@ -142,70 +154,29 @@ public class WebTlsProvisioningService(
             // Parse the issued cert for PFX export
             var issuedCert = CertificateUtil.ParseFromPem(result.Pem);
 
-            // Resolve the CA cert for the chain
-            var caCertEntity = await db.Certificates
-                .FirstOrDefaultAsync(c => c.CertificateId == signingProfile.IssuerId, cancellationToken);
-            Org.BouncyCastle.X509.X509Certificate? caCert = null;
-            if (caCertEntity != null)
-                caCert = CertificateUtil.ParseFromPem(caCertEntity.Pem);
-
-            // Generate PFX password and export. Use the same atomic write pattern as
-            // TlsRenewalJob: write to .new, load-test, then atomic Move into place. A
-            // crash mid-write would otherwise truncate api-tls.pfx and the next process
-            // start would fail to bind HTTPS.
-            var pfxPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-            var pfxPath = Path.Combine(AppContext.BaseDirectory, "config", "api-tls.pfx");
-            var pfxTempPath = pfxPath + ".new";
-
-            var pfxStore = new Pkcs12StoreBuilder().Build();
-            var chainEntries = caCert != null
-                ? new[] { new X509CertificateEntry(issuedCert), new X509CertificateEntry(caCert) }
-                : new[] { new X509CertificateEntry(issuedCert) };
-            pfxStore.SetKeyEntry("api-tls",
-                new AsymmetricKeyEntry(keyPair.Private),
-                chainEntries);
-
-            X509Certificate2 x509;
-            try
-            {
-                // Owner-only from creation, not created at default permissions and restricted
-                // after: the rename below carries the temp file's mode to api-tls.pfx.
-                FileSecurityUtil.CreateOwnerOnly(pfxTempPath,
-                    fs => pfxStore.Save(fs, pfxPassword.ToCharArray(), new SecureRandom()), replaceExisting: true);
-
-                // Load-test BEFORE committing. If the password or PKCS#12 structure is
-                // wrong we discover it now while the original PFX (if any) is still intact.
-                x509 = X509CertificateLoader.LoadPkcs12FromFile(pfxTempPath, pfxPassword,
-                    X509KeyStorageFlags.MachineKeySet);
-
-                // Atomic commit: replace the live PFX with the load-tested temp file.
-                File.Move(pfxTempPath, pfxPath, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(pfxTempPath))
+            // Built and loaded in memory and checked before any file is touched, then written to
+            // a temporary file and renamed over api-tls.pfx, by the routine the reissue endpoint
+            // and the scheduled renewal use. The configuration is saved with it: Mode=SelfIssued,
+            // the password, and the pending fields cleared. A config.yaml that cannot be written
+            // is a warning here, as it was: the certificate still goes into service, and the next
+            // start provisions again.
+            var issuers = await WebTlsCertificateFile.IssuerChainAsync(db, signingProfile.IssuerId, cancellationToken);
+            var replacement = WebTlsCertificateFile.Prepare(issuedCert, keyPair.Private, issuers,
+                WebTlsCertificateFile.PasswordFor(config.Https, BaseDirectory));
+            await WebTlsCertificateFile.ReplaceAsync(BaseDirectory, replacement, config.Https,
+                alsoSet: https =>
                 {
-                    try { File.Delete(pfxTempPath); }
-                    catch (Exception cleanupEx)
-                    {
-                        logger.LogWarning(cleanupEx, "Stage 2 TLS provisioning: failed to clean up {TempPath}", pfxTempPath);
-                    }
-                }
-            }
-
-            // Update config: Mode=SelfIssued, store password, clear pending fields
-            config.Https.Mode = "SelfIssued";
-            config.Https.CertificatePassword = pfxPassword;
-            config.Https.CertificatePath = "config/api-tls.pfx";
-            config.Https.PendingSubjectDn = null;
-            config.Https.PendingSans = null;
-            config.Https.PendingValidityDays = null;
-            config.Https.PendingKeyAlgorithm = null;
-            config.Https.PendingKeySize = null;
-            PersistConfig();
-
-            // Hot-swap into the cert provider using the already-loaded cert from above.
-            certProvider.SetCertificate(x509);
+                    https.Mode = "SelfIssued";
+                    https.PendingSubjectDn = null;
+                    https.PendingSans = null;
+                    https.PendingValidityDays = null;
+                    https.PendingKeyAlgorithm = null;
+                    https.PendingKeySize = null;
+                },
+                writeConfigFile: WriteConfigFile,
+                configMustBeSaved: false,
+                configFilePath: settingsPersistence?.ConfigPath,
+                certProvider, logger, cancellationToken);
 
             logger.LogInformation(
                 "Web TLS certificate provisioned successfully via standard pipeline. " +
@@ -237,6 +208,46 @@ public class WebTlsProvisioningService(
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>
+    /// The key algorithm and size for a certificate that replaces <paramref name="previous"/>,
+    /// the last Web TLS certificate in the database: what
+    /// <see cref="SchedulerJobs.TlsRenewalJob.ResolveRenewalKey"/> reads from its request row,
+    /// else from the certificate itself, so the replacement keeps the key type, as a scheduled
+    /// renewal does. The default (ECDSA P-256) is used, with a warning, only when neither can be
+    /// read or the key is not one the Web TLS certificate may have
+    /// (<see cref="WebTlsKeyPolicy"/>); a post-quantum key is never chosen.
+    /// </summary>
+    private async Task<(string Algorithm, int Size)> ReplacementKeyAsync(
+        ModularCADbContext db, Shared.Entities.CertificateEntity previous, CancellationToken cancellationToken)
+    {
+        var request = await db.CertificateRequests.AsNoTracking()
+            .Where(r => r.IssuedCertificateId == previous.CertificateId)
+            .OrderByDescending(r => r.SubmittedAt)
+            .Select(r => new { r.KeyAlgorithm, r.KeySize })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        X509Certificate2? previousCertificate = null;
+        try
+        {
+            previousCertificate = X509CertificateLoader.LoadCertificate(CertificateUtil.ParseFromPem(previous.Pem).GetEncoded());
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or ArgumentException or InvalidOperationException
+            or Org.BouncyCastle.Security.Certificates.CertificateException)
+        {
+            // A row that cannot be read leaves the request row, or the default, to decide.
+        }
+
+        using (previousCertificate)
+        {
+            var key = SchedulerJobs.TlsRenewalJob.ResolveRenewalKey(request?.KeyAlgorithm, request?.KeySize, previousCertificate);
+            if (key.Source == SchedulerJobs.TlsRenewalJob.RenewalKeySource.Default)
+                logger.LogWarning(
+                    "Web TLS replacement: the key type of the last Web TLS certificate (SN={Serial}) could not be read, or is not one a Web TLS certificate may have (RSA or ECDSA); using {Algorithm} {Size}",
+                    previous.SerialNumber, key.Algorithm, key.Size);
+            return (key.Algorithm, key.Size);
+        }
+    }
 
     /// <summary>
     /// The signing profile the instance's Web TLS certificate is issued under: one linked to
@@ -293,43 +304,38 @@ public class WebTlsProvisioningService(
     }
 
     /// <summary>
-    /// Persists the in-memory <see cref="SystemConfig"/> to <c>config.yaml</c>. Uses
-    /// <see cref="EnvVarConfigOverlay.WithSecretsProtected"/> so env-sourced secrets are
+    /// Writes the in-memory <see cref="SystemConfig"/> to <c>config.yaml</c>, and throws when it
+    /// cannot (<see cref="WebTlsCertificateFile.ReplaceAsync"/> logs that as a warning here).
+    /// Uses <see cref="EnvVarConfigOverlay.WithSecretsProtected"/> so env-sourced secrets are
     /// nulled for the YAML write and restored in-memory afterward. Without this, Stage 2
     /// TLS provisioning would leak env-sourced JWT secrets, DB passwords, etc. into
     /// <c>config.yaml</c> on first runtime boot. Written through
     /// <see cref="ModularCA.Shared.Utils.ConfigYamlWriter"/>, which leaves out the <c>DB</c>
     /// section and keeps the file's owner, group and mode.
     /// </summary>
-    private void PersistConfig()
+    private void WriteConfigFile()
     {
         // The web TLS settings are this host's, so the file alone is written: through the
         // settings persistence when there is one, which leaves out what the settings store holds.
         if (settingsPersistence != null)
         {
-            try
-            {
-                settingsPersistence.WriteFile();
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Failed to persist config.yaml after TLS provisioning. " +
-                    "In-memory config updated; restart will re-enter Pending mode.");
-            }
+            settingsPersistence.WriteFile();
             return;
         }
+        Exception? failure = null;
         envOverlay.WithSecretsProtected(config, () =>
         {
             try
             {
-                var configPath = Path.Combine(AppContext.BaseDirectory, "config", "config.yaml");
+                var configPath = Path.Combine(BaseDirectory, "config", "config.yaml");
                 ModularCA.Shared.Utils.ConfigYamlWriter.Write(configPath, config);
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Failed to persist config.yaml after TLS provisioning. " +
-                    "In-memory config updated; restart will re-enter Pending mode.");
+                failure = ex;
             }
         });
+        if (failure != null)
+            throw failure;
     }
 }

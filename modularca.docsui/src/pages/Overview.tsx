@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { Code, ConsoleLink, Ui } from '../components/DocBlocks';
 
 const quickLinks = [
     {
@@ -53,8 +54,9 @@ export default function Overview() {
                 <p className="text-lg text-ink-muted leading-relaxed">
                     ModularCA is a modular Certificate Authority platform built on .NET, run as one instance
                     per organization, with spaces to delegate administration within it.
-                    It supports X.509 and SSH certificate issuance, flexible CA hierarchies,
-                    profile-based policy enforcement, and fine-grained group and role authorization.
+                    It issues X.509 and SSH certificates from a two-level CA hierarchy, root CAs and the
+                    intermediate CAs they sign, with profile-based policy enforcement and fine-grained group
+                    and role authorization.
                     This documentation covers the first steps on a new instance, the REST API, the web
                     interfaces, and the architectural design.
                 </p>
@@ -96,8 +98,9 @@ export default function Overview() {
                     <div className="p-4 bg-raised border border-line rounded-lg">
                         <h3 className="text-sm font-semibold text-ink mb-2">SSH Certificate Authority</h3>
                         <p className="text-sm text-ink-muted">
-                            Issue and manage SSH user and host certificates with configurable principals,
-                            validity periods, and key ID policies.
+                            Issue and manage SSH user and host certificates. A user gets only the login names
+                            they hold, validity is limited by profile and by login name, and the CA writes the
+                            key ID that hosts log.
                         </p>
                     </div>
                     <div className="p-4 bg-raised border border-line rounded-lg">
@@ -110,11 +113,52 @@ export default function Overview() {
                     <div className="p-4 bg-raised border border-line rounded-lg md:col-span-2">
                         <h3 className="text-sm font-semibold text-ink mb-2">Backup Encryption</h3>
                         <p className="text-sm text-ink-muted">
-                            All backups are encrypted with AES-256-GCM. Encryption is mandatory and cannot
-                            be disabled, ensuring data protection at rest for exported material.
+                            Every backup archive is encrypted with AES-256-GCM, under a key file or a
+                            password. There is no setting that turns the encryption off.
                         </p>
                     </div>
                 </div>
+            </div>
+
+            {/* New in 0.4.6 */}
+            <div className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-4">New in 0.4.6</h2>
+                <ul className="list-disc pl-5 space-y-2 text-sm text-ink-muted">
+                    <li>
+                        <Ui>This documentation needs sign-in.</Ui> It opens from the book icon in the top bar of
+                        the console, in a new tab, and shows each account the pages for its role: administrator,
+                        operator, auditor or requester. An account that still has to set up its second factor
+                        cannot read it until it has.
+                    </li>
+                    <li>
+                        <Ui>ACME is a self-service page.</Ui> <ConsoleLink to="/user/acme">ACME</ConsoleLink>, under{' '}
+                        <Ui>CA Information</Ui>, shows a signed-in person the directory URL of each CA that offers
+                        them ACME, the endpoints that directory lists, and examples for certbot, acme.sh and
+                        win-acme. It says when a CA requires external account binding. It used to be a public page
+                        and no longer is.
+                    </li>
+                    <li>
+                        <Ui>The console shows you around.</Ui> <Ui>Crash course</Ui>, on each dashboard, visits the
+                        pages used most. <Ui>Walkthrough</Ui>, beside a page heading, points out the parts of that
+                        page, and <Ui>Elaborate</Ui> on a stop goes through the parts of that section one at a time.
+                        None of them changes anything.
+                    </li>
+                    <li>
+                        <Ui>An (i) beside a field says what the field is for.</Ui> It opens the explanation under
+                        the field when pressed, on{' '}
+                        <ConsoleLink to="/user/request">Request Certificate</ConsoleLink> and on the form that
+                        creates a certificate authority.
+                    </li>
+                    <li>
+                        <Ui>The public pages say less.</Ui> Without sign-in, <Code>/public</Code> shows one sentence
+                        about the product, <Ui>CA Certificates</Ui> with the SHA-256 fingerprint of each, and{' '}
+                        <Ui>CRL Downloads</Ui>. It lists no enrollment protocol.
+                    </li>
+                    <li>
+                        <Ui>The console works on a phone.</Ui> Below a width of 768 pixels each row of a table
+                        becomes a card, with the remaining columns behind <Ui>All fields</Ui>.
+                    </li>
+                </ul>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">

@@ -229,9 +229,11 @@ namespace ModularCA.API.Controllers.v1.Auth
 
                 if (maxAttempts > 0 && user.FailedLoginAttempts >= maxAttempts)
                 {
+                    // Sets the lock on the entity, and says whether this attempt caused it: a
+                    // further wrong password against an account already locked notifies nobody.
+                    var causedLock = await ModularCA.Core.Helpers.AccountLockout.LockAtThresholdAsync(_db, user, maxAttempts, lockoutMinutes, DateTime.UtcNow);
                     if (lockoutMinutes > 0)
                     {
-                        user.LockoutEndUtc = DateTime.UtcNow.AddMinutes(lockoutMinutes);
                         // Collapse account-state reason into DetailsJson
                         // so the audit log does not leak enumeration info into the summary
                         // column that auditors/SIEMs ingest unfiltered.
@@ -239,18 +241,19 @@ namespace ModularCA.API.Controllers.v1.Auth
                             sourceIp: sourceIp, success: false,
                             details: new { reason = "temp_lockout", attempts = user.FailedLoginAttempts, lockoutMinutes },
                             errorMessage: "LoginFailed");
-                        await _notifications.NotifyAccountLockedAsync(user.Username,
-                            $"Temporarily locked for {lockoutMinutes} minutes after {user.FailedLoginAttempts} failed attempts from {sourceIp}");
+                        if (causedLock)
+                            await _notifications.NotifyAccountLockedAsync(user.Username,
+                                $"Temporarily locked for {lockoutMinutes} minutes after {user.FailedLoginAttempts} failed attempts from {sourceIp}");
                     }
                     else
                     {
-                        user.IsLocked = true;
                         await _audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username,
                             sourceIp: sourceIp, success: false,
                             details: new { reason = "hard_lockout", attempts = user.FailedLoginAttempts },
                             errorMessage: "LoginFailed");
-                        await _notifications.NotifyAccountLockedAsync(user.Username,
-                            $"Permanently locked after {user.FailedLoginAttempts} failed attempts from {sourceIp}");
+                        if (causedLock)
+                            await _notifications.NotifyAccountLockedAsync(user.Username,
+                                $"Permanently locked after {user.FailedLoginAttempts} failed attempts from {sourceIp}");
                     }
                 }
                 else
@@ -813,7 +816,9 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// the <see cref="Shared.Entities.UserEntity.PasswordChangeOnNextLogon"/> flag, and
         /// requires the user to re-login with the new password. A Directory account keeps no local
         /// password, so it is refused with the generic 401 without consulting the local hash or
-        /// counting a failed attempt. When the replaced password is the one the headless bootstrap
+        /// counting a failed attempt. A wrong old password counts as a failed attempt, and one that
+        /// locks the account sends the account-locked notification, as at password sign-in. When
+        /// the replaced password is the one the headless bootstrap
         /// left in <c>config/initial-admin-password</c>, the file is deleted (best-effort; a
         /// failure is logged as a warning).
         /// </summary>
@@ -886,11 +891,14 @@ namespace ModularCA.API.Controllers.v1.Auth
 
                 var maxAttempts = (await _securityPolicy.GetAsync()).MaxFailedLoginAttempts;
                 var lockoutMinutes = (await _securityPolicy.GetAsync()).LockoutMinutes;
-                if (maxAttempts > 0 && user.FailedLoginAttempts >= maxAttempts)
+                var lockedOut = maxAttempts > 0 && user.FailedLoginAttempts >= maxAttempts;
+                // Sets the lock on the entity when the threshold is reached, and says whether this
+                // attempt caused it.
+                var causedLock = await ModularCA.Core.Helpers.AccountLockout.LockAtThresholdAsync(_db, user, maxAttempts, lockoutMinutes, DateTime.UtcNow);
+                if (lockedOut)
                 {
                     if (lockoutMinutes > 0)
                     {
-                        user.LockoutEndUtc = DateTime.UtcNow.AddMinutes(lockoutMinutes);
                         await _audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username,
                             sourceIp: sourceIp, success: false,
                             details: new { reason = "temp_lockout", source = "pre_jwt_change_password", attempts = user.FailedLoginAttempts, lockoutMinutes },
@@ -898,7 +906,6 @@ namespace ModularCA.API.Controllers.v1.Auth
                     }
                     else
                     {
-                        user.IsLocked = true;
                         await _audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username,
                             sourceIp: sourceIp, success: false,
                             details: new { reason = "hard_lockout", source = "pre_jwt_change_password", attempts = user.FailedLoginAttempts },
@@ -914,6 +921,11 @@ namespace ModularCA.API.Controllers.v1.Auth
                 }
                 _db.Users.Update(user);
                 await _db.SaveChangesAsync();
+                // The same account-locked notification a lockout at password sign-in sends, once
+                // per lockout.
+                if (causedLock)
+                    await _notifications.NotifyAccountLockedAsync(user.Username,
+                        ModularCA.Core.Helpers.AccountLockout.NotificationReason(lockoutMinutes, user.FailedLoginAttempts, "password change before sign-in", sourceIp));
                 await DelayToBudgetAsync(sw);
                 return Unauthorized(new { error = "Invalid username or password" });
             }
@@ -1174,7 +1186,9 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// <summary>
         /// Client-certificate login. With TOTP or WebAuthn enrolled, returns a pending-MFA token
         /// recorded as certificate-first, which certificate completion refuses. A credential whose
-        /// certificate is revoked, on hold or no longer on record is refused and audited. A session
+        /// certificate is revoked, on hold or no longer on record is refused and audited. A
+        /// certificate that fails chain validation counts as a failed attempt, and one that locks the
+        /// account sends the account-locked notification, as at password sign-in. A session
         /// issued here starts wearing the user's default access badge.
         /// </summary>
         [AllowAnonymous]
@@ -1235,13 +1249,9 @@ namespace ModularCA.API.Controllers.v1.Auth
 
                 var maxAttempts = (await _securityPolicy.GetAsync()).MaxFailedLoginAttempts;
                 var lockoutMinutes = (await _securityPolicy.GetAsync()).LockoutMinutes;
-                if (maxAttempts > 0 && user.FailedLoginAttempts >= maxAttempts)
-                {
-                    if (lockoutMinutes > 0)
-                        user.LockoutEndUtc = DateTime.UtcNow.AddMinutes(lockoutMinutes);
-                    else
-                        user.IsLocked = true;
-                }
+                // Sets the lock on the entity when the threshold is reached, and says whether this
+                // attempt caused it.
+                var causedLock = await ModularCA.Core.Helpers.AccountLockout.LockAtThresholdAsync(_db, user, maxAttempts, lockoutMinutes, DateTime.UtcNow);
                 _db.Users.Update(user);
                 await _db.SaveChangesAsync();
 
@@ -1249,6 +1259,11 @@ namespace ModularCA.API.Controllers.v1.Auth
                     sourceIp: sourceIp, success: false,
                     details: new { reason = "cert_chain_validation_failed", thumbprint, signingCaId = credential.SigningCaId },
                     errorMessage: "LoginFailed");
+                // The same account-locked notification a lockout at password sign-in sends, once
+                // per lockout.
+                if (causedLock)
+                    await _notifications.NotifyAccountLockedAsync(user.Username,
+                        ModularCA.Core.Helpers.AccountLockout.NotificationReason(lockoutMinutes, user.FailedLoginAttempts, "client certificate", sourceIp));
                 MetricsService.AuthLoginFailures.WithLabels("cert_chain_invalid").Inc();
                 return Unauthorized(new { error = "Client certificate failed chain validation" });
             }

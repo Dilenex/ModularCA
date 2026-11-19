@@ -192,16 +192,33 @@ public class SignatureAlgorithmVocabularyTests
         return values;
     }
 
+    /// <summary>
+    /// The signature algorithms the profile editor offers: the literal in <c>keyPolicy.ts</c>,
+    /// with the shared SLH-DSA list it spreads in.
+    /// </summary>
+    private static List<string> OfferedSignatureAlgorithms()
+    {
+        var source = ReadRepoFile(Path.Combine("modularca.adminui", "src", "pages", "profiles", "keyPolicy.ts"));
+        var offered = ListLiteral(source, "export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS", '[', ']');
+        var start = source.IndexOf("export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS", StringComparison.Ordinal);
+        if (source[start..source.IndexOf(']', start)].Contains("...SLH_DSA_SHA2_SETS", StringComparison.Ordinal))
+            offered.AddRange(SlhDsaSetListTests.SharedFrontEndSets());
+        return offered;
+    }
+
+    [Fact]
+    public void The_admin_ui_offers_exactly_the_signature_algorithms_the_profiles_are_seeded_with()
+    {
+        Assert.Equal(ModularCA.Shared.Utils.KeyAlgorithmPolicy.SeededSignatureAlgorithms, OfferedSignatureAlgorithms());
+    }
+
     [Fact]
     public void The_admin_ui_offers_every_signature_algorithm_the_bootstrap_seeds()
     {
-        var seeded = ListLiteral(
-            ReadRepoFile(Path.Combine("ModularCA.Bootstrap", "BootstrapModularCA.cs")),
-            "var SignatureAlgorithms = new List<string>", '{', '}');
+        // Bootstrap, the setup wizard's defaults and CaCreationService all seed this one list.
+        var seeded = ModularCA.Shared.Utils.KeyAlgorithmPolicy.SeededSignatureAlgorithms;
 
-        var offered = ListLiteral(
-            ReadRepoFile(Path.Combine("modularca.adminui", "src", "pages", "profiles", "keyPolicy.ts")),
-            "export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS", '[', ']');
+        var offered = OfferedSignatureAlgorithms();
 
         var missing = seeded.Except(offered, StringComparer.Ordinal).ToList();
 
@@ -216,9 +233,7 @@ public class SignatureAlgorithmVocabularyTests
     {
         // Called out separately from the parity test above: this is the specific pairing that
         // broke, and it stays broken-in-spirit if someone "tidies" the picker down to v1.5.
-        var offered = ListLiteral(
-            ReadRepoFile(Path.Combine("modularca.adminui", "src", "pages", "profiles", "keyPolicy.ts")),
-            "export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS", '[', ']');
+        var offered = OfferedSignatureAlgorithms();
 
         foreach (var pss in new[] { "SHA256withRSAandMGF1", "SHA384withRSAandMGF1", "SHA512withRSAandMGF1" })
             Assert.Contains(pss, offered);

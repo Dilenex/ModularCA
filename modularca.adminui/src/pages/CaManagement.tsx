@@ -26,6 +26,7 @@ import { FieldHint, InfoButton, InfoField, InfoPanel, inputClass, labelClass } f
 import { NEW_CA_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import { CEREMONY_UNKNOWN_HINT, INSTANCE_SCOPE, ceremonyRequiredFor, createCaButtonLabel } from './caCreation';
 import { CA_RSA_FLOOR_HINT, CA_RSA_KEY_SIZES } from './tighterDefaults';
+import { SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SHA2_SETS, isHighComputeSlhDsa, slhDsaSetLabel } from '@shared/slhDsa';
 import { validityNotes } from './caRenewal';
 import { type CeremonyRefusal, readCeremonyRefusal } from './ceremonyRefusal';
 import { candidateSetKey, reconcileParent } from './caParent';
@@ -447,13 +448,14 @@ const X509Authorities: React.FC = () => {
                                     <option value="ML-DSA-44">ML-DSA-44</option>
                                     <option value="ML-DSA-65">ML-DSA-65</option>
                                     <option value="ML-DSA-87">ML-DSA-87</option>
-                                    <option value="SLH-DSA-SHA2-128F">SLH-DSA-SHA2-128F</option>
+                                    {SLH_DSA_SHA2_SETS.map((set) => <option key={set} value={set}>{slhDsaSetLabel(set)}</option>)}
                                 </select>
                                 <FieldHint tone={isPostQuantum(formKeyAlg) ? 'warn' : 'muted'}>
                                     {isPostQuantum(formKeyAlg)
                                         ? 'ML-DSA and SLH-DSA are post-quantum signature schemes. Almost nothing validates them yet: browsers, operating-system trust stores, TLS stacks and most PKI tooling will reject or fail to parse certificates this CA signs. Use them for a lab or a dedicated PQ hierarchy, not for a CA anything in production has to trust.'
                                         : 'RSA and ECDSA are validated everywhere; Ed25519 and Ed448 by most current software. ML-DSA and SLH-DSA are post-quantum and almost nothing validates them yet.'}
                                 </FieldHint>
+                                {isHighComputeSlhDsa(formKeyAlg) && <FieldHint tone="warn">{SLH_DSA_HIGH_COMPUTE_NOTICE}</FieldHint>}
                             </InfoField>
                             {formKeyAlg !== 'Ed25519' && formKeyAlg !== 'Ed448' && !formKeyAlg.startsWith('ML-DSA') && !formKeyAlg.startsWith('SLH-DSA') && (
                             <InfoField label="Key Size" htmlFor="new-ca-key-size" info={NEW_CA_FIELD_EXPLANATIONS.keySize.text}>

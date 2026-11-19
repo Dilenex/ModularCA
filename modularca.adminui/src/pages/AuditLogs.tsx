@@ -15,6 +15,7 @@ import { SavedViews } from '@shared/components/SavedViews';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { Link } from 'react-router-dom';
 import { explainMsaeFailure, type MsaeAuditRow } from './msaeRefusals';
+import { currentActionName } from './auditActionNames';
 import { useAuth } from '../context/AuthContext';
 import { Capabilities } from '@shared/generated';
 
@@ -164,7 +165,9 @@ const AuditLogs: React.FC = () => {
     const page = Math.max(1, parseInt(q.page, 10) || 1);
     const pageSize = PAGE_SIZES.includes(parseInt(q.pageSize, 10)) ? parseInt(q.pageSize, 10) : 25;
     const sort = parseSort(q.sort);
-    const { from: dateFrom, to: dateTo, actionType: filterActionType } = q;
+    const { from: dateFrom, to: dateTo } = q;
+    // A bookmark may carry a retired spelling of an action; the list offers the current one.
+    const filterActionType = currentActionName(q.actionType);
     const [logs, setLogs] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);

@@ -19,7 +19,10 @@ public static partial class SchemaStartup
     /// Null when there is nothing to say. Read-only: one read-only transaction on each database
     /// as its runtime role, rolled back. A database that cannot be read here is mentioned, not
     /// refused. With <paramref name="readOnlyCheck"/> it reads both on the read-only check
-    /// connection (<see cref="ReadOnlyCheckConnectionString"/>).
+    /// connection (<see cref="ReadOnlyCheckConnectionString"/>). A certificate is matched to its
+    /// audit record by serial in either form (minimal or whole octets): the check runs before
+    /// and after the upgrade that rewrites the application database's serials, and the audit
+    /// database's are never rewritten.
     /// </summary>
     /// <param name="application">The application database.</param>
     /// <param name="audit">The audit database.</param>
@@ -57,7 +60,9 @@ public static partial class SchemaStartup
                 while (await reader.ReadAsync(ct))
                 {
                     var at = reader.GetDateTime(2);
-                    var serial = reader.GetString(0).Trim();
+                    // Audit records keep the form they were written in (minimal up to 0.4.5, whole
+                    // octets since); the stored form is the key either way.
+                    var serial = ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(reader.GetString(0));
                     if (!issuedBySerial.TryGetValue(serial, out var seen) || seen.At < at)
                         issuedBySerial[serial] = (protocol, reader.GetString(1), at);
                 }
@@ -113,11 +118,13 @@ public static partial class SchemaStartup
 
             await using (var query = new NpgsqlCommand(RequestProfileUpgradeRequestsSql, connection, transaction))
             {
-                query.Parameters.AddWithValue("serials", issuedBySerial.Keys.Select(s => s.ToLowerInvariant()).ToArray());
+                // Both forms: this check also runs before the upgrade that rewrites the rows to whole octets.
+                query.Parameters.AddWithValue("serials", issuedBySerial.Keys
+                    .SelectMany(ModularCA.Shared.Utils.CertificateUtil.SerialForms).Select(s => s.ToLowerInvariant()).Distinct().ToArray());
                 await using var reader = await query.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
                 {
-                    if (!issuedBySerial.TryGetValue(reader.GetString(0), out var source))
+                    if (!issuedBySerial.TryGetValue(ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(reader.GetString(0)), out var source))
                         continue;
                     // A protocol that is off on the CA, or no longer configured there, asks nothing again.
                     if (!profileOf.TryGetValue((source.CaLabel.ToLowerInvariant(), source.Protocol), out var requestProfileId))

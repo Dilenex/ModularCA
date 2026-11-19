@@ -22,7 +22,18 @@ public static class SettingsStartup
     /// <param name="Remote">Whether the signer is another process, reached as <c>Signer.*</c> says.</param>
     /// <param name="KeystoresDirectory">The keystore files, for a signer in this process.</param>
     /// <param name="KeystoreYamlPath">The keystore configuration, for a signer in this process.</param>
-    public sealed record SignerAccess(bool Remote, string KeystoresDirectory, string KeystoreYamlPath);
+    /// <param name="Unlocked">
+    /// The keystores of this process, unlocked already by the caller for the signer the node will
+    /// run on. The settings step then signs over them and unlocks nothing itself. Null when the
+    /// caller made no unlock; the step then makes its own.
+    /// </param>
+    /// <param name="UnlockFailure">
+    /// Why the caller's unlock failed, when it tried and could not. The settings step then opens
+    /// no signer and says so, as it does when its own unlock fails, and does not try again: the
+    /// caller reports the failure where it decides whether the start goes on.
+    /// </param>
+    public sealed record SignerAccess(bool Remote, string KeystoresDirectory, string KeystoreYamlPath,
+        ModularCA.Keystore.Signing.SignerBootstrap? Unlocked = null, Exception? UnlockFailure = null);
 
     /// <summary>What the settings step of a start did, and whether the remote signer answered it.</summary>
     /// <param name="Report">What <see cref="SettingsRuntime.StartAsync"/> did.</param>
@@ -89,8 +100,19 @@ public static class SettingsStartup
         try
         {
             if (!access.Remote)
+            {
+                if (access.Unlocked != null)
+                    return ModularCA.Keystore.Signing.MaintenanceSigner.CreateOver(
+                        access.Unlocked, access.KeystoresDirectory, access.KeystoreYamlPath, PostgresConnection.Build(config.DB.App));
+                if (access.UnlockFailure != null)
+                {
+                    Log.Warning("Settings: no signer could be opened for the secret settings ({Kind}: {Message}).",
+                        access.UnlockFailure.GetType().Name, access.UnlockFailure.Message);
+                    return null;
+                }
                 return ModularCA.Keystore.Signing.MaintenanceSigner.CreateUnlocked(
                     access.KeystoresDirectory, access.KeystoreYamlPath, PostgresConnection.Build(config.DB.App));
+            }
 
             var options = new ModularCA.Signer.Client.RemoteSignerOptions(
                 new Uri(config.Signer.Endpoint, UriKind.Absolute),

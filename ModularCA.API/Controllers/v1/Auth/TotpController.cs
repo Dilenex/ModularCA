@@ -307,12 +307,13 @@ public class TotpController : ControllerBase
 
             var policy = await _securityPolicy.GetAsync();
             var lockedOut = policy.MaxFailedLoginAttempts > 0 && user.FailedLoginAttempts >= policy.MaxFailedLoginAttempts;
+            // Sets the lock on the entity when the threshold is reached, and says whether this
+            // attempt caused it. A locked account is refused above before its code is looked at,
+            // so only guesses arriving together can find the account already locked here.
+            var causedLock = await ModularCA.Core.Helpers.AccountLockout.LockAtThresholdAsync(
+                _db, user, policy.MaxFailedLoginAttempts, policy.LockoutMinutes, DateTime.UtcNow);
             if (lockedOut)
             {
-                if (policy.LockoutMinutes > 0)
-                    user.LockoutEndUtc = DateTime.UtcNow.AddMinutes(policy.LockoutMinutes);
-                else
-                    user.IsLocked = true;
                 _db.Users.Update(user);
                 await _db.SaveChangesAsync();
             }
@@ -323,7 +324,7 @@ public class TotpController : ControllerBase
                 sourceIp: sourceIp, success: false,
                 details: new { reason = "totp_recovery_code_invalid", user.FailedLoginAttempts, lockedOut },
                 errorMessage: "RecoveryFailed");
-            if (lockedOut)
+            if (causedLock)
             {
                 await _notifications.NotifyAccountLockedAsync(user.Username, policy.LockoutMinutes > 0
                     ? $"Temporarily locked for {policy.LockoutMinutes} minutes after {user.FailedLoginAttempts} failed attempts (TOTP recovery code) from {sourceIp}"

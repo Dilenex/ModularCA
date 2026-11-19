@@ -8,6 +8,19 @@ function formatDate(d: string | null) {
     return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+/**
+ * The certificate's SHA-256 fingerprint as the API sends it (64 hex digits), or null when it
+ * is absent or malformed, so the page never shows a value that could not be a fingerprint.
+ */
+function sha256Fingerprint(value: unknown): string | null {
+    return typeof value === 'string' && /^[0-9A-Fa-f]{64}$/.test(value) ? value.toUpperCase() : null;
+}
+
+/** AB:CD:... grouping, the form openssl and browsers print, so it can be compared by eye. */
+function colonised(hex: string): string {
+    return hex.match(/.{2}/g)?.join(':') ?? hex;
+}
+
 function extractCn(subjectDn: string | null | undefined): string | null {
     if (!subjectDn) return null;
     for (const part of subjectDn.split(',')) {
@@ -60,6 +73,7 @@ const CaCertificates: React.FC = () => {
                     const id = ca.serialNumber || ca.serial || ca.id;
                     const friendlyName = ca.label || ca.name || extractCn(ca.subjectDN) || id;
                     const isExpanded = expanded === id;
+                    const fingerprint = sha256Fingerprint(ca.sha256Fingerprint);
                     return (
                         <div key={id} className="bg-raised border border-line rounded-lg overflow-hidden">
                             <button
@@ -84,6 +98,17 @@ const CaCertificates: React.FC = () => {
                                         <div><span className="text-ink-muted">Not Before:</span> <span className="text-ink">{formatDate(ca.notBefore)}</span></div>
                                         <div><span className="text-ink-muted">Not After:</span> <span className="text-ink">{formatDate(ca.notAfter)}</span></div>
                                         <div><span className="text-ink-muted">Algorithm:</span> <span className="text-ink">{[ca.keyAlgorithm, ca.keySize].filter(Boolean).join(' ') || ca.signatureAlgorithm || '-'}</span></div>
+                                    </div>
+                                    <div className="bg-ground border border-line rounded p-3 space-y-1">
+                                        <span className="text-xs font-semibold text-ink">SHA-256 fingerprint</span>
+                                        {fingerprint ? (
+                                            <code className="block data-mono text-ink break-all select-all">{colonised(fingerprint)}</code>
+                                        ) : (
+                                            <span className="block text-xs text-ink-muted">The server did not include a fingerprint for this certificate.</span>
+                                        )}
+                                        <p className="text-[11px] text-ink-muted">
+                                            Compare this with the value the CA's administrator published through another channel before trusting the download. Run <code className="font-mono">openssl x509 -noout -fingerprint -sha256 -in file.pem</code> on the file to check it matches.
+                                        </p>
                                     </div>
                                     <div className="flex flex-wrap gap-2">
                                         <button
@@ -119,6 +144,10 @@ const CaCertificates: React.FC = () => {
                                             Download DER
                                         </button>
                                     </div>
+                                    <p className="text-xs text-ink-muted">
+                                        Which file: Windows, iPhone, iPad and Android install the DER file (.cer).
+                                        Most Linux tools and servers expect the PEM file.
+                                    </p>
                                 </div>
                             )}
                         </div>

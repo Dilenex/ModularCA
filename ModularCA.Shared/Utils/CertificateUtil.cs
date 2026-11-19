@@ -588,50 +588,129 @@ public static class CertificateUtil
     }
 
     /// <summary>
-    /// Formats a BouncyCastle BigInteger serial number as uppercase hex string.
-    /// This is the industry standard representation (RFC 5280, OCSP, CRL, ACME).
+    /// Formats a BouncyCastle BigInteger serial number as the text ModularCA stores, compares and
+    /// returns: whole octets in upper-case hex, so always an even number of digits
+    /// (<c>02C06F…</c>, never <c>2C06F…</c>). This is what <c>openssl x509 -serial</c> prints.
+    /// <para>
+    /// A serial whose top bit is set is written without the extra <c>00</c> octet DER puts in
+    /// front of it (<c>FF01</c>, not <c>00FF01</c>), again as OpenSSL prints it; zero is
+    /// <c>00</c>. A negative serial, which only a malformed certificate from outside carries,
+    /// keeps its minus sign in front of whole octets (<c>-0A</c>).
+    /// </para>
+    /// <para>
+    /// Up to 0.4.5 this was the minimal form (<c>BigInteger.ToString(16)</c>), which drops the
+    /// leading zero of a first octet below <c>0x10</c>. Text in either form is brought to this
+    /// one by <see cref="NormalizeSerialForLookup"/>.
+    /// </para>
     /// </summary>
-    public static string FormatSerialNumber(Org.BouncyCastle.Math.BigInteger serial) =>
-        serial.ToString(16).ToUpperInvariant();
+    /// <param name="serial">The serial number.</param>
+    public static string FormatSerialNumber(Org.BouncyCastle.Math.BigInteger serial)
+    {
+        ArgumentNullException.ThrowIfNull(serial);
+        var digits = WholeOctets(serial.Abs().ToString(16).ToUpperInvariant());
+        return serial.SignValue < 0 ? "-" + digits : digits;
+    }
+
+    /// <summary>Hex digits without leading zeros, then padded to whole octets; <c>00</c> for none.</summary>
+    /// <param name="hex">Upper-case hex digits.</param>
+    private static string WholeOctets(string hex)
+    {
+        var minimal = hex.TrimStart('0');
+        if (minimal.Length == 0)
+            return "00";
+        return minimal.Length % 2 == 1 ? "0" + minimal : minimal;
+    }
 
     /// <summary>
-    /// Converts any serial-number spelling into the exact form
-    /// <see cref="FormatSerialNumber"/> produces, which is what the Certificates table stores.
+    /// Converts any spelling of a serial number into the exact form
+    /// <see cref="FormatSerialNumber"/> produces, which is what every table stores: upper-case
+    /// hex in whole octets, with no <c>00</c> octet in front.
     /// <para>
-    /// The two representations disagree whenever the leading nibble is zero.
-    /// <c>BigInteger.ToString(16)</c> emits minimal hex, so a serial beginning <c>0x0A…</c> is
-    /// stored as <c>"A1B2…"</c>; .NET's <c>X509Certificate2.SerialNumber</c> renders the DER
-    /// integer octets at fixed width and yields <c>"0A1B2…"</c>. Comparing the two directly is a
-    /// silent miss on roughly one serial in sixteen — and where the comparison is a revocation
-    /// check, a miss means the check passes. EST re-enrollment did exactly that, so a revoked
-    /// client certificate could renew itself.
+    /// Spellings disagree in three ways. The minimal form ModularCA stored up to 0.4.5
+    /// (<c>BigInteger.ToString(16)</c>) drops a leading zero digit, so a serial beginning
+    /// <c>0x0A…</c> was <c>"A1B2…"</c>; .NET's <c>X509Certificate2.SerialNumber</c> renders the
+    /// DER integer octets, so it keeps that zero and also the <c>00</c> octet in front of a
+    /// serial whose top bit is set; and people type lower case. Comparing two spellings directly
+    /// is a silent miss on roughly one serial in sixteen, and where the comparison is a
+    /// revocation check, a miss means the check passes. EST re-enrollment did exactly that, so a
+    /// revoked client certificate could renew itself. Serial text from outside goes through this
+    /// method before it is compared with anything stored.
     /// </para>
     /// <para>
     /// Separators (colons, dashes, spaces) that some tools emit are stripped too, so an
-    /// operator-pasted serial resolves the same way.
+    /// operator-pasted serial resolves the same way. Text that is not hex comes back upper-cased
+    /// with its leading zeros removed and no padding, so it matches nothing stored.
     /// </para>
     /// </summary>
+    /// <param name="serial">A serial in any spelling: minimal or whole octets, any case, with or without separators.</param>
     public static string NormalizeSerialForLookup(string? serial)
     {
         if (string.IsNullOrWhiteSpace(serial))
             return string.Empty;
 
-        var cleaned = serial.Replace(":", "").Replace("-", "").Replace(" ", "").ToUpperInvariant();
-        var trimmed = cleaned.TrimStart('0');
+        var cleaned = serial.Replace(":", "").Replace("-", "").Replace(" ", "").Trim().ToUpperInvariant();
+        foreach (var ch in cleaned)
+            if (!Uri.IsHexDigit(ch))
+                return cleaned.TrimStart('0') is { Length: > 0 } other ? other : "0";
 
-        // An all-zero serial trims to nothing; BigInteger renders zero as "0", so match that
-        // rather than returning an empty string that would match every row or none.
-        return trimmed.Length > 0 ? trimmed : "0";
+        // An all-zero serial is one zero octet, as FormatSerialNumber writes it, rather than an
+        // empty string that would match every row or none.
+        return WholeOctets(cleaned);
     }
 
     /// <summary>
-    /// A serial number as people read it: whole octets, so with a leading zero when the stored
-    /// form (<see cref="FormatSerialNumber"/>, minimal hex) has an odd number of digits. This is
-    /// the form OpenSSL and most other tools print, and what the consoles show. It is for
-    /// display only: the Certificates table stores the minimal form, and a serial typed or
-    /// pasted in this form is taken back to it by <see cref="NormalizeSerialForLookup"/>.
+    /// The minimal form of a serial: upper-case hex with no leading zeros at all, <c>0</c> for
+    /// zero. This is what ModularCA stored up to 0.4.5 and what records it does not rewrite
+    /// (audit records) still carry. It is for finding those, and for matching part of a serial;
+    /// nothing new is written in this form.
     /// </summary>
-    /// <param name="serial">A stored serial. Anything that is not plain hex is returned as it is.</param>
+    /// <param name="serial">A serial in any spelling.</param>
+    public static string MinimalSerial(string? serial)
+    {
+        var whole = NormalizeSerialForLookup(serial);
+        if (whole.Length == 0)
+            return whole;
+        var minimal = whole.TrimStart('0');
+        return minimal.Length > 0 ? minimal : "0";
+    }
+
+    /// <summary>
+    /// Both forms text may carry one serial in: the stored form
+    /// (<see cref="NormalizeSerialForLookup"/>) first, then the minimal form of 0.4.5 and
+    /// earlier (<see cref="MinimalSerial"/>) when it differs, which is for about one serial in
+    /// sixteen. For reading records that keep the form they were written in (audit records),
+    /// and for the lists and merges that tolerate a row put in the minimal form by other means.
+    /// The upgrade to 0.4.6 leaves no such row (it rewrites every one or refuses), and the
+    /// revocation checks of OCSP, EST, SCEP, MSAE and mTLS ask for the stored form alone.
+    /// </summary>
+    /// <param name="serial">A serial in any spelling. Empty or blank gives no forms.</param>
+    public static IReadOnlyList<string> SerialForms(string? serial)
+    {
+        var whole = NormalizeSerialForLookup(serial);
+        if (whole.Length == 0)
+            return [];
+        var minimal = MinimalSerial(whole);
+        return string.Equals(whole, minimal, StringComparison.Ordinal) ? [whole] : [whole, minimal];
+    }
+
+    /// <summary>
+    /// Whether two texts name the same serial number, whatever form each is in: minimal or whole
+    /// octets, either case, with or without separators. False when either is empty.
+    /// </summary>
+    /// <param name="a">One serial.</param>
+    /// <param name="b">The other.</param>
+    public static bool SameSerial(string? a, string? b)
+    {
+        var first = NormalizeSerialForLookup(a);
+        return first.Length > 0 && string.Equals(first, NormalizeSerialForLookup(b), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A serial number as people read it: whole octets. Since 0.4.6 that is the stored form, so
+    /// this changes nothing for a stored serial; it still adds the leading zero to text in the
+    /// minimal form of 0.4.5 and earlier (an old audit record, an old link).
+    /// </summary>
+    /// <param name="serial">A serial. Anything that is not plain hex is returned as it is.</param>
     public static string DisplaySerial(string? serial)
     {
         if (string.IsNullOrEmpty(serial))
@@ -644,10 +723,12 @@ public static class CertificateUtil
 
     /// <summary>
     /// What to match serial numbers against when a person types or pastes <paramref name="text"/>
-    /// into a search: the stored form of it (<see cref="NormalizeSerialForLookup"/>) when the
-    /// text is hex, with or without separators and leading zeros; null when it is not hex at
-    /// all, so the caller searches with the text as typed. Lets a serial copied from OpenSSL
-    /// (<c>02C0…</c>, <c>02:c0:…</c>) or from the console find the certificate.
+    /// into a search that matches part of a serial: the text in upper case, without separators
+    /// and without leading zeros (<see cref="MinimalSerial"/>) when it is hex; null when it is
+    /// not hex at all, so the caller searches with the text as typed. The leading zeros go
+    /// because the typed text may be the minimal form of 0.4.5 (<c>2C0…</c>) or whole octets
+    /// (<c>02C0…</c>, <c>02:c0:…</c>), and the digits after them are in the stored serial either
+    /// way.
     /// </summary>
     /// <param name="text">The search text.</param>
     public static string? SerialSearchTerm(string? text)
@@ -660,7 +741,7 @@ public static class CertificateUtil
             if (Uri.IsHexDigit(ch)) hex++;
             else if (ch is not (':' or '-' or ' ')) return null;
         }
-        return hex == 0 ? null : NormalizeSerialForLookup(text);
+        return hex == 0 ? null : MinimalSerial(text);
     }
 
     /// <summary>

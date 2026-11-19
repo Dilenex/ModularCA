@@ -195,7 +195,7 @@ const MfaVerify: React.FC = () => {
             storeTokensAndRedirect(data);
         } catch (err: any) {
             if (err.name === 'NotAllowedError') {
-                setError('Security key verification was cancelled or timed out.');
+                setError('Security key verification was canceled or timed out.');
             } else {
                 setError(err.message || 'Verification failed');
             }

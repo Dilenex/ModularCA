@@ -303,9 +303,10 @@ public sealed class JournalRevocationMerge(
                     cancellationToken.ThrowIfCancellationRequested();
                     var now = DateTime.UtcNow;
                     // One query for the certificates of a whole batch and one for its tombstones, each by
-                    // the serials as the tables store them (upper-case hex; with one or two leading zeros
-                    // for a row an older build wrote), so that the serial indexes answer them.
-                    var forms = batch.SelectMany(e => new[] { e.Serial, "0" + e.Serial, "00" + e.Serial }).ToList();
+                    // the serials as the tables store them (upper-case hex in whole octets; also the
+                    // minimal form and the form with a zero octet in front, which the upgrade leaves no
+                    // row in but a row written by other means may have), so that the serial indexes answer them.
+                    var forms = batch.SelectMany(e => CertificateUtil.SerialForms(e.Serial).Append("00" + Plain(e.Serial))).Distinct().ToList();
                     // Only the columns the comparison needs are read, and nothing is tracked: at an
                     // ordinary start every entry is found as it should be and no row is loaded whole.
                     var known = await db.Certificates.AsNoTracking()
@@ -326,7 +327,8 @@ public sealed class JournalRevocationMerge(
                     foreach (var entry in batch)
                     {
                         var reason = ReasonName(entry);
-                        if (bySerial.TryGetValue(entry.Serial, out var rows))
+                        var serial = Plain(entry.Serial);
+                        if (bySerial.TryGetValue(serial, out var rows))
                         {
                             foreach (var row in rows)
                             {
@@ -356,7 +358,7 @@ public sealed class JournalRevocationMerge(
                             continue;
                         }
 
-                        if (tombstoned.Contains(entry.Serial))
+                        if (tombstoned.Contains(serial))
                             continue;
                         if (entry.Hold)
                         {
@@ -375,7 +377,7 @@ public sealed class JournalRevocationMerge(
                             CaCertificateId = caCertificateId,
                             CertificateAuthorityId = caId,
                             IssuerDN = issuerDn,
-                            SerialNumber = entry.Serial,
+                            SerialNumber = serial,
                             RevocationDate = entry.RevokedAtUtc,
                             RevocationReason = reason,
                             ListedUntil = until,
@@ -384,7 +386,7 @@ public sealed class JournalRevocationMerge(
                             CreatedByUsername = Actor,
                             CreatedAt = now,
                         });
-                        tombstoned.Add(entry.Serial);
+                        tombstoned.Add(serial);
                         made.Add((entry, "serial without a certificate", null));
                     }
 
@@ -562,11 +564,13 @@ public sealed class JournalRevocationMerge(
     /// <summary>What the comparison reads of a certificate the database holds.</summary>
     private sealed record KnownCertificate(Guid CertificateId, string SerialNumber, bool Revoked, string? RevocationReason, DateTime? RevocationDate, DateTime NotAfter);
 
-    private static string Plain(string serial)
-    {
-        var trimmed = serial.Trim().TrimStart('0').ToUpperInvariant();
-        return trimmed.Length == 0 ? "0" : trimmed;
-    }
+    /// <summary>
+    /// One spelling for a serial, whatever the row or the signer wrote: the stored form, whole
+    /// octets (<see cref="CertificateUtil.NormalizeSerialForLookup"/>). Rows and journal entries
+    /// are compared by this, so a signer of 0.4.5 or earlier, which sends the minimal form, and
+    /// a row not yet rewritten both meet their counterpart.
+    /// </summary>
+    private static string Plain(string serial) => CertificateUtil.NormalizeSerialForLookup(serial);
 
     private static string ReasonName(SignerJournaledRevocation entry)
         => entry.Hold ? HoldReason

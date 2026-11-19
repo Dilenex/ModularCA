@@ -6,6 +6,7 @@ import type { SecurityData } from './SecurityFeatures';
 import type { NetworkData } from './NetworkAdvanced';
 import type { WebTlsCertificateData } from './WebTlsCertificate';
 import { getCsrfToken } from '../utils/csrf';
+import { slhDsaSetOfVariant } from '@shared/slhDsa';
 
 interface DatabaseConfig {
     rootHost: string;
@@ -53,7 +54,7 @@ function qualifyPqcAlgorithm(algorithm: string, keySize: string): string {
     const variant = (keySize || '').trim();
     if (!variant) return algorithm;
     if (algorithm === 'ML-DSA') return `ML-DSA-${variant}`;
-    if (algorithm === 'SLH-DSA') return `SLH-DSA-SHA2-${variant.toUpperCase()}`;
+    if (algorithm === 'SLH-DSA') return slhDsaSetOfVariant(variant);
     return algorithm;
 }
 

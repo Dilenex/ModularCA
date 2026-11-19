@@ -10,7 +10,9 @@ namespace ModularCA.API.Controllers.v1.Public;
 
 /// <summary>
 /// Anonymous CA information for the public portal and AIA clients: the list of enabled CAs with
-/// their public metadata, and each CA certificate as DER or PEM by serial.
+/// what a relying party needs to trust and check certificates (names, validity, algorithms,
+/// SHA-256 fingerprint, revocation and issuer URLs), and each CA certificate as DER or PEM by
+/// serial. It does not say which enrollment protocols a CA offers.
 /// </summary>
 [ApiController]
 [Route("api/v1/public/ca")]
@@ -19,12 +21,14 @@ namespace ModularCA.API.Controllers.v1.Public;
 public class PublicCaCertController(
     ICertificateStore certStore,
     ModularCADbContext db,
-    ICaServiceUrlService caServiceUrls,
-    IFeatureFlagService featureFlags) : ControllerBase
+    ICaServiceUrlService caServiceUrls) : ControllerBase
 {
     /// <summary>
     /// Lists all enabled certificate authorities with basic info for the public portal.
-    /// No authentication required — only returns non-sensitive public certificate metadata.
+    /// No authentication required: only public certificate metadata is returned, with the
+    /// certificate's SHA-256 fingerprint (<c>Sha256Fingerprint</c>, 64 uppercase hex digits over
+    /// the DER encoding, empty when the stored certificate cannot be read) so a visitor can
+    /// compare a download against a value published elsewhere. No enrollment endpoint is listed.
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> ListCAs()
@@ -35,8 +39,6 @@ public class PublicCaCertController(
                 && !(ca.Certificate.SubjectDN != null && ca.Certificate.SubjectDN.Contains("System Signing CA")))
             .AsNoTracking()
             .ToListAsync();
-
-        var protocolConfigs = await db.CaProtocolConfigs.AsNoTracking().ToListAsync();
 
         // Latest full-CRL generation time per CA. CRLs link to a CA via the CRL
         // configuration's TaskId (CrlEntity has no CA id), so resolve
@@ -64,39 +66,14 @@ public class PublicCaCertController(
         var result = new List<object>();
         foreach (var ca in cas)
         {
-            var label = ca.Label ?? "default";
             var resolved = await caServiceUrls.ResolveForCaAsync(ca.CertificateId!.Value);
 
-            // Build per-CA protocol endpoint URLs, filtered by public visibility AND
-            // the system feature flag — a protocol that's disabled system-wide is gated
-            // by ProtocolFeatureGateMiddleware, so the portal must not advertise it even
-            // if a CA has it locally enabled.
-            var protocols = protocolConfigs
-                .Where(pc => pc.CaId == ca.Id && pc.IsEnabled && pc.IsPublicVisible
-                    && featureFlags.IsEnabled($"{pc.Protocol}.Enabled"))
-                .Select(pc => new
-                {
-                    pc.Protocol,
-                    Url = pc.Protocol switch
-                    {
-                        "EST" => $"/est/{label}/cacerts",
-                        "SCEP" => $"/scep/{label}?operation=GetCACert",
-                        "CMP" => $"/cmp/{label}",
-                        "ACME" => $"/acme/{label}/directory",
-                        "OCSP" => $"/ocsp/ca/{label}",
-                        // The CES URL a Windows client is pointed at (Group Policy or certreq -config).
-                        "MSAE" => $"/msae/{label}/ces",
-                        _ => (string?)null
-                    }
-                })
-                .Where(p => p.Url != null)
-                .ToList();
-
             // Parse the stored CA cert to surface its key & signature algorithm — the
-            // public portal displays this, and the row carries no algorithm column.
-            // Best-effort: leave blank if the stored material can't be parsed rather
-            // than failing the whole listing.
-            string keyAlgorithm = "", keySize = "", signatureAlgorithm = "";
+            // public portal displays this, and the row carries no algorithm column — and to
+            // compute the SHA-256 fingerprint from the certificate itself rather than from a
+            // stored copy of it. Best-effort: leave blank if the stored material can't be
+            // parsed rather than failing the whole listing.
+            string keyAlgorithm = "", keySize = "", signatureAlgorithm = "", sha256Fingerprint = "";
             try
             {
                 var certObj = !string.IsNullOrWhiteSpace(ca.Certificate!.Pem)
@@ -110,9 +87,11 @@ public class PublicCaCertController(
                     keyAlgorithm = certInfo.KeyAlgorithm;
                     keySize = certInfo.KeySize;
                     signatureAlgorithm = certInfo.SignatureAlgorithm;
+                    sha256Fingerprint = Convert.ToHexString(
+                        System.Security.Cryptography.SHA256.HashData(certObj.GetEncoded()));
                 }
             }
-            catch { /* unparseable stored cert — leave algorithm blank */ }
+            catch { /* unparseable stored cert — leave algorithm and fingerprint blank */ }
 
             DateTime? lastCrlGenerated = null;
             if (ca.CertificateId.HasValue && lastCrlByCa.TryGetValue(ca.CertificateId.Value, out var lg))
@@ -134,10 +113,10 @@ public class PublicCaCertController(
                 KeyAlgorithm = keyAlgorithm,
                 KeySize = keySize,
                 SignatureAlgorithm = signatureAlgorithm,
+                Sha256Fingerprint = sha256Fingerprint,
                 CdpUrls = resolved.CdpUrls,
                 OcspUrls = resolved.OcspUrls,
                 CaIssuerUrls = resolved.CaIssuerUrls,
-                Protocols = protocols,
             });
         }
 

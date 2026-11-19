@@ -38,3 +38,13 @@
     transition: top 0.2s ease-out, left 0.2s ease-out, width 0.2s ease-out, height 0.2s ease-out;
 }
 @media (prefers-reduced-motion: reduce) { .tour-highlight { transition: none; } }
+
+/* The protocol map (pages/ProtocolMap.tsx). A curve changes strength when the selection changes,
+   and the CA column glides when its previous and next buttons move it by a group. For a reader
+   who asked for less motion both happen at once. */
+.protocol-map-curve { transition: opacity 0.15s ease-out, stroke-width 0.15s ease-out; }
+.protocol-map-scroll { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) {
+    .protocol-map-curve { transition: none; }
+    .protocol-map-scroll { scroll-behavior: auto; }
+}

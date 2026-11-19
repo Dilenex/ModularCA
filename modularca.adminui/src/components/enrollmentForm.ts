@@ -35,13 +35,17 @@ export interface EnrollmentProtocol {
 /**
  * The protocols an operator can create a credential for, in the order they appear in the selector.
  *
- * QR leads because it is the one that needs no client tooling — a person scans it. EST and SCEP
- * are the same bearer-token shape with a protocol restriction. CMP is last because it is the odd
- * one: a shared secret, not a token.
+ * QR leads because it is the one that needs no client tooling — a person scans it. SCEP is the
+ * same bearer-token shape with a protocol restriction. CMP is last because it is the odd one: a
+ * shared secret, not a token.
+ *
+ * The token kinds are the protocols the server redeems a token under, and no others: the server
+ * refuses a token restricted to anything else (EnrollmentTokenService.ConsumedProtocols). EST is
+ * not offered because EST reads no token; it authenticates with a client certificate or HTTP
+ * Basic. A token stored for EST by an earlier build is still listed, under the protocol recorded.
  */
 export const ENROLLMENT_PROTOCOLS: readonly EnrollmentProtocol[] = [
     { value: 'QR', label: 'Public enrollment page (QR)', kind: 'token', description: 'A one-time link and QR code that opens a browser page for pasting a CSR. No client software needed.' },
-    { value: 'EST', label: 'EST', kind: 'token', description: 'A bearer token an EST client presents. The account behind HTTP Basic still needs cert.request on the CA.' },
     { value: 'SCEP', label: 'SCEP', kind: 'token', description: 'A bearer token used as the SCEP challenge password.' },
     { value: 'CMP', label: 'CMP (shared secret)', kind: 'cmp', description: 'A reference value and shared secret for PBMAC-protected CMP. Scoped to one CA by its signing profile.' },
 ];

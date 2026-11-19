@@ -232,7 +232,7 @@ public class MsaeEnrollmentServiceTests
     /// stores it, so a renewal has something real to name. Returns the DER.
     /// </summary>
     private static byte[] IssueOld(Harness h, string subject = "CN=ws-042.lab.test", string? templateOid = null,
-        string[]? dns = null, DateTime? notAfter = null, bool revoked = false, Guid? issuerCertificateId = null)
+        string[]? dns = null, DateTime? notAfter = null, bool revoked = false, Guid? issuerCertificateId = null, byte[]? serialBytes = null)
     {
         using var key = RSA.Create(2048);
         var req = new CertificateRequest(subject, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -244,7 +244,8 @@ public class MsaeEnrollmentServiceTests
         }
         if (templateOid != null)
             req.CertificateExtensions.Add(new X509Extension(new Oid(MsaeCsrTemplate.TemplateInfoOid), MsaeCsrTemplate.TemplateInfoValue(templateOid, 100, 0), false));
-        var serial = new byte[8]; RandomNumberGenerator.Fill(serial); serial[0] &= 0x7F;
+        var serial = serialBytes ?? new byte[8];
+        if (serialBytes == null) { RandomNumberGenerator.Fill(serial); serial[0] &= 0x7F; }
         var end = notAfter ?? DateTime.UtcNow.AddDays(30);
         using var cert = req.Create(h.CaCert, DateTimeOffset.UtcNow.AddDays(-2), new DateTimeOffset(end, TimeSpan.Zero), serial);
         h.Db.Certificates.Add(new CertificateEntity
@@ -277,6 +278,67 @@ public class MsaeEnrollmentServiceTests
         Assert.Equal(oldRow.CertificateId, request.RenewalOfCertificateId);
         Assert.Equal(MsaeEnrollmentService.RenewOperation, Assert.Single(h.Audit.Entries).Action);
         Assert.NotEmpty(Certificates(pkcs7.Pkcs7!));
+    }
+
+    /// <summary>
+    /// The certificate to renew is found by its serial whatever the first octet: the row holds
+    /// whole octets (<c>02C0…</c>), where 0.4.5 held the minimal form. A miss reads as "was not
+    /// issued by this service" for a good certificate, and a revoked one must still be refused
+    /// as revoked.
+    /// </summary>
+    [Theory]
+    [InlineData(new byte[] { 0x02, 0xC0, 0x6F, 0x12, 0x34, 0x56, 0x78, 0x9A }, "02C06F123456789A")]
+    [InlineData(new byte[] { 0x0A, 0x01 }, "0A01")]
+    [InlineData(new byte[] { 0x7F, 0xC0, 0x6F, 0x12 }, "7FC06F12")]
+    public async Task A_renewal_finds_the_old_certificate_whatever_its_serials_first_octet(byte[] serial, string stored)
+    {
+        var h = Build();
+        var oldDer = IssueOld(h, "CN=ws-low.lab.test", dns: ["ws-low.lab.test"], serialBytes: serial);
+        var oldRow = Assert.Single(await h.Db.Certificates.Where(c => c.SubjectDN == "CN=ws-low.lab.test").ToListAsync());
+        Assert.Equal(stored, oldRow.SerialNumber);
+
+        await h.Service.EnrollAsync(Csr(subject: ""), MsaeCaller.Credential("svc-enroll"), "10.0.0.5", "lab",
+            new MsaeRenewal(oldDer, SignedByOldCertificate: true));
+        Assert.Equal(oldRow.CertificateId, Assert.Single(await h.Db.CertificateRequests.ToListAsync()).RenewalOfCertificateId);
+
+        var revokedDer = IssueOld(h, "CN=ws-low-revoked.lab.test", revoked: true, serialBytes: [.. serial, 0x01]);
+        var ex = await Assert.ThrowsAsync<MsaeEnrollmentException>(() =>
+            h.Service.EnrollAsync(Csr(subject: ""), MsaeCaller.Credential("svc-enroll"), null, "lab", new MsaeRenewal(revokedDer, true)));
+        Assert.Contains("is revoked", ex.Message);
+    }
+
+    /// <summary>
+    /// Whether a renewal of a revoked certificate is refused as revoked, before and after
+    /// <paramref name="upgrade"/>, when the certificate is recorded twice: revoked on a row in the
+    /// minimal form of 0.4.5 and good on a row in whole octets (<see cref="SerialRecordedTwice"/>).
+    /// Any other refusal fails.
+    /// </summary>
+    /// <param name="upgrade">The upgrade to 0.4.6, applied to this fixture's database.</param>
+    internal static async Task<(bool Before, bool After)> RenewalRefusedAcrossAsync(SerialUpgrade upgrade)
+    {
+        var h = Build();
+        var oldDer = IssueOld(h, "CN=ws-twice.lab.test", dns: ["ws-twice.lab.test"], serialBytes: [0x02, 0xC0, 0x6F, 0x12, 0x34, 0x56, 0x78, 0x9A]);
+        var row = h.Db.Certificates.Single(c => c.SubjectDN == "CN=ws-twice.lab.test");
+        var pair = SerialRecordedTwice.Record(h.Db, row);
+
+        var before = await RefusedAsync();
+        await upgrade(h.Db, pair.Revoked, pair.Duplicate);
+        return (before, await RefusedAsync());
+
+        async Task<bool> RefusedAsync()
+        {
+            try
+            {
+                await h.Service.EnrollAsync(Csr(subject: ""), MsaeCaller.Credential("svc-enroll"), "10.0.0.5", "lab",
+                    new MsaeRenewal(oldDer, SignedByOldCertificate: true));
+                return false;
+            }
+            catch (MsaeEnrollmentException ex)
+            {
+                Assert.Contains("(serial 02C06F123456789A) is revoked", ex.Message);
+                return true;
+            }
+        }
     }
 
     [Fact]

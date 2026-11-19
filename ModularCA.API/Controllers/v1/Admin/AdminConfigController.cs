@@ -399,6 +399,15 @@ public class AdminConfigController(
     /// the stored secret is never sent to a new server. New or changed group mappings that target a
     /// system or privilege-controlled group are rejected with 400. A save by a super rewrites
     /// mapping targets still naming a space group by its pre-0.4.0 <c>org-</c> name.
+    /// <para>
+    /// <see cref="LdapAuthConfig.AutoProvisionUsers"/> and
+    /// <see cref="LdapAuthConfig.GroupMemberAttribute"/> have no effect on anything, and the
+    /// console shows neither. They are still applied here as before: the body is the whole
+    /// section, so one without <c>AutoProvisionUsers</c> stores false and one without
+    /// <c>GroupMemberAttribute</c> stores the model's default, <c>memberOf</c>. A client that
+    /// means to leave them alone sends back what <c>GET /api/v1/admin/config</c> returned, as
+    /// the console does.
+    /// </para>
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ldap-auth")]
@@ -795,7 +804,9 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the certificate compliance scan configuration.
+    /// Updates the certificate compliance scan configuration, including whether the health score
+    /// judges TLS server certificates by the public TLS validity limit
+    /// (<see cref="ComplianceScanUpdateRequest.ScorePublicTlsValidity"/>; left out, it is kept).
     /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -808,8 +819,9 @@ public class AdminConfigController(
         if (request.WarnOverValidityDays > 0) _config.ComplianceScan.WarnOverValidityDays = request.WarnOverValidityDays;
         if (!string.IsNullOrEmpty(request.Schedule)) _config.ComplianceScan.Schedule = request.Schedule;
         if (request.DeprecatedAlgorithms != null) _config.ComplianceScan.DeprecatedAlgorithms = request.DeprecatedAlgorithms;
+        if (request.ScorePublicTlsValidity is bool scorePublicTls) _config.ComplianceScan.ScorePublicTlsValidity = scorePublicTls;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("ComplianceScan", new { request.Enabled, request.MinRsaKeySize, request.WarnOverValidityDays, request.Schedule });
+        await AuditConfigChange("ComplianceScan", new { request.Enabled, request.MinRsaKeySize, request.WarnOverValidityDays, request.Schedule, _config.ComplianceScan.ScorePublicTlsValidity });
         return Ok(new { message = "Compliance scan config updated", config = _config.ComplianceScan });
     }
 
@@ -1144,6 +1156,12 @@ public class ComplianceScanUpdateRequest
     public string? Schedule { get; set; }
     /// <summary>Signature algorithm names (e.g. <c>SHA1WithRSA</c>) whose certificates are flagged; null keeps the current list.</summary>
     public List<string>? DeprecatedAlgorithms { get; set; }
+    /// <summary>
+    /// Whether the health score marks a TLS server certificate down for a validity period over
+    /// the 398-day public TLS limit. Null or left out keeps the current setting, so a client
+    /// written before the setting existed does not change it.
+    /// </summary>
+    public bool? ScorePublicTlsValidity { get; set; }
 }
 
 /// <summary>Request body for PUT /config/cert-expiry-notifications.</summary>

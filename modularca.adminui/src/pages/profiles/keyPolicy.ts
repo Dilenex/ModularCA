@@ -13,6 +13,10 @@
  * The names below are what CertificateUtil.ParseCsr reports for a CSR.
  */
 
+import {
+    SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SHA2_SETS, isHighComputeSlhDsa, slhDsaShortLabel,
+} from '@shared/slhDsa';
+
 export type FamilyId = 'RSA' | 'ECDSA' | 'EdDSA' | 'ML-DSA' | 'SLH-DSA';
 
 export interface KeyFamily {
@@ -61,24 +65,26 @@ export const KEY_FAMILIES: readonly KeyFamily[] = [
         sizes: [], signatures: ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'], postQuantum: true,
     },
     {
-        id: 'SLH-DSA', label: 'SLH-DSA', algorithms: ['SLH-DSA-SHA2-128F'], fixedSignature: true,
-        variantLabels: { 'SLH-DSA-SHA2-128F': 'SHA2-128F' },
-        sizes: [], signatures: ['SLH-DSA-SHA2-128F'], postQuantum: true,
+        // The six SHA2 sets, from the list the console's CA form and the setup wizard share.
+        id: 'SLH-DSA', label: 'SLH-DSA', algorithms: SLH_DSA_SHA2_SETS, fixedSignature: true,
+        variantLabels: Object.fromEntries(SLH_DSA_SHA2_SETS.map((a) => [a, slhDsaShortLabel(a)])),
+        sizes: [], signatures: SLH_DSA_SHA2_SETS, postQuantum: true,
     },
 ];
 
 export const ALL_ALGORITHMS: readonly string[] = KEY_FAMILIES.flatMap((f) => f.algorithms);
 export const ALL_SIZES: readonly string[] = KEY_FAMILIES.flatMap((f) => f.sizes);
 /**
- * Every signature algorithm offered, as a literal so SignatureAlgorithmVocabularyTests can hold it
- * to the bootstrap seed list. The web tests hold it to KEY_FAMILIES.
+ * Every signature algorithm offered, as a literal (with the shared SLH-DSA list spread in) so
+ * SignatureAlgorithmVocabularyTests can hold it to the seed list. The web tests hold it to
+ * KEY_FAMILIES.
  */
 export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS = [
     'SHA256withRSA', 'SHA384withRSA', 'SHA512withRSA',
     'SHA256withRSAandMGF1', 'SHA384withRSAandMGF1', 'SHA512withRSAandMGF1',
     'SHA256withECDSA', 'SHA384withECDSA', 'SHA512withECDSA',
     'Ed25519', 'Ed448',
-    'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', 'SLH-DSA-SHA2-128F',
+    'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH_DSA_SHA2_SETS,
 ];
 export const ALL_SIGNATURES: readonly string[] = ALLOWED_SIGNATURE_ALGORITHM_OPTIONS;
 
@@ -117,6 +123,10 @@ export const hashLabel = (sig: string): string => {
 };
 
 export const variantLabel = (fam: KeyFamily, alg: string): string => fam.variantLabels?.[alg] ?? alg;
+
+/** The amber notice for a ticked set that is slow to use, or null when none of them is. */
+export const highComputeNotice = (algorithms: readonly string[]): string | null =>
+    algorithms.some(isHighComputeSlhDsa) ? SLH_DSA_HIGH_COMPUTE_NOTICE : null;
 
 // ── State ─────────────────────────────────────────────────────────────────────
 

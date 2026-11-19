@@ -179,9 +179,9 @@ public class BootstrapService
             var RootCaStandardOidsJson = BootstrapProfileSeeder.SetupAllowedStandardOidsJson(rootCaCertificateStandardOids, dbContext);
             var RootCaExtendedOidsJson = BootstrapProfileSeeder.SetupAllowedExtendedOidsJson(rootCaCertificateExtendedOids, dbContext);
 
-            var KeyAlgorithms = new List<string> { "RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" };
-            var KeySizes = new List<string> { "2048", "3072", "4096", "7680", "8192", "P-256", "P-384", "P-521" };
-            var SignatureAlgorithms = new List<string> { "SHA256withRSA", "SHA384withRSA", "SHA512withRSA", "SHA256withRSAandMGF1", "SHA384withRSAandMGF1", "SHA512withRSAandMGF1", "SHA256withECDSA", "SHA384withECDSA", "SHA512withECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F" };
+            var KeyAlgorithms = KeyAlgorithmPolicy.SeededKeyAlgorithms;
+            var KeySizes = KeyAlgorithmPolicy.SeededKeySizes;
+            var SignatureAlgorithms = KeyAlgorithmPolicy.SeededSignatureAlgorithms;
 
             var KeyAlgorithmsJson = JsonSerializer.Serialize(KeyAlgorithms);
             var KeySizesJson = JsonSerializer.Serialize(KeySizes);
@@ -355,9 +355,11 @@ public class BootstrapService
 
             // === Non-CA Certificate Profile ===
             var allowedCertStandardOids = new[] { "Digital Signature", "Key Encipherment" };
+            // End-entity keys: one SLH-DSA set. The signatures stay the full list, so a CA with any
+            // seeded SLH-DSA set signs under this profile.
             BootstrapProfileSeeder.CreateCertProfile(dbContext, "Main Certificate Profile", "Default cert profile for non-CA certificates",
                 allowedCertStandardOids, allowedCertExtendedOids, false, false,
-                KeyAlgorithmsJson, KeySizesJson, SignatureAlgorithmsJson, "P47D", "P397D");
+                JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms), KeySizesJson, SignatureAlgorithmsJson, "P47D", "P397D");
             var nonCaCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "Main Certificate Profile");
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, nonCaCertProfile, signingProfile);
 

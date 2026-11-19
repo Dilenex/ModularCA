@@ -308,7 +308,7 @@ public class MsaeEnrollmentService(
                 throw new InvalidOperationException(failed.Message);
 
             default:
-                throw new InvalidOperationException("Unrecognised enrollment outcome.");
+                throw new InvalidOperationException("Unrecognized enrollment outcome.");
         }
     }
 

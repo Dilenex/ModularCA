@@ -567,6 +567,10 @@ namespace ModularCA.Database.Migrations
                     b.Property<Guid>("GroupId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Origin")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
 

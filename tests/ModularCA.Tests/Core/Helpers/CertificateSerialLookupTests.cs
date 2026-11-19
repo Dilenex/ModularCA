@@ -40,15 +40,38 @@ public class CertificateSerialLookupTests
     }
 
     /// <summary>
-    /// The table stores minimal hex. A serial written as OpenSSL prints it and as the consoles
-    /// show it (a leading zero, lower case, separators) names the same certificate.
+    /// The table stores whole octets. A serial in the minimal form of 0.4.5 and earlier (an old
+    /// link, a saved API call), in lower case or with separators names the same certificate.
     /// </summary>
     [Theory]
     [InlineData("02C06C00")]
     [InlineData("02c06c00")]
     [InlineData("02:C0:6C:00")]
     [InlineData("2C06C00")]
-    public async Task A_serial_written_with_a_leading_zero_or_separators_finds_the_stored_row(string written)
+    [InlineData("2c06c00")]
+    [InlineData("0002C06C00")]
+    public async Task A_serial_in_the_minimal_form_in_lower_case_or_with_separators_finds_the_stored_row(string written)
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var stored = Cert("02C06C00", "CN=Issuer One");
+        db.Certificates.AddRange(stored, Cert("C06C00", "CN=Issuer One"));
+        await db.SaveChangesAsync();
+
+        var result = await db.Certificates.ResolveBySerialAsync(written);
+        Assert.Equal(SerialResolution.Found, result.Outcome);
+        Assert.Equal(stored.CertificateId, result.Certificate!.CertificateId);
+        Assert.Equal(stored.CertificateId, db.Certificates.ResolveBySerialOrNull(written)!.CertificateId);
+    }
+
+    /// <summary>
+    /// A row the upgrade left in the minimal form (it would have collided with another) is still
+    /// reached, by either form, once no row has the stored form.
+    /// </summary>
+    [Theory]
+    [InlineData("02C06C00")]
+    [InlineData("02c0:6c00")]
+    [InlineData("2C06C00")]
+    public async Task A_row_still_in_the_minimal_form_is_found_by_either_form(string written)
     {
         using var db = InMemoryDbContextFactory.Create();
         var stored = Cert("2C06C00", "CN=Issuer One");

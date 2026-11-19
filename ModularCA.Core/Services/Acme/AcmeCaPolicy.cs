@@ -37,6 +37,31 @@ public static class AcmeCaPolicy
     }
 
     /// <summary>
+    /// Whether an ACME account under CA <paramref name="caId"/> must be registered with an
+    /// external account binding (RFC 8555 section 7.3.4): when the instance requires it of every
+    /// CA (<paramref name="requiredInstanceWide"/>, the <c>Acme.ExternalAccountRequired</c>
+    /// setting), or when the CA's own ACME configuration does
+    /// (<see cref="CaProtocolConfigEntity.AcmeRequireEab"/>; a CA with no ACME row requires
+    /// nothing of its own). This is the one rule: new-account enforces it and
+    /// <c>GET /api/v1/user/acme</c> reports it, so what a person is told cannot differ from what
+    /// their client meets.
+    /// </summary>
+    /// <param name="db">The application database.</param>
+    /// <param name="requiredInstanceWide">The instance-wide setting, which requires a binding at every CA when true.</param>
+    /// <param name="caId">The CA the account is, or would be, registered under.</param>
+    /// <param name="ct">Cancels the read.</param>
+    public static async Task<bool> EabRequiredAsync(ModularCADbContext db, bool requiredInstanceWide, Guid caId, CancellationToken ct = default)
+    {
+        if (requiredInstanceWide)
+            return true;
+
+        return await db.CaProtocolConfigs.AsNoTracking()
+            .Where(c => c.CaId == caId && c.Protocol == "ACME")
+            .Select(c => c.AcmeRequireEab)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    /// <summary>
     /// The path, after the public base URL, under which the resources of an order placed at the
     /// CA labelled <paramref name="caLabel"/> are served: <c>/acme/{label}</c>, or the label-less
     /// <c>/api/v1/acme</c> for a CA without a label. Either addresses the CA the account is bound

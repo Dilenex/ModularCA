@@ -76,6 +76,57 @@ public class EnrollmentTokenService : IEnrollmentTokenService
     /// <summary>The caller the signer's audit records for the secrets this service wraps.</summary>
     public const string SignerCaller = "enrollment-token-service";
 
+    /// <summary>
+    /// The protocol the public enrollment page (the QR code and its link) presents a token
+    /// under: what <c>PublicEnrollmentController</c> passes to <see cref="ValidateAndConsumeAsync"/>.
+    /// </summary>
+    public const string QrProtocol = "QR";
+
+    /// <summary>
+    /// The protocol a SCEP challenge password is presented under: what
+    /// <c>EnrollmentAuthorizationService</c> passes to <see cref="ValidateAndConsumeAsync"/>.
+    /// </summary>
+    public const string ScepProtocol = "SCEP";
+
+    /// <summary>
+    /// Every protocol something presents a bearer enrollment token under, and so every protocol
+    /// a new token may be restricted to. The two consumers above name themselves by these
+    /// constants; a protocol that is not here has no reader, and a token restricted to it could
+    /// never be redeemed. EST is not here: it authenticates with a client certificate or HTTP
+    /// Basic. CMP is not here either: its credential is a shared secret with its own endpoint
+    /// and its own lookup (<see cref="ValidateAndConsumeCmpSecretAsync"/>).
+    /// </summary>
+    public static IReadOnlyList<string> ConsumedProtocols { get; } = [QrProtocol, ScepProtocol];
+
+    /// <summary>
+    /// Whether a new token may carry <paramref name="requested"/> as its protocol restriction,
+    /// and what is stored for it. Null, empty or white space is no restriction (the token is
+    /// accepted by every consumer) and is stored as null. A name in
+    /// <see cref="ConsumedProtocols"/>, compared without case as <see cref="ProtocolAccepts"/>
+    /// compares it, is stored in the spelling used there. Anything else is refused.
+    /// </summary>
+    /// <param name="requested">The protocol the request names.</param>
+    /// <param name="stored">The value to store when the method returns true.</param>
+    public static bool TryNormalizeProtocol(string? requested, out string? stored)
+    {
+        stored = null;
+        if (string.IsNullOrWhiteSpace(requested))
+            return true;
+        var name = requested.Trim();
+        stored = ConsumedProtocols.FirstOrDefault(p => string.Equals(p, name, StringComparison.OrdinalIgnoreCase));
+        return stored != null;
+    }
+
+    /// <summary>
+    /// Whether a token whose stored restriction is <paramref name="tokenProtocol"/> is accepted
+    /// when presented under <paramref name="presentedAs"/>: a token with no restriction (null,
+    /// empty or white space) is accepted under any protocol; otherwise the names must be equal,
+    /// compared without case.
+    /// </summary>
+    public static bool ProtocolAccepts(string? tokenProtocol, string? presentedAs)
+        => string.IsNullOrWhiteSpace(tokenProtocol)
+            || string.Equals(tokenProtocol, presentedAs, StringComparison.OrdinalIgnoreCase);
+
     private readonly ModularCADbContext _db;
     private readonly ISigningService? _signer;
 
@@ -204,8 +255,7 @@ public class EnrollmentTokenService : IEnrollmentTokenService
             return (false, scopeRefusal);
 
         // Protocol restriction
-        if (!string.IsNullOrWhiteSpace(entity.Protocol) &&
-            !string.Equals(entity.Protocol, protocol, StringComparison.OrdinalIgnoreCase))
+        if (!ProtocolAccepts(entity.Protocol, protocol))
             return (false, $"Enrollment token is restricted to protocol '{entity.Protocol}'");
 
         // Name restrictions, through the shared resolver. This was a raw substring test against

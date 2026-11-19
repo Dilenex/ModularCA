@@ -120,7 +120,7 @@ export const adminRevocation: ApiEndpoint[] = [
         auth: 'Authorize (cert.revoke on the CA)',
         category: 'Admin Revocation',
         requestBody: [
-            { name: 'serialNumber', type: 'string', required: true, description: 'The serial in hexadecimal, as the certificate shows it. Colons, dashes, spaces and leading zeros are ignored. At most twenty octets.' },
+            { name: 'serialNumber', type: 'string', required: true, description: 'The serial in hexadecimal, as the certificate shows it. Colons, dashes, spaces, case and leading zeros are ignored, so the form with whole octets (02C0...) and the form without the leading zero (2C0...) name the same serial. It is stored and returned in whole octets, upper case. At most twenty octets.' },
             { name: 'reason', type: 'RevocationReason', required: true, description: 'Revocation reason. CertificateHold is refused: a serial recorded this way cannot be released.' },
             { name: 'invalidityDate', type: 'datetime', required: false, description: 'Optional date when the key was known or suspected to be compromised' },
             { name: 'note', type: 'string', required: true, description: 'Why the serial is revoked without its certificate (at most 1000 characters). Kept with the entry and in the audit trail.' },

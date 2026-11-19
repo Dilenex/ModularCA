@@ -987,6 +987,456 @@ public class PostgresUpgradeHarnessTests
     }
 
     /// <summary>
+    /// <c>SerialNumbersInWholeOctets</c> (0.4.6): every column of the application database that
+    /// holds an X.509 serial is rewritten from the minimal form of 0.4.5 to whole octets, a row
+    /// already in the new form is left, and running it again changes nothing. A serial recorded
+    /// twice under a unique index stops the upgrade, with the rows named, before anything is written.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class SerialNumbersInWholeOctets
+    {
+        /// <summary>A migration this one does not depend on being next to: where a 0.4.5 install stands.</summary>
+        private const string Before = "CaCertificates";
+        private const string Migration = "SerialNumbersInWholeOctets";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Every_serial_column_is_rewritten_to_whole_octets_once()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                app.SuppressSignerFacts = true;
+
+                // Certificates as 0.4.5 and earlier builds wrote them, and some already in the new form.
+                const string issuer = "CN=Issuing CA, O=ModularCA";
+                const string other = "CN=Other CA, O=ModularCA";
+                var caCertificateId = Guid.NewGuid();
+                var certificates = new (string Was, string Issuer, string Becomes)[]
+                {
+                    ("2C06F", issuer, "02C06F"),         // first octet below 0x10: the one in sixteen
+                    ("E879", issuer, "E879"),            // already whole octets
+                    ("0A1B", issuer, "0A1B"),            // already rewritten
+                    ("00FF01", issuer, "FF01"),          // the DER zero octet an older build kept
+                    ("ab12c", issuer, "0AB12C"),         // lower case
+                    ("0", issuer, "00"),
+                    ("-F", issuer, "-0F"),               // a negative serial from outside keeps its sign
+                    ("07C1", issuer, "07C1"),
+                    ("7C1", other, "07C1"),              // the same serial under another issuer is another certificate
+                    ("003D2", issuer, "03D2"),           // any number of zeros in front
+                };
+                var ids = new List<Guid>();
+                for (var i = 0; i < certificates.Length; i++)
+                {
+                    // Ids in ascending order, so "the lower id" is the earlier row of the list.
+                    var id = new Guid($"00000000-0000-4000-8000-{i + 1:D12}");
+                    ids.Add(id);
+                    app.Certificates.Add(new ModularCA.Shared.Entities.CertificateEntity
+                    {
+                        CertificateId = id, SerialNumber = certificates[i].Was, SubjectDN = $"CN=leaf-{i}", Issuer = certificates[i].Issuer,
+                        Pem = "-", NotBefore = DateTime.UtcNow.AddDays(-1), NotAfter = DateTime.UtcNow.AddDays(30),
+                        EncryptionCertSerialNumber = i == 0 ? "2c06f" : null,
+                    });
+                }
+                app.Certificates.Add(new ModularCA.Shared.Entities.CertificateEntity
+                {
+                    CertificateId = caCertificateId, SerialNumber = "1A2B3", SubjectDN = issuer, Issuer = issuer, IsCA = true,
+                    Pem = "-", NotBefore = DateTime.UtcNow.AddDays(-1), NotAfter = DateTime.UtcNow.AddDays(300),
+                });
+                await app.SaveChangesAsync();
+
+                var caId = Guid.NewGuid();
+                var userId = Guid.NewGuid();
+                app.CertificateAuthorities.Add(new ModularCA.Shared.Entities.CertificateAuthorityEntity
+                {
+                    Id = caId, Name = "Issuing CA", Label = "issuing-ca", CertificateId = caCertificateId, IsEnabled = true,
+                });
+                app.Users.Add(new ModularCA.Shared.Entities.UserEntity { Id = userId, Username = "maya", Email = "maya@example.test", IsActive = true, SecurityStamp = "s" });
+                await app.SaveChangesAsync();
+
+                var requestId = Guid.NewGuid();
+                app.CertificateRequests.Add(new ModularCA.Shared.Entities.CertRequestEntity { Id = requestId, Subject = "CN=leaf", CSR = "-", EncryptionCertSerialNumber = "A1B" });
+                var tombstones = new (string Was, string Becomes)[] { ("9AB", "09AB"), ("C0DE", "C0DE"), ("05D1", "05D1"), ("a1b", "0A1B") };
+                var tombstoneIds = new List<Guid>();
+                for (var i = 0; i < tombstones.Length; i++)
+                {
+                    var id = new Guid($"00000000-0000-4000-9000-{i + 1:D12}");
+                    tombstoneIds.Add(id);
+                    app.RevokedSerialTombstones.Add(new ModularCA.Shared.Entities.RevokedSerialTombstoneEntity
+                    {
+                        Id = id, CaCertificateId = caCertificateId, CertificateAuthorityId = caId, IssuerDN = issuer, SerialNumber = tombstones[i].Was,
+                        RevocationDate = DateTime.UtcNow, RevocationReason = "KeyCompromise", ListedUntil = DateTime.UtcNow.AddDays(30), Note = "lost", CreatedByUsername = "maya",
+                    });
+                }
+                var anchorId = Guid.NewGuid();
+                var anchorWithoutSerial = Guid.NewGuid();
+                app.TrustAnchors.Add(new ModularCA.Shared.Entities.TrustAnchorEntity { Id = anchorId, SubjectDN = "CN=Outside Root", Issuer = "CN=Outside Root", SerialNumber = "F", Pem = "-" });
+                app.TrustAnchors.Add(new ModularCA.Shared.Entities.TrustAnchorEntity { Id = anchorWithoutSerial, SubjectDN = "CN=No Serial", Issuer = "CN=No Serial", SerialNumber = null, Pem = "-" });
+                // Anchors with no issuer recorded are outside the unique index: the same number twice is rewritten twice.
+                var anchorsWithoutIssuer = new[] { Guid.NewGuid(), Guid.NewGuid() };
+                app.TrustAnchors.Add(new ModularCA.Shared.Entities.TrustAnchorEntity { Id = anchorsWithoutIssuer[0], SubjectDN = "CN=No Issuer", Issuer = null, SerialNumber = "5E1", Pem = "-" });
+                app.TrustAnchors.Add(new ModularCA.Shared.Entities.TrustAnchorEntity { Id = anchorsWithoutIssuer[1], SubjectDN = "CN=No Issuer", Issuer = null, SerialNumber = "05E1", Pem = "-" });
+                var credentialId = Guid.NewGuid();
+                app.MtlsCredentials.Add(new ModularCA.Shared.Entities.MtlsCredentialEntity
+                {
+                    Id = credentialId, UserId = userId, SigningCaId = caId, Thumbprint = "AA", SerialNumber = "3e7", ExpiresAt = DateTime.UtcNow.AddDays(30),
+                });
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+
+                await MigrateThroughAsync(app, Migration);
+                await AssertWholeAsync();
+
+                // Run again on a database that is now in the new form: nothing is written.
+                var migration = TheMigration(app);
+                // (A check writes no rows and reports -1; a rewrite reports the rows it wrote.)
+                foreach (var operation in migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>())
+                    Assert.Equal(MigrationCheckLabels.Raises(operation.Sql) ? -1 : 0, await app.Database.ExecuteSqlRawAsync(operation.Sql));
+                await AssertWholeAsync();
+
+                // Down takes every serial to the minimal form 0.4.5 compares with, and up again brings it back.
+                foreach (var operation in migration.DownOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>())
+                    await app.Database.ExecuteSqlRawAsync(operation.Sql);
+                Assert.Equal("2C06F", await SerialAsync("Certificates", "CertificateId", ids[0]));
+                Assert.Equal("2C06F", await TextAsync(app, $"SELECT \"EncryptionCertSerialNumber\" FROM \"Certificates\" WHERE \"CertificateId\" = '{ids[0]}'"));
+                Assert.Equal("FF01", await SerialAsync("Certificates", "CertificateId", ids[3]));
+                Assert.Equal("0", await SerialAsync("Certificates", "CertificateId", ids[5]));
+                Assert.Equal("-F", await SerialAsync("Certificates", "CertificateId", ids[6]));
+                Assert.Equal("9AB", await SerialAsync("RevokedSerialTombstones", "Id", tombstoneIds[0]));
+                Assert.Equal("F", await SerialAsync("TrustAnchors", "Id", anchorId));
+                Assert.Equal("3E7", await SerialAsync("MtlsCredentials", "Id", credentialId));
+                foreach (var operation in migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>())
+                    await app.Database.ExecuteSqlRawAsync(operation.Sql);
+                await AssertWholeAsync();
+
+                // A rewritten row is found by the form an old link carries, and its serial is what the code now formats.
+                var found = await ModularCA.Core.Helpers.CertificateSerialLookup.ResolveBySerialAsync(app.Certificates.AsNoTracking(), "2c06f");
+                Assert.Equal(ids[0], found.Certificate?.CertificateId);
+                Assert.Equal(ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(new Org.BouncyCastle.Math.BigInteger("2C06F", 16)),
+                    await SerialAsync("Certificates", "CertificateId", ids[0]));
+
+                await MigrateToLatestAsync(app, "application");
+
+                async Task AssertWholeAsync()
+                {
+                    for (var i = 0; i < certificates.Length; i++)
+                        Assert.Equal(certificates[i].Becomes, await SerialAsync("Certificates", "CertificateId", ids[i]));
+                    Assert.Equal("01A2B3", await SerialAsync("Certificates", "CertificateId", caCertificateId));
+                    Assert.Equal("02C06F", await TextAsync(app, $"SELECT \"EncryptionCertSerialNumber\" FROM \"Certificates\" WHERE \"CertificateId\" = '{ids[0]}'"));
+                    Assert.Equal("", await TextAsync(app, $"SELECT \"EncryptionCertSerialNumber\" FROM \"Certificates\" WHERE \"CertificateId\" = '{ids[1]}'"));
+                    Assert.Equal("0A1B", await TextAsync(app, $"SELECT \"EncryptionCertSerialNumber\" FROM \"CertificateRequests\" WHERE \"Id\" = '{requestId}'"));
+                    for (var i = 0; i < tombstones.Length; i++)
+                        Assert.Equal(tombstones[i].Becomes, await SerialAsync("RevokedSerialTombstones", "Id", tombstoneIds[i]));
+                    Assert.Equal("0F", await SerialAsync("TrustAnchors", "Id", anchorId));
+                    Assert.Equal("", await SerialAsync("TrustAnchors", "Id", anchorWithoutSerial));
+                    foreach (var id in anchorsWithoutIssuer)
+                        Assert.Equal("05E1", await SerialAsync("TrustAnchors", "Id", id));
+                    Assert.Equal("03E7", await SerialAsync("MtlsCredentials", "Id", credentialId));
+                }
+
+                Task<string> SerialAsync(string table, string key, Guid id)
+                    => TextAsync(app, $"SELECT \"SerialNumber\"::text FROM \"{table}\" WHERE \"{key}\" = '{id}'");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+
+        /// <summary>
+        /// One number in two spellings under one issuer (or, for a tombstone, one CA certificate)
+        /// cannot be rewritten: both rows would hold the same text. The migration refuses rather
+        /// than leave one of them in a form the revocation checks do not ask for, where a revoked
+        /// row would read as "not revoked". Each table refuses by itself, names its rows by id
+        /// with the serial each holds, and writes nothing; once one row of each pair is gone the
+        /// same upgrade goes through and the row kept is in whole octets, still revoked.
+        /// </summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task A_serial_recorded_twice_stops_the_upgrade_and_names_the_rows()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                app.SuppressSignerFacts = true;
+
+                const string issuer = "CN=Issuing CA, O=ModularCA";
+                var caCertificateId = new Guid("00000000-0000-4000-a000-000000000001");
+                var caId = Guid.NewGuid();
+                app.Certificates.Add(Certificate(caCertificateId, "1A2B3", issuer, isCa: true));
+                await app.SaveChangesAsync();
+                app.CertificateAuthorities.Add(new ModularCA.Shared.Entities.CertificateAuthorityEntity
+                {
+                    Id = caId, Name = "Issuing CA", Label = "issuing-ca", CertificateId = caCertificateId, IsEnabled = true,
+                });
+
+                // The same certificate recorded twice: revoked in the form 0.4.5 wrote, good in the new form.
+                var revoked = new Guid("00000000-0000-4000-8000-000000000001");
+                var duplicate = new Guid("00000000-0000-4000-8000-000000000002");
+                var alone = new Guid("00000000-0000-4000-8000-000000000003");
+                var zeroOctet = new Guid("00000000-0000-4000-8000-000000000004");
+                var zeroOctetTwin = new Guid("00000000-0000-4000-8000-000000000005");
+                var revokedRow = Certificate(revoked, "7C1", issuer);
+                revokedRow.Revoked = true;
+                revokedRow.RevocationReason = "KeyCompromise";
+                revokedRow.RevocationDate = DateTime.UtcNow.AddDays(-2);
+                app.Certificates.AddRange(
+                    revokedRow,
+                    Certificate(duplicate, "07C1", issuer),
+                    Certificate(alone, "2C06F", issuer),
+                    Certificate(zeroOctet, "00FF01", issuer),      // the DER zero octet, and the same number without it
+                    Certificate(zeroOctetTwin, "ff01", issuer));
+
+                var tombstone = new Guid("00000000-0000-4000-9000-000000000001");
+                var tombstoneTwin = new Guid("00000000-0000-4000-9000-000000000002");
+                foreach (var (id, serial) in new[] { (tombstone, "5D1"), (tombstoneTwin, "05D1") })
+                    app.RevokedSerialTombstones.Add(new ModularCA.Shared.Entities.RevokedSerialTombstoneEntity
+                    {
+                        Id = id, CaCertificateId = caCertificateId, CertificateAuthorityId = caId, IssuerDN = issuer, SerialNumber = serial,
+                        RevocationDate = DateTime.UtcNow, RevocationReason = "KeyCompromise", ListedUntil = DateTime.UtcNow.AddDays(30), Note = "lost", CreatedByUsername = "maya",
+                    });
+
+                var anchor = new Guid("00000000-0000-4000-b000-000000000001");
+                var anchorTwin = new Guid("00000000-0000-4000-b000-000000000002");
+                app.TrustAnchors.Add(new ModularCA.Shared.Entities.TrustAnchorEntity { Id = anchor, SubjectDN = "CN=Outside Root", Issuer = "CN=Outside Root", SerialNumber = "F", Pem = "-" });
+                app.TrustAnchors.Add(new ModularCA.Shared.Entities.TrustAnchorEntity { Id = anchorTwin, SubjectDN = "CN=Outside Root", Issuer = "CN=Outside Root", SerialNumber = "0F", Pem = "-" });
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+
+                // P1: the certificates. Two groups, each with its rows and what they hold; the row with no twin is not named.
+                var refusal = await RefusalAsync();
+                Assert.Contains("The Certificates table holds 2 serial number(s) stored more than once under one issuer", refusal);
+                Assert.Contains($"{revoked} (7C1) and {duplicate} (07C1)", refusal);
+                Assert.Contains($"{zeroOctet} (00FF01) and {zeroOctetTwin} (ff01)", refusal);
+                Assert.DoesNotContain(alone.ToString(), refusal);
+                Assert.Contains("if any row of a group is revoked, the row kept must be revoked", refusal);
+                await AssertUntouchedAsync();
+
+                // The remedy the message gives, keeping the revoked row of the pair.
+                Assert.Equal(2, await app.Certificates.Where(c => c.CertificateId == duplicate || c.CertificateId == zeroOctetTwin).ExecuteDeleteAsync());
+
+                // P2: the tombstones.
+                refusal = await RefusalAsync();
+                Assert.Contains("The RevokedSerialTombstones table holds 1 revoked serial(s) stored more than once for one CA certificate", refusal);
+                Assert.Contains($"{tombstone} (5D1) and {tombstoneTwin} (05D1)", refusal);
+                await AssertUntouchedAsync();
+                Assert.Equal(1, await app.RevokedSerialTombstones.Where(t => t.Id == tombstoneTwin).ExecuteDeleteAsync());
+
+                // P3: the trust anchors.
+                refusal = await RefusalAsync();
+                Assert.Contains("The TrustAnchors table holds 1 serial number(s) stored more than once under one issuer", refusal);
+                Assert.Contains($"{anchor} (F) and {anchorTwin} (0F)", refusal);
+                await AssertUntouchedAsync();
+                Assert.Equal(1, await app.TrustAnchors.Where(t => t.Id == anchorTwin).ExecuteDeleteAsync());
+
+                // Nothing recorded twice any more: the same upgrade goes through, and every row is in whole octets.
+                await MigrateThroughAsync(app, Migration);
+                Assert.Equal("07C1", await SerialAsync("Certificates", "CertificateId", revoked));
+                Assert.Equal("true", await TextAsync(app, $"SELECT \"Revoked\"::text FROM \"Certificates\" WHERE \"CertificateId\" = '{revoked}'"));
+                Assert.Equal("02C06F", await SerialAsync("Certificates", "CertificateId", alone));
+                Assert.Equal("FF01", await SerialAsync("Certificates", "CertificateId", zeroOctet));
+                Assert.Equal("05D1", await SerialAsync("RevokedSerialTombstones", "Id", tombstone));
+                Assert.Equal("0F", await SerialAsync("TrustAnchors", "Id", anchor));
+
+                await MigrateToLatestAsync(app, "application");
+
+                // The upgrade as the control role runs it: refused, with the migration named and nothing committed by it.
+                async Task<string> RefusalAsync()
+                {
+                    var state = await SchemaVersionGate.ReadAsync(app);
+                    var failure = await SchemaVersionGate.ApplyPendingThroughAsync(app, state, MigrationId(app, Migration));
+                    Assert.NotNull(failure);
+                    Assert.Equal(MigrationId(app, Migration), failure.Migration);
+                    Assert.Empty(failure.CommittedInThisRun);
+                    Assert.DoesNotContain(MigrationId(app, Migration), (await SchemaVersionGate.ReadAsync(app)).Applied);
+                    return SchemaVersionGate.MigrationFailedMessage("application", failure.Migration, failure.Error);
+                }
+
+                // A refusal writes nothing: not the rows of the table that refused, and not a row of any other.
+                async Task AssertUntouchedAsync()
+                {
+                    Assert.Equal("7C1", await SerialAsync("Certificates", "CertificateId", revoked));
+                    Assert.Equal("2C06F", await SerialAsync("Certificates", "CertificateId", alone));
+                    Assert.Equal("00FF01", await SerialAsync("Certificates", "CertificateId", zeroOctet));
+                    Assert.Equal("5D1", await SerialAsync("RevokedSerialTombstones", "Id", tombstone));
+                    Assert.Equal("F", await SerialAsync("TrustAnchors", "Id", anchor));
+                }
+
+                Task<string> SerialAsync(string table, string key, Guid id)
+                    => TextAsync(app, $"SELECT \"SerialNumber\"::text FROM \"{table}\" WHERE \"{key}\" = '{id}'");
+
+                static ModularCA.Shared.Entities.CertificateEntity Certificate(Guid id, string serial, string issuerDn, bool isCa = false) => new()
+                {
+                    CertificateId = id, SerialNumber = serial, SubjectDN = isCa ? issuerDn : $"CN=leaf-{id:N}", Issuer = issuerDn, IsCA = isCa,
+                    Pem = "-", NotBefore = DateTime.UtcNow.AddDays(-1), NotAfter = DateTime.UtcNow.AddDays(30),
+                };
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+
+        /// <summary>This build's migration, with the operations it runs.</summary>
+        private static Microsoft.EntityFrameworkCore.Migrations.Migration TheMigration(ModularCADbContext db)
+        {
+            var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrationsAssembly>(db);
+            var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
+            return assembly.CreateMigration(type, db.Database.ProviderName!);
+        }
+    }
+
+    /// <summary>
+    /// <c>GroupMemberOrigin</c> (0.4.6): a membership gets an origin. Of the rows that exist, the
+    /// migration marks as LDAP group sync's own only those nobody is recorded as having given,
+    /// held by a directory account, in a group sync removes from. Every other row keeps a null
+    /// origin, and sync keeps it.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class GroupMemberOrigin
+    {
+        /// <summary>The migration before <c>GroupMemberOrigin</c>.</summary>
+        private const string Before = "SerialNumbersInWholeOctets";
+        private const string Migration = "GroupMemberOrigin";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Only_a_directory_accounts_unattributed_rows_in_synced_groups_become_syncs_own()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                app.SuppressSignerFacts = true;
+
+                var space = Guid.NewGuid();
+                app.Spaces.Add(new SpaceEntity { Id = space, Name = "Acme", Slug = "acme" });
+                Guid Account(string name, ModularCA.Shared.Enums.PasswordSource source)
+                {
+                    var id = Guid.NewGuid();
+                    app.Users.Add(new UserEntity { Id = id, Username = name, Email = $"{name}@example.test", PasswordSource = source });
+                    return id;
+                }
+                var directory = Account("dana", ModularCA.Shared.Enums.PasswordSource.Directory);
+                var local = Account("lou", ModularCA.Shared.Enums.PasswordSource.Local);
+                var inherit = Account("ines", ModularCA.Shared.Enums.PasswordSource.Inherit);
+                var administrator = Account("ada", ModularCA.Shared.Enums.PasswordSource.Local);
+
+                Guid Group(string name, string? template = "Requester", bool auto = true, bool system = false, bool super = false, bool inSpace = true)
+                {
+                    var id = Guid.NewGuid();
+                    app.CaGroups.Add(new CaGroupEntity
+                    {
+                        Id = id, Name = name, DisplayName = name, TemplateName = template, IsAutoGenerated = auto,
+                        IsSystemGroup = system, IsSystemTierSuper = super, SpaceId = inSpace ? space : null,
+                    });
+                    return id;
+                }
+                var synced = Group("space-acme-user");
+                var syncedToo = Group("space-acme-auditor", "Auditor");
+                var byHand = Group("space-acme-by-hand");
+                var manual = Group("acme-custom", template: null, auto: false);
+                var system = Group("system-auditor", "Auditor", system: true, inSpace: false);
+                var administrators = Group("space-acme-admin", "Administrator");
+                var operators = Group("space-acme-operator", "OPERATOR");
+                var granted = Group("space-acme-granted");
+                var roled = Group("space-acme-roled");
+                var grantedOnResource = Group("space-acme-one-profile");
+                await app.SaveChangesAsync();
+
+                // Controlled by capability: a direct grant, and a role assigned to the group. A
+                // grant on one resource confers no tier, so that group is one sync removes from.
+                app.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = granted, Capability = "ca.manage" });
+                app.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = grantedOnResource, Capability = "ca.manage", ResourceType = "CertProfile", ResourceId = Guid.NewGuid() });
+                var role = new RoleEntity { Name = "acme-managers" };
+                app.Roles.Add(role);
+                app.RoleCapabilities.Add(new RoleCapabilityEntity { RoleId = role.Id, Capability = "system.manage" });
+                app.RoleAssignments.Add(new RoleAssignmentEntity { RoleId = role.Id, GroupId = roled, SpaceId = space });
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+
+                // Memberships as builds before the column wrote them: in SQL, since this build's model has the column.
+                var rows = new (Guid User, Guid Group, Guid? AddedBy, bool Marked, string What)[]
+                {
+                    (directory, synced, null, true, "a directory account, nobody recorded, a synced group"),
+                    (directory, syncedToo, null, true, "the same in a second group"),
+                    (directory, grantedOnResource, null, true, "a group whose only ca.manage is on one resource"),
+                    (directory, byHand, administrator, false, "given by an administrator"),
+                    (local, synced, null, false, "a local account"),
+                    (inherit, synced, null, false, "an account the directory has not been seen to accept"),
+                    (directory, manual, null, false, "a group that is not auto-generated"),
+                    (directory, system, null, false, "a system group"),
+                    (directory, administrators, null, false, "an Administrator group"),
+                    (directory, operators, null, false, "an Operator group, whatever the case of its template"),
+                    (directory, granted, null, false, "a group granted ca.manage"),
+                    (directory, roled, null, false, "a group with a system.manage role"),
+                };
+                var ids = new List<Guid>();
+                foreach (var row in rows)
+                {
+                    var id = Guid.NewGuid();
+                    ids.Add(id);
+                    await ExecAsync(app,
+                        "INSERT INTO \"CaGroupMembers\" (\"Id\", \"GroupId\", \"UserId\", \"AddedAt\", \"AddedByUserId\") "
+                        + $"VALUES ('{id}', '{row.Group}', '{row.User}', now(), {(row.AddedBy is { } by ? $"'{by}'" : "NULL")})");
+                }
+
+                await MigrateThroughAsync(app, Migration);
+                await AssertMarkedAsync();
+
+                // Run again: nothing is left to mark.
+                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
+                var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
+                var backfill = Assert.Single(assembly.CreateMigration(type, app.Database.ProviderName!).UpOperations
+                    .OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
+                Assert.Contains($"'{CaGroupMemberOrigin.LdapSync}'", backfill.Sql);
+                Assert.Equal(0, await app.Database.ExecuteSqlRawAsync(backfill.Sql));
+                await AssertMarkedAsync();
+
+                // The directory now gives none of these groups: sync takes away the marked rows and no other.
+                var sync = new LdapGroupSyncService(app, new SystemConfig(), null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+                foreach (var user in new[] { directory, local, inherit })
+                {
+                    await sync.SyncUserGroupsAsync(user, ["CN=Elsewhere,DC=acme,DC=example"]);
+                    app.ChangeTracker.Clear();
+                }
+                for (var i = 0; i < rows.Length; i++)
+                    Assert.True(rows[i].Marked == (await ScalarAsync(app, $"SELECT count(*) FROM \"CaGroupMembers\" WHERE \"Id\" = '{ids[i]}'") == 0), rows[i].What);
+
+                await MigrateToLatestAsync(app, "application");
+
+                async Task AssertMarkedAsync()
+                {
+                    for (var i = 0; i < rows.Length; i++)
+                        Assert.True(
+                            (rows[i].Marked ? CaGroupMemberOrigin.LdapSync : "")
+                                == await TextAsync(app, $"SELECT coalesce(\"Origin\", '') FROM \"CaGroupMembers\" WHERE \"Id\" = '{ids[i]}'"),
+                            rows[i].What);
+                }
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
     /// <c>TighterDefaults</c> (0.4.5): an installed instance keeps every setting it has stored, and
     /// only a new install gets the new defaults.
     /// </summary>
