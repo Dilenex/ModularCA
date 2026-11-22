@@ -140,7 +140,8 @@ public class AdminRevocationController(
     /// <c>success=false</c> when the revocation service throws so SIEM can correlate
     /// failed revocation attempts.
     /// The serial in the URL and the one in the body must name the same number; either may be in
-    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case.
+    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case. The audit record
+    /// names the serial in its stored form, however it was typed.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("serial/{serial}/revoke")]
@@ -204,7 +205,7 @@ public class AdminRevocationController(
         }
         var caInfoBySn = await ResolveCaFromCertIdAsync(cert.CertificateId);
         await _audit.LogAsync(AuditActionType.CertificateRevoked, _currentUser.User?.Id, _currentUser.User?.Username,
-            "Certificate", request.SerialNumber, new { request.Reason, result.PreviousReason },
+            "Certificate", CertificateUtil.SerialForAudit(request.SerialNumber), new { request.Reason, result.PreviousReason },
             HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: caInfoBySn?.CaId, spaceId: caInfoBySn?.SpaceId);
         _ = _alertService.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical, $"Certificate {request.SerialNumber} revoked by {_currentUser.User?.Username}", new { request.SerialNumber, request.Reason });
@@ -231,7 +232,8 @@ public class AdminRevocationController(
     /// <c>CertificateHold</c>; asking to hold it again through revoke skips it as <c>already_held</c>.
     /// Permanently revoked (<c>already_revoked</c>), not-found and cross-space entries are skipped too;
     /// a certificate deleted between the lookup and the revoke is skipped as <c>not_found</c>.
-    /// Never aborts the batch on one failure; returns a per-serial summary.
+    /// Never aborts the batch on one failure; returns a per-serial summary. Each audit record names
+    /// the serial in its stored form, however it was typed.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("bulk-revoke")]
@@ -277,7 +279,7 @@ public class AdminRevocationController(
                 var result = await _revocationService.RevokeCertificateAsync(cert.CertificateId, null, request.Reason, request.InvalidityDate, Actor());
                 var caInfo = await ResolveCaFromCertIdAsync(cert.CertificateId);
                 await _audit.LogAsync(AuditActionType.CertificateRevoked, _currentUser.User?.Id, _currentUser.User?.Username,
-                    "Certificate", serial, new { request.Reason, result.PreviousReason, Bulk = true },
+                    "Certificate", CertificateUtil.SerialForAudit(serial), new { request.Reason, result.PreviousReason, Bulk = true },
                     HttpContext.Connection.RemoteIpAddress?.ToString(),
                     certificateAuthorityId: caInfo?.CaId, spaceId: caInfo?.SpaceId);
                 results.Add(new { serialNumber = serial, status = "revoked", previousReason = result.PreviousReason?.ToString() });
@@ -376,7 +378,8 @@ public class AdminRevocationController(
     /// Audit findings #32: emits <see cref="AuditActionType.CertificateHeld"/> with
     /// <c>success=false</c> when the hold service call throws.
     /// The serial in the URL and the one in the body must name the same number; either may be in
-    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case.
+    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case. The audit record
+    /// names the serial in its stored form, however it was typed.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("serial/{serial}/hold")]
@@ -413,7 +416,7 @@ public class AdminRevocationController(
         }
         var caInfoHoldSn = await ResolveCaFromCertIdAsync(holdCert.CertificateId);
         await _audit.LogAsync(AuditActionType.CertificateHeld, _currentUser.User?.Id, _currentUser.User?.Username,
-            "Certificate", request.SerialNumber,
+            "Certificate", CertificateUtil.SerialForAudit(request.SerialNumber),
             sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: caInfoHoldSn?.CaId, spaceId: caInfoHoldSn?.SpaceId);
         _ = _alertService.RaiseAlertAsync("CertificateHold", AlertSeverity.Critical, $"Certificate {request.SerialNumber} placed on hold by {_currentUser.User?.Username}", new { request.SerialNumber });
@@ -491,7 +494,8 @@ public class AdminRevocationController(
     /// Audit findings #32: emits <see cref="AuditActionType.CertificateUnheld"/> with
     /// <c>success=false</c> when the unhold service call throws.
     /// The serial in the URL and the one in the body must name the same number; either may be in
-    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case.
+    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case. The audit record
+    /// names the serial in its stored form, however it was typed.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("serial/{serial}/unhold")]
@@ -527,7 +531,7 @@ public class AdminRevocationController(
         }
         var caInfoUnholdSn = await ResolveCaFromCertIdAsync(unholdCert.CertificateId);
         await _audit.LogAsync(AuditActionType.CertificateUnheld, _currentUser.User?.Id, _currentUser.User?.Username,
-            "Certificate", request.SerialNumber,
+            "Certificate", CertificateUtil.SerialForAudit(request.SerialNumber),
             sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: caInfoUnholdSn?.CaId, spaceId: caInfoUnholdSn?.SpaceId);
         return Ok(new
@@ -784,7 +788,8 @@ public class AdminRevocationController(
     /// Audit findings #32: helper that emits a <see cref="AuditActionType.CertificateRevoked"/>
     /// audit record with <c>success=false</c> when the revocation service throws. The emission
     /// is wrapped in its own try/catch so an audit-store failure does not shadow the original
-    /// service error the caller is about to rethrow.
+    /// service error the caller is about to rethrow. The target is the certificate id when given,
+    /// else the serial in its stored form (<see cref="CertificateUtil.SerialForAudit"/>).
     /// </summary>
     private async Task TryAuditRevocationFailureAsync(
         Shared.Entities.CertificateEntity cert,
@@ -799,7 +804,7 @@ public class AdminRevocationController(
                 ? await ResolveCaFromCertIdAsync(certificateId.Value)
                 : (serial != null ? await ResolveCaFromSerialAsync(serial) : null);
 
-            var targetId = certificateId?.ToString() ?? serial ?? cert.CertificateId.ToString();
+            var targetId = certificateId?.ToString() ?? CertificateUtil.SerialForAudit(serial) ?? cert.CertificateId.ToString();
 
             await _audit.LogAsync(
                 AuditActionType.CertificateRevoked,
@@ -822,7 +827,8 @@ public class AdminRevocationController(
     /// Audit findings #32: helper that emits a hold/unhold failure audit record. Picks the
     /// matching action type (<see cref="AuditActionType.CertificateHeld"/> or
     /// <see cref="AuditActionType.CertificateUnheld"/>) so SIEM can align failures with the
-    /// success-path emissions on the same endpoints.
+    /// success-path emissions on the same endpoints. The target is the certificate id when given,
+    /// else the serial in its stored form (<see cref="CertificateUtil.SerialForAudit"/>).
     /// </summary>
     private async Task TryAuditHoldFailureAsync(
         string actionType,
@@ -836,7 +842,7 @@ public class AdminRevocationController(
                 ? await ResolveCaFromCertIdAsync(certificateId.Value)
                 : (serial != null ? await ResolveCaFromSerialAsync(serial) : null);
 
-            var targetId = certificateId?.ToString() ?? serial ?? string.Empty;
+            var targetId = certificateId?.ToString() ?? CertificateUtil.SerialForAudit(serial) ?? string.Empty;
 
             await _audit.LogAsync(
                 actionType,

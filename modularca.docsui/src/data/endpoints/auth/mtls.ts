@@ -80,11 +80,8 @@ export const mtls: ApiEndpoint[] = [
         summary: 'Browser-navigation mTLS verification. Triggers TLS renegotiation and redirects with auth code.',
         auth: 'Anonymous',
         category: 'mTLS Authentication',
-        queryParams: [
-            { name: 'mfaToken', type: 'string', required: true, description: 'Temporary MFA token from the login endpoint' },
-        ],
         responseDescription: 'Redirect to the admin UI with a one-time authorization code in the URL.',
-        notes: 'Designed for browser navigation to trigger the certificate picker dialog. A revoked or held certificate redirects to /login?error=cert_revoked. Rate limited per IP (25 requests per 5 minutes).',
+        notes: 'Designed for browser navigation to trigger the certificate picker dialog. The MFA token is read only from the MfaMtlsHandoff cookie that POST /api/v1/auth/mtls/prepare-redirect sets; there is no query-string form. A revoked or held certificate redirects to /login?error=cert_revoked. Rate limited per IP (25 requests per 5 minutes).',
     },
     {
         method: 'GET',
@@ -109,5 +106,17 @@ export const mtls: ApiEndpoint[] = [
         ],
         responseDescription: 'JWT access token, expiration, and refresh token.',
         notes: 'Code is single-use and expires after 30 seconds. Send a DPoP proof here: the redirect sign-in is a browser navigation, so this is where the session is bound to the client\'s key. Rate limited per IP (20 requests per 5 minutes).',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/auth/mtls/prepare-redirect',
+        summary: 'Hand the MFA token of a sign-in to the browser as a short-lived cookie, before the browser navigates to verify-redirect.',
+        auth: 'Anonymous',
+        category: 'mTLS Authentication',
+        requestBody: [
+            { name: 'mfaToken', type: 'string', required: true, description: 'Temporary MFA token from the login endpoint' },
+        ],
+        responseDescription: '{ ok: true }, with the MfaMtlsHandoff cookie set: HttpOnly, Secure, SameSite=None, valid for 60 seconds, scoped to the domain the main and mTLS host names share.',
+        notes: 'The token is checked but not used up; GET /api/v1/auth/mtls/verify-redirect reads it from the cookie and consumes it. Returns 400 without an mfaToken and 401 for a token that is invalid or expired, or one that came from a certificate sign-in: a client certificate cannot be the second factor of a sign-in that began with one. Rate limited per IP (20 requests per 5 minutes).',
     },
 ];

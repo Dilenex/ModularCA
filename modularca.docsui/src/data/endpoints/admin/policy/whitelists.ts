@@ -27,7 +27,7 @@ export const adminWhitelists: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/whitelists',
         summary: 'Create a new whitelist rule. Requires step-up MFA.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (cert.revoke on the CA named in the body)',
         category: 'Admin Whitelists',
         requestBody: [
             { name: 'name', type: 'string', required: true, description: 'Operator-facing label for the new rule' },
@@ -76,5 +76,38 @@ export const adminWhitelists: ApiEndpoint[] = [
         ],
         responseDescription: '204 No Content on success.',
         notes: 'Returns 409 if the rule is a system default (disable or edit instead). Returns 404 if the rule does not exist.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/whitelists/bulk-delete',
+        summary: 'Delete several whitelist rules in one request, under one step-up token. Requires step-up MFA.',
+        auth: 'Authorize (cert.revoke on the CA of every rule named)',
+        category: 'Admin Whitelists',
+        requestBody: [
+            { name: 'ids', type: 'guid[]', required: true, description: 'The rules to delete. At least one; duplicates are ignored.' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: delete-whitelist, no target)' },
+        ],
+        responseDescription: '{ deleted, skipped, notFound }.',
+        notes: 'The token is issued for the operation with no target, where a single delete needs one issued for the rule. System-default rules are skipped, not deleted. Returns 400 for an empty list and 403 { error, requiresStepUp: true } without a valid token. Refused with 503 outside full mode.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/whitelists/bulk-set-enabled',
+        summary: 'Enable or disable several whitelist rules in one request, under one step-up token. Requires step-up MFA.',
+        auth: 'Authorize (cert.revoke on the CA of every rule named)',
+        category: 'Admin Whitelists',
+        requestBody: [
+            { name: 'ids', type: 'guid[]', required: true, description: 'The rules to change. At least one; duplicates are ignored.' },
+            { name: 'enabled', type: 'bool', required: true, description: 'The state every listed rule is to have' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: update-whitelist, no target)' },
+        ],
+        responseDescription: '{ updated, unchanged, notFound }.',
+        notes: 'The token is issued for the operation with no target. Rules already in the requested state are counted as unchanged and not rewritten. Returns 400 for an empty list and 403 { error, requiresStepUp: true } without a valid token. Refused with 503 outside full mode.',
     },
 ];

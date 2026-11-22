@@ -20,6 +20,11 @@ namespace ModularCA.Tests.Database;
 [Collection(PostgresLane.Six)]
 public class PostgresEdDsaCrlTests
 {
+    // These tests are of a CA that has an Ed448 key. From 0.4.6 no new one is made, so each is
+    // made here as it could be up to 0.4.5.
+    private readonly bool _madeBefore046 = MadeBefore046();
+    private static bool MadeBefore046() { ModularCA.Shared.Utils.CaKeyPolicy.AsACaMadeBefore046(); return true; }
+
     private static async Task<BigInteger> RevokedLeafAsync(string connection, PostgresCaFixture.SeededCa ca, long serial)
     {
         var certificate = ca.Material.Issue(BigInteger.ValueOf(serial), $"CN=leaf-{serial}");

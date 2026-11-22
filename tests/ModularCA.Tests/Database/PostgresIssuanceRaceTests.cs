@@ -279,14 +279,32 @@ public class PostgresIssuanceRaceTests
             await using var dbB = Open();
 
             var firstRun = Capture(() => first(Issuance(dbA)));
-            await Gate.Reached.WaitAsync(TimeSpan.FromSeconds(60));
+            Task<Exception?>? secondRun = null;
+            try
+            {
+                await Gate.Reached.WaitAsync(Patience);
 
-            var secondRun = Capture(() => second(Issuance(dbB)));
-            await WaitUntilDoneOrBlockedAsync(secondRun);
-
-            Gate.Release();
-            return (await firstRun.WaitAsync(TimeSpan.FromSeconds(60)), await secondRun.WaitAsync(TimeSpan.FromSeconds(60)));
+                secondRun = Capture(() => second(Issuance(dbB)));
+                await WaitUntilDoneOrBlockedAsync(secondRun);
+            }
+            finally
+            {
+                // Always, also when a wait above ran out: the first issuance is parked at the gate
+                // inside its transaction, holding the CA's quota lock, and a run that left it there
+                // never ended. The contexts below could not be closed under it, and the test
+                // process hung in place of failing.
+                Gate.Release();
+            }
+            var firstOutcome = await firstRun.WaitAsync(Patience);
+            return (firstOutcome, await secondRun.WaitAsync(Patience));
         }
+
+        /// <summary>
+        /// How long one stage of a race may take. Alone a whole test takes about twenty seconds;
+        /// inside the full suite on a slow disk one has taken ninety, and a stage that ran past
+        /// the sixty seconds allowed before failed a correct run.
+        /// </summary>
+        private static readonly TimeSpan Patience = TimeSpan.FromMinutes(3);
 
         /// <summary>Signatures the signer allowed, from its audit.</summary>
         public Task<int> CountSignaturesAsync(ModularCADbContext db)
@@ -310,7 +328,7 @@ public class PostgresIssuanceRaceTests
         {
             await using var conn = new NpgsqlConnection(connection);
             await conn.OpenAsync();
-            var deadline = DateTime.UtcNow.AddSeconds(60);
+            var deadline = DateTime.UtcNow + Patience;
             while (!task.IsCompleted)
             {
                 await using var command = new NpgsqlCommand(

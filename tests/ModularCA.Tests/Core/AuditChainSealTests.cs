@@ -162,12 +162,32 @@ public class AuditChainSealTests
         Assert.Equal(nameof(RetiredChainState.TailMissing), retired.GetProperty("TailState").GetString());
     }
 
-    private sealed class NoUser : ModularCA.Auth.Interfaces.ICurrentUserService
+    private sealed class Caller(Guid id) : ModularCA.Auth.Interfaces.ICurrentUserService
     {
-        public Guid? UserId => null;
+        public Guid? UserId => id;
         public UserEntity? User => null;
-        public bool IsAuthenticated => false;
+        public bool IsAuthenticated => true;
         public Task EnsureLoadedAsync() => Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Seeds a member of a system group that holds audit.view and returns the authorization
+    /// service over <paramref name="mainDb"/>. The audit reads refuse a request with no caller,
+    /// so each read here is made as this instance-wide auditor.
+    /// </summary>
+    private static ModularCA.Auth.Authorization.CaGroupAuthorizationService SystemAuditor(
+        ModularCADbContext mainDb, out ModularCA.Auth.Interfaces.ICurrentUserService caller)
+    {
+        var group = new CaGroupEntity { Id = Guid.NewGuid(), Name = "system-auditor", DisplayName = "System auditor", IsSystemGroup = true };
+        var user = new UserEntity { Id = Guid.NewGuid(), Username = "instance-auditor" };
+        mainDb.CaGroups.Add(group);
+        mainDb.Users.Add(user);
+        mainDb.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = group.Id, Capability = ModularCA.Shared.Authorization.Capabilities.AuditView });
+        mainDb.CaGroupMembers.Add(new CaGroupMemberEntity { GroupId = group.Id, UserId = user.Id });
+        mainDb.SaveChanges();
+        caller = new Caller(user.Id);
+        return new ModularCA.Auth.Authorization.CaGroupAuthorizationService(
+            mainDb, NullLogger<ModularCA.Auth.Authorization.CaGroupAuthorizationService>.Instance);
     }
 
     /// <summary>
@@ -204,7 +224,7 @@ public class AuditChainSealTests
 
         var controller = Activator.CreateInstance(
             ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminAuditController"),
-            mainDb, null, new NoUser(), db, new AuditHashChainService())!;
+            mainDb, SystemAuditor(mainDb, out var auditor), auditor, db, new AuditHashChainService())!;
         var list = (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("GetAuditLogs")!
             .Invoke(controller, [null, null, null, null, null, 1, 50, Space, null, null, null, null, null])!;
         var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await list);
@@ -242,7 +262,7 @@ public class AuditChainSealTests
 
         var controller = Activator.CreateInstance(
             ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminAuditController"),
-            mainDb, null, new NoUser(), db, new AuditHashChainService())!;
+            mainDb, SystemAuditor(mainDb, out var auditor), auditor, db, new AuditHashChainService())!;
         async Task<Microsoft.AspNetCore.Mvc.IActionResult> Find(string serial) =>
             await (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("GetAuditLogs")!
                 .Invoke(controller, [null, null, null, null, null, 1, 50, null, null, null, null, null, serial])!;
@@ -295,7 +315,7 @@ public class AuditChainSealTests
 
         var controller = Activator.CreateInstance(
             ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminAuditController"),
-            mainDb, null, new NoUser(), db, new AuditHashChainService())!;
+            mainDb, SystemAuditor(mainDb, out var auditor), auditor, db, new AuditHashChainService())!;
         async Task<List<string?>> Targets(string? targetEntityId, string? revokedSerial)
         {
             var result = await (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("GetAuditLogs")!

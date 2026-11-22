@@ -886,6 +886,7 @@ public class AdminCertificateController(
     /// Initiates renewal of an existing certificate by creating a new CSR request
     /// pre-filled with the same subject, SANs, cert profile, and signing profile.
     /// Requires CaOperator authorization and verifies certificate access ownership.
+    /// The audit record names the serial in its stored form, however it was typed.
     /// </summary>
     /// <param name="serial">The serial number of the certificate to renew.</param>
     /// <returns>The new request ID for tracking the renewal.</returns>
@@ -972,7 +973,7 @@ public class AdminCertificateController(
             AuditActionType.CertificateRenewalInitiated,
             _currentUser.User?.Id,
             _currentUser.User?.Username,
-            "Certificate", serial,
+            "Certificate", CertificateUtil.SerialForAudit(serial),
             new
             {
                 NewRequestId = renewalRequest.Id,

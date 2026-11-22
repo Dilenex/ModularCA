@@ -736,6 +736,20 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         X509Certificate responseSigner, X509Certificate? signerIssuer)
         => signerIssuer ?? responseSigner;
 
+    /// <summary>
+    /// Verifies RFC 4210 section 5.1.3.3 signature protection. The signing certificate in
+    /// <c>extraCerts</c> must be issued by <paramref name="caCert"/>, be within its validity,
+    /// be on record with that CA and not be revoked there: its row is looked up under the CA's own
+    /// certificates, and a serial recorded as revoked with no certificate row (a tombstone)
+    /// counts as revoked. The protected-part signature is then verified under the signing
+    /// certificate's key, with an allow-list of signature algorithms.
+    /// </summary>
+    /// <param name="request">The message.</param>
+    /// <param name="header">Its header.</param>
+    /// <param name="body">Its body.</param>
+    /// <param name="caCert">The certificate of the CA the request addresses.</param>
+    /// <param name="reqCtx">Per-request state; receives the verified signer's identity.</param>
+    /// <returns>Null on success, or an error string that is safe to send to the caller.</returns>
     private async Task<string?> VerifySignatureProtectionAsync(
         PkiMessage request, PkiHeader header, PkiBody body, X509Certificate caCert, CmpRequestContext reqCtx)
     {
@@ -805,12 +819,20 @@ public class CmpService : ICmpService, IEnrollmentProtocol
             return "Signing certificate signature does not verify against this CA.";
         }
 
+        // The signer's standing, read under the CA just verified: a serial is unique only within
+        // one issuer, so an unscoped lookup can land on another CA's row, and one that finds
+        // several rows must not read as "not revoked". A serial revoked with no certificate row (a
+        // tombstone) is revoked, and a signer with no row at all is refused: this CA signed it, yet
+        // nothing shows it is still good, which is the rule the mTLS gate and MSAE renewal apply.
         var signingCertSerial = CertificateUtil.FormatSerialNumber(signingCert.SerialNumber);
-        var revokedCheck = await _db.Certificates
-            .AsNoTracking()
-            .ResolveBySerialOrNullAsync(signingCertSerial);
-        if (revokedCheck != null && revokedCheck.Revoked)
+        var signerIssuerScope = reqCtx.Ca?.CertificateId is Guid issuerCertificateId
+            ? await IssuerChainResolver.SameKeyScopeAsync(_db, issuerCertificateId)
+            : new List<Guid>();
+        var signerStanding = await PresentedCertificateRecord.ReadAsync(_db, signingCertSerial, signerIssuerScope);
+        if (signerStanding.Revoked)
             return "Signing certificate has been revoked.";
+        if (!signerStanding.OnRecord)
+            return "Signing certificate is not on record with the CA this request addresses.";
 
         // Verify the actual protected-part signature. Per RFC 4210 §5.1.3 the protected
         // bytes are the DER encoding of SEQUENCE { header, body }. We use BC's signer

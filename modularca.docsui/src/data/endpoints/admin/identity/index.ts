@@ -4,6 +4,8 @@ import { adminUsers } from './users';
 import { adminSpaces } from './spaces';
 import { adminCertPermissions } from './cert-permissions';
 import { adminEnrollmentTokens } from './enrollment-tokens';
+import { adminRoles } from './roles';
+import { adminServiceIdentities } from './service-identities';
 
 export const adminIdentity: ApiEndpoint[] = [
     ...adminGroups,
@@ -11,4 +13,6 @@ export const adminIdentity: ApiEndpoint[] = [
     ...adminSpaces,
     ...adminCertPermissions,
     ...adminEnrollmentTokens,
+    ...adminRoles,
+    ...adminServiceIdentities,
 ];

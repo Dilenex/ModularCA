@@ -74,7 +74,7 @@ public class CmpProtectionHardeningTests
     }
 
     private sealed record Harness(ModularCADbContext Db, CmpService Service, RecordingAudit Audit, Guid StrictCaId, Guid LaxCaId,
-        ISigningService Signer, string LaxSubjectDn);
+        ISigningService Signer, string LaxSubjectDn, TestCaMaterial Lax, TestCaMaterial Strict);
 
     /// <summary>
     /// Two CMP-enabled CAs over one key: "lax" accepts PBMAC, "strict" requires signatures. The
@@ -137,7 +137,7 @@ public class CmpProtectionHardeningTests
             new EnrollmentTokenServiceStub(),
             NullLogger<CmpService>.Instance,
             signer);
-        return new Harness(db, service, audit, strict, lax, signer, materials[0].SubjectDn);
+        return new Harness(db, service, audit, strict, lax, signer, materials[0].SubjectDn, materials[0], materials[1]);
     }
 
     /// <summary>A PBMAC-protected genm under the given parameters; the MAC itself is never reached.</summary>
@@ -363,6 +363,151 @@ public class CmpProtectionHardeningTests
         var tag = new byte[mac.GetMacSize()];
         mac.DoFinal(tag, 0);
         return new PkiMessage(header, body, new DerBitString(tag)).GetDerEncoded();
+    }
+
+    /// <summary>A genm protected by a signature with the key of the certificate the device holds, which travels in extraCerts.</summary>
+    private static byte[] SignedGeneralMessage(Org.BouncyCastle.X509.X509Certificate held, Org.BouncyCastle.Crypto.AsymmetricKeyParameter heldKey, string caSubject)
+    {
+        var random = new SecureRandom();
+        byte[] Bytes(int n) { var b = new byte[n]; random.NextBytes(b); return b; }
+
+        var header = new PkiHeaderBuilder(PkiHeader.CMP_2000,
+                new GeneralName(held.SubjectDN), new GeneralName(new X509Name(caSubject)))
+            .SetMessageTime(new DerGeneralizedTime(DateTime.UtcNow))
+            .SetTransactionID(new DerOctetString(Bytes(16)))
+            .SetSenderNonce(new DerOctetString(Bytes(16)))
+            .SetProtectionAlg(new AlgorithmIdentifier(Org.BouncyCastle.Asn1.X9.X9ObjectIdentifiers.ECDsaWithSha256))
+            .Build();
+        var body = new PkiBody(PkiBody.TYPE_GEN_MSG,
+            new GenMsgContent(new InfoTypeAndValue(new DerObjectIdentifier("1.3.6.1.5.5.7.4.17"))));
+        var signer = SignerUtilities.GetSigner("SHA256withECDSA");
+        signer.Init(true, heldKey);
+        var protectedPart = new DerSequence(header, body).GetDerEncoded();
+        signer.BlockUpdate(protectedPart, 0, protectedPart.Length);
+        return new PkiMessage(header, body, new DerBitString(signer.GenerateSignature()),
+            [new CmpCertificate(held.CertificateStructure)]).GetDerEncoded();
+    }
+
+    private static Org.BouncyCastle.Crypto.AsymmetricCipherKeyPair EcKeys()
+    {
+        var generator = new Org.BouncyCastle.Crypto.Generators.ECKeyPairGenerator();
+        generator.Init(new Org.BouncyCastle.Crypto.Parameters.ECKeyGenerationParameters(
+            Org.BouncyCastle.Asn1.Sec.SecObjectIdentifiers.SecP256r1, new SecureRandom()));
+        return generator.GenerateKeyPair();
+    }
+
+    /// <summary>A certificate CA <paramref name="ca"/> issued for a device, and the row issuance leaves for it (not yet added).</summary>
+    private static (Org.BouncyCastle.X509.X509Certificate Certificate, CertificateEntity Row) Device(
+        TestCaMaterial ca, Guid? caCertificateId, string storedSerial, string subject, Org.BouncyCastle.Crypto.AsymmetricKeyParameter publicKey)
+    {
+        var certificate = ca.Issue(new Org.BouncyCastle.Math.BigInteger(storedSerial, 16), subject, publicKey);
+        Assert.Equal(storedSerial, CertificateUtil.FormatSerialNumber(certificate.SerialNumber));
+        return (certificate, new CertificateEntity
+        {
+            CertificateId = Guid.NewGuid(),
+            SerialNumber = storedSerial,
+            SubjectDN = subject,
+            Issuer = ca.SubjectDn,
+            IssuerCertificateId = caCertificateId,
+            Pem = CertificateUtil.ConvertDerToPem(certificate.GetEncoded(), "CERTIFICATE"),
+            NotBefore = certificate.NotBefore,
+            NotAfter = certificate.NotAfter,
+        });
+    }
+
+    private static RevokedSerialTombstoneEntity Tombstone(Guid caCertificateId, Guid caId, string issuerDn, string storedSerial) => new()
+    {
+        CaCertificateId = caCertificateId,
+        CertificateAuthorityId = caId,
+        IssuerDN = issuerDn,
+        SerialNumber = storedSerial,
+        RevocationDate = DateTime.UtcNow,
+        RevocationReason = "KeyCompromise",
+        ListedUntil = DateTime.UtcNow.AddYears(1),
+        Note = "Issued after the backup that was restored.",
+        CreatedByUsername = "admin",
+    };
+
+    /// <summary>
+    /// A serial revoked with no certificate row, which is what a restore from an older backup
+    /// leaves, does not authenticate a signed request: with a first octet below 0x10 and with the
+    /// top bit set. While the signer is on record and good the same request is answered, also when
+    /// the same serial is recorded as revoked for another CA.
+    /// </summary>
+    [Theory]
+    [InlineData("0A1B2C3D")]
+    [InlineData("FF0102")]
+    public async Task A_request_signed_by_a_serial_revoked_without_its_certificate_is_refused(string storedSerial)
+    {
+        var h = Build();
+        var lax = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.LaxCaId);
+        var strict = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.StrictCaId);
+        var keys = EcKeys();
+        var (held, row) = Device(h.Lax, lax.CertificateId, storedSerial, "CN=plc-07.lab.test", keys.Public);
+        h.Db.Certificates.Add(row);
+        h.Db.RevokedSerialTombstones.Add(Tombstone(strict.CertificateId!.Value, strict.Id, h.Strict.SubjectDn, storedSerial));
+        await h.Db.SaveChangesAsync();
+
+        var answered = PkiMessage.GetInstance(Asn1Object.FromByteArray(
+            await h.Service.ProcessRequestAsync(SignedGeneralMessage(held, keys.Private, h.LaxSubjectDn), "lax", "10.0.0.5")));
+        Assert.Equal(PkiBody.TYPE_GEN_REP, answered.Body.Type);
+
+        // The row is gone, as after a restore, and the serial is recorded as revoked for this CA.
+        h.Db.Certificates.Remove(row);
+        h.Db.RevokedSerialTombstones.Add(Tombstone(lax.CertificateId!.Value, lax.Id, h.LaxSubjectDn, storedSerial));
+        await h.Db.SaveChangesAsync();
+
+        var (text, bits) = ReadError(await h.Service.ProcessRequestAsync(SignedGeneralMessage(held, keys.Private, h.LaxSubjectDn), "lax", "10.0.0.5"));
+        Assert.Equal("Signing certificate has been revoked.", text);
+        Assert.Equal([1], bits); // badMessageCheck
+    }
+
+    /// <summary>
+    /// The signer's row is read under the CA the request addresses. Another CA holding a good
+    /// certificate with the same serial made the unscoped lookup ambiguous, and an ambiguous
+    /// lookup read as "not revoked": the revoked signer was accepted.
+    /// </summary>
+    [Theory]
+    [InlineData("0A1B2C3D")]
+    [InlineData("FF0102")]
+    public async Task A_revoked_signer_is_refused_when_another_ca_holds_the_same_serial(string storedSerial)
+    {
+        var h = Build();
+        var lax = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.LaxCaId);
+        var strict = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.StrictCaId);
+        var keys = EcKeys();
+        var (held, row) = Device(h.Lax, lax.CertificateId, storedSerial, "CN=plc-08.lab.test", keys.Public);
+        row.Revoked = true;
+        row.RevocationReason = "KeyCompromise";
+        row.RevocationDate = DateTime.UtcNow;
+        var (_, other) = Device(h.Strict, strict.CertificateId, storedSerial, "CN=unrelated.lab.test", EcKeys().Public);
+        h.Db.Certificates.AddRange(row, other);
+        await h.Db.SaveChangesAsync();
+
+        var (text, bits) = ReadError(await h.Service.ProcessRequestAsync(SignedGeneralMessage(held, keys.Private, h.LaxSubjectDn), "lax", "10.0.0.5"));
+        Assert.Equal("Signing certificate has been revoked.", text);
+        Assert.Equal([1], bits); // badMessageCheck
+    }
+
+    /// <summary>
+    /// A signer the CA issued and has no record of is not known to be good, so it does not
+    /// authenticate a request: the rule the mTLS gate and MSAE renewal apply. A row another CA
+    /// holds under the same serial is not a record of it.
+    /// </summary>
+    [Fact]
+    public async Task A_request_signed_by_a_certificate_the_ca_has_no_record_of_is_refused()
+    {
+        var h = Build();
+        var strict = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.StrictCaId);
+        var keys = EcKeys();
+        var (held, _) = Device(h.Lax, null, "0A7701", "CN=plc-09.lab.test", keys.Public);
+        var (_, other) = Device(h.Strict, strict.CertificateId, "0A7701", "CN=unrelated.lab.test", EcKeys().Public);
+        h.Db.Certificates.Add(other);
+        await h.Db.SaveChangesAsync();
+
+        var (text, bits) = ReadError(await h.Service.ProcessRequestAsync(SignedGeneralMessage(held, keys.Private, h.LaxSubjectDn), "lax", "10.0.0.5"));
+        Assert.Equal("Signing certificate is not on record with the CA this request addresses.", text);
+        Assert.Equal([1], bits); // badMessageCheck
     }
 
     /// <summary>The PBMAC refusal names exactly the algorithms the check accepts.</summary>

@@ -444,7 +444,6 @@ const X509Authorities: React.FC = () => {
                                     <option value="RSA">RSA</option>
                                     <option value="ECDSA">ECDSA</option>
                                     <option value="Ed25519">Ed25519</option>
-                                    <option value="Ed448">Ed448</option>
                                     <option value="ML-DSA-44">ML-DSA-44</option>
                                     <option value="ML-DSA-65">ML-DSA-65</option>
                                     <option value="ML-DSA-87">ML-DSA-87</option>
@@ -453,7 +452,7 @@ const X509Authorities: React.FC = () => {
                                 <FieldHint tone={isPostQuantum(formKeyAlg) ? 'warn' : 'muted'}>
                                     {isPostQuantum(formKeyAlg)
                                         ? 'ML-DSA and SLH-DSA are post-quantum signature schemes. Almost nothing validates them yet: browsers, operating-system trust stores, TLS stacks and most PKI tooling will reject or fail to parse certificates this CA signs. Use them for a lab or a dedicated PQ hierarchy, not for a CA anything in production has to trust.'
-                                        : 'RSA and ECDSA are validated everywhere; Ed25519 and Ed448 by most current software. ML-DSA and SLH-DSA are post-quantum and almost nothing validates them yet.'}
+                                        : 'RSA and ECDSA are validated everywhere; Ed25519 by most current software. ML-DSA and SLH-DSA are post-quantum and almost nothing validates them yet.'}
                                 </FieldHint>
                                 {isHighComputeSlhDsa(formKeyAlg) && <FieldHint tone="warn">{SLH_DSA_HIGH_COMPUTE_NOTICE}</FieldHint>}
                             </InfoField>

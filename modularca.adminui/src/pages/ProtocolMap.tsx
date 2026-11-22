@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { actionButton } from '@shared/components/actionButtons';
 import { useNarrowScreen } from '@shared/hooks/useNarrowScreen';
 import {
-    RELATION_SHORT, caSummary, curveEmphasis, curvePath, curveStyle, groupScrollTop, groupSize, isBoxInView, isEnabledState, isGroupStart,
+    RELATION_SHORT, cannotRunCount, caSummary, curveEmphasis, curvePath, curveStyle, groupScrollTop, groupSize, isBoxInView, isEnabledState, isGroupStart,
     nextOrderBy, orderForProtocol, pageScrollTop, pinsSelected, positionLine, relationState, relationsOf, selectionAnnouncement,
     systemServes, usageCount, viewWindow, withSelected,
     type Box, type Emphasis, type MapCa, type RelationState,
@@ -91,6 +91,11 @@ const WarnMark: React.FC = () => (
     <span aria-hidden="true" className="inline-flex shrink-0 items-center justify-center w-4 h-4 rounded-full border border-warn text-warn text-[10px] font-bold leading-none">!</span>
 );
 
+/** The critical mark, for a protocol that is on but cannot run: a cross in a ring. Always beside words that say what it means. */
+const CritMark: React.FC = () => (
+    <span aria-hidden="true" className="inline-flex shrink-0 items-center justify-center w-4 h-4 rounded-full border border-crit text-crit text-[10px] font-bold leading-none">&times;</span>
+);
+
 const plural = (n: number): string => (n === 1 ? 'CA' : 'CAs');
 
 const ProtocolMap: React.FC<ProtocolMapProps> = (props) => {
@@ -109,8 +114,8 @@ const ProtocolMap: React.FC<ProtocolMapProps> = (props) => {
                 <div className="p-4 space-y-3">
                     <p className="text-xs text-ink-muted">
                         {narrow
-                            ? 'Each CA lists its protocols and whether each is on, off, or enabled but not served. Tap a CA to select it, or a protocol to open its settings for that CA.'
-                            : 'Each curve joins a CA to a protocol it has enabled. A solid curve is served; a dashed curve is enabled for the CA but switched off instance-wide. Select a CA, then a protocol, to open its settings.'}
+                            ? 'Each CA lists its protocols and whether each is on, off, unable to run, or enabled but not served. Tap a CA to select it, or a protocol to open its settings for that CA.'
+                            : 'Each curve joins a CA to a protocol it has enabled. Solid is served; dotted is enabled but unable to run there; dashed is switched off instance-wide. Select a CA, then a protocol, to open its settings.'}
                     </p>
                     {/* Says what is selected, and is announced when that changes. */}
                     <p role="status" aria-live="polite" className="text-sm text-ink">{status}</p>
@@ -309,6 +314,7 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
     const caButton = (ca: MapCa, index: number | null) => {
         const relations = relationsOf(ca, protocols, systemProtocols);
         const served = relations.filter((r) => r.state === 'served').length;
+        const cannotRun = relations.filter((r) => r.state === 'cannotRun').length;
         const notServed = relations.filter((r) => r.state === 'notServed').length;
         const selected = ca.id === selectedCaId;
         // With a protocol selected and no CA, the CAs that do not have it step back.
@@ -329,6 +335,7 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
                     {ca.spaceName && <span className="block truncate text-[11px] font-normal text-ink-muted">{ca.spaceName}</span>}
                 </span>
                 <span aria-hidden="true" className="shrink-0 flex items-center gap-1 text-[11px] font-normal text-ink-muted whitespace-nowrap">
+                    {cannotRun > 0 && <><CritMark /><span className="text-crit">{cannotRun} cannot run</span></>}
                     {notServed > 0 && <><WarnMark /><span className="text-warn">{notServed} not served</span></>}
                     <span>{served} served</span>
                 </span>
@@ -341,6 +348,7 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
         const servedHere = systemServes(protocol, systemProtocols);
         const state: RelationState | null = selectedCa ? relationState(selectedCa.rows, protocol, systemProtocols) : null;
         const count = usageCount(cas, protocol, systemProtocols);
+        const stuck = cannotRunCount(cas, protocol, systemProtocols);
         const selected = protocol === selectedProtocol;
         // The protocols the selected CA does not have step back, and can still be selected.
         const dimmed = state !== null && !isEnabledState(state);
@@ -352,8 +360,10 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
         } else if (state !== null) {
             words = `${RELATION_SHORT[state]} for this CA`;
         } else {
-            words = `${count} ${plural(count)}`;
+            words = stuck > 0 ? `${count} ${plural(count)}, ${stuck} cannot run` : `${count} ${plural(count)}`;
         }
+        // A protocol that cannot run is critical; one off instance-wide is a warning.
+        const critical = servedHere && (state === 'cannotRun' || (state === null && stuck > 0));
         return (
             <li key={protocol} className="flex-1 min-h-0">
                 <button
@@ -366,8 +376,9 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
                 >
                     <span className="min-w-0">
                         <span className="block">{protocol}</span>
-                        <span className={`flex items-center gap-1 text-[11px] font-normal ${servedHere ? 'text-ink-muted' : 'text-warn'}`}>
+                        <span className={`flex items-center gap-1 text-[11px] font-normal ${!servedHere ? 'text-warn' : critical ? 'text-crit' : 'text-ink-muted'}`}>
                             {!servedHere && <WarnMark />}
+                            {critical && <CritMark />}
                             <span>{words}</span>
                         </span>
                     </span>
@@ -397,7 +408,7 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
                         d={curvePath(from, to)}
                         data-state={state}
                         fill="none"
-                        stroke={state === 'served' ? 'var(--accent)' : 'var(--warn)'}
+                        stroke={state === 'served' ? 'var(--accent)' : state === 'cannotRun' ? 'var(--crit)' : 'var(--warn)'}
                         strokeWidth={emphasis === 'strong' ? 2 : 1.25}
                         strokeDasharray={style.dash ?? undefined}
                         strokeLinecap="round"
@@ -463,6 +474,10 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
                     Solid: enabled and served
                 </li>
                 <li className="flex items-center gap-2">
+                    <svg aria-hidden="true" focusable="false" width="28" height="8"><line x1="1" y1="4" x2="27" y2="4" stroke="var(--crit)" strokeWidth="2" strokeDasharray="1 4" strokeLinecap="round" /></svg>
+                    Dotted: enabled, but cannot run on that CA
+                </li>
+                <li className="flex items-center gap-2">
                     <svg aria-hidden="true" focusable="false" width="28" height="8"><line x1="1" y1="4" x2="27" y2="4" stroke="var(--warn)" strokeWidth="2" strokeDasharray="6 5" strokeLinecap="round" /></svg>
                     Dashed: enabled for the CA, off instance-wide, not served
                 </li>
@@ -476,6 +491,7 @@ const ProtocolDiagram: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocol
 
 const CHIP_CLASS: Record<RelationState, string> = {
     served: 'border-solid border-accent bg-accent-soft text-ink',
+    cannotRun: 'border-dotted border-crit bg-crit-soft text-crit',
     notServed: 'border-dashed border-warn bg-warn-soft text-warn',
     off: 'border-solid border-line text-ink-muted',
     unreported: 'border-dashed border-line-strong text-ink-muted',
@@ -547,6 +563,7 @@ const ProtocolList: React.FC<ProtocolMapProps> = ({ cas, selectedCa, protocols, 
                                         onClick={() => onOpen(ca.id, protocol)}
                                         className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs ${CHIP_CLASS[state]} ${selected && selectedProtocol === protocol ? 'font-semibold' : ''}`}
                                     >
+                                        {state === 'cannotRun' && <CritMark />}
                                         {(state === 'notServed' || state === 'unreported') && <WarnMark />}
                                         {protocol}: {RELATION_SHORT[state]}
                                     </button>

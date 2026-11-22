@@ -180,6 +180,79 @@ public sealed class ProtocolDefaultsTests
             Assert.False(ProtocolDefaults.MayBeDefault(Profile(name), null), name);
     }
 
+    // ---- infrastructure profiles ----------------------------------------------------------
+
+    /// <summary>
+    /// Two custom infrastructure profiles: one a CA names for its timestamp signer (its role), and
+    /// one that lists OCSP signing (its kind). Neither is found by name.
+    /// </summary>
+    private static (CertProfileEntity ByRole, CertProfileEntity ByKind) SeedInfrastructure(ModularCADbContext db)
+    {
+        var byRole = Profile("AAA Custom TSA");
+        var byKind = Profile("AAB Custom Responder");
+        byKind.ExtendedKeyUsages = """["1.3.6.1.5.5.7.3.9"]""";
+        db.CertProfiles.AddRange(byRole, byKind);
+        db.CertificateAuthorities.Add(new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "Issuing", Label = "issuing", TsaCertProfileId = byRole.Id });
+        db.SaveChanges();
+        return (byRole, byKind);
+    }
+
+    [Fact]
+    public async Task The_built_in_choice_never_takes_a_custom_infrastructure_profile()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (_, profiles) = Seed(db);
+        db.CertProfiles.Remove(profiles[ProtocolDefaults.PreferredLeafProfileName]);
+        db.SaveChanges();
+        SeedInfrastructure(db);
+
+        // Both sort before "Client Authentication".
+        Assert.Equal("Client Authentication", (await ProtocolDefaults.BuiltInLeafProfileAsync(db, Guid.NewGuid(), null))!.Name);
+    }
+
+    [Fact]
+    public async Task A_custom_infrastructure_profile_is_refused_as_a_default_with_its_code()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        Seed(db);
+        var (byRole, byKind) = SeedInfrastructure(db);
+        var h = New(db, systemAdmin: true);
+
+        foreach (var profile in new[] { byRole, byKind })
+        {
+            var refused = Assert.IsType<BadRequestObjectResult>(await h.PutAsync("EST", null, true, profile.Id, h.StepUp(null)));
+            var body = JsonDocument.Parse(JsonSerializer.Serialize(refused.Value, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })).RootElement;
+            Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault, body.GetProperty("code").GetString());
+            Assert.Contains(profile.Name, body.GetProperty("error").GetString());
+        }
+        Assert.Empty(db.ProtocolDefaults);
+    }
+
+    /// <summary>
+    /// A default stored before the rule, or whose profile became an infrastructure profile since:
+    /// the row is kept as it is, a new CA takes the built-in profile, and the feed names the one set aside.
+    /// </summary>
+    [Fact]
+    public async Task A_stored_infrastructure_default_is_set_aside_and_reported_without_changing_the_row()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (_, profiles) = Seed(db);
+        var (byRole, _) = SeedInfrastructure(db);
+        db.ProtocolDefaults.Add(new ProtocolDefaultEntity { Protocol = "EST", IsEnabled = true, CertProfileId = byRole.Id });
+        db.ProtocolDefaults.Add(new ProtocolDefaultEntity { Protocol = "ACME", IsEnabled = true, CertProfileId = profiles["Web Server"].Id });
+        db.SaveChanges();
+
+        var resolved = await ProtocolDefaults.ResolveAsync(db, null);
+        Assert.Equal(profiles[ProtocolDefaults.PreferredLeafProfileName].Id, Of(resolved, "EST").CertProfileId);
+        Assert.Null(Of(resolved, "EST").StoredCertProfileId);
+        Assert.Equal(byRole.Name, Of(resolved, "EST").SetAsideCertProfileName);
+        Assert.Null(Of(resolved, "ACME").SetAsideCertProfileName);
+        Assert.Equal(byRole.Id, db.ProtocolDefaults.Single(d => d.Protocol == "EST").CertProfileId);
+
+        var est = Protocol(await New(db, systemAdmin: true).GetAsync(null), "EST");
+        Assert.Equal(byRole.Name, est.GetProperty("setAsideCertProfileName").GetString());
+    }
+
     // ---- the endpoints --------------------------------------------------------------------
 
     private sealed class Harness
@@ -199,7 +272,8 @@ public sealed class ProtocolDefaultsTests
         public async Task<IActionResult> GetAsync(Guid? space)
             => await (Task<IActionResult>)Controller.GetType().GetMethod("Get")!.Invoke(Controller, new object?[] { space })!;
 
-        public async Task<IActionResult> PutAsync(string protocol, Guid? space, bool enabled, Guid? profile, string? token)
+        /// <summary>Sends a PUT; <paramref name="enabled"/> null leaves the field out of the body.</summary>
+        public async Task<IActionResult> PutAsync(string protocol, Guid? space, bool? enabled, Guid? profile, string? token)
         {
             var request = Activator.CreateInstance(ApiAssembly.TypeNamed(RequestName))!;
             request.GetType().GetProperty("SpaceId")!.SetValue(request, space);
@@ -272,6 +346,41 @@ public sealed class ProtocolDefaultsTests
         Assert.Equal("builtIn", removed.GetProperty("source").GetString());
         Assert.Equal(ProtocolDefaults.PreferredLeafProfileName, removed.GetProperty("certProfileName").GetString());
         Assert.Empty(db.ProtocolDefaults);
+    }
+
+    /// <summary>
+    /// A body without <c>enabled</c> keeps the switch in force: the scope's own row, or what the
+    /// scope inherits when it has no row yet. An explicit value still sets it either way.
+    /// </summary>
+    [Fact]
+    public async Task Enabled_left_out_keeps_the_switch_and_an_explicit_value_sets_it()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (space, profiles) = Seed(db);
+        var h = New(db, systemAdmin: true);
+
+        // No row anywhere: the built-in rule has the protocol on.
+        await h.PutAsync("ACME", null, enabled: null, null, h.StepUp(null));
+        Assert.True(db.ProtocolDefaults.Single(d => d.Protocol == "ACME").IsEnabled);
+
+        await h.PutAsync("EST", null, enabled: false, null, h.StepUp(null));
+        var instance = db.ProtocolDefaults.Single(d => d.Protocol == "EST" && d.SpaceId == null);
+
+        // A new space row inherits the instance's off.
+        await h.PutAsync("EST", space, enabled: null, profiles["Staging Devices"].Id, h.StepUp(space));
+        Assert.False(db.ProtocolDefaults.Single(d => d.Protocol == "EST" && d.SpaceId == space).IsEnabled);
+
+        // A body that only changes the profile leaves the stored switch alone.
+        await h.PutAsync("EST", null, enabled: null, profiles["Web Server"].Id, h.StepUp(null));
+        Assert.False(instance.IsEnabled);
+        Assert.Equal(profiles["Web Server"].Id, instance.CertProfileId);
+
+        await h.PutAsync("EST", null, enabled: true, null, h.StepUp(null));
+        Assert.True(instance.IsEnabled);
+        await h.PutAsync("EST", null, enabled: null, null, h.StepUp(null));
+        Assert.True(instance.IsEnabled);
+        await h.PutAsync("EST", null, enabled: false, null, h.StepUp(null));
+        Assert.False(instance.IsEnabled);
     }
 
     [Fact]

@@ -36,11 +36,15 @@ public class LoginRateLimitMiddleware
     /// These are REQUEST budgets, not failure budgets — <see cref="IsRateLimitedAsync"/> records
     /// an attempt before the request runs, so a successful sign-in spends the same allowance as a
     /// failed one. (The per-username bucket is the exception: see <see cref="PerUsernamePaths"/>.)
-    /// Matching is also longest-prefix-agnostic (<c>StartsWith</c>, first match wins),
-    /// which means the challenge half of a WebAuthn ceremony shares its bucket with the assertion:
-    /// <c>/webauthn/assertion-options</c> starts with <c>/webauthn/assertion</c>, and
-    /// <c>/verify-stepup/webauthn-options</c> starts with <c>/verify-stepup/webauthn</c>. Budget
-    /// accordingly — a WebAuthn limit of N permits roughly N/2 real sign-ins.
+    /// A path is matched by prefix (<c>StartsWith</c>) and the longest matching prefix wins
+    /// (<see cref="LongestPrefix"/>), so an entry is never shadowed by a shorter one, wherever the
+    /// two stand in the table: <c>/totp/verify-setup</c> has its own budget and does not draw from
+    /// <c>/totp/verify</c>. A path with no entry of its own still shares the bucket of the prefix
+    /// it starts with, which means the challenge half of a WebAuthn ceremony shares its bucket
+    /// with the assertion: <c>/webauthn/assertion-options</c> starts with
+    /// <c>/webauthn/assertion</c>, and <c>/verify-stepup/webauthn-options</c> starts with
+    /// <c>/verify-stepup/webauthn</c>. Budget accordingly — a WebAuthn limit of N permits roughly
+    /// N/2 real sign-ins.
     /// </para>
     /// <para>
     /// The MFA verification limits are set well above a plausible brute-force threshold on purpose.
@@ -88,6 +92,10 @@ public class LoginRateLimitMiddleware
         // other auth-style endpoints so a rotating client cannot spray guesses at the
         // 256-bit token without tripping the per-IP 429.
         ["/api/v1/setup/validate-token"] = (10, 5),
+        // Anonymous, and each report is written to the log with up to 8 KB of the sender's text.
+        // A page that breaks the policy reports a handful of times; the budget leaves room for
+        // many browsers behind one address and stops a sender from filling the log.
+        ["/api/v1/public/csp-report"] = (60, 5),
     };
 
     /// <summary>
@@ -171,7 +179,9 @@ public class LoginRateLimitMiddleware
     /// Checks whether the incoming request matches a rate-limited path (POST table, or the GET
     /// table for the mTLS redirect sign-ins) and, if so, enforces the per-IP and per-username
     /// limits. Returns 429 when either is exceeded. The per-IP limits count requests; the
-    /// per-username limit counts failed attempts (see <see cref="PerUsernamePaths"/>).
+    /// per-username limit counts failed attempts (see <see cref="PerUsernamePaths"/>). The method
+    /// is read without regard to letter case, as routing reads it, and the bucket is the one
+    /// <see cref="FindBucket"/> reports: the longest matching prefix.
     /// </summary>
     public async Task InvokeAsync(HttpContext context)
     {
@@ -187,7 +197,7 @@ public class LoginRateLimitMiddleware
             }
         }
 
-        if (context.Request.Method == "POST")
+        if (HttpMethods.IsPost(context.Request.Method))
         {
             var requestPath = NormalizeRequestPath(context.Request.Path.Value);
 
@@ -202,50 +212,45 @@ public class LoginRateLimitMiddleware
                 }
             }
 
-            foreach (var (pathPrefix, (maxAttempts, windowMinutes)) in RateLimitedPaths)
+            if (LongestPrefix(RateLimitedPaths, requestPath) is var (pathPrefix, maxAttempts, windowMinutes))
             {
-                if (requestPath.StartsWith(pathPrefix, StringComparison.OrdinalIgnoreCase))
+                var ip = GetClientIp(context);
+                var window = TimeSpan.FromMinutes(windowMinutes);
+
+                // Per-IP bucket
+                if (ip != null && await IsRateLimitedAsync(context, $"rl:ip:{ip}:{pathPrefix}", maxAttempts, window))
                 {
-                    var ip = GetClientIp(context);
-                    var window = TimeSpan.FromMinutes(windowMinutes);
+                    await Write429(context, window);
+                    return;
+                }
 
-                    // Per-IP bucket
-                    if (ip != null && await IsRateLimitedAsync(context, $"rl:ip:{ip}:{pathPrefix}", maxAttempts, window))
+                // Per-username bucket — only when we can peek a username from the body.
+                if (PerUsernamePaths.Contains(pathPrefix))
+                {
+                    var username = await TryPeekUsernameAsync(context);
+                    if (!string.IsNullOrWhiteSpace(username))
                     {
-                        await Write429(context, window);
-                        return;
-                    }
-
-                    // Per-username bucket — only when we can peek a username from the body.
-                    if (PerUsernamePaths.Contains(pathPrefix))
-                    {
-                        var username = await TryPeekUsernameAsync(context);
-                        if (!string.IsNullOrWhiteSpace(username))
+                        var userKey = "rl:user:" + HashKey(username.ToLowerInvariant());
+                        var userMax = _config.Security.MaxPerUsernameLoginFailures;
+                        var userWindow = TimeSpan.FromMinutes(_config.Security.PerUsernameLoginFailureWindowMinutes);
+                        if (userMax > 0)
                         {
-                            var userKey = "rl:user:" + HashKey(username.ToLowerInvariant());
-                            var userMax = _config.Security.MaxPerUsernameLoginFailures;
-                            var userWindow = TimeSpan.FromMinutes(_config.Security.PerUsernameLoginFailureWindowMinutes);
-                            if (userMax > 0)
+                            var reservation = await ReserveUsernameAttemptAsync(context, userKey, userMax, userWindow);
+                            if (reservation == null)
                             {
-                                var reservation = await ReserveUsernameAttemptAsync(context, userKey, userMax, userWindow);
-                                if (reservation == null)
-                                {
-                                    await Write429(context, userWindow);
-                                    return;
-                                }
-
-                                // The attempt stays counted unless the request runs to a response
-                                // that shows the credentials were accepted. An exception leaves here
-                                // without giving it back.
-                                await _next(context);
-                                if (CredentialsAccepted(context.Response.StatusCode))
-                                    await ReleaseUsernameAttemptAsync(context, reservation.Value, userWindow);
+                                await Write429(context, userWindow);
                                 return;
                             }
+
+                            // The attempt stays counted unless the request runs to a response
+                            // that shows the credentials were accepted. An exception leaves here
+                            // without giving it back.
+                            await _next(context);
+                            if (CredentialsAccepted(context.Response.StatusCode))
+                                await ReleaseUsernameAttemptAsync(context, reservation.Value, userWindow);
+                            return;
                         }
                     }
-
-                    break; // Only match the first matching path prefix
                 }
             }
         }
@@ -254,9 +259,10 @@ public class LoginRateLimitMiddleware
     }
 
     /// <summary>
-    /// The bucket a request draws from: the first prefix of the POST or GET table that its
+    /// The bucket a request draws from: the longest prefix of the POST or GET table that its
     /// normalised path starts with, with that bucket's limit and window; null when it has none.
-    /// The EST Basic and per-username buckets are separate and not reported here.
+    /// The method is read without regard to letter case. The EST Basic and per-username buckets
+    /// are separate and not reported here.
     /// </summary>
     internal static (string Prefix, int MaxAttempts, int WindowMinutes)? FindBucket(string method, string? path)
     {
@@ -265,14 +271,38 @@ public class LoginRateLimitMiddleware
             : null;
         if (table == null)
             return null;
-        var requestPath = NormalizeRequestPath(path);
+        return LongestPrefix(table, NormalizeRequestPath(path));
+    }
+
+    /// <summary>
+    /// The entry of <paramref name="table"/> with the longest prefix that
+    /// <paramref name="requestPath"/> starts with, or null when none matches. The order of the
+    /// table does not matter, so no entry can be shadowed by a shorter one.
+    /// </summary>
+    /// <param name="table">The POST or the GET table.</param>
+    /// <param name="requestPath">The request path, already normalised.</param>
+    private static (string Prefix, int MaxAttempts, int WindowMinutes)? LongestPrefix(
+        Dictionary<string, (int maxAttempts, int windowMinutes)> table, string requestPath)
+    {
+        (string Prefix, int MaxAttempts, int WindowMinutes)? longest = null;
         foreach (var (prefix, (maxAttempts, windowMinutes)) in table)
         {
-            if (requestPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                return (prefix, maxAttempts, windowMinutes);
+            if (requestPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && (longest == null || prefix.Length > longest.Value.Prefix.Length))
+                longest = (prefix, maxAttempts, windowMinutes);
         }
-        return null;
+        return longest;
     }
+
+    /// <summary>
+    /// The prefixes of the POST or GET table, for a check that each one is its own bucket; empty
+    /// for any other method.
+    /// </summary>
+    /// <param name="method">The request method.</param>
+    internal static IReadOnlyCollection<string> BucketPrefixes(string method)
+        => HttpMethods.IsPost(method) ? RateLimitedPaths.Keys
+            : HttpMethods.IsGet(method) ? RateLimitedGetPaths.Keys
+            : [];
 
     /// <summary>
     /// Trims a trailing slash, drops a <c>;</c> path parameter, and maps the short-URL

@@ -69,8 +69,8 @@ export default function Overview() {
                     <div className="p-4 bg-raised border border-line rounded-lg">
                         <h3 className="text-sm font-semibold text-ink mb-2">Post-Quantum Cryptography</h3>
                         <p className="text-sm text-ink-muted">
-                            ML-DSA and SLH-DSA algorithm support for quantum-resistant certificate issuance
-                            alongside classical ECDSA and RSA.
+                            ML-DSA and SLH-DSA keys for certificate authorities and for the certificates they
+                            issue, alongside RSA, ECDSA, Ed25519 and Ed448.
                         </p>
                     </div>
                     <div className="p-4 bg-raised border border-line rounded-lg">
@@ -157,6 +157,22 @@ export default function Overview() {
                     <li>
                         <Ui>The console works on a phone.</Ui> Below a width of 768 pixels each row of a table
                         becomes a card, with the remaining columns behind <Ui>All fields</Ui>.
+                    </li>
+                    <li>
+                        <Ui>Protocol Config has a map and defaults.</Ui> In the management console, the page
+                        shows which CA runs which protocol. Selecting a protocol with no CA selected sets what that protocol
+                        starts with on a CA created later, for the instance or for one space. A CA whose key is
+                        not RSA starts with SCEP off.
+                    </li>
+                    <li>
+                        <Ui>A CA key can be any of six SLH-DSA sets.</Ui> The form for a new certificate authority,
+                        the profile editor and the setup wizard offer the six SHA2 sets, and mark the three S sets
+                        as high compute. A profile that already exists is not changed.
+                    </li>
+                    <li>
+                        <Ui>Serial numbers are in whole octets.</Ui> A serial is stored and returned as upper-case
+                        hex in whole octets, as <Code>openssl x509 -serial</Code> prints it: <Code>02C06F</Code>,
+                        not <Code>2C06F</Code>. A search, an address or an API call takes either form.
                     </li>
                 </ul>
             </div>

@@ -673,8 +673,10 @@ public class EstService : IEstService, IEnrollmentProtocol
     /// no audit row, so rejected renewals never appeared on the EST tab. Always throws.
     /// </summary>
     /// <summary>
-    /// Proves that a presented client certificate was issued by the CA being enrolled against and
-    /// has been neither revoked nor retired. Calls <paramref name="reject"/> (which must throw) on any failure.
+    /// Proves that a presented client certificate was issued by the CA being enrolled against, is
+    /// on record with it, and has been neither revoked nor retired. A serial recorded as revoked
+    /// with no certificate row (a tombstone) counts as revoked. Calls <paramref name="reject"/>
+    /// (which must throw) on any failure.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -750,26 +752,21 @@ public class EstService : IEstService, IEnrollmentProtocol
 
         // Scoped to the issuer just verified: serial numbers are unique only within one issuer's
         // namespace. Rows with no IssuerCertificateId (legacy, pre-FK) are still considered so the
-        // check fails closed for them. The serial is normalised to the stored form; a miss here
-        // means "not revoked", so a formatting mismatch would be a revocation bypass.
+        // check fails closed for them. The serial is normalised to the stored form, so a formatting
+        // mismatch cannot hide a revocation. A serial revoked with no certificate row (a tombstone)
+        // is revoked, and a certificate with no row at all is refused: this CA signed it, yet
+        // nothing shows it is still good, which is the rule the mTLS gate and MSAE renewal apply.
         var clientSerialHex = CertificateUtil.NormalizeSerialForLookup(clientCert.SerialNumber);
-        if (!string.IsNullOrEmpty(clientSerialHex))
-        {
-            var serialMatches = await _db.Certificates
-                .AsNoTracking()
-                .Where(c => c.SerialNumber == clientSerialHex)
-                .Select(c => new { c.IssuerCertificateId, c.Revoked, c.RetiredAt })
-                .ToListAsync();
-            // Every certificate the issuing CA has had over this key: a CA whose certificate was
-            // renewed issued the client certificate under the earlier one.
-            var issuerScope = await ModularCA.Core.Helpers.IssuerChainResolver.SameKeyScopeAsync(_db, verifiedIssuerCertificateId);
-            if (serialMatches.Any(c => c.Revoked
-                    && (c.IssuerCertificateId == null || issuerScope.Contains(c.IssuerCertificateId.Value))))
-                await reject("Client certificate has been revoked and cannot be used for enrollment.");
-            if (serialMatches.Any(c => c.RetiredAt != null
-                    && (c.IssuerCertificateId == null || issuerScope.Contains(c.IssuerCertificateId.Value))))
-                await reject("Client certificate was retired and cannot be used for enrollment; enroll a new certificate with another credential.");
-        }
+        // Every certificate the issuing CA has had over this key: a CA whose certificate was
+        // renewed issued the client certificate under the earlier one.
+        var issuerScope = await ModularCA.Core.Helpers.IssuerChainResolver.SameKeyScopeAsync(_db, verifiedIssuerCertificateId);
+        var standing = await ModularCA.Core.Helpers.PresentedCertificateRecord.ReadAsync(_db, clientSerialHex, issuerScope);
+        if (standing.Revoked)
+            await reject("Client certificate has been revoked and cannot be used for enrollment.");
+        if (standing.Retired)
+            await reject("Client certificate was retired and cannot be used for enrollment; enroll a new certificate with another credential.");
+        if (!standing.OnRecord)
+            await reject("Client certificate is not on record with the CA being enrolled against and cannot be used for enrollment.");
 
         return verifiedIssuerCertificateId;
     }

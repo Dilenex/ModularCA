@@ -72,7 +72,7 @@ public class AdminKerberosRealmController(
         if (await DenyAsync(spaceId) is { } denied) return denied;
         try
         {
-            var realm = await realms.CreateAsync(spaceId, request.ToSpec());
+            var realm = await realms.CreateAsync(spaceId, request.ToSpec(allowMachines: true, allowUsers: true, isEnabled: true));
             await LogAsync(AuditActionType.KerberosRealmCreated, realm, new { realm.Realm, realm.ServicePrincipal, realm.EnrollmentUserId });
             return Ok(Project(realm));
         }
@@ -85,7 +85,8 @@ public class AdminKerberosRealmController(
     /// <summary>
     /// Updates a binding's non-key fields, including enabling and disabling it. Changing the
     /// enrollment identity or re-enabling the binding needs an identity that passes the rule of
-    /// <see cref="Create"/> (400 otherwise).
+    /// <see cref="Create"/> (400 otherwise). A body without <c>isEnabled</c>, <c>allowMachines</c>
+    /// or <c>allowUsers</c> leaves that flag as it is.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
@@ -96,7 +97,7 @@ public class AdminKerberosRealmController(
         if (await OwnedAsync(spaceId, id) is not { } existing) return NotFound();
         try
         {
-            var realm = await realms.UpdateAsync(id, request.ToSpec());
+            var realm = await realms.UpdateAsync(id, request.ToSpec(existing.AllowMachines, existing.AllowUsers, existing.IsEnabled));
             await LogAsync(existing.IsEnabled && !realm.IsEnabled ? AuditActionType.KerberosRealmDisabled : AuditActionType.KerberosRealmUpdated,
                 realm, new { realm.Realm, realm.ServicePrincipal, realm.EnrollmentUserId, realm.IsEnabled });
             return Ok(Project(realm));
@@ -267,16 +268,21 @@ public class KerberosRealmRequest
     public string ServicePrincipal { get; set; } = string.Empty;
     /// <summary>The ModularCA user, a service identity of the realm's scope, whose capabilities the forest's principals act with.</summary>
     public Guid EnrollmentUserId { get; set; }
-    /// <summary>Whether computer accounts (<c>name$</c>) may enroll.</summary>
-    public bool AllowMachines { get; set; } = true;
-    /// <summary>Whether user accounts may enroll.</summary>
-    public bool AllowUsers { get; set; } = true;
-    /// <summary>Whether tickets from this realm are accepted.</summary>
-    public bool IsEnabled { get; set; } = true;
+    /// <summary>Whether computer accounts (<c>name$</c>) may enroll. Null, or left out: true on create, unchanged on update.</summary>
+    public bool? AllowMachines { get; set; }
+    /// <summary>Whether user accounts may enroll. Null, or left out: true on create, unchanged on update.</summary>
+    public bool? AllowUsers { get; set; }
+    /// <summary>
+    /// Whether tickets from this realm are accepted. Null, or left out: true on create, unchanged
+    /// on update. Up to 0.4.5 an update without it switched a disabled binding back on.
+    /// </summary>
+    public bool? IsEnabled { get; set; }
     /// <summary>Free-text operator notes, at most 1000 characters.</summary>
     public string? Notes { get; set; }
 
-    internal KerberosRealmSpec ToSpec() => new(Realm, DnsDomain, ServicePrincipal, EnrollmentUserId, AllowMachines, AllowUsers, IsEnabled, Notes);
+    /// <summary>The binding this body asks for; each flag it leaves out takes the value given here.</summary>
+    internal KerberosRealmSpec ToSpec(bool allowMachines, bool allowUsers, bool isEnabled) =>
+        new(Realm, DnsDomain, ServicePrincipal, EnrollmentUserId, AllowMachines ?? allowMachines, AllowUsers ?? allowUsers, IsEnabled ?? isEnabled, Notes);
 }
 
 /// <summary>Body for adding key material. Exactly one path is used, chosen by <see cref="Source"/>.</summary>

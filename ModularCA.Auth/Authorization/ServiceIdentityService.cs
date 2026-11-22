@@ -144,9 +144,10 @@ public sealed class ServiceIdentityService(ModularCADbContext db, ICaGroupAuthor
 
     /// <summary>
     /// Changes the display name, description and active flag. Scope and username are fixed.
-    /// Disabling the identity revokes every live SSH certificate issued for it.
+    /// Disabling the identity revokes every live SSH certificate issued for it. A null
+    /// <paramref name="isActive"/> keeps the flag as it is.
     /// </summary>
-    public async Task<UserEntity> UpdateAsync(Guid callerId, Guid id, string? displayName, string? description, bool isActive)
+    public async Task<UserEntity> UpdateAsync(Guid callerId, Guid id, string? displayName, string? description, bool? isActive)
     {
         var user = await LoadAsync(id);
         if (!await MayManageAsync(callerId, ScopeOf(user)))
@@ -154,9 +155,9 @@ public sealed class ServiceIdentityService(ModularCADbContext db, ICaGroupAuthor
         var wasActive = user.IsActive;
         user.DisplayName = string.IsNullOrWhiteSpace(displayName) ? user.Username : displayName.Trim();
         user.Description = description?.Trim();
-        user.IsActive = isActive;
+        user.IsActive = isActive ?? wasActive;
         await db.SaveChangesAsync();
-        if (wasActive && !isActive && sshLoginNames != null)
+        if (wasActive && !user.IsActive && sshLoginNames != null)
             await sshLoginNames.RevokeAllOfUserAsync(id, "the user was disabled");
         return user;
     }

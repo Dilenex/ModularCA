@@ -100,4 +100,20 @@ export const adminLdapPublishers: ApiEndpoint[] = [
         responseDescription: 'Object with success (bool) and message describing the connection result.',
         notes: 'Uses a 10-second timeout for the LDAP bind attempt.',
     },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/authorities/{caId}/ldap-publishers/bulk',
+        summary: 'Enable, disable, or delete several of a CA\'s LDAP publishers in one request, under one step-up token. Requires step-up MFA.',
+        auth: 'Authorize (CaAdmin)',
+        category: 'Admin LDAP Publishers',
+        requestBody: [
+            { name: 'actions', type: 'array', required: true, description: 'One entry per publisher, each { id, action }. action is enable, disable, or delete (case-insensitive). At least one.' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for bulk-ldap-publisher, issued for the CA id' },
+        ],
+        responseDescription: '{ ok, skipped, failed, results }. Each result is { id, status }; a failed one also carries error and correlationId.',
+        notes: 'Each publisher is handled on its own and one failure does not stop the others. status is ok, invalid_action, not_found (no such publisher on this CA), or failed; a failed entry gives a generic message and the correlation id its cause is logged under, never the exception text, which can name hosts and DNs. Returns 400 for an empty list and 404 if the CA does not exist or belongs to a space the caller cannot access. Refused with 503 outside full mode.',
+    },
 ];

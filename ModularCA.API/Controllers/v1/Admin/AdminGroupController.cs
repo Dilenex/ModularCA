@@ -450,7 +450,7 @@ public class AdminGroupController(
     /// Adds a user to a group by user ID. Requires step-up MFA because group membership grants
     /// every capability and role assignment attached to the group. A controlled membership added by
     /// a non-super opens a ceremony (202); 409 when the caller reset the user's password or MFA in
-    /// the last 30 days.
+    /// the last 30 days. 401, with nothing changed, when the caller's account cannot be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/members")]
@@ -459,6 +459,8 @@ public class AdminGroupController(
     public async Task<IActionResult> AddMember(Guid id, [FromBody] AddGroupMemberRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
+        // The controlled-user gate below is decided by the caller; without one it cannot be.
+        if (_currentUser.User == null) return Unauthorized();
 
         var group = await _db.CaGroups.FindAsync(id);
         if (group == null)
@@ -487,7 +489,7 @@ public class AdminGroupController(
         // groups are already super-only via AuthorizeGroupMembershipChangeAsync, so only super
         // reaches here for those and applies directly.)
         var groupTier = await _controlledUserSvc.ClassifyGroupAsync(group);
-        if (groupTier != null && _currentUser.User != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
+        if (groupTier != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
         {
             Guid ceremonyId;
             try
@@ -545,7 +547,8 @@ public class AdminGroupController(
     /// user starts its OWN ceremony, so a batch can spawn one ceremony PER controlled user while adding
     /// uncontrolled users directly. Returns a per-user result summary; never aborts the batch on a
     /// single user's failure. A promotion the caller may not open, or that nobody else could
-    /// approve, is reported as <c>refused</c>.
+    /// approve, is reported as <c>refused</c>. 401, with nothing changed, when the caller's
+    /// account cannot be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/members/bulk")]
@@ -554,6 +557,8 @@ public class AdminGroupController(
     public async Task<IActionResult> AddMembersBulk(Guid id, [FromBody] AddGroupMembersBulkRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
+        // The controlled-user gate below is decided by the caller; without one it cannot be.
+        if (_currentUser.User == null) return Unauthorized();
 
         var group = await _db.CaGroups.FindAsync(id);
         if (group == null)
@@ -566,8 +571,9 @@ public class AdminGroupController(
         if (request.UserIds == null || request.UserIds.Count == 0)
             return BadRequest(new { error = "At least one userId is required." });
 
+        var actor = _currentUser.User;
         var groupTier = await _controlledUserSvc.ClassifyGroupAsync(group);
-        var callerIsSuper = _currentUser.User != null && await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id);
+        var callerIsSuper = await _controlledUserSvc.IsSuperAsync(actor.Id);
 
         var results = new List<BulkMemberResult>();
         foreach (var userId in request.UserIds.Distinct())
@@ -583,7 +589,7 @@ public class AdminGroupController(
             if (alreadyMember) { results.Add(new BulkMemberResult { UserId = userId, Username = user.Username, Status = "already_member" }); continue; }
 
             // Controlled-user gate → a ceremony PER controlled user.
-            if (groupTier != null && _currentUser.User != null && !callerIsSuper)
+            if (groupTier != null && !callerIsSuper)
             {
                 try
                 {
@@ -597,8 +603,8 @@ public class AdminGroupController(
                             CertificateAuthorityId = group.CertificateAuthorityId,
                         },
                         groupTier.Value,
-                        _currentUser.User.Id,
-                        _currentUser.User.Username ?? string.Empty);
+                        actor.Id,
+                        actor.Username ?? string.Empty);
                     results.Add(new BulkMemberResult { UserId = userId, Username = user.Username, Status = "ceremony", CeremonyId = ceremonyId });
                 }
                 catch (ControlledUserInitiationRefusedException ex)
@@ -638,7 +644,7 @@ public class AdminGroupController(
     /// and the member would still dominate the group's tier; otherwise non-super opens a ceremony.
     /// A removal made here revokes the SSH certificates that carried a login name the member held
     /// through the group, and all of the member's on an SSH CA they could request from only
-    /// through it.
+    /// through it. 401, with nothing changed, when the caller's account cannot be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}/members/{userId:guid}")]
@@ -647,6 +653,8 @@ public class AdminGroupController(
     public async Task<IActionResult> RemoveMember(Guid id, Guid userId)
     {
         await _currentUser.EnsureLoadedAsync();
+        // The controlled-user gate below is decided by the caller; without one it cannot be.
+        if (_currentUser.User == null) return Unauthorized();
 
         // Space fence — resolve the group first so we can verify
         // the caller has access to it before removing the membership.
@@ -670,10 +678,10 @@ public class AdminGroupController(
         // controlled user — refused for anyone when it removes the last dominating user other than
         // the actor; otherwise a non-super routes it through a ceremony.
         var demoteTier = await _controlledUserSvc.ClassifyGroupAsync(group);
-        if (demoteTier != null && _currentUser.User != null
+        if (demoteTier != null
             && await _controlledUserSvc.CountDominatingControlledUsersAsync(demoteTier.Value, userId, actorUserId: _currentUser.User.Id) == 0)
             return BadRequest(new { error = "Refusing to remove the last controlled user of this scope." });
-        if (demoteTier != null && _currentUser.User != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
+        if (demoteTier != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
         {
             var ceremonyId = await _controlledUserSvc.InitiateChangeAsync(
                 new Shared.Models.ControlledUserChangeParameters
@@ -720,7 +728,8 @@ public class AdminGroupController(
     /// the rest, as is one whose ceremony nobody else could approve (status <c>refused</c>).
     /// Each removal made here revokes the SSH certificates that carried a login name the member
     /// held through the group, and all of the member's on an SSH CA they could request from only
-    /// through it. Returns a per-user result summary.
+    /// through it. Returns a per-user result summary; 401, with nothing changed, when the
+    /// caller's account cannot be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/members/bulk-remove")]
@@ -729,6 +738,8 @@ public class AdminGroupController(
     public async Task<IActionResult> RemoveMembersBulk(Guid id, [FromBody] RemoveGroupMembersBulkRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
+        // The controlled-user gate below is decided by the caller; without one it cannot be.
+        if (_currentUser.User == null) return Unauthorized();
 
         var group = await _db.CaGroups.FindAsync(id);
         if (group == null)
@@ -739,8 +750,9 @@ public class AdminGroupController(
         if (request.UserIds == null || request.UserIds.Count == 0)
             return BadRequest(new { error = "At least one userId is required." });
 
+        var actor = _currentUser.User;
         var demoteTier = await _controlledUserSvc.ClassifyGroupAsync(group);
-        var callerIsSuper = _currentUser.User != null && await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id);
+        var callerIsSuper = await _controlledUserSvc.IsSuperAsync(actor.Id);
 
         var results = new List<BulkMemberResult>();
         foreach (var userId in request.UserIds.Distinct())
@@ -752,12 +764,12 @@ public class AdminGroupController(
             if (membership == null) { results.Add(new BulkMemberResult { UserId = userId, Status = "not_found" }); continue; }
 
             // Last-user guard applies to every caller, super included.
-            if (demoteTier != null && _currentUser.User != null
-                && await _controlledUserSvc.CountDominatingControlledUsersAsync(demoteTier.Value, userId, actorUserId: _currentUser.User.Id) == 0)
+            if (demoteTier != null
+                && await _controlledUserSvc.CountDominatingControlledUsersAsync(demoteTier.Value, userId, actorUserId: actor.Id) == 0)
             { results.Add(new BulkMemberResult { UserId = userId, Status = "last_user" }); continue; }
 
             // Controlled-user demote gate → a ceremony PER controlled user.
-            if (demoteTier != null && _currentUser.User != null && !callerIsSuper)
+            if (demoteTier != null && !callerIsSuper)
             {
                 try
                 {
@@ -770,8 +782,8 @@ public class AdminGroupController(
                             CertificateAuthorityId = group.CertificateAuthorityId,
                         },
                         demoteTier.Value,
-                        _currentUser.User.Id,
-                        _currentUser.User.Username ?? string.Empty);
+                        actor.Id,
+                        actor.Username ?? string.Empty);
                     results.Add(new BulkMemberResult { UserId = userId, Status = "ceremony", CeremonyId = ceremonyId });
                 }
                 catch (ModularCA.Shared.Errors.CeremonyQuorumUnreachableException ex)

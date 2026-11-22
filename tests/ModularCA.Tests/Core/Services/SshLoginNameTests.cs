@@ -943,6 +943,9 @@ public class SshLoginNameTests
         var identities = new ServiceIdentityService(node.Db, new CaGroupAuthorizationService(node.Db, NullLogger<CaGroupAuthorizationService>.Instance), null, node.LoginNames);
 
         await identities.UpdateAsync(admin.Id, disabled.Id, null, null, isActive: false);
+        // An update that says nothing about the flag leaves the identity disabled.
+        await identities.UpdateAsync(admin.Id, disabled.Id, "Deploy bot", null, isActive: null);
+        Assert.False((await identities.GetAsync(disabled.Id))!.IsActive);
         await identities.DeleteAsync(admin.Id, deleted.Id);
 
         Assert.True(Revoked(node, first));

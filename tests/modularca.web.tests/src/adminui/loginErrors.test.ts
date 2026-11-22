@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CERTIFICATE_PICKER_HINT, GENERIC_LOGIN_ERROR, LOGIN_ERROR_MESSAGES, loginErrorMessage, withLoginError } from '@adminui/pages/loginErrors';
+import { CERTIFICATE_PICKER_HINT, GENERIC_LOGIN_ERROR, LOGIN_ERROR_MESSAGES, loginErrorMessage, passwordChangeCopy, withLoginError } from '@adminui/pages/loginErrors';
 
 /**
  * Every code sent to /login?error=: the redirects in MtlsController (login-redirect and
@@ -71,5 +71,17 @@ describe('withLoginError', () => {
 
     it('encodes the code so it cannot add parameters', () => {
         expect(withLoginError('/login', 'x&returnUrl=https://evil.example')).toBe('/login?error=x%26returnUrl%3Dhttps%3A%2F%2Fevil.example');
+    });
+});
+
+describe('passwordChangeCopy', () => {
+    it('says the password has expired when it has', () => {
+        expect(passwordChangeCopy(true).title).toBe('Password Expired');
+        expect(passwordChangeCopy(true).body).toMatch(/expired/i);
+    });
+
+    it('keeps the forced-change wording otherwise', () => {
+        expect(passwordChangeCopy(false).title).toBe('Password Change Required');
+        expect(passwordChangeCopy(false).body).not.toMatch(/expired/i);
     });
 });

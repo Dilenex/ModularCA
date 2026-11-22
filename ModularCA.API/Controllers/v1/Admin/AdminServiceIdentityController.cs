@@ -70,7 +70,7 @@ public class AdminServiceIdentityController(
         catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
     }
 
-    /// <summary>Changes display name, description and the active flag.</summary>
+    /// <summary>Changes display name, description and the active flag. A body without <c>isActive</c> leaves the flag as it is.</summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateUser, "id")]
@@ -192,8 +192,12 @@ public class ServiceIdentityUpdateRequest
     public string? DisplayName { get; set; }
     /// <summary>What the identity is for; null clears it.</summary>
     public string? Description { get; set; }
-    /// <summary>Whether the identity may act; deactivating it also revokes its live SSH certificates.</summary>
-    public bool IsActive { get; set; } = true;
+    /// <summary>
+    /// Whether the identity may act; deactivating it also revokes its live SSH certificates. Null,
+    /// or left out, keeps the flag as it is: up to 0.4.5 an update without it switched a disabled
+    /// identity back on.
+    /// </summary>
+    public bool? IsActive { get; set; }
 }
 
 /// <summary>Body for replacing a service identity's group memberships.</summary>

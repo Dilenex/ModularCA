@@ -507,6 +507,8 @@ public class JournalWriterTests
         var files = new RecordingJournalFiles();
         var lengths = new Dictionary<string, long>(StringComparer.Ordinal);
         JournalWriter? writer = null;
+        // What was done, newest last, for the message of a failed check.
+        var trail = new List<string>();
 
         void Check()
         {
@@ -523,13 +525,26 @@ public class JournalWriterTests
                     Assert.True(length >= known, $"segment {key} was {known} bytes and is now {length}");
                 lengths[key] = length;
             }
-            Assert.True(sandbox.Names().Length >= lengths.Count, "a segment file disappeared");
+            // The writer may be renaming a segment to its sealed name while the directory is listed,
+            // and a listing taken across a rename can miss the file under both names. A file that is
+            // really gone is still gone at the next look, so a short listing is taken again.
+            var listed = sandbox.Names();
+            for (var look = 0; look < 20 && listed.Length < lengths.Count; look++)
+            {
+                Thread.Sleep(25);
+                listed = sandbox.Names();
+            }
+            Assert.True(listed.Length >= lengths.Count,
+                $"a segment file disappeared. Listed: [{string.Join(", ", listed)}]. Known: [{string.Join(", ", lengths.Keys.OrderBy(k => k, StringComparer.Ordinal))}]. "
+                + $"Last steps: {string.Join(" ", trail.TakeLast(8))}. Log: {string.Join(" | ", sandbox.Log.TakeLast(6))}");
         }
 
         for (var step = 0; step < 120; step++)
         {
             writer ??= sandbox.Open(files, o => { o.SegmentSealBytes = 6000; o.CheckpointRecords = 7; });
-            switch (random.Next(10))
+            var action = random.Next(10);
+            trail.Add($"{step}:{action}");
+            switch (action)
             {
                 case 0: // a stop in order
                     await writer.DisposeAsync();

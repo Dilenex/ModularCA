@@ -137,7 +137,7 @@ const initialData: WizardData = {
         enableMsae: false,
         maxFailedLoginAttempts: 5,
         lockoutMinutes: 15,
-        jwtExpirationMinutes: 30,
+        jwtExpirationMinutes: 15,
         swaggerEnabled: false,
         webAuthnEnabled: true,
         backupEnabled: true,

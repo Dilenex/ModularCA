@@ -249,9 +249,12 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// (<c>responderSerial</c>, <c>responderSubject</c>, <c>responderNotAfter</c>); null for a CA that is
         /// disabled or has no certificate. <c>certificate.carriesDigitalSignature</c> says whether the CA
         /// certificate's key usage includes digitalSignature; null when the certificate cannot be read.
-        /// Each of <c>protocolConfigs</c> carries <c>advisories</c>: why that protocol cannot run on this
-        /// CA (<see cref="ModularCA.Shared.Enrollment.ProtocolCompatibility"/>), empty when nothing is known
-        /// to be wrong. System Health lists the enabled ones that carry any.
+        /// Each of <c>protocolConfigs</c> carries <c>advisories</c>: every reason that protocol cannot serve
+        /// a request on this CA (<see cref="ModularCA.Shared.Enrollment.ProtocolRunnability.Blockers"/>),
+        /// empty when nothing is known to be wrong, and <c>certProfileInfrastructure</c>: whether the
+        /// certificate profile it names is kept for the system's own certificates
+        /// (<see cref="InfrastructureCertProfiles.InfrastructureIdsAsync"/>). System Health lists the
+        /// enabled ones that carry any, and the protocol map draws them as unable to run.
         /// Each CA also carries <c>keyAdvisories</c> (<see cref="CaKeyPolicy.Advisories"/>): what an operator
         /// should know about the CA's own key, today that an RSA key under 3072 bits should be replaced
         /// before 2031, and the notices of <see cref="CaCryptoperiod.Advisories"/> about its certificate
@@ -303,6 +306,9 @@ namespace ModularCA.API.Controllers.v1.Admin
                 .ToListAsync();
 
             var ocspStates = await _ocspReadiness.AssessAsync(caIds, HttpContext.RequestAborted);
+            var infrastructureProfiles = await InfrastructureCertProfiles.InfrastructureIdsAsync(_db,
+                protocolConfigs.Where(pc => pc.CertProfile != null).Select(pc => pc.CertProfile!).DistinctBy(p => p.Id).ToList(),
+                HttpContext.RequestAborted);
             var utcNow = DateTime.UtcNow;
             // Asked of the request's services, like the OCSP service on the public controller: the
             // feed still answers, without the lifetime facts, where the service is not registered.
@@ -329,6 +335,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                 visited.Add(ca.Id);
 
                 var keyAlgorithm = chainLinks[ca.Id].KeyAlgorithm;
+                var caValidity = ModularCA.Shared.Enrollment.ProtocolRunnability.ValidityOf(ca.Certificate);
 
                 // Protocols disabled system-wide are left out here as they are on the protocol
                 // configuration page: the row stays in the table, but a protocol this deployment
@@ -344,9 +351,13 @@ namespace ModularCA.API.Controllers.v1.Admin
                         SigningProfileName = pc.SigningProfile?.Name,
                         CertProfileId = pc.CertProfileId,
                         CertProfileName = pc.CertProfile?.Name,
+                        CertProfileInfrastructure = pc.CertProfileId is Guid profileId && infrastructureProfiles.Contains(profileId),
                         // The console warns on the CA page when SCEP takes requests without one.
                         pc.ScepChallengeRequired,
-                        Advisories = ModularCA.Shared.Enrollment.ProtocolCompatibility.Advisories(pc.Protocol, keyAlgorithm),
+                        Advisories = ModularCA.Shared.Enrollment.ProtocolRunnability.Blockers(
+                            ModularCA.Shared.Enrollment.ProtocolRunFacts.Of(ca, pc, pc.SigningProfile?.IssuerId, servedInstanceWide: true, keyAlgorithm, caValidity,
+                                pc.Protocol == "OCSP" && ocspStates.TryGetValue(ca.Id, out var ocspState) ? ocspState.Problem : null),
+                            utcNow),
                     })
                     .ToList();
 
@@ -629,7 +640,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             // Enforce central key-algorithm policy before touching the service layer
             if (!KeyAlgorithmPolicy.IsAllowed(request.KeyAlgorithm, request.KeySize))
-                return BadRequest(new { error = $"Key algorithm '{request.KeyAlgorithm}' with size/curve '{request.KeySize}' is not permitted. Allowed: RSA 3072/4096/7680/8192, ECDSA P-256/P-384/P-521, Ed25519, Ed448, ML-DSA-44/65/87, SLH-DSA-*." });
+                return BadRequest(new { error = $"Key algorithm '{request.KeyAlgorithm}' with size/curve '{request.KeySize}' is not permitted. Allowed: RSA 3072/4096/7680/8192, ECDSA P-256/P-384/P-521, Ed25519, ML-DSA-44/65/87, SLH-DSA-*." });
             // A new CA's RSA key is at least 3072 bits; refused before any ceremony is opened.
             if (CaKeyPolicy.RefusalForNewCa(request.KeyAlgorithm, request.KeySize) is { } keyRefusal)
                 return BadRequest(new { error = keyRefusal });
@@ -1086,7 +1097,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             // Enforce central key-algorithm policy before touching the service layer
             if (!KeyAlgorithmPolicy.IsAllowed(request.KeyAlgorithm, request.KeySize))
-                return BadRequest(new { error = $"Key algorithm '{request.KeyAlgorithm}' with size/curve '{request.KeySize}' is not permitted. Allowed: RSA 3072/4096/7680/8192, ECDSA P-256/P-384/P-521, Ed25519, Ed448, ML-DSA-44/65/87, SLH-DSA-*." });
+                return BadRequest(new { error = $"Key algorithm '{request.KeyAlgorithm}' with size/curve '{request.KeySize}' is not permitted. Allowed: RSA 3072/4096/7680/8192, ECDSA P-256/P-384/P-521, Ed25519, ML-DSA-44/65/87, SLH-DSA-*." });
             // A new CA's RSA key is at least 3072 bits; refused before any ceremony is opened.
             if (CaKeyPolicy.RefusalForNewCa(request.KeyAlgorithm, request.KeySize) is { } keyRefusal)
                 return BadRequest(new { error = keyRefusal });
@@ -1544,7 +1555,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [MaxLength(20)]
         public string? Scope { get; set; }
 
-        /// <summary>Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, <c>Ed448</c>, an ML-DSA or an SLH-DSA parameter set.</summary>
+        /// <summary>Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, an ML-DSA or an SLH-DSA parameter set.</summary>
         [Required, MaxLength(50)]
         public string KeyAlgorithm { get; set; } = "ECDSA";
 
@@ -1619,7 +1630,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [MaxLength(20)]
         public string? Scope { get; set; }
 
-        /// <summary>Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, <c>Ed448</c>, an ML-DSA or an SLH-DSA parameter set.</summary>
+        /// <summary>Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, an ML-DSA or an SLH-DSA parameter set.</summary>
         [Required, MaxLength(50)]
         public string KeyAlgorithm { get; set; } = "ECDSA";
 

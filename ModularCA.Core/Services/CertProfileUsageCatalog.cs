@@ -10,6 +10,8 @@ namespace ModularCA.Core.Services;
 /// <see cref="CertProfileService"/> on create and update, which refuses with
 /// <c>MCA-PRF-002</c>, and <see cref="PolicySyncService"/> for the profiles a policy file
 /// creates or updates, which skips the profile and reports the same message in its result.
+/// It also resolves a profile's key usages to bits (<see cref="KeyUsageBits"/>) for
+/// <see cref="CertProfileKeyUsageCheck"/>.
 /// </summary>
 internal sealed class CertProfileUsageCatalog
 {
@@ -44,6 +46,34 @@ internal sealed class CertProfileUsageCatalog
         string? keyUsages, string? extendedKeyUsages, string? storedKeyUsages, string? storedExtendedKeyUsages)
         => CertProfileUsageValidation.CheckKeyUsages(keyUsages, [], storedKeyUsages).IsValid
             && CertProfileUsageValidation.CheckExtendedKeyUsages(extendedKeyUsages, [], storedExtendedKeyUsages).IsValid;
+
+    /// <summary>
+    /// The <c>KeyUsage</c> bits a certificate built from <paramref name="keyUsages"/> may carry,
+    /// read as issuance reads them: each entry resolved against the catalog's Standard rows by
+    /// friendly name or OID in any spelling, then parsed by <see cref="KeyUsageFriendlyNames"/>.
+    /// An entry the catalog does not resolve, or whose name does not parse, adds nothing, as
+    /// issuance leaves it out.
+    /// </summary>
+    /// <param name="keyUsages">The key usage entries (<see cref="CertProfileUsageValidation.ParseField"/>).</param>
+    public int KeyUsageBits(IEnumerable<string> keyUsages)
+    {
+        var lookup = UsageCatalogResolver.BuildLookup(_standard, e => e.FriendlyName!);
+        var bits = 0;
+        foreach (var entry in keyUsages)
+        {
+            if (UsageCatalogResolver.Resolve(lookup, entry) is not string name)
+                continue;
+            try
+            {
+                bits |= KeyUsageFriendlyNames.Parse(name);
+            }
+            catch (InvalidOperationException)
+            {
+                // Issuance fails on it too; that is not the question this answers.
+            }
+        }
+        return bits;
+    }
 
     /// <summary>
     /// What is wrong with a profile's usages, or null: a key usage or an extended key usage the

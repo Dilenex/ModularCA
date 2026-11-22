@@ -508,6 +508,7 @@ export interface CertProfileDto {
     inheritanceEnabled: boolean;
     systemPurpose?: string | null;
     infrastructureUses: string[];
+    isInfrastructure: boolean;
     expiryWarningPercent?: number | null;
     expiryWarningMaxWindow?: string | null;
     expiryAlertPercent?: number | null;

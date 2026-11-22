@@ -155,7 +155,8 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// <summary>
         /// Sets (grants or changes) a user's ACL access level on a certificate (by serial). Level
         /// "Manage" grants revoke/reissue rights; "View" (default) grants read-only. Granting View when
-        /// the user currently has Manage is a downgrade; granting Manage is an upgrade.
+        /// the user currently has Manage is a downgrade; granting Manage is an upgrade. The audit
+        /// record names the serial in its stored form, however it was typed.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("serial/{serial}/set")]
@@ -180,14 +181,15 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             await _audit.LogAsync(manage ? AuditActionType.CertPermissionManageGranted : AuditActionType.CertPermissionViewGranted,
                 _currentUser.User?.Id, _currentUser.User?.Username,
                 "Certificate", cert.CertificateId.ToString(),
-                new { TargetUserId = targetUserId, SerialNumber = serial, PermissionLevel = manage ? "Manage" : "View" },
+                new { TargetUserId = targetUserId, SerialNumber = ModularCA.Shared.Utils.CertificateUtil.SerialForAudit(serial), PermissionLevel = manage ? "Manage" : "View" },
                 HttpContext.Connection.RemoteIpAddress?.ToString());
 
             return Ok(new { message = $"Set {(manage ? "manage" : "view")} access for user {targetUserId}.", userId = targetUserId, accessLevel = manage ? "Manage" : "View" });
         }
 
         /// <summary>Removes a user's ACL entry on a certificate (by serial). Implicit access via RBAC or
-        /// being the original requestor is unaffected.</summary>
+        /// being the original requestor is unaffected. The audit record names the serial in its
+        /// stored form, however it was typed.</summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("serial/{serial}/revoke-user")]
         [Authorize(Policy = "CaOperator")]
@@ -207,7 +209,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
 
             await _audit.LogAsync(AuditActionType.CertPermissionRevoked, _currentUser.User?.Id, _currentUser.User?.Username,
                 "Certificate", cert.CertificateId.ToString(),
-                new { TargetUserId = targetUserId, SerialNumber = serial },
+                new { TargetUserId = targetUserId, SerialNumber = ModularCA.Shared.Utils.CertificateUtil.SerialForAudit(serial) },
                 HttpContext.Connection.RemoteIpAddress?.ToString());
 
             return Ok(new { message = $"Revoked ACL access for user {targetUserId}.", userId = targetUserId });

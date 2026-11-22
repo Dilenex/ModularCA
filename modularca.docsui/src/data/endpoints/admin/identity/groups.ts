@@ -54,6 +54,7 @@ export const adminGroups: ApiEndpoint[] = [
         ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for create-group' },
         ],
         responseDescription: 'Created group with id, name, displayName, templateName, certificateAuthorityId, isSystemGroup, requiredQuorum, and createdAt.',
         notes: 'The body must name the group\'s scope: certificateAuthorityId, spaceId, or scope "instance". A body that names none, sends scope "instance" with a CA or space, or sends any other scope returns 400. Auto-generated groups are created during CA creation and cannot be created via this endpoint. If templateName is provided, capability grants and role assignment are seeded from the template.',
@@ -71,6 +72,7 @@ export const adminGroups: ApiEndpoint[] = [
         ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for update-group, issued for the group id' },
         ],
         responseDescription: 'Update confirmation message.',
         notes: 'Space-fenced: returns 404 if the group belongs to a space the caller cannot access.',
@@ -83,6 +85,7 @@ export const adminGroups: ApiEndpoint[] = [
         category: 'Admin Groups',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for delete-group, issued for the group id' },
         ],
         responseDescription: 'Deletion confirmation message.',
         notes: 'Returns 400 if the group is auto-generated. Returns 404 if the group does not exist or belongs to an inaccessible space.',
@@ -98,6 +101,7 @@ export const adminGroups: ApiEndpoint[] = [
         ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for add-group-member, issued for the group id' },
         ],
         responseDescription: 'Confirmation message with username and group name.',
         notes: 'Returns 409 if the user is already a member. Space-fenced. A membership conferring a controlled tier, added by a non-super, opens a controlled-user ceremony (202) whose description leads with any password or MFA reset of the user in the last 30 days; 409 when the caller made such a reset.',
@@ -110,8 +114,41 @@ export const adminGroups: ApiEndpoint[] = [
         category: 'Admin Groups',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for remove-group-member, issued for the group id' },
         ],
         responseDescription: 'Confirmation that the member was removed.',
         notes: 'Returns 404 if the group or membership does not exist. Space-fenced.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/groups/{id}/members/bulk',
+        summary: 'Add several users to a group in one request, under one step-up token. Requires step-up MFA.',
+        auth: 'Authorize (SystemAdmin)',
+        category: 'Admin Groups',
+        requestBody: [
+            { name: 'userIds', type: 'guid[]', required: true, description: 'The users to add. At least one; duplicates are ignored.' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for add-group-member, issued for the group id' },
+        ],
+        responseDescription: '{ added, ceremonies, skipped, results }. Each result is { userId, username, status } with ceremonyId or error where they apply.',
+        notes: 'Each user is decided on its own, by the same rules as POST /api/v1/admin/groups/{id}/members, and one user\'s failure does not stop the others. status is added, ceremony (the group confers a controlled tier and the caller is not a system super-administrator, so a controlled-user ceremony was opened, one per user), already_member, not_found, denied (the caller may not make this change), or refused (the ceremony could not be opened; error says why). Returns 404 if the group does not exist or belongs to a space the caller cannot access, and 400 for an empty list. Refused with 503 outside full mode.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/groups/{id}/members/bulk-remove',
+        summary: 'Remove several users from a group in one request, under one step-up token. Requires step-up MFA.',
+        auth: 'Authorize (SystemAdmin)',
+        category: 'Admin Groups',
+        requestBody: [
+            { name: 'userIds', type: 'guid[]', required: true, description: 'The users to remove. At least one; duplicates are ignored.' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for remove-group-member, issued for the group id' },
+        ],
+        responseDescription: '{ removed, ceremonies, refused, skipped, results }. Each result is { userId, username, status } with ceremonyId or error where they apply.',
+        notes: 'Each user is decided on its own, by the same rules as DELETE /api/v1/admin/groups/{id}/members/{userId}. status is removed, ceremony (the group confers a controlled tier and the caller is not a system super-administrator, so a controlled-user ceremony was opened, one per user), last_user (the removal would leave a scope without its last controlled user; refused for every caller), refused (nobody else could approve the ceremony; error says why), not_found (not a member), or denied. Each removal revokes the SSH certificates that carried a login name the member held through the group. Returns 404 if the group does not exist or belongs to a space the caller cannot access, and 400 for an empty list. Refused with 503 outside full mode.',
     },
 ];

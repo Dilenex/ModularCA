@@ -348,7 +348,10 @@ public class ScepService : IScepService, IEnrollmentProtocol
 
     /// <summary>
     /// Handles a SCEP PKCSReq message by decrypting the enveloped CSR, validating enrollment
-    /// authorization, issuing the certificate, and building a signed SCEP success response.
+    /// authorization, issuing the certificate, and building a signed SCEP success response. A
+    /// renewal, which is signed by a certificate this CA issued, is refused when that certificate
+    /// is revoked, when its serial is recorded as revoked with no certificate row (a tombstone),
+    /// or when this CA has no record of it.
     /// </summary>
     private async Task<byte[]> HandlePkcsReqAsync(
         CmsSignedData signedData,
@@ -453,23 +456,31 @@ public class ScepService : IScepService, IEnrollmentProtocol
                     // serial numbers are unique only within one issuer's namespace — an unscoped
                     // lookup can land on an unrelated CA's row and either miss a revocation or
                     // reject a healthy renewal. Rows with no IssuerCertificateId (legacy, pre-FK)
-                    // are still considered so the check fails closed for them.
+                    // are still considered so the check fails closed for them. A serial revoked with
+                    // no certificate row (a tombstone) is revoked, and a signer with no row at all is
+                    // refused: this CA signed it, yet nothing shows it is still good, which is the
+                    // rule the mTLS gate and MSAE renewal apply.
                     var signerSerial = CertificateUtil.FormatSerialNumber(cmsSignerCert.SerialNumber);
                     // The issuer is the CA's key: every certificate the CA has had over it, since a
                     // renewed CA issued the signer's certificate under the earlier one.
                     var issuerScope = context.Ca?.CertificateId is Guid issuerCertId
                         ? await ModularCA.Core.Helpers.IssuerChainResolver.SameKeyScopeAsync(_db, issuerCertId)
                         : new List<Guid>();
-                    var revoked = await _db.Certificates.AsNoTracking().AnyAsync(c =>
-                        c.SerialNumber == signerSerial &&
-                        c.Revoked &&
-                        (c.IssuerCertificateId == null || issuerScope.Contains(c.IssuerCertificateId.Value)));
-                    if (revoked)
+                    var signerStanding = await ModularCA.Core.Helpers.PresentedCertificateRecord.ReadAsync(_db, signerSerial, issuerScope);
+                    if (signerStanding.Revoked)
                     {
                         _logger.LogWarning(
                             "SCEP renewal rejected — signer certificate {Serial} is revoked.", signerSerial);
                         await LogPkcsReqRejectedAsync(parsedCsr.SubjectName, context, transactionId, sourceIp,
                             "Renewal signer certificate is revoked.");
+                        return await BuildFailureResponse(caCert, caKey, transactionId, senderNonce, FailInfoBadRequest);
+                    }
+                    if (!signerStanding.OnRecord)
+                    {
+                        _logger.LogWarning(
+                            "SCEP renewal rejected — signer certificate {Serial} is not on record with this CA.", signerSerial);
+                        await LogPkcsReqRejectedAsync(parsedCsr.SubjectName, context, transactionId, sourceIp,
+                            "Renewal signer certificate is not on record with this CA.");
                         return await BuildFailureResponse(caCert, caKey, transactionId, senderNonce, FailInfoBadRequest);
                     }
 

@@ -5,6 +5,7 @@ import { adminRateLimitPolicy } from '../data/endpoints/admin/policy/rate-limit'
 import { adminWhitelists } from '../data/endpoints/admin/policy/whitelists';
 import { adminConfiguration } from '../data/endpoints/admin/config/configuration';
 import { adminSettings, adminApiKeys } from '../data/endpoints/admin/config/api-keys';
+import { monitoring } from '../data/endpoints/admin/config/monitoring';
 import { adminBackup } from '../data/endpoints/admin/audit/backup';
 import { adminContinuity } from '../data/endpoints/admin/audit/continuity';
 import { adminScheduler } from '../data/endpoints/admin/scheduler/scheduler';
@@ -16,6 +17,7 @@ export const endpoints: ApiEndpoint[] = [
     ...adminConfiguration,
     ...adminSettings,
     ...adminApiKeys,
+    ...monitoring,
     ...adminBackup,
     ...adminContinuity,
     ...adminScheduler,

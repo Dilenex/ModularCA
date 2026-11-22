@@ -25,7 +25,8 @@ public class AdminProtocolConfigController(
     ICurrentUserService currentUser,
     IDistributedCache cache,
     IEnumerable<IEnrollmentProtocol> protocols,
-    IFeatureFlagService featureFlags) : ControllerBase
+    IFeatureFlagService featureFlags,
+    ModularCA.Core.Services.Ocsp.IOcspResponderReadiness ocspReadiness) : ControllerBase
 {
     private readonly IReadOnlyList<IEnrollmentProtocol> _protocols = protocols.ToList();
     private readonly IFeatureFlagService _featureFlags = featureFlags;
@@ -87,7 +88,11 @@ public class AdminProtocolConfigController(
     /// <summary>
     /// Get the protocol configs for a given CA that this system can actually run: a protocol
     /// turned off by its system feature flag is left out of the listing, and each remaining row
-    /// carries any advisory about a configuration that cannot work on this CA.
+    /// carries <c>advisories</c>, every reason it cannot serve a request on this CA
+    /// (<see cref="ProtocolRunnability.Blockers"/>), empty when nothing is known to stop it, and
+    /// <c>certProfileInfrastructure</c>, true when the certificate profile it names is one the
+    /// system keeps for its own certificates
+    /// (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.InfrastructureIdsAsync"/>).
     /// </summary>
     /// <remarks>
     /// A protocol disabled system-wide is refused at the edge by <c>ProtocolFeatureGateMiddleware</c>,
@@ -107,21 +112,39 @@ public class AdminProtocolConfigController(
         if (ca.Label != null && ReservedSystemLabels.Contains(ca.Label))
             return NotFound(new { error = "Protocol configuration is not available for the system signing CA." });
 
-        var configs = await _db.CaProtocolConfigs
-            .Include(c => c.SigningProfile)
-            .Include(c => c.CertProfile)
-            .Where(c => c.CaId == caId)
-            .AsNoTracking()
-            .Select(c => new
+        // Protocols the system does not serve are dropped entirely rather than listed as configured.
+        var rows = (await _db.CaProtocolConfigs
+                .Include(c => c.SigningProfile)
+                .Include(c => c.CertProfile)
+                .Where(c => c.CaId == caId)
+                .AsNoTracking()
+                .ToListAsync())
+            .Where(c => _featureFlags.IsEnabled(ProtocolCompatibility.FeatureFlagName(c.Protocol)))
+            .ToList();
+
+        // The CA's key algorithm, read from its certificate; see ProtocolCompatibility.
+        var keyAlgorithm = ProtocolCompatibility.KeyAlgorithmOf(ca.Certificate);
+        string? ocspProblem = null;
+        if (rows.Any(c => c.Protocol == "OCSP")
+            && (await ocspReadiness.AssessAsync([caId], HttpContext?.RequestAborted ?? default)).TryGetValue(caId, out var ocsp))
+            ocspProblem = ocsp.Problem;
+        var infrastructure = await ModularCA.Core.Services.InfrastructureCertProfiles.InfrastructureIdsAsync(
+            _db, rows.Where(c => c.CertProfile != null).Select(c => c.CertProfile!).DistinctBy(p => p.Id).ToList());
+        var caValidity = ProtocolRunnability.ValidityOf(ca.Certificate);
+        var now = DateTime.UtcNow;
+
+        // What each protocol can do, from the protocol itself; see CapabilitiesOf.
+        return Ok(rows.Select(c => new
             {
                 c.Id,
                 c.CaId,
                 c.Protocol,
                 Enabled = c.IsEnabled,
                 c.SigningProfileId,
-                SigningProfileName = c.SigningProfile != null ? c.SigningProfile.Name : null,
+                SigningProfileName = c.SigningProfile?.Name,
                 c.CertProfileId,
-                CertProfileName = c.CertProfile != null ? c.CertProfile.Name : null,
+                CertProfileName = c.CertProfile?.Name,
+                CertProfileInfrastructure = c.CertProfileId is Guid profileId && infrastructure.Contains(profileId),
                 // EST
                 c.EstRequireClientCert,
                 c.EstHttpAuthEnabled,
@@ -138,33 +161,10 @@ public class AdminProtocolConfigController(
                 c.AcmeAllowPrivateAddressValidation,
                 c.MsaeAllowUsernameToken,
                 c.MsaeAllowKerberos,
-            })
-            .ToListAsync();
-
-        // The CA's key algorithm, read from its certificate; see ProtocolCompatibility.
-        var keyAlgorithm = ProtocolCompatibility.KeyAlgorithmOf(ca.Certificate);
-
-        // What each protocol can do, from the protocol itself; see CapabilitiesOf. Protocols the
-        // system does not serve are dropped entirely rather than listed as configured.
-        return Ok(configs
-            .Where(c => _featureFlags.IsEnabled(ProtocolCompatibility.FeatureFlagName(c.Protocol)))
-            .Select(c => new
-            {
-                Config = c,
                 Capabilities = CapabilitiesOf(c.Protocol),
-                Advisories = ProtocolCompatibility.Advisories(c.Protocol, keyAlgorithm),
-            })
-            .Select(x => new
-            {
-                x.Config.Id, x.Config.CaId, x.Config.Protocol, x.Config.Enabled,
-                x.Config.SigningProfileId, x.Config.SigningProfileName,
-                x.Config.CertProfileId, x.Config.CertProfileName,
-                x.Config.EstRequireClientCert, x.Config.EstHttpAuthEnabled,
-                x.Config.ScepChallengeRequired, x.Config.CmpRequireSignature, x.Config.CmpSignerConfigured,
-                x.Config.AcmeRequireEab, x.Config.AcmeAllowedChallengeTypes, x.Config.AcmeAllowPrivateAddressValidation,
-                x.Config.MsaeAllowUsernameToken, x.Config.MsaeAllowKerberos,
-                x.Capabilities,
-                x.Advisories,
+                Advisories = ProtocolRunnability.Blockers(
+                    ProtocolRunFacts.Of(ca, c, c.SigningProfile?.IssuerId, servedInstanceWide: true, keyAlgorithm, caValidity,
+                        c.Protocol == "OCSP" ? ocspProblem : null), now),
             }));
     }
 
@@ -172,8 +172,12 @@ public class AdminProtocolConfigController(
     /// Create or update a protocol config for a CA. A body that still sends
     /// <c>isPublicVisible</c> is accepted and the field ignored. A certificate profile outside the CA's scope
     /// (<see cref="ModularCA.Core.Authorization.CertProfileScope"/>) is refused (400), and so is a
-    /// signing profile that does not issue from this CA's certificate.
-    /// Requires step-up MFA verification via the X-MFA-Token header.
+    /// signing profile that does not issue from this CA's certificate. So is an infrastructure
+    /// certificate profile (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.WhyInfrastructureAsync"/>,
+    /// code <c>MCA-CFG-025</c>), unless the row already names it and the request switches the protocol off.
+    /// <c>enabled</c> left out keeps the stored switch, and a protocol with no configuration yet
+    /// stays off; an explicit <c>false</c> turns it off. Requires step-up MFA verification via the
+    /// X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{caId:guid}/{protocol}")]
@@ -204,7 +208,7 @@ public class AdminProtocolConfigController(
         // Refuse a combination the protocol itself cannot express — today, SCEP on a non-RSA
         // authority. Only when the request turns the protocol ON: an already-stored row is left
         // as it is, so this cannot strand a configuration that was saved before the check existed.
-        if (request.Enabled)
+        if (request.Enabled == true)
         {
             var refusal = ProtocolCompatibility.RefusalForEnabling(
                 normalizedProtocol, ProtocolCompatibility.KeyAlgorithmOf(ca.Certificate));
@@ -220,7 +224,7 @@ public class AdminProtocolConfigController(
                 .FirstOrDefaultAsync();
             if (signing == null)
                 return BadRequest(new { error = "Signing profile not found." });
-            if (signing.IssuerId == null || signing.IssuerId != ca.CertificateId)
+            if (!ProtocolRunnability.SigningProfileIssuesFrom(signing.IssuerId, ca.CertificateId))
             {
                 var stored = await _db.CaProtocolConfigs.AsNoTracking()
                     .AnyAsync(c => c.CaId == caId && c.Protocol == normalizedProtocol && c.SigningProfileId == signingProfileId);
@@ -230,14 +234,23 @@ public class AdminProtocolConfigController(
 
         if (request.CertProfileId is Guid certProfileId)
         {
-            var profile = await _db.CertProfiles.AsNoTracking()
-                .Where(p => p.Id == certProfileId)
-                .Select(p => new { p.SpaceId, p.CertificateAuthorityId })
-                .FirstOrDefaultAsync();
+            var profile = await _db.CertProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.Id == certProfileId);
             if (profile == null)
                 return BadRequest(new { error = "Certificate profile not found." });
             if (!ModularCA.Core.Authorization.CertProfileScope.Admits(profile.SpaceId, profile.CertificateAuthorityId, ca.Id, ca.SpaceId))
                 return BadRequest(new { error = "The certificate profile belongs to another scope than this CA.", code = ModularCA.Shared.Errors.ErrorCodes.CertProfileOutOfScope });
+
+            // A protocol issues end-entity certificates, never under a profile the system keeps for
+            // its own. A stored row that names one already may still be switched off unchanged.
+            var stored = await _db.CaProtocolConfigs.AsNoTracking()
+                .AnyAsync(c => c.CaId == caId && c.Protocol == normalizedProtocol && c.CertProfileId == certProfileId);
+            if ((request.Enabled != false || !stored)
+                && await ModularCA.Core.Services.InfrastructureCertProfiles.WhyInfrastructureAsync(_db, profile) is string infrastructure)
+                return BadRequest(new
+                {
+                    error = $"{infrastructure} {normalizedProtocol} on CA '{ca.Label ?? ca.Name}' cannot issue under it: choose a certificate profile for end-entity certificates, then save.",
+                    code = ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault,
+                });
         }
 
         var config = await _db.CaProtocolConfigs
@@ -249,11 +262,12 @@ public class AdminProtocolConfigController(
             {
                 CaId = caId,
                 Protocol = normalizedProtocol,
+                IsEnabled = false,
             };
             _db.CaProtocolConfigs.Add(config);
         }
 
-        config.IsEnabled = request.Enabled;
+        if (request.Enabled is { } enabled) config.IsEnabled = enabled;
         config.SigningProfileId = request.SigningProfileId ?? config.SigningProfileId;
         config.CertProfileId = request.CertProfileId ?? config.CertProfileId;
 
@@ -304,7 +318,7 @@ public class AdminProtocolConfigController(
                 return BadRequest(new { error = "Kerberos needs an enabled realm binding on this space. Add one on the space page first." });
             config.MsaeAllowKerberos = request.MsaeAllowKerberos.Value;
         }
-        if (string.Equals(normalizedProtocol, "MSAE", StringComparison.OrdinalIgnoreCase) && !config.MsaeAllowUsernameToken && !config.MsaeAllowKerberos)
+        if (string.Equals(normalizedProtocol, "MSAE", StringComparison.OrdinalIgnoreCase) && !ProtocolRunnability.MsaeHasAuthentication(config.MsaeAllowUsernameToken, config.MsaeAllowKerberos))
             return BadRequest(new { error = "At least one MSAE authentication method must stay enabled." });
 
         await _db.SaveChangesAsync();
@@ -353,16 +367,20 @@ public class AdminProtocolConfigController(
 
 /// <summary>
 /// Request body for creating or updating one protocol's configuration on a CA. The
-/// protocol-specific fields apply only to their protocol; each nullable field left null keeps its
+/// protocol-specific fields apply only to their protocol; each field left out or null keeps its
 /// stored value.
 /// </summary>
 public class ProtocolConfigUpdateRequest
 {
-    /// <summary>Whether the protocol serves this CA. Turning it on is refused when the protocol cannot work with the CA's key, e.g. SCEP on a non-RSA CA.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>
+    /// Whether the protocol serves this CA. Turning it on is refused when the protocol cannot work
+    /// with the CA's key, e.g. SCEP on a non-RSA CA. Null or left out keeps the stored value (off
+    /// for a protocol with no configuration yet); an explicit <c>false</c> turns it off.
+    /// </summary>
+    public bool? Enabled { get; set; }
     /// <summary>Signing profile for certificates the protocol issues; must issue from this CA's current certificate. Null keeps the stored one.</summary>
     public Guid? SigningProfileId { get; set; }
-    /// <summary>Certificate profile for certificates the protocol issues; must be within the CA's scope. Null keeps the stored one.</summary>
+    /// <summary>Certificate profile for certificates the protocol issues; must be within the CA's scope and not an infrastructure profile. Null keeps the stored one.</summary>
     public Guid? CertProfileId { get; set; }
 
     /// <summary>

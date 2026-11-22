@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using ModularCA.Database;
+using ModularCA.Shared.Enrollment;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Interfaces;
 
@@ -12,8 +13,8 @@ public class CaResolverService(ModularCADbContext db) : ICaResolverService
 {
     /// <summary>
     /// Resolves the CA, protocol-specific signing/cert profile, and optional request profile
-    /// from the given label and protocol identifier. A configuration whose signing profile issues
-    /// from another CA is refused.
+    /// from the given label and protocol identifier. A configuration without both profiles, or whose
+    /// signing profile issues from another CA, is refused, by the rules of <see cref="ProtocolRunnability"/>.
     /// </summary>
     public async Task<ResolvedCaContext> ResolveAsync(string? caLabel, string protocol)
     {
@@ -37,20 +38,20 @@ public class CaResolverService(ModularCADbContext db) : ICaResolverService
             throw new InvalidOperationException(
                 $"Protocol '{protocol}' is disabled for CA '{ca.Name}'.");
 
-        if (config?.SigningProfileId == null || config?.CertProfileId == null)
+        if (config == null || !ProtocolRunnability.HasBothProfiles(config.SigningProfileId, config.CertProfileId))
             throw new InvalidOperationException(
                 $"Protocol '{protocol}' is not fully configured for CA '{ca.Name}'. " +
                 $"Assign both a signing profile and certificate profile in the Protocol Configuration page.");
 
-        await EnsureSigningProfileIssuesFromAsync(config.SigningProfileId.Value, ca,
+        await EnsureSigningProfileIssuesFromAsync(config.SigningProfileId!.Value, ca,
             $"Protocol '{protocol}' on CA '{ca.Name}'",
             "Choose one of this CA's signing profiles in the Protocol Configuration page.");
 
         return new ResolvedCaContext
         {
             Ca = ca,
-            SigningProfileId = config.SigningProfileId.Value,
-            CertProfileId = config.CertProfileId.Value,
+            SigningProfileId = config.SigningProfileId!.Value,
+            CertProfileId = config.CertProfileId!.Value,
             RequestProfileId = config.RequestProfileId
         };
     }
@@ -102,7 +103,7 @@ public class CaResolverService(ModularCADbContext db) : ICaResolverService
             .Where(sp => sp.Id == signingProfileId)
             .Select(sp => sp.IssuerId)
             .FirstOrDefaultAsync();
-        if (issuerId == null || issuerId != ca.CertificateId)
+        if (!ProtocolRunnability.SigningProfileIssuesFrom(issuerId, ca.CertificateId))
             throw new InvalidOperationException(
                 $"{subject} names a signing profile that does not issue from this CA. {fix}");
     }

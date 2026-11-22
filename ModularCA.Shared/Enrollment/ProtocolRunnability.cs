@@ -1,0 +1,213 @@
+using ModularCA.Shared.Entities;
+using ModularCA.Shared.Utils;
+
+namespace ModularCA.Shared.Enrollment;
+
+/// <summary>
+/// What decides whether one protocol, switched on for one CA, can serve a request: the facts the
+/// protocol endpoints and issuance refuse on, gathered so <see cref="ProtocolRunnability.Blockers"/>
+/// can judge them without a database.
+/// </summary>
+public sealed record ProtocolRunFacts
+{
+    /// <summary>The protocol, e.g. <c>EST</c>.</summary>
+    public required string Protocol { get; init; }
+
+    /// <summary>Whether the protocol's system feature flag is on.</summary>
+    public bool ServedInstanceWide { get; init; } = true;
+
+    /// <summary>Whether the CA is enabled.</summary>
+    public bool CaEnabled { get; init; } = true;
+
+    /// <summary>The CA's key algorithm, read from its certificate; null when unknown.</summary>
+    public string? KeyAlgorithm { get; init; }
+
+    /// <summary>Whether the CA's certificate is revoked.</summary>
+    public bool CaCertificateRevoked { get; init; }
+
+    /// <summary>The CA certificate's validity, read from the certificate; null when it cannot be read.</summary>
+    public (DateTime NotBefore, DateTime NotAfter)? CaValidity { get; init; }
+
+    /// <summary>The id of the CA's current certificate.</summary>
+    public Guid? CaCertificateId { get; init; }
+
+    /// <summary>The signing profile the configuration names, or null.</summary>
+    public Guid? SigningProfileId { get; init; }
+
+    /// <summary>The certificate that signing profile issues from; null when it issues from none or does not exist.</summary>
+    public Guid? SigningProfileIssuerId { get; init; }
+
+    /// <summary>The certificate profile the configuration names, or null.</summary>
+    public Guid? CertProfileId { get; init; }
+
+    /// <summary>EST: a client certificate is required.</summary>
+    public bool EstRequireClientCert { get; init; }
+
+    /// <summary>EST: HTTP authentication is accepted.</summary>
+    public bool EstHttpAuthEnabled { get; init; }
+
+    /// <summary>MSAE: username authentication is accepted.</summary>
+    public bool MsaeAllowUsernameToken { get; init; } = true;
+
+    /// <summary>MSAE: Kerberos authentication is accepted.</summary>
+    public bool MsaeAllowKerberos { get; init; }
+
+    /// <summary>OCSP: why every request for the CA is answered "unauthorized", from the responder readiness check; null when it is answered.</summary>
+    public string? OcspProblem { get; init; }
+
+    /// <summary>
+    /// The facts of <paramref name="config"/> on <paramref name="ca"/>, whose
+    /// <see cref="CertificateAuthorityEntity.Certificate"/> must be loaded.
+    /// </summary>
+    /// <param name="ca">The CA, with its certificate.</param>
+    /// <param name="config">The CA's configuration of the protocol.</param>
+    /// <param name="signingProfileIssuerId">The certificate the configured signing profile issues from, or null.</param>
+    /// <param name="servedInstanceWide">Whether the protocol's system feature flag is on.</param>
+    /// <param name="keyAlgorithm">The CA's key algorithm (<see cref="ProtocolCompatibility.KeyAlgorithmOf"/>).</param>
+    /// <param name="caValidity">The CA certificate's validity (<see cref="ProtocolRunnability.ValidityOf"/>).</param>
+    /// <param name="ocspProblem">For OCSP, the responder readiness problem; null otherwise.</param>
+    public static ProtocolRunFacts Of(CertificateAuthorityEntity ca, CaProtocolConfigEntity config, Guid? signingProfileIssuerId,
+        bool servedInstanceWide, string? keyAlgorithm, (DateTime NotBefore, DateTime NotAfter)? caValidity, string? ocspProblem) => new()
+    {
+        Protocol = config.Protocol,
+        ServedInstanceWide = servedInstanceWide,
+        CaEnabled = ca.IsEnabled,
+        KeyAlgorithm = keyAlgorithm,
+        CaCertificateRevoked = ca.Certificate?.Revoked == true,
+        CaValidity = caValidity,
+        CaCertificateId = ca.CertificateId,
+        SigningProfileId = config.SigningProfileId,
+        SigningProfileIssuerId = signingProfileIssuerId,
+        CertProfileId = config.CertProfileId,
+        EstRequireClientCert = config.EstRequireClientCert,
+        EstHttpAuthEnabled = config.EstHttpAuthEnabled,
+        MsaeAllowUsernameToken = config.MsaeAllowUsernameToken,
+        MsaeAllowKerberos = config.MsaeAllowKerberos,
+        OcspProblem = ocspProblem,
+    };
+}
+
+/// <summary>
+/// Whether a protocol switched on for a CA can serve a request there, and if not, why: the one
+/// judgement behind the protocol map, System Health, and the refusals of the endpoints that share
+/// its rules (<c>CaResolverService</c>, the EST and MSAE authentication checks).
+/// </summary>
+/// <remarks>
+/// Each reason names a refusal a request would meet: the edge gate of a protocol switched off
+/// instance-wide (503), a disabled CA, a CA certificate that is revoked or outside its validity
+/// (<c>IssuingCaGuard</c>), a configuration without both profiles or with a signing profile of
+/// another certificate (<c>CaResolverService</c>), EST or MSAE with no authentication method,
+/// a key the protocol cannot use (<see cref="ProtocolCompatibility"/>), and an OCSP responder
+/// that cannot sign (<c>OcspResponderReadiness</c>). The MSAE readiness checklist goes further
+/// (the signer, realms, templates); it is not repeated here.
+/// </remarks>
+public static class ProtocolRunnability
+{
+    /// <summary>The reason code for a protocol whose system feature flag is off.</summary>
+    public const string SwitchedOffInstanceWide = "ProtocolSwitchedOffInstanceWide";
+
+    /// <summary>The reason code for a disabled CA.</summary>
+    public const string CaDisabled = "CaDisabled";
+
+    /// <summary>The reason code for a CA whose certificate is revoked.</summary>
+    public const string CaCertificateRevoked = "CaCertificateRevoked";
+
+    /// <summary>The reason code for a CA whose certificate is not yet valid or has expired.</summary>
+    public const string CaCertificateOutsideValidity = "CaCertificateOutsideValidity";
+
+    /// <summary>The reason code for a configuration without a signing or certificate profile.</summary>
+    public const string ProfilesNotAssigned = "ProtocolProfilesNotAssigned";
+
+    /// <summary>The reason code for a signing profile that does not issue from the CA's current certificate.</summary>
+    public const string SigningProfileNotThisCa = "SigningProfileNotThisCa";
+
+    /// <summary>The reason code for EST with neither authentication method on.</summary>
+    public const string EstNoAuthentication = "EstNoAuthentication";
+
+    /// <summary>The reason code for MSAE with neither authentication method on.</summary>
+    public const string MsaeNoAuthentication = "MsaeNoAuthentication";
+
+    /// <summary>The reason code for an OCSP responder that cannot sign.</summary>
+    public const string OcspResponderUnusable = "OcspResponderUnusable";
+
+    /// <summary>Whether the protocol issues certificates under the configuration's profiles. OCSP issues none.</summary>
+    public static bool TakesProfiles(string protocol) => !string.Equals(protocol, "OCSP", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether a configuration names both the signing and the certificate profile it issues with.</summary>
+    public static bool HasBothProfiles(Guid? signingProfileId, Guid? certProfileId) => signingProfileId != null && certProfileId != null;
+
+    /// <summary>
+    /// Whether a signing profile issuing from <paramref name="signingProfileIssuerId"/> may sign
+    /// for the CA whose current certificate is <paramref name="caCertificateId"/>: only when both
+    /// are known and equal.
+    /// </summary>
+    public static bool SigningProfileIssuesFrom(Guid? signingProfileIssuerId, Guid? caCertificateId)
+        => signingProfileIssuerId != null && signingProfileIssuerId == caCertificateId;
+
+    /// <summary>Whether EST has an authentication method on; without one every enrollment is refused (403).</summary>
+    public static bool EstHasAuthentication(bool requireClientCert, bool httpAuthEnabled) => requireClientCert || httpAuthEnabled;
+
+    /// <summary>Whether MSAE has an authentication method on; without one no client can enroll.</summary>
+    public static bool MsaeHasAuthentication(bool allowUsernameToken, bool allowKerberos) => allowUsernameToken || allowKerberos;
+
+    /// <summary>The validity window of a stored certificate, read from the certificate itself; null when it cannot be read.</summary>
+    public static (DateTime NotBefore, DateTime NotAfter)? ValidityOf(CertificateEntity? certificate)
+    {
+        if (certificate == null || string.IsNullOrWhiteSpace(certificate.Pem)) return null;
+        try
+        {
+            var parsed = CertificateUtil.ParseFromPem(certificate.Pem);
+            return (parsed.NotBefore.ToUniversalTime(), parsed.NotAfter.ToUniversalTime());
+        }
+        catch
+        {
+            // An unreadable certificate is not evidence of an expired one; nothing is said on a guess.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Every reason the protocol, switched on for the CA, cannot serve a request at
+    /// <paramref name="nowUtc"/>; empty when nothing is known to stop it. The key reasons of
+    /// <see cref="ProtocolCompatibility.Advisories"/> come first.
+    /// </summary>
+    public static IReadOnlyList<ProtocolAdvisory> Blockers(ProtocolRunFacts facts, DateTime nowUtc)
+    {
+        var protocol = (facts.Protocol ?? string.Empty).Trim().ToUpperInvariant();
+        var found = new List<ProtocolAdvisory>(ProtocolCompatibility.Advisories(protocol, facts.KeyAlgorithm));
+
+        if (!facts.ServedInstanceWide)
+            found.Add(new(SwitchedOffInstanceWide, $"{protocol} is switched off instance-wide, so no CA serves it and every request is refused at the edge. Turn it on under Settings, Features."));
+        if (!facts.CaEnabled)
+            found.Add(new(CaDisabled, "The CA is disabled, so it serves no protocol and every request addressed to it is refused. Enable the CA, or turn the protocol off."));
+        if (facts.CaCertificateRevoked)
+            found.Add(new(CaCertificateRevoked, "The CA's certificate is revoked, so the CA signs nothing and every request is refused at issuance. Serve the protocol from another CA."));
+        else if (facts.CaValidity is { } validity && (nowUtc < validity.NotBefore || nowUtc > validity.NotAfter))
+            found.Add(new(CaCertificateOutsideValidity, nowUtc > validity.NotAfter
+                ? $"The CA's certificate expired on {validity.NotAfter:yyyy-MM-dd}, so the CA signs nothing and every request is refused at issuance. Renew the CA."
+                : $"The CA's certificate is not valid until {validity.NotBefore:yyyy-MM-dd}, so the CA signs nothing and every request is refused until then."));
+
+        if (TakesProfiles(protocol))
+        {
+            if (!HasBothProfiles(facts.SigningProfileId, facts.CertProfileId))
+            {
+                var missing = facts.SigningProfileId == null && facts.CertProfileId == null ? "signing profile or certificate profile"
+                    : facts.SigningProfileId == null ? "signing profile" : "certificate profile";
+                found.Add(new(ProfilesNotAssigned, $"{protocol} on this CA has no {missing} assigned, so every request is refused before issuance. Assign both profiles on its card, then save."));
+            }
+            else if (!SigningProfileIssuesFrom(facts.SigningProfileIssuerId, facts.CaCertificateId))
+            {
+                found.Add(new(SigningProfileNotThisCa, $"The signing profile {protocol} names does not issue from this CA's current certificate, so every request is refused. Choose one of the CA's own signing profiles."));
+            }
+        }
+
+        if (protocol == "EST" && !EstHasAuthentication(facts.EstRequireClientCert, facts.EstHttpAuthEnabled))
+            found.Add(new(EstNoAuthentication, "EST on this CA has neither client-certificate nor HTTP authentication switched on, so every enrollment is refused with 403. Turn one of them on."));
+        if (protocol == "MSAE" && !MsaeHasAuthentication(facts.MsaeAllowUsernameToken, facts.MsaeAllowKerberos))
+            found.Add(new(MsaeNoAuthentication, "MSAE on this CA has neither username nor Kerberos authentication switched on, so no Windows client can enroll. Turn one of them on."));
+        if (protocol == "OCSP" && !string.IsNullOrWhiteSpace(facts.OcspProblem))
+            found.Add(new(OcspResponderUnusable, $"Every OCSP request for this CA is answered \"unauthorized\". {facts.OcspProblem} See the OCSP Responders card on System Health."));
+
+        return found;
+    }
+}

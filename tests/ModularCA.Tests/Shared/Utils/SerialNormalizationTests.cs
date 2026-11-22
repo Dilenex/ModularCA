@@ -170,6 +170,26 @@ public class SerialNormalizationTests
     public void Two_spellings_of_one_serial_are_the_same_serial(string? a, string? b, bool same)
         => Assert.Equal(same, CertificateUtil.SameSerial(a, b));
 
+    /// <summary>
+    /// An audit record names a serial a caller typed in its stored form, whatever the case,
+    /// leading zeros or separators, so a search for the serial finds the record. Text that is
+    /// not a serial is kept exactly as typed, so a refused request stays traceable.
+    /// </summary>
+    [Theory]
+    [InlineData("02C06F", "02C06F")]
+    [InlineData("2c06f", "02C06F")]
+    [InlineData("0002C06F", "02C06F")]
+    [InlineData("02:c0:6f", "02C06F")]
+    [InlineData(" 02 C0 6F ", "02C06F")]
+    [InlineData("02-C0-6F", "02C06F")]
+    [InlineData("00FF10", "FF10")]
+    [InlineData("not a serial", "not a serial")]
+    [InlineData("0x02C06F", "0x02C06F")]
+    [InlineData("", "")]
+    [InlineData(null, null)]
+    public void An_audit_record_names_a_typed_serial_in_its_stored_form(string? typed, string? recorded)
+        => Assert.Equal(recorded, CertificateUtil.SerialForAudit(typed));
+
     private static X509Certificate2 Certificate(byte[] serial)
     {
         using var key = RSA.Create(2048);

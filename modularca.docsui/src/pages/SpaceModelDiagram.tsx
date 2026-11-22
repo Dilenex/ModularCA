@@ -299,7 +299,9 @@ export default function SpaceModelDiagram() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Quota Enforcement</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    Quotas are configured per CA, on the CA's admin group, and enforced at issuance time.
+                    Quotas are configured per CA, on the CA's admin group. Each is a
+                    total, not a number per hour or day: it counts what the CA holds at one time and does not
+                    reset with time. Request throttling is a different feature, the rate limits.
                     Space-level quotas (max CAs, certificates and users) were removed in 0.4.0.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Quotas of a CA</h3>
@@ -313,11 +315,11 @@ export default function SpaceModelDiagram() {
                     <tbody className="text-ink">
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4">Max Certificates</td>
-                            <td className="py-2">Active certificates per CA (set on the CA's admin group)</td>
+                            <td className="py-2">The most certificates the CA may have active at one time (set on the CA's admin group). Room comes back when a certificate expires or is revoked</td>
                         </tr>
                         <tr>
                             <td className="py-2 pr-4">Max Pending Requests</td>
-                            <td className="py-2">Pending requests per CA (set on the CA's admin group); shown with the CA's usage, and not checked when a request is submitted</td>
+                            <td className="py-2">The most requests that may wait for a decision at the CA at one time (set on the CA's admin group). It is stored and shown beside the number waiting; nothing refuses a request over it yet</td>
                         </tr>
                     </tbody>
                 </table>

@@ -88,7 +88,8 @@ public class AdminRoleAssignmentController(
     /// Classification runs under a row lock on the role (shared with role capability changes) so a
     /// concurrently added controlled capability cannot slip past the controlled-user gate. A
     /// controlled assignment by a non-super opens a ceremony (202); 409 when the caller reset the
-    /// password or MFA of an account it promotes in the last 30 days.
+    /// password or MFA of an account it promotes in the last 30 days. 401, with nothing changed,
+    /// when the caller's account cannot be loaded (deleted or disabled while the request was in flight).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
@@ -99,6 +100,8 @@ public class AdminRoleAssignmentController(
     public async Task<IActionResult> Create([FromBody] CreateRoleAssignmentRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
+        // The controlled-user gate below is decided by the caller; without one it cannot be.
+        if (_currentUser.User == null) return Unauthorized();
 
         // Validate exactly one of userId/groupId is set
         var hasUser = request.UserId.HasValue;
@@ -175,7 +178,7 @@ public class AdminRoleAssignmentController(
         await ControlledTierResolver.LockRoleAsync(_db, request.RoleId);
         var minted = await _controlledUserSvc.ClassifyRoleAssignmentAsync(
             request.RoleId, request.CertificateAuthorityId, request.SpaceId, request.GroupId);
-        if (minted != null && _currentUser.User != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
+        if (minted != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
         {
             await tx.CommitAsync();
 
@@ -269,7 +272,8 @@ public class AdminRoleAssignmentController(
     /// Removing a controlled assignment is refused for every caller when no one other than the
     /// caller would still dominate its tier; otherwise non-super opens a ceremony.
     /// A removal made here revokes the SSH certificates of the user, or of the group's members,
-    /// on an SSH CA they could request from only through the role.
+    /// on an SSH CA they could request from only through the role. 401, with nothing changed,
+    /// when the caller's account cannot be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
@@ -279,6 +283,7 @@ public class AdminRoleAssignmentController(
     public async Task<IActionResult> Delete(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
+        if (_currentUser.User == null) return Unauthorized();
 
         var assignment = await _db.RoleAssignments
             .Include(ra => ra.Role)
@@ -291,11 +296,11 @@ public class AdminRoleAssignmentController(
         // demotes a controlled user — non-super routes it through a ceremony, with the last-user guard.
         var demoteTier = await _controlledUserSvc.ClassifyRoleAssignmentAsync(
             assignment.RoleId, assignment.CertificateAuthorityId, assignment.SpaceId, assignment.GroupId);
-        if (demoteTier != null && _currentUser.User != null
+        if (demoteTier != null
             && await _controlledUserSvc.CountDominatingControlledUsersAsync(demoteTier.Value, assignment.UserId ?? Guid.Empty,
                 actorUserId: _currentUser.User.Id, ignoreRoleAssignmentId: assignment.Id) == 0)
             return BadRequest(new { error = "Refusing to remove the last controlled user of this scope." });
-        if (demoteTier != null && _currentUser.User != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
+        if (demoteTier != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
         {
             if (!await _controlledUserSvc.CanInitiateAsync(_currentUser.User.Id, demoteTier.Value))
                 return StatusCode(403, new { error = "You cannot demote a privilege above your own tier." });

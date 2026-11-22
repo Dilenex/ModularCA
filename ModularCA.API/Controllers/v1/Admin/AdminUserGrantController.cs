@@ -67,7 +67,8 @@ public class AdminUserGrantController(
     /// from <see cref="Capabilities.All"/>. Requires step-up MFA because direct grants bypass
     /// the role/group catalog and immediately expand the target user's effective authorization.
     /// A controlled grant by a non-super opens a ceremony (202); 409 when the caller reset the
-    /// grantee's password or MFA in the last 30 days.
+    /// grantee's password or MFA in the last 30 days. 401, with nothing changed, when the caller's
+    /// account cannot be loaded (deleted or disabled while the request was in flight).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
@@ -77,6 +78,8 @@ public class AdminUserGrantController(
     public async Task<IActionResult> Create([FromBody] CreateUserGrantRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
+        // The controlled-user gate below is decided by the caller; without one it cannot be.
+        if (_currentUser.User == null) return Unauthorized();
 
         if (!Capabilities.All.Contains(request.Capability))
             return BadRequest(new { error = $"Unknown capability '{request.Capability}'. Must be one of: {string.Join(", ", Capabilities.All)}" });
@@ -114,7 +117,7 @@ public class AdminUserGrantController(
         // other actor must route it through a ControlledUserChange ceremony approved by a quorum
         // that dominates the affected tier.
         var minted = _controlledUserSvc.ClassifyCapabilityGrant(request.Capability, request.CertificateAuthorityId, request.SpaceId);
-        if (minted != null && _currentUser.User != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
+        if (minted != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
         {
             if (!await _controlledUserSvc.CanInitiateAsync(_currentUser.User.Id, minted.Value))
                 return StatusCode(403, new { error = "You cannot grant a privilege above your own tier. A higher-tier admin must initiate this." });
@@ -184,7 +187,7 @@ public class AdminUserGrantController(
     /// grant is refused for every caller when no one other than the caller and the grantee would
     /// still dominate its tier; otherwise non-super opens a ceremony. A revocation made here
     /// revokes the user's SSH certificates on an SSH CA they could request from only through
-    /// the grant.
+    /// the grant. 401, with nothing changed, when the caller's account cannot be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
@@ -194,6 +197,7 @@ public class AdminUserGrantController(
     public async Task<IActionResult> Delete(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
+        if (_currentUser.User == null) return Unauthorized();
 
         var grant = await _db.UserCapabilityGrants.FindAsync(id);
         if (grant == null)
@@ -203,10 +207,10 @@ public class AdminUserGrantController(
         // user — non-super must route it through a ceremony, and we hard-refuse removing the last
         // dominating controlled user of the scope.
         var demoteTier = _controlledUserSvc.ClassifyCapabilityGrant(grant.Capability, grant.CertificateAuthorityId, grant.SpaceId);
-        if (demoteTier != null && _currentUser.User != null
+        if (demoteTier != null
             && await _controlledUserSvc.CountDominatingControlledUsersAsync(demoteTier.Value, grant.UserId, actorUserId: _currentUser.User.Id) == 0)
             return BadRequest(new { error = "Refusing to remove the last controlled user of this scope." });
-        if (demoteTier != null && _currentUser.User != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
+        if (demoteTier != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
         {
             if (!await _controlledUserSvc.CanInitiateAsync(_currentUser.User.Id, demoteTier.Value))
                 return StatusCode(403, new { error = "You cannot demote a privilege above your own tier." });

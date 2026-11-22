@@ -158,4 +158,20 @@ export const adminCsr: ApiEndpoint[] = [
         responseDescription: 'Object with message, id, and reason.',
         notes: 'Only Pending or Approved requests that have not yet been issued can be cancelled. Enforces space isolation.',
     },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/requests/{id}/pkcs12',
+        summary: 'Download an issued request\'s certificate, its chain, and the private key the CA held for it as one PKCS#12 file. The held key is deleted in the same step. Requires step-up MFA.',
+        auth: 'Authorize (CaOperator)',
+        category: 'Admin CSR',
+        requestBody: [
+            { name: 'password', type: 'string', required: true, description: 'Password the PKCS#12 file is protected with, 8 to 256 characters' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for export-cert, issued for the request id' },
+        ],
+        responseDescription: 'The PKCS#12 file (application/x-pkcs12).',
+        notes: 'For a request whose key pair the server generated. The key can be downloaded once. The caller also needs manage access to the issued certificate. Returns 404 if the request does not exist, its CA belongs to a space the caller cannot access, or the caller may not manage the certificate; 400 for a password the server refuses; 409 { error, outcome } when the certificate is not issued yet, the key was already delivered, or no key was ever held. Refused with 503 in DR mode.',
+    },
 ];

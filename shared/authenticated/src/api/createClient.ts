@@ -80,6 +80,8 @@ export interface LoginResponse {
   mfaSetupRequired?: boolean;
   requiresMfa?: boolean;
   requirePasswordChange?: boolean;
+  /** Set with requirePasswordChange when the reason is an expired password. */
+  passwordExpired?: boolean;
   mfaToken?: string;
   method?: string;
   availableMethods?: string[];
@@ -594,11 +596,14 @@ export function createAuthClient(config: AuthClientConfig) {
         body: JSON.stringify({ username, password }),
       });
 
-      // Handle 403 with requirePasswordChange — not a fatal error, return it to the caller
+      // A password that must be replaced (forced change or expired) is not a fatal error: the
+      // caller shows the change form, which posts to /auth/change-password.
       if (resp.status === 403) {
         const body = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
-        if (body.requirePasswordChange) {
-          return { requirePasswordChange: true } as LoginResponse;
+        if (body.requirePasswordChange || body.passwordExpired) {
+          return body.passwordExpired
+            ? { requirePasswordChange: true, passwordExpired: true }
+            : { requirePasswordChange: true };
         }
         throw new Error(body.error || body.message || `Login failed (${resp.status})`);
       }

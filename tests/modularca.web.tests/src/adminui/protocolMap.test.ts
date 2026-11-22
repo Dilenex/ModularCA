@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    NO_SPACE, RELATION_LONG, RELATION_SHORT, caSummary, curveEmphasis, curvePath, curveStyle, filterCas, groupScrollTop, groupSize, inSpace,
+    NO_SPACE, RELATION_LONG, RELATION_SHORT, blockerOf, cannotRunCount, caSummary, curveEmphasis, curvePath, curveStyle, filterCas, groupScrollTop, groupSize, inSpace,
     isBoxInView, isGroupStart, nextOrderBy, orderForProtocol, pageScrollTop, pinsSelected, positionLine, relationState, relationsOf,
     selectionAnnouncement, spaceOptions, systemServes, toMapCa, usageCount, usageLine, viewWindow, withSelected,
     type MapCa, type RelationState,
@@ -61,22 +61,57 @@ describe('the state of one CA and one protocol', () => {
         expect(relationState([{ protocol: 'acme', enabled: true }], 'ACME', ALL_ON)).toBe('served');
         expect(systemServes('acme', ['ACME'])).toBe(true);
     });
+
+    it('cannot run, never served, when the server gives a reason; off instance-wide still says not served', () => {
+        const noAuth = { reason: 'EstNoAuthentication', message: 'EST on this CA has neither method on.' };
+        const rows = [{ protocol: 'EST', enabled: true, blockers: [noAuth] }];
+        expect(relationState(rows, 'EST', ALL_ON)).toBe('cannotRun');
+        expect(relationState(rows, 'EST', ['ACME'])).toBe('notServed');
+        expect(relationState([{ protocol: 'EST', enabled: false, blockers: [noAuth] }], 'EST', ALL_ON)).toBe('off');
+        expect(relationState([{ protocol: 'EST', enabled: true, blockers: [] }], 'EST', ALL_ON)).toBe('served');
+        expect(blockerOf(rows, 'est')).toEqual(noAuth);
+        expect(blockerOf(rows, 'ACME')).toBeNull();
+    });
+
+    it('counts the CAs that cannot run a protocol among those that use it', () => {
+        const stuck = ca('2', []);
+        stuck.rows = [{ protocol: 'SCEP', enabled: true, blockers: [{ reason: 'ScepRequiresRsaKey', message: 'x' }] }];
+        const cas = [ca('1', ['SCEP']), stuck];
+        expect(usageCount(cas, 'SCEP', ALL_ON)).toBe(2);
+        expect(cannotRunCount(cas, 'SCEP', ALL_ON)).toBe(1);
+        expect(cannotRunCount(cas, 'SCEP', ['ACME'])).toBe(0);
+    });
 });
 
 describe('how a state is drawn and said', () => {
-    it('draws a solid curve when served, a dashed one when not served, and none otherwise', () => {
+    it('draws a solid curve when served, a dotted one when unable to run, a dashed one when not served, and none otherwise', () => {
         expect(curveStyle('served')).toEqual({ dash: null });
+        expect(curveStyle('cannotRun')?.dash).toMatch(/^\d+ \d+$/);
         expect(curveStyle('notServed')?.dash).toMatch(/^\d+ \d+$/);
+        expect(curveStyle('cannotRun')?.dash).not.toBe(curveStyle('notServed')?.dash);
         expect(curveStyle('off')).toBeNull();
         expect(curveStyle('unreported')).toBeNull();
     });
 
     it('has different words for every state, short and long', () => {
-        const states: RelationState[] = ['served', 'notServed', 'off', 'unreported'];
-        expect(new Set(states.map((s) => RELATION_SHORT[s])).size).toBe(4);
-        expect(new Set(states.map((s) => RELATION_LONG[s])).size).toBe(4);
+        const states: RelationState[] = ['served', 'cannotRun', 'notServed', 'off', 'unreported'];
+        expect(new Set(states.map((s) => RELATION_SHORT[s])).size).toBe(5);
+        expect(new Set(states.map((s) => RELATION_LONG[s])).size).toBe(5);
         expect(RELATION_SHORT.notServed).toBe('Not served');
+        expect(RELATION_SHORT.cannotRun).toBe('Cannot run');
         expect(RELATION_LONG.notServed).toContain('switched off instance-wide');
+    });
+
+    it('says a protocol that cannot run in the CA\'s sentence, and its reason when it is selected', () => {
+        const stuck = ca('9', ['ACME']);
+        stuck.rows.push({ protocol: 'EST', enabled: true, blockers: [{ reason: 'EstNoAuthentication', message: 'Turn one on.' }] });
+        expect(caSummary(stuck, ['EST', 'ACME'], ALL_ON)).toBe('Enabled and served: ACME. Enabled but cannot run on this CA: EST.');
+        expect(selectionAnnouncement({ ca: stuck, protocol: 'EST', protocols: PROTOCOLS, systemProtocols: ALL_ON, listed: [stuck] }))
+            .toBe('EST settings for CA 9 are open below. It cannot run there: Turn one on.');
+        expect(selectionAnnouncement({ ca: stuck, protocol: 'ACME', protocols: PROTOCOLS, systemProtocols: ALL_ON, listed: [stuck] }))
+            .toBe('ACME settings for CA 9 are open below.');
+        expect(selectionAnnouncement({ ca: null, protocol: 'EST', protocols: PROTOCOLS, systemProtocols: ALL_ON, listed: [stuck] }))
+            .toContain('1 of 1 CA uses EST. 1 of them cannot run it.');
     });
 
     it('says a CA\'s protocols and their states in one sentence per state', () => {
@@ -111,6 +146,16 @@ describe('a CA of the hierarchy as the map reads it', () => {
         expect(toMapCa(raw, [{ protocol: 'EST', enabled: true }]).rows).toEqual([{ protocol: 'EST', enabled: true }]);
         expect(toMapCa(raw, []).rows).toEqual([]);
         expect(toMapCa(raw, null).rows).toHaveLength(2);
+    });
+
+    it('carries the server\'s reasons a protocol cannot run, and nothing for a row without any', () => {
+        const advisory = { reason: 'ProtocolProfilesNotAssigned', message: 'ACME on this CA has no profile.' };
+        const withReasons = { ...raw, protocolConfigs: [{ protocol: 'ACME', enabled: true, advisories: [advisory, { reason: 1 }] }, { protocol: 'EST', enabled: true, advisories: [] }] };
+        expect(toMapCa(withReasons).rows).toEqual([
+            { protocol: 'ACME', enabled: true, blockers: [advisory] },
+            { protocol: 'EST', enabled: true },
+        ]);
+        expect(relationState(toMapCa(withReasons).rows, 'ACME', ALL_ON)).toBe('cannotRun');
     });
 
     it('survives a CA with nothing on it', () => {
@@ -399,8 +444,17 @@ describe('the map component', () => {
         expect(map).toMatch(/const WarnMark[\s\S]{0,120}aria-hidden="true"/);
     });
 
+    it('draws a protocol that cannot run dotted, in the critical color, with a mark and words', () => {
+        expect(diagram).toContain("state === 'cannotRun' ? 'var(--crit)'");
+        expect(diagram).toMatch(/stroke="var\(--crit\)"[^>]*strokeDasharray="1 4"[^>]*\/><\/svg>\s*Dotted: enabled, but cannot run on that CA/);
+        expect(diagram).toContain('{cannotRun > 0 && <><CritMark /><span className="text-crit">{cannotRun} cannot run</span></>}');
+        expect(list).toContain("{state === 'cannotRun' && <CritMark />}");
+        expect(map).toMatch(/const CritMark[\s\S]{0,160}aria-hidden="true"/);
+    });
+
     it('tells the states of a chip apart by its border style and its words', () => {
         expect(list).toMatch(/served: 'border-solid /);
+        expect(list).toMatch(/cannotRun: 'border-dotted border-crit /);
         expect(list).toMatch(/notServed: 'border-dashed /);
         expect(list).toContain('{protocol}: {RELATION_SHORT[state]}');
     });
@@ -550,7 +604,9 @@ describe('the page around the map', () => {
 
     it('lets the heading of a protocol card wrap on a narrow screen, with each warning kept whole', () => {
         expect(page).toContain('className="w-full px-4 py-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-left hover:bg-hover bg-sunken transition-colors"');
-        expect(page).toContain('<span className="text-xs font-medium text-warn whitespace-nowrap">Cannot run on this CA</span>');
+        // Critical while the protocol is on, a warning before.
+        expect(page).toContain("<span className={`text-xs font-medium whitespace-nowrap ${config?.enabled ? 'text-crit' : 'text-warn'}`}>Cannot run on this CA</span>");
+        expect(page).toContain("severity={config?.enabled ? 'error' : 'warning'}");
         expect(page).toContain('<span className="text-xs text-ink-muted ml-auto min-w-0 truncate">Signing: {config.signingProfileName}</span>');
     });
 

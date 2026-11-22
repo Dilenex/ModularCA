@@ -14,7 +14,7 @@ import { StepUpOps } from '@shared/generated';
 import { ToggleField, inputClass, labelClass } from '@shared/components/forms';
 import ProtocolMap from './ProtocolMap';
 import ProtocolDefaults from './ProtocolDefaults';
-import { defaultsScope } from './protocolDefaultsModel';
+import { defaultsScope, issuableCertProfiles } from './protocolDefaultsModel';
 import { NO_SPACE, caIdOf, filterCas, inSpace, spaceOptions, toMapCa } from './protocolMapModel';
 import { advisoriesOf, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
 import {
@@ -539,7 +539,7 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                     <StatusBadge status="disabled" label="Not Configured" />
                 )}
                 {advisories.length > 0 && (
-                    <span className="text-xs font-medium text-warn whitespace-nowrap">Cannot run on this CA</span>
+                    <span className={`text-xs font-medium whitespace-nowrap ${config?.enabled ? 'text-crit' : 'text-warn'}`}>Cannot run on this CA</span>
                 )}
                 {openEnrollmentNotice(config, true) && (
                     <span className="text-xs font-medium text-warn whitespace-nowrap">No challenge password</span>
@@ -553,17 +553,22 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
             </button>
             {expanded && (
                 <div className="p-4 border-t border-line space-y-4">
+                    {/* Critical while the protocol is on and so refusing every request; a warning before it is. */}
                     {advisories.map((a) => (
                         <InlineNotice
                             key={a.reason}
-                            severity="warning"
+                            severity={config?.enabled ? 'error' : 'warning'}
                             notice={{ title: `${protocol} cannot run on this CA`, detail: a.message, code: a.reason }}
                         />
                     ))}
                     {/* Follows the picker, so it goes as soon as another profile is chosen. */}
                     {(() => {
                         const chosen = certProfiles.find((p: any) => p.id === form.certProfileId);
-                        const notice = systemProfileNotice({ protocol, certProfileName: chosen?.name ?? (form.certProfileId ? config?.certProfileName : null) });
+                        const notice = systemProfileNotice({
+                            protocol,
+                            certProfileName: chosen?.name ?? (form.certProfileId ? config?.certProfileName : null),
+                            certProfileInfrastructure: chosen ? chosen.isInfrastructure === true : config?.certProfileInfrastructure,
+                        });
                         return notice && (
                             <InlineNotice severity="warning"
                                 notice={{ title: `${protocol} issues under a system profile`, detail: notice.message, code: notice.reason }} />
@@ -611,7 +616,13 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                                                 {config?.certProfileName || form.certProfileId} (profile list unavailable)
                                             </option>
                                         )}
-                                        {certProfiles.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                                        {/* An infrastructure profile is not offered; a row that names one keeps it, marked, until another is chosen. */}
+                                        {!certProfilesFailed && form.certProfileId && certProfiles.some((p: any) => p.id === form.certProfileId && p.isInfrastructure) && (
+                                            <option value={form.certProfileId} disabled>
+                                                {certProfiles.find((p: any) => p.id === form.certProfileId)?.name} (kept for the system; choose another)
+                                            </option>
+                                        )}
+                                        {issuableCertProfiles(certProfiles).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
                                     </select>
                                 </div>
                             </>

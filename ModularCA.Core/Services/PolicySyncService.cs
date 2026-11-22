@@ -102,7 +102,9 @@ public class PolicySyncService : IPolicySyncService
     /// the same transaction as the save (<see cref="CertificateExpiry.SaveAndRecomputeAsync"/>).
     /// An entry that would create or update a profile with a key usage or extended key usage the
     /// OID catalog does not hold, or with <c>anyExtendedKeyUsage</c>, is skipped with an error
-    /// naming the usage (<see cref="UsageProblemAsync"/>); the other entries are synced.
+    /// naming the usage (<see cref="UsageProblemAsync"/>); the other entries are synced. So is an
+    /// end-entity profile whose key usages would leave every key it allows nothing it can perform
+    /// (<see cref="KeyUsageProblemAsync"/>, <c>MCA-CFG-024</c>).
     /// </summary>
     private async Task<PolicySyncResult> SyncCertProfilesAsync(string yamlContent)
     {
@@ -176,6 +178,11 @@ public class PolicySyncService : IPolicySyncService
                         CtEnabled = yamlProfile.CtEnabled
                     };
                     ApplyExpiryWarnings(entity, expiry);
+                    if (await KeyUsageProblemAsync(entity) is string keyUsageProblem)
+                    {
+                        result.Errors.Add($"Cert profile '{yamlProfile.Name}' was not synced: {keyUsageProblem}");
+                        continue;
+                    }
                     _db.CertProfiles.Add(entity);
                     result.Created++;
                     _logger.LogInformation("Creating cert profile: {Name}", yamlProfile.Name);
@@ -207,6 +214,12 @@ public class PolicySyncService : IPolicySyncService
                     if (await UsageProblemAsync(yamlProfile, existing) is string usageProblem)
                     {
                         result.Errors.Add($"Cert profile '{existing.Name}' was not updated: {usageProblem}");
+                        continue;
+                    }
+                    changed.AllowedKeyAlgorithms = yamlProfile.AllowedKeyAlgorithms ?? "[]";
+                    if (await KeyUsageProblemAsync(changed) is string keyUsageProblem)
+                    {
+                        result.Errors.Add($"Cert profile '{existing.Name}' was not updated: {keyUsageProblem}");
                         continue;
                     }
 
@@ -264,6 +277,22 @@ public class PolicySyncService : IPolicySyncService
         _usageCatalog ??= await CertProfileUsageCatalog.LoadAsync(_db);
         return _usageCatalog.Problem(yaml.KeyUsages, yaml.ExtendedKeyUsages, existing?.KeyUsages, existing?.ExtendedKeyUsages) is string problem
             ? $"{problem} ({ErrorCodes.CertProfileUsageNotInCatalog})"
+            : null;
+    }
+
+    /// <summary>
+    /// Why <paramref name="candidate"/>, as the file would write it, could issue no certificate,
+    /// or null: the check the console's create and update run (<see cref="CertProfileKeyUsageCheck"/>),
+    /// with the <c>MCA-CFG-024</c> code appended so the sync's error can be looked up like the
+    /// API's. The catalog is read at most once per sync, and not for a CA profile.
+    /// </summary>
+    private async Task<string?> KeyUsageProblemAsync(CertProfileEntity candidate)
+    {
+        if (candidate.IsCaProfile)
+            return null;
+        _usageCatalog ??= await CertProfileUsageCatalog.LoadAsync(_db);
+        return await CertProfileKeyUsageCheck.RefusalAsync(_db, candidate, _usageCatalog) is { } refusal
+            ? $"{refusal.Message} {refusal.Remediation} ({ErrorCodes.KeyUsageUnusableForKey})"
             : null;
     }
 

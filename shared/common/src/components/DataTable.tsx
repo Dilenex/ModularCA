@@ -23,7 +23,7 @@ import { sortRows } from '../tableSort';
 import { findRows } from '../tableFind';
 import { tableColumnTracks } from '../tableTracks';
 import type { SortSpec } from '../tableQuery';
-import { cardLayout, sortFromOptionValue, sortOptionValue, type CardRole } from '../tableCard';
+import { CARD_PANEL_ATTRIBUTE, cardLayout, cardTapOpens, sortFromOptionValue, sortOptionValue, type CardRole } from '../tableCard';
 import { useNarrowScreen } from '../hooks/useNarrowScreen';
 
 /* ── public API ───────────────────────────────────────────────────────────── */
@@ -573,8 +573,9 @@ export function DataTable<Row>({
                             else if (detailPath) navigate(detailPath(r));
                         };
                         const onCardClick = hasRowOpen
-                            ? (e: React.MouseEvent) => {
-                                if ((e.target as HTMLElement).closest('button,input,a,select,textarea,label')) return;
+                            ? (e: React.MouseEvent<HTMLLIElement>) => {
+                                // Not from a control, and not from inside this card's expanded panel.
+                                if (!cardTapOpens<Element>(e.target as Element, e.currentTarget)) return;
                                 open();
                             }
                             : undefined;
@@ -639,7 +640,7 @@ export function DataTable<Row>({
                                     )}
                                 </div>
                                 {isExp && renderExpanded && (
-                                    <div className="mt-3 -mx-3 -mb-3 border-t border-line bg-sunken px-3 py-3 cursor-auto">
+                                    <div {...{ [CARD_PANEL_ATTRIBUTE]: '' }} className="mt-3 -mx-3 -mb-3 border-t border-line bg-sunken px-3 py-3 cursor-auto">
                                         {renderExpanded(r)}
                                     </div>
                                 )}

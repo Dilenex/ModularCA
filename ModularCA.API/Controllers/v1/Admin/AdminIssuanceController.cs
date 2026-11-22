@@ -562,7 +562,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                 return profileCheckReissue;
 
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, request.CertificateId.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
             // Interactive admin reissue: same reasoning as the issue path above — an operator who
             // can see the space ceiling is refused by it rather than handed a shorter certificate.
@@ -639,7 +639,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// profile.use capability, and step-up MFA before delegating to the issuance service.
         /// The body's <c>SerialNumber</c> must name the same number as the route's, which is
         /// what the CA-scoped policy authorized; either may be in whole octets or in the minimal
-        /// form of 0.4.5 and earlier.
+        /// form of 0.4.5 and earlier. The audit record's <c>OriginalSerial</c> is in the stored
+        /// form, however it was typed.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("serial/{serial}/reissue")]
@@ -667,7 +668,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                 return profileCheckReissueSn;
 
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, request.SerialNumber))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
             // Interactive admin reissue; see ReissueCertId.
             var reissueResult = await _certificateIssuanceService.ReissueCertificateAsync(
@@ -701,7 +702,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                 "Certificate", certEntry.SerialNumber,
                 new
                 {
-                    OriginalSerial = request.SerialNumber,
+                    OriginalSerial = CertificateUtil.SerialForAudit(request.SerialNumber),
                     SubjectDN = certEntry.SubjectDN,
                     NewSubjectDn = request.NewSubjectDn,
                     NewSans = request.NewSans,
@@ -770,7 +771,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                 return profileCheckReissueCsr;
 
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, request.CsrId.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
             // Interactive admin reissue; see ReissueCertId.
             var reissueResult = await _certificateIssuanceService.ReissueCertificateAsync(

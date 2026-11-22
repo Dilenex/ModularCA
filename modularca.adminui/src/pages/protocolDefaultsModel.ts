@@ -16,6 +16,11 @@ export interface ProtocolDefault {
     storedCertProfileId: string | null;
     source: 'space' | 'instance' | 'builtIn';
     takesProfile: boolean;
+    /**
+     * The profile the deciding row names when it can no longer be a default, so a new CA gets
+     * the built-in choice instead; the row itself is unchanged. Null or absent otherwise.
+     */
+    setAsideCertProfileName?: string | null;
 }
 
 /** A certificate profile as the profile list reports it. */
@@ -25,16 +30,12 @@ export interface DefaultableProfile {
     isCaProfile?: boolean;
     spaceId?: string | null;
     certificateAuthorityId?: string | null;
+    /**
+     * The server keeps it for the system's own certificates: found by name, named by a CA for
+     * its timestamp signer, OCSP responder or CMP signer, or listing time stamping or OCSP signing.
+     */
+    isInfrastructure?: boolean;
 }
-
-/**
- * The profiles the application finds by name for its own certificates; none may be a default
- * (SystemCertProfiles on the server, which refuses them too).
- */
-export const SYSTEM_PROFILE_NAMES: readonly string[] = [
-    'TSA Certificate Profile', 'OCSP Responder Certificate Profile', 'CMP Signer Certificate Profile',
-    'Web TLS Certificate Profile', 'Main CA Certificate Profile',
-];
 
 /**
  * The space whose defaults are shown, from the Space dropdown: null, the instance, for "All
@@ -46,16 +47,38 @@ export function defaultsScope(spaceFilter: string): string | null {
 
 /**
  * The profiles that may be a default for the scope: for end-entity certificates, bound to no
- * CA, not a system profile, and instance-wide or of the space itself. Sorted by name, ignoring
- * case, in a new array: the one given is left as it was.
+ * CA, not an infrastructure profile (as the server marks it, by role and kind; it refuses one
+ * too), and instance-wide or of the space itself. Sorted by name, ignoring case, in a new
+ * array: the one given is left as it was.
  */
 export function defaultableProfiles<T extends DefaultableProfile>(profiles: readonly T[], spaceId: string | null): T[] {
     return profiles
         .filter((p) => !p.isCaProfile
             && !p.certificateAuthorityId
-            && !SYSTEM_PROFILE_NAMES.includes(p.name)
+            && !p.isInfrastructure
             && (!p.spaceId || p.spaceId === spaceId))
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+/**
+ * The profiles a CA's protocol may issue under, as its card offers them: every profile but an
+ * infrastructure one, which the server refuses there too. The order given is kept.
+ */
+export function issuableCertProfiles<T extends Pick<DefaultableProfile, 'isInfrastructure'>>(profiles: readonly T[]): T[] {
+    return profiles.filter((p) => !p.isInfrastructure);
+}
+
+/**
+ * The amber notice for a stored default whose profile can no longer be one, so new CAs get the
+ * built-in choice; null when nothing is set aside. Between 20 and 40 words.
+ */
+export function setAsideNotice(item: Pick<ProtocolDefault, 'protocol' | 'setAsideCertProfileName'>): { title: string; detail: string } | null {
+    const name = item.setAsideCertProfileName;
+    if (!name) return null;
+    return {
+        title: `The stored ${item.protocol} default is not used`,
+        detail: `"${name}" is kept for the system's own certificates or no longer fits this scope, so new CAs get the built-in choice instead. Choose another profile, then save.`,
+    };
 }
 
 /** Where the default shown comes from, in a sentence. */

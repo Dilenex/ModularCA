@@ -216,7 +216,7 @@ const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, onChange }) =
                             inputMode="numeric"
                             value={data.jwtExpirationMinutes}
                             onChange={e => { const v = e.target.value.replace(/\D/g, ''); onChange({ ...data, jwtExpirationMinutes: v === '' ? ('' as any) : parseInt(v) }); }}
-                            onBlur={() => { if (!data.jwtExpirationMinutes) onChange({ ...data, jwtExpirationMinutes: 30 }); }}
+                            onBlur={() => { if (!data.jwtExpirationMinutes) onChange({ ...data, jwtExpirationMinutes: 15 }); }}
                             className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-ink focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent"
                         />
                     </div>

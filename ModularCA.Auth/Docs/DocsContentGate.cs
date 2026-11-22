@@ -114,28 +114,49 @@ public static partial class DocsContentGate
         => ContentFileName().IsMatch(name) && !name.Equals(DocsContentManifest.FileName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Whether a request path reaches for the gated content directory, in any spelling. A path
-    /// under <c>/docs</c> counts when any of its segments is <c>content</c> in any letter case, or
-    /// is a dot segment, with <c>/</c> and <c>\</c> both taken as separators and the Windows
-    /// spellings of a name (trailing dots or spaces, a stream suffix) folded in: a file system that
-    /// ignores case, or a path the file provider would normalize, must not be a way around the gate.
+    /// Whether a request path reaches for the gated content directory, in any spelling a file
+    /// system could resolve into <c>docs/content</c>. The path is split on <c>/</c> and <c>\</c>
+    /// and every segment, the first included, is read the way Windows reads a name (see
+    /// <see cref="FoldSegment"/>). The path is content when a segment that reads as <c>docs</c>
+    /// is followed, anywhere later, by one that reads as <c>content</c> or by a dot segment.
+    /// Dot segments are not resolved: resolving can only remove segments, never reorder them, so
+    /// a path that could land inside <c>docs/content</c> always has the two names in that order,
+    /// whatever stands before, between or after them. A path that is content without being the
+    /// exact <c>/docs/content/&lt;listed file&gt;</c> spelling is refused, so a doubtful path
+    /// counts as content.
     /// </summary>
     /// <param name="path">The request path, already URL-decoded.</param>
     public static bool IsContentPath(string? path)
     {
         if (string.IsNullOrEmpty(path))
             return false;
-        var segments = path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length < 2 || !segments[0].Trim().Equals("docs", StringComparison.OrdinalIgnoreCase))
-            return false;
-        return segments.Skip(1).Any(s =>
+        var underDocs = false;
+        foreach (var raw in path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
         {
-            // Windows ignores trailing dots and spaces in a name and reads "name:stream" as the
-            // file "name".
-            var colon = s.IndexOf(':');
-            var segment = (colon < 0 ? s : s[..colon]).Trim().TrimEnd('.', ' ');
-            return segment.Length == 0 || segment.Equals("content", StringComparison.OrdinalIgnoreCase);
-        });
+            var segment = FoldSegment(raw);
+            if (underDocs && (segment.Length == 0 || segment.Equals("content", StringComparison.OrdinalIgnoreCase)))
+                return true;
+            if (segment.Equals("docs", StringComparison.OrdinalIgnoreCase))
+                underDocs = true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// One path segment as a Windows file system would read it: <c>name:stream</c> is the file
+    /// <c>name</c>, and trailing dots and spaces are ignored. Surrounding white space of any kind
+    /// is dropped as well, which is more than Windows does and errs toward the gate. A dot segment
+    /// (<c>.</c>, <c>..</c>, or dots and spaces only) folds to the empty string.
+    /// </summary>
+    /// <param name="segment">The segment, with no separator in it.</param>
+    private static string FoldSegment(string segment)
+    {
+        var colon = segment.IndexOf(':');
+        var name = (colon < 0 ? segment : segment[..colon]).TrimStart();
+        var end = name.Length;
+        while (end > 0 && (name[end - 1] == '.' || char.IsWhiteSpace(name[end - 1])))
+            end--;
+        return name[..end];
     }
 
     /// <summary>

@@ -128,7 +128,7 @@ public class AdminWhitelistController(
         if (_currentUser.User == null) return Unauthorized();
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.CreateWhitelist, null))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
         if (request == null)
             return BadRequest(new { error = "Request body is required." });
@@ -221,7 +221,7 @@ public class AdminWhitelistController(
         if (_currentUser.User == null) return Unauthorized();
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateWhitelist, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
         if (request == null)
             return BadRequest(new { error = "Request body is required." });
@@ -296,7 +296,7 @@ public class AdminWhitelistController(
         if (_currentUser.User == null) return Unauthorized();
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.DeleteWhitelist, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
         // Peek at the row first so we can distinguish "system default" from "not found"
         // after the service refuses to delete. GetByIdAsync reads directly from the DB.
@@ -353,7 +353,7 @@ public class AdminWhitelistController(
 
         // One token covers the batch — validated for the operation with a null target.
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.DeleteWhitelist, null))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
         if (request?.Ids == null || request.Ids.Count == 0)
             return BadRequest(new { error = "At least one id is required." });
@@ -405,7 +405,7 @@ public class AdminWhitelistController(
 
         // One token covers the batch — validated for the operation with a null target.
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateWhitelist, null))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
         if (request?.Ids == null || request.Ids.Count == 0)
             return BadRequest(new { error = "At least one id is required." });

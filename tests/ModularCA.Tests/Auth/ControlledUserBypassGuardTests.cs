@@ -486,6 +486,85 @@ public class ControlledUserBypassGuardTests
         Assert.False(w.Db.CaGroupMembers.Any(m => m.GroupId == w.A1Admin.Id && m.UserId == a1Target));
     }
 
+    /// <summary>
+    /// Removes <paramref name="userId"/> the way a deletion does: kept as a hidden deleted record
+    /// when <paramref name="retained"/> (history names it), otherwise gone; either way holding
+    /// nothing.
+    /// </summary>
+    private static void DeleteAccount(ControlledUserWorld w, Guid userId, bool retained)
+    {
+        w.Db.CaGroupMembers.RemoveRange(w.Db.CaGroupMembers.Where(m => m.UserId == userId));
+        w.Db.UserCapabilityGrants.RemoveRange(w.Db.UserCapabilityGrants.Where(g => g.UserId == userId));
+        w.Db.RoleAssignments.RemoveRange(w.Db.RoleAssignments.Where(ra => ra.UserId == userId));
+        var user = w.Db.Users.Single(u => u.Id == userId);
+        if (retained)
+        {
+            user.IsDeleted = true;
+            user.IsActive = false;
+        }
+        else
+            w.Db.Users.Remove(user);
+        w.Db.SaveChanges();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_promotion_whose_account_was_deleted_after_approval_expires_and_grants_nothing(bool retained)
+    {
+        var w = new ControlledUserWorld();
+        var initiator = SpaceOperator(w, "op-initiator");
+        var approver = SpaceOperator(w, "op-approver");
+        var minted = new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = w.SpaceA };
+        var spaceOps = w.Group("space-a-operators", w.SpaceA, null, null);
+        w.Db.RoleAssignments.Add(new RoleAssignmentEntity { RoleId = w.Role(Capabilities.CaManage).Id, GroupId = spaceOps.Id });
+        w.Db.SaveChanges();
+        var role = w.Role(Capabilities.CaManage);
+        var target = w.User("leaver", w.A1Requester);
+
+        var grant = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters
+        {
+            ChangeType = "GrantCapability", TargetUserId = target, Capability = Capabilities.CaManage, SpaceId = w.SpaceA,
+        }, minted, initiator, approver);
+        var assign = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters
+        {
+            ChangeType = "AssignRole", TargetUserId = target, RoleId = role.Id, SpaceId = w.SpaceA,
+        }, minted, initiator, approver);
+        var member = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters
+        {
+            ChangeType = "AddGroupMember", TargetUserId = target, GroupId = spaceOps.Id,
+        }, (await w.Controlled.ClassifyGroupAsync(spaceOps))!.Value, initiator, approver);
+
+        DeleteAccount(w, target, retained);
+
+        foreach (var ceremony in new[] { grant, assign, member })
+        {
+            var ex = await Assert.ThrowsAsync<ControlledUserChangeRefusedException>(() => w.Controlled.ApplyApprovedAsync(ceremony.Id));
+            Assert.True(ex.CeremonyExpired);
+            Assert.Contains("the account no longer exists", ex.Message);
+            Assert.Equal("Expired", w.Db.KeyCeremonies.Single(c => c.Id == ceremony.Id).Status);
+        }
+        Assert.False(w.Db.UserCapabilityGrants.Any(g => g.UserId == target));
+        Assert.False(w.Db.RoleAssignments.Any(ra => ra.UserId == target));
+        Assert.False(w.Db.CaGroupMembers.Any(m => m.UserId == target));
+    }
+
+    [Fact]
+    public async Task A_deletion_whose_account_is_already_gone_expires_instead_of_reporting_it_applied()
+    {
+        var w = new ControlledUserWorld();
+        var target = w.User("a1-target", w.A1Admin);
+        var minted = (await w.Controlled.GetDeletionTierAsync(target))!.Value;
+        var ceremony = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters { ChangeType = "DeleteUser", TargetUserId = target },
+            minted, w.A1AdminUser, w.User("a1-approver", w.A1Admin));
+
+        DeleteAccount(w, target, retained: true);
+
+        var ex = await Assert.ThrowsAsync<ControlledUserChangeRefusedException>(() => w.Controlled.ApplyApprovedAsync(ceremony.Id));
+        Assert.True(ex.CeremonyExpired);
+        Assert.Equal("Expired", w.Db.KeyCeremonies.Single(c => c.Id == ceremony.Id).Status);
+    }
+
     [Fact]
     public async Task An_approval_whose_approver_was_deactivated_or_demoted_no_longer_counts()
     {

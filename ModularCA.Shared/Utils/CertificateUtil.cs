@@ -706,6 +706,20 @@ public static class CertificateUtil
     }
 
     /// <summary>
+    /// The serial an audit record names for serial text a caller sent: the stored form
+    /// (<see cref="NormalizeSerialForLookup"/>) when the text is a hexadecimal serial in any
+    /// spelling (any case, leading zeros, colons, dashes or spaces), so a search of the audit log
+    /// for the serial finds the record. Text that is not a serial is returned exactly as sent,
+    /// so a refused request is on record as it was typed. Null stays null.
+    /// </summary>
+    /// <param name="serial">The serial as the caller sent it.</param>
+    public static string? SerialForAudit(string? serial)
+    {
+        var stored = NormalizeSerialForLookup(serial);
+        return stored.Length > 0 && stored.All(Uri.IsHexDigit) ? stored : serial;
+    }
+
+    /// <summary>
     /// A serial number as people read it: whole octets. Since 0.4.6 that is the stored form, so
     /// this changes nothing for a stored serial; it still adds the leading zero to text in the
     /// minimal form of 0.4.5 and earlier (an old audit record, an old link).

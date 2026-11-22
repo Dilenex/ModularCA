@@ -46,7 +46,9 @@ public class AdminProtocolDefaultsController(
     /// (<c>enabled</c>, <c>certProfileId</c>, <c>certProfileName</c>), where it comes from
     /// (<c>source</c>: <c>space</c>, <c>instance</c> or <c>builtIn</c>), the profile the deciding
     /// row itself names (<c>storedCertProfileId</c>, null when it leaves the choice to the
-    /// built-in rule), and whether the protocol issues under a profile at all
+    /// built-in rule), the profile the row names when it can no longer be a default and the
+    /// built-in one is used instead (<c>setAsideCertProfileName</c>; the row is not changed),
+    /// and whether the protocol issues under a profile at all
     /// (<c>takesProfile</c>). 403 for a caller who may not manage CAs in the scope; 404 for a
     /// space that does not exist.
     /// </summary>
@@ -61,10 +63,14 @@ public class AdminProtocolDefaultsController(
     /// <summary>
     /// Sets one protocol's default for a scope: the instance when the body names no space. The
     /// certificate profile must be a leaf profile bound to no CA, not one the application keeps
-    /// for its own certificates, and instance-wide or of the space itself (400 otherwise); null
-    /// leaves the profile to the built-in rule. Requires a step-up token for
-    /// <c>update-protocol-config</c> whose target is the space id, or <c>instance</c>. Answers
-    /// with the scope's defaults as <see cref="Get"/> does.
+    /// for its own certificates, and instance-wide or of the space itself (400 otherwise; an
+    /// infrastructure profile, <see cref="InfrastructureCertProfiles.WhyInfrastructureAsync"/>,
+    /// with code <c>MCA-CFG-025</c>); null leaves the profile to the built-in rule. <c>enabled</c>
+    /// left out keeps the switch as it stands: the scope's own row's value, or, for a scope with no
+    /// row yet, the value it inherits (<see cref="Get"/>'s <c>enabled</c>); an explicit
+    /// <c>false</c> turns it off. Requires a step-up token for <c>update-protocol-config</c> whose
+    /// target is the space id, or <c>instance</c>. Answers with the scope's defaults as
+    /// <see cref="Get"/> does.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{protocol}")]
@@ -85,17 +91,22 @@ public class AdminProtocolDefaultsController(
             // A profile of another space reads as missing, so its existence is not told.
             if (profile == null || (profile.SpaceId != null && profile.SpaceId != spaceId))
                 return BadRequest(new { error = "Certificate profile not found." });
-            if (!ProtocolDefaults.MayBeDefault(profile, spaceId))
-                return BadRequest(new { error = $"'{profile.Name}' cannot be a default: choose a certificate profile for end-entity certificates that is bound to no CA and is not one the system keeps for its own certificates." });
+            if (await ProtocolDefaults.WhyNotDefaultAsync(db, profile, spaceId, HttpContext.RequestAborted) is string refusal)
+                return ProtocolDefaults.MayBeDefault(profile, spaceId)
+                    ? BadRequest(new { error = refusal, code = ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault })
+                    : BadRequest(new { error = refusal });
         }
 
         var row = await db.ProtocolDefaults.FirstOrDefaultAsync(d => d.SpaceId == spaceId && d.Protocol == name);
         if (row == null)
         {
-            row = new ProtocolDefaultEntity { SpaceId = spaceId, Protocol = name };
+            var inForce = request.Enabled
+                ?? (await ProtocolDefaults.ResolveAsync(db, spaceId, cancellationToken: HttpContext.RequestAborted)).Single(d => d.Protocol == name).Enabled;
+            row = new ProtocolDefaultEntity { SpaceId = spaceId, Protocol = name, IsEnabled = inForce };
             db.ProtocolDefaults.Add(row);
         }
-        row.IsEnabled = request.Enabled;
+        else if (request.Enabled is { } enabled)
+            row.IsEnabled = enabled;
         row.CertProfileId = profile?.Id;
         row.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
@@ -176,6 +187,7 @@ public class AdminProtocolDefaultsController(
                 certProfileId = ProtocolDefaults.TakesProfile(d.Protocol) ? d.CertProfileId : null,
                 certProfileName = ProtocolDefaults.TakesProfile(d.Protocol) ? d.CertProfileName : null,
                 storedCertProfileId = d.StoredCertProfileId,
+                setAsideCertProfileName = d.SetAsideCertProfileName,
                 source = d.Source,
                 takesProfile = ProtocolDefaults.TakesProfile(d.Protocol),
             }),
@@ -194,8 +206,12 @@ public class ProtocolDefaultUpdateRequest
     /// <summary>The space whose default this is; null or absent for the instance's.</summary>
     public Guid? SpaceId { get; set; }
 
-    /// <summary>Whether the protocol is switched on for a new CA. A protocol that cannot run on the CA's key still starts off.</summary>
-    public bool Enabled { get; set; } = true;
+    /// <summary>
+    /// Whether the protocol is switched on for a new CA. A protocol that cannot run on the CA's
+    /// key still starts off. Null or left out keeps the value in force for the scope; an explicit
+    /// <c>false</c> turns it off.
+    /// </summary>
+    public bool? Enabled { get; set; }
 
     /// <summary>The certificate profile a new CA's protocol issues under; null leaves it to the built-in rule. Ignored for OCSP.</summary>
     public Guid? CertProfileId { get; set; }

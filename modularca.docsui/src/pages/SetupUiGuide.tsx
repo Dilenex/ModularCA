@@ -176,8 +176,15 @@ export default function SetupUiGuide() {
                     <li><strong>SLH-DSA (FIPS 205):</strong> 128f, 128s, 192f, 192s, 256f, 256s (post-quantum hash-based, formerly SPHINCS+). The three s sets are marked high compute: a key, and every signature made with it, takes seconds</li>
                 </ul>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Validity (Years):</strong> Root CA certificate lifetime (default: 10 years)</li>
+                    <li><strong>Validity Period (years):</strong> Root CA certificate lifetime (default: 25 years)</li>
                 </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    The step warns beside Ed25519, ML-DSA and SLH-DSA that browsers do not accept such a
+                    root. Where this server&apos;s platform cannot check a certificate chain signed with
+                    the chosen algorithm, it also says that certificate sign-in and mTLS will refuse every
+                    certificate issued under that root. On Windows that is the case for Ed25519. Neither
+                    warning stops the wizard.
+                </p>
                 <div className="border-l-4 border-accent bg-accent-soft p-4 rounded-r mb-3">
                     <p className="text-ink text-sm">
                         <span className="font-semibold">Post-Quantum Cryptography:</span> ML-DSA and SLH-DSA
@@ -248,7 +255,12 @@ export default function SetupUiGuide() {
                     <li><strong>EST:</strong> Enrollment over Secure Transport (default: off)</li>
                     <li><strong>SCEP:</strong> Simple Certificate Enrollment Protocol (default: off)</li>
                     <li><strong>CMP:</strong> Certificate Management Protocol (default: off)</li>
+                    <li><strong>MSAE:</strong> Windows autoenrollment (default: off)</li>
                 </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    These switches are for the whole instance. SCEP runs only on a CA whose key is RSA, so
+                    with any other root key the root CA starts with SCEP off, whatever is ticked here.
+                </p>
                 <p className="text-ink leading-relaxed mb-3">
                     Ticking ACME asks one more question: <strong>Will ACME clients be on a private
                     network?</strong> The default is <em>No</em>, and HTTP-01 validation then refuses
@@ -274,7 +286,7 @@ export default function SetupUiGuide() {
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Max Failed Login Attempts:</strong> Account lockout threshold (default: 5)</li>
                     <li><strong>Lockout Duration:</strong> Minutes to lock account after threshold (default: 15)</li>
-                    <li><strong>JWT Lifetime:</strong> Session token expiration in minutes (default: 30)</li>
+                    <li><strong>JWT Lifetime:</strong> Access token lifetime in minutes (default: 15)</li>
                     <li><strong>Enable Swagger:</strong> Expose the OpenAPI/Swagger UI (default: off)</li>
                 </ul>
             </section>
@@ -370,8 +382,8 @@ export default function SetupUiGuide() {
                     <li>Database schema is applied (migrations)</li>
                     <li>Root CA key pair is generated and stored in the keystore</li>
                     <li>Root CA self-signed certificate is created</li>
-                    <li>System Signing CA (intermediate) is created for infrastructure certificates</li>
-                    <li>Web TLS certificate is issued using the System Signing CA</li>
+                    <li>The system signing CA is created: a self-signed root of its own, which signs the instance&apos;s keystore files and is not part of the CA hierarchy</li>
+                    <li>The Web TLS certificate is issued by the root CA, at the first start after setup</li>
                     <li>Administrator account is created</li>
                     <li>The first space, the system groups and the instance CA policy are initialized</li>
                     <li>Configuration files are written (db.yaml, config.yaml, bootstrap.yaml)</li>

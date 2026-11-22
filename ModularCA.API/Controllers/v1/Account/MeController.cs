@@ -285,10 +285,30 @@ namespace ModularCA.API.Controllers.v1.Account
             return Ok(result);
         }
 
+        /// <summary>The longest preference key accepted, in characters (the column's length).</summary>
+        public const int MaxPreferenceKeyLength = 200;
+
+        /// <summary>
+        /// The largest preference value accepted, in UTF-8 bytes of its JSON text. A table layout
+        /// or a tour record is well under 1 KB; a table's saved views are the largest value the
+        /// consoles write.
+        /// </summary>
+        public const int MaxPreferenceValueBytes = 8 * 1024;
+
+        /// <summary>
+        /// The most preference keys one account may hold. The consoles write about two per table
+        /// (layout and saved views) plus one per tour, which is well under this.
+        /// </summary>
+        public const int MaxPreferencesPerUser = 500;
+
         /// <summary>
         /// Upserts a single UI preference for the calling user. The body is an opaque JSON value
         /// owned by the client feature (stored verbatim). Used to sync table column layouts across
-        /// browsers/devices.
+        /// browsers/devices. Refused with 400 (<see cref="ModularCA.Shared.Errors.ErrorCodes.RequestInvalid"/>)
+        /// for an empty key or one longer than <see cref="MaxPreferenceKeyLength"/> characters, a
+        /// value over <see cref="MaxPreferenceValueBytes"/> bytes, or a new key when the account
+        /// already holds <see cref="MaxPreferencesPerUser"/>; a refused write leaves the stored
+        /// value as it was. Replacing the value of a key already held is never refused for the count.
         /// </summary>
         /// <param name="key">App-defined preference key, e.g. "table:certificates" (max 200 chars).</param>
         /// <param name="value">The JSON value to store for this key.</param>
@@ -300,13 +320,30 @@ namespace ModularCA.API.Controllers.v1.Account
             if (!_currentUser.IsAuthenticated || _currentUser.User == null)
                 return Unauthorized();
 
-            if (string.IsNullOrWhiteSpace(key) || key.Length > 200)
-                return BadRequest(new { error = "Preference key is required and must be 200 characters or fewer." });
+            if (string.IsNullOrWhiteSpace(key) || key.Length > MaxPreferenceKeyLength)
+                return BadRequest(new
+                {
+                    error = $"Preference key is required and must be {MaxPreferenceKeyLength} characters or fewer.",
+                    code = ModularCA.Shared.Errors.ErrorCodes.RequestInvalid,
+                });
 
             var userId = _currentUser.User.Id;
             var json = value.GetRawText();
+            if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxPreferenceValueBytes)
+                return BadRequest(new
+                {
+                    error = $"A preference value must be {MaxPreferenceValueBytes / 1024} KB or smaller.",
+                    code = ModularCA.Shared.Errors.ErrorCodes.RequestInvalid,
+                });
 
             var existing = await _db.UserPreferences.FirstOrDefaultAsync(p => p.UserId == userId && p.Key == key);
+            if (existing == null
+                && await _db.UserPreferences.CountAsync(p => p.UserId == userId) >= MaxPreferencesPerUser)
+                return BadRequest(new
+                {
+                    error = $"An account can store at most {MaxPreferencesPerUser} preferences.",
+                    code = ModularCA.Shared.Errors.ErrorCodes.RequestInvalid,
+                });
             if (existing == null)
             {
                 _db.UserPreferences.Add(new UserPreferenceEntity

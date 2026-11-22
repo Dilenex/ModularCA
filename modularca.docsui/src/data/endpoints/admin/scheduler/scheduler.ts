@@ -35,7 +35,7 @@ export const adminScheduler: ApiEndpoint[] = [
         ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
-            { name: 'X-Step-Up-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=update-scheduler-job.' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=update-scheduler-job.' },
         ],
         responseDescription: 'Update confirmation with the refreshed job entry. Audit event: SchedulerJobUpdated.',
     },
@@ -47,7 +47,7 @@ export const adminScheduler: ApiEndpoint[] = [
         category: 'Admin Scheduler',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
-            { name: 'X-Step-Up-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=run-scheduler-job.' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=run-scheduler-job.' },
         ],
         responseDescription: '202 Accepted; the job runs asynchronously. Audit event: SchedulerJobManualRun.',
     },
@@ -70,7 +70,7 @@ export const adminScheduler: ApiEndpoint[] = [
         category: 'Admin Scheduler',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
-            { name: 'X-Step-Up-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=run-scheduler-schedule.' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=run-scheduler-schedule.' },
         ],
         responseDescription: '202 Accepted; the CRL task runs asynchronously. Audit event: SchedulerScheduleManualRun.',
     },
@@ -82,7 +82,7 @@ export const adminScheduler: ApiEndpoint[] = [
         category: 'Admin Scheduler',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
-            { name: 'X-Step-Up-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=run-scheduler-schedule.' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=run-scheduler-schedule.' },
         ],
         responseDescription: '202 Accepted; the LDAP task runs asynchronously. Audit event: SchedulerScheduleManualRun.',
     },
@@ -100,8 +100,24 @@ export const adminScheduler: ApiEndpoint[] = [
         ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
-            { name: 'X-Step-Up-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=update-scheduler-config.' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=update-scheduler-config.' },
         ],
         responseDescription: 'Update confirmation with the refreshed scheduler config. Audit event: SchedulerConfigUpdated.',
+    },
+    {
+        method: 'PUT',
+        path: '/api/v1/admin/scheduler/jobs/{name}/enabled',
+        summary: 'Turns a scheduler job on or off by writing the setting that enables it. Requires step-up MFA.',
+        auth: 'Authorize (SystemOperator)',
+        category: 'Admin Scheduler',
+        requestBody: [
+            { name: 'enabled', type: 'boolean', required: true, description: 'Target state of the job.' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to op=update-scheduler-job, issued for the job name.' },
+        ],
+        responseDescription: '{ name, enabled } with the state after the change. Audit event: SchedulerJobUpdated.',
+        notes: 'Returns 404 for an unknown job name and 400 for a continuous job, which has no toggle (AcmeCleanup, TlsRenewal). 500 when the configuration could not be saved. Refused with 503 outside full mode.',
     },
 ];

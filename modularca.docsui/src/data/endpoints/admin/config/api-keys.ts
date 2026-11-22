@@ -100,4 +100,16 @@ export const adminApiKeys: ApiEndpoint[] = [
         ],
         responseDescription: 'Confirmation. 404 when there is no such key. Revoking a key that is already revoked succeeds and changes nothing.',
     },
+    {
+        method: 'GET',
+        path: '/api/v1/version',
+        summary: 'Read the version of the running application, the commit it was built from, and when it was built.',
+        auth: 'Authorize (any signed-in user)',
+        category: 'Admin Configuration',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: '{ version, commit, buildTime }. commit is the first seven characters of the commit hash, or "unknown" for a build made outside a repository. buildTime is an ISO 8601 UTC time, or null when it cannot be read.',
+        notes: 'The version is not given to a caller who is not signed in. The consoles carry the version they were built from, so comparing the two shows a console and an API that come from different builds.',
+    },
 ];

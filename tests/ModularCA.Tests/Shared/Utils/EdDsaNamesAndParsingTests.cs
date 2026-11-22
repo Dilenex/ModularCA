@@ -63,9 +63,20 @@ public sealed class EdDsaNamesAndParsingTests
         AssertKeyType(curve, KeyAlgorithmPolicy.GenerateKeyPair(spelledAs, 0).Public);
         Assert.Equal("0", KeyAlgorithmPolicy.FormatKeySizeForProfile(spelledAs, 0));
 
-        // A new CA may hold either curve, and nothing is said about its size.
-        Assert.Null(CaKeyPolicy.RefusalForNewCa(spelledAs, 0));
-        Assert.Null(CaKeyPolicy.RefusalForNewCa(spelledAs, 384));
+        // A new CA may hold an Ed25519 key, and nothing is said about its size. From 0.4.6 it may
+        // not hold an Ed448 key, however the name is spelled and whatever rides beside it.
+        if (curve == "Ed448")
+        {
+            Assert.Equal(CaKeyPolicy.Ed448Refusal, CaKeyPolicy.RefusalForNewCa(spelledAs, 0));
+            Assert.Equal(CaKeyPolicy.Ed448Refusal, CaKeyPolicy.RefusalForNewCa(spelledAs, 384));
+            Assert.Equal(CaKeyPolicy.Ed448Refusal, CaKeyPolicy.RefusalForNewCa(spelledAs, (string?)null));
+            Assert.Equal(CaKeyPolicy.Ed448Refusal, CaKeyPolicy.RefusalForNewCa(" " + spelledAs + " ", "P-384"));
+        }
+        else
+        {
+            Assert.Null(CaKeyPolicy.RefusalForNewCa(spelledAs, 0));
+            Assert.Null(CaKeyPolicy.RefusalForNewCa(spelledAs, 384));
+        }
         // The setup wizard's parser passes the name through with no parameter.
         Assert.Equal(spelledAs, SetupKeySizeParser.ResolveAlgorithm(spelledAs, null));
         Assert.Equal(spelledAs, SetupKeySizeParser.ResolveAlgorithm(spelledAs, ""));

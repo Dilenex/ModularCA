@@ -893,6 +893,79 @@ public sealed class ControlledUserBypassEndpointTests
         Assert.Equal("Expired", w.Db.KeyCeremonies.Single(c => c.Id == second).Status);
     }
 
+    // ---- an actor whose account cannot be loaded ---------------------------------------------
+
+    /// <summary>
+    /// A token that passed authentication and the route policy, for an account the action then
+    /// cannot load: disabled or deleted while the request was in flight.
+    /// </summary>
+    private sealed class UnloadedUserStub(Guid id) : ICurrentUserService
+    {
+        public Guid? UserId => id;
+        public UserEntity? User => null;
+        public bool IsAuthenticated => true;
+        public Task EnsureLoadedAsync() => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task A_grant_or_revocation_by_an_unloaded_actor_is_refused_not_applied_without_a_ceremony()
+    {
+        var w = new ControlledUserWorld();
+        object Grants() => New(Ns + "AdminUserGrantController", w.SystemAdmin, w.Db, new UnloadedUserStub(w.SystemAdmin),
+            new RecordingAuditService(), WithCeremonies(w), ModularCA.Tests.Core.Services.SshServices.LoginNames(w.Db, new RecordingAuditService()));
+
+        var grant = Body(Ns + "CreateUserGrantRequest", ("UserId", w.Plain), ("Capability", Capabilities.SystemManage));
+        Assert.Equal(401, Status(await Call(Grants(), "Create", grant)));
+        Assert.False(w.Db.UserCapabilityGrants.Any(g => g.UserId == w.Plain));
+
+        var held = new UserCapabilityGrantEntity { UserId = w.A1AdminUser, Capability = Capabilities.SystemManage };
+        w.Db.UserCapabilityGrants.Add(held);
+        w.Db.SaveChanges();
+        Assert.Equal(401, Status(await Call(Grants(), "Delete", held.Id)));
+        Assert.True(w.Db.UserCapabilityGrants.Any(g => g.Id == held.Id));
+        Assert.Empty(w.Db.KeyCeremonies);
+    }
+
+    [Fact]
+    public async Task A_role_assignment_or_unassignment_by_an_unloaded_actor_is_refused_not_applied_without_a_ceremony()
+    {
+        var w = new ControlledUserWorld();
+        object Assignments() => New(Ns + "AdminRoleAssignmentController", w.SystemAdmin, w.Db, new UnloadedUserStub(w.SystemAdmin),
+            new RecordingAuditService(), WithCeremonies(w), ModularCA.Tests.Core.Services.SshServices.LoginNames(w.Db, new RecordingAuditService()));
+        var role = w.Role(Capabilities.SystemManage);
+
+        var assign = Body(Ns + "CreateRoleAssignmentRequest", ("RoleId", role.Id), ("UserId", (Guid?)w.Plain));
+        Assert.Equal(401, Status(await Call(Assignments(), "Create", assign)));
+        Assert.False(w.Db.RoleAssignments.Any(ra => ra.RoleId == role.Id && ra.UserId == w.Plain));
+
+        var held = new RoleAssignmentEntity { RoleId = role.Id, UserId = w.A1AdminUser };
+        w.Db.RoleAssignments.Add(held);
+        w.Db.SaveChanges();
+        Assert.Equal(401, Status(await Call(Assignments(), "Delete", held.Id)));
+        Assert.True(w.Db.RoleAssignments.Any(ra => ra.Id == held.Id));
+        Assert.Empty(w.Db.KeyCeremonies);
+    }
+
+    [Fact]
+    public async Task A_membership_change_by_an_unloaded_actor_is_refused_on_every_group_endpoint()
+    {
+        var w = new ControlledUserWorld();
+        object Groups() => New(Ns + "AdminGroupController", w.SystemAdmin, w.Db, new UnloadedUserStub(w.SystemAdmin), new RecordingAuditService(),
+            NewCache(), null, w.Controlled, ModularCA.Tests.Core.Services.SshServices.LoginNames(w.Db, new RecordingAuditService()));
+        var peer = w.User("a1-peer", w.A1Admin);
+
+        Assert.Equal(401, Status(await Call(Groups(), "AddMember", w.A1Admin.Id, Body(Ns + "AddGroupMemberRequest", ("UserId", w.Plain)))));
+        Assert.Equal(401, Status(await Call(Groups(), "AddMembersBulk", w.A1Admin.Id,
+            Body(Ns + "AddGroupMembersBulkRequest", ("UserIds", new List<Guid> { w.Plain })))));
+        Assert.False(w.Db.CaGroupMembers.Any(m => m.GroupId == w.A1Admin.Id && m.UserId == w.Plain));
+
+        Assert.Equal(401, Status(await Call(Groups(), "RemoveMember", w.A1Admin.Id, peer)));
+        Assert.Equal(401, Status(await Call(Groups(), "RemoveMembersBulk", w.A1Admin.Id,
+            Body(Ns + "RemoveGroupMembersBulkRequest", ("UserIds", new List<Guid> { peer })))));
+        Assert.True(w.Db.CaGroupMembers.Any(m => m.GroupId == w.A1Admin.Id && m.UserId == peer));
+        Assert.Empty(w.Db.KeyCeremonies);
+    }
+
     // ---- user-approval quorum ----------------------------------------------------------------
 
     private static object Quorum(ControlledUserWorld w, Guid actor, ISpacePolicyChangeService policy)

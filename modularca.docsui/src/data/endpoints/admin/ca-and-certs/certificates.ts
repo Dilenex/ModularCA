@@ -267,4 +267,16 @@ export const adminCertificates: ApiEndpoint[] = [
         responseDescription: 'generatedAt, replacementWindowDays (90); counts total, active, revoked, expired (expired and not revoked); inExpiryWarning and inExpiryAlert (valid certificates past their expiryWarningAt or expiryAlertAt) with their NotReplaced counterparts; expiringWithin7Days and expiringWithin30Days with their NotReplaced counterparts, the fixed windows of earlier releases, deprecated in 0.4.3 and removed in a later release; expiredReplaced, expiredNotReplaced and expiredUnchecked (expired before the window, not checked); retiredOrDismissed (not replaced, but retired or with the expiry warning dismissed, which then count in no NotReplaced figure); recentlyExpiredNotReplaced (last 30 days); attentionTotal and attention, at most 20 items, each with certificateId, serialNumber, subjectDN, commonName, notBefore, notAfter, state ("expired" or "expiring"), expiryWarningAt, expiryAlertAt, caId, caLabel, caName, issuanceChannel, autoRenewal and renewalPending; byCa, the certificate count per issuing CA.',
         notes: 'Scoped exactly like the certificate list, and counted on the server, so the numbers never depend on a list page. A certificate is replaced when it was reissued (flag or renewal link), or when a newer certificate from the same issuing CA, not revoked and not expired, has the same subject DN and the same SAN set (order and case ignored). Replacement is checked for certificates that expired within the last 90 days, are in their expiry warning, or expire within 30 days; older expired ones are counted in expiredUnchecked. A certificate\'s expiry warning and alert start at the instants its certificate profile gave it at issuance: by default when 30 % and 10 % of its lifetime is left, for a CA certificate whose profile sets nothing 30 and 7 days before expiry, never for a profile marked never-warn. A retired certificate, or one whose expiry warning was dismissed, needs no attention. Attention lists expired-in-the-last-30-days ones first, most recent first, then ones in their expiry warning, soonest first. The issuance channel comes from ACME orders, SCEP transactions and the protocol audit; when the audit database is unavailable it is left unknown rather than failing the call.',
     },
+    {
+        method: 'GET',
+        path: '/api/v1/admin/certificates/{serial}/chain',
+        summary: 'Download the PEM chain of a certificate: the certificate, then its issuers. Works for CA certificates too.',
+        auth: 'Authorize (CaAuditor)',
+        category: 'Admin Certificates',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'PEM bundle file download (application/x-pem-file) named after the certificate\'s common name, ending in -fullchain.pem.',
+        notes: 'The root certificate is included only when it is the certificate\'s direct issuer. Returns 404 if the certificate does not exist or the caller may not view it.',
+    },
 ];

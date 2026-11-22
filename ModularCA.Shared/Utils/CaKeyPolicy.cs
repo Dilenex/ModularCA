@@ -33,7 +33,8 @@ public sealed record CaChainLink(string? KeyAlgorithm, string? SignatureAlgorith
 /// <summary>
 /// The rule for the key of a certificate authority, X.509 or SSH, on top of
 /// <see cref="KeyAlgorithmPolicy"/>: a NEW CA's RSA key must be at least
-/// <see cref="MinRsaBitsForNewCa"/> bits. NIST SP 800-57 Part 1 rates RSA 2048 at 112 bits of
+/// <see cref="MinRsaBitsForNewCa"/> bits, and from 0.4.6 a new CA does not take an Ed448 key
+/// (<see cref="Ed448Refusal"/>). NIST SP 800-57 Part 1 rates RSA 2048 at 112 bits of
 /// security and accepts that strength only through 2030; a CA key made today signs, and is relied
 /// on, long after that. Every path that creates a CA key asks <see cref="RefusalForNewCa(string, int)"/>:
 /// the admin API (directly and through a key ceremony, when it is opened and again when it is
@@ -104,14 +105,36 @@ public static class CaKeyPolicy
     }
 
     /// <summary>
-    /// Why a new CA may not have this key, or null when it may. Only RSA under
-    /// <see cref="MinRsaBitsForNewCa"/> bits is refused here; whether the algorithm and size are
-    /// allowed at all is <see cref="KeyAlgorithmPolicy.IsAllowed(string, int)"/>'s to say.
+    /// What a request for a new Ed448 CA is answered. Decided by the owner for 0.4.6: the
+    /// timestamp service cannot sign with such a key, the setup wizard never offered one, and
+    /// little client software takes the algorithm. A CA that already has an Ed448 key keeps
+    /// issuing, and end-entity keys are not this rule's concern.
+    /// </summary>
+    public const string Ed448Refusal =
+        "A new CA cannot have an Ed448 key. Its timestamp service could not sign with it, and little client software "
+        + "accepts the algorithm. Choose Ed25519 or ECDSA P-384. Existing CAs are not affected.";
+
+    private static bool IsEd448(string? algorithm) => string.Equals(algorithm?.Trim(), "Ed448", StringComparison.OrdinalIgnoreCase);
+
+    private static readonly AsyncLocal<bool> MadeBefore046 = new();
+
+    /// <summary>
+    /// For tests only: from this call on, in the calling flow, an Ed448 CA can be made as it could
+    /// up to 0.4.5. A CA that has such a key keeps issuing, revoking and answering, and the tests
+    /// of that need one to exist. Nothing in the product calls this.
+    /// </summary>
+    internal static void AsACaMadeBefore046() => MadeBefore046.Value = true;
+
+    /// <summary>
+    /// Why a new CA may not have this key, or null when it may. Refused here: RSA under
+    /// <see cref="MinRsaBitsForNewCa"/> bits, and Ed448 (<see cref="Ed448Refusal"/>). Whether the
+    /// algorithm and size are allowed at all is <see cref="KeyAlgorithmPolicy.IsAllowed(string, int)"/>'s to say.
     /// </summary>
     /// <param name="algorithm">The key algorithm as requested, e.g. <c>RSA</c> or <c>rsa</c>.</param>
     /// <param name="keySize">The RSA modulus length in bits (ignored for every other algorithm).</param>
     public static string? RefusalForNewCa(string? algorithm, int keySize)
     {
+        if (IsEd448(algorithm)) return MadeBefore046.Value ? null : Ed448Refusal;
         if (!string.Equals(algorithm?.Trim(), "RSA", StringComparison.OrdinalIgnoreCase)) return null;
         if (keySize >= MinRsaBitsForNewCa) return null;
         return $"A new CA cannot have an RSA {keySize} key: a CA's RSA key must be at least {MinRsaBitsForNewCa} bits. "
@@ -121,10 +144,10 @@ public static class CaKeyPolicy
 
     /// <summary>
     /// <see cref="RefusalForNewCa(string, int)"/> for a size given as text (<c>"2048"</c>). A size
-    /// that is not a number is not refused here.
+    /// that is not a number is not refused here; Ed448 is, whatever rides beside it.
     /// </summary>
     public static string? RefusalForNewCa(string? algorithm, string? keySize)
-        => int.TryParse(keySize, out var bits) ? RefusalForNewCa(algorithm, bits) : null;
+        => IsEd448(algorithm) ? RefusalForNewCa(algorithm, 0) : int.TryParse(keySize, out var bits) ? RefusalForNewCa(algorithm, bits) : null;
 
     /// <summary>
     /// What an operator should know about an existing CA's key, read from its certificate; empty

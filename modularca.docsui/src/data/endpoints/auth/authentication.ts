@@ -95,4 +95,21 @@ export const authentication: ApiEndpoint[] = [
         responseDescription: 'JWT token pair if the certificate matches an active mTLS credential, or an MFA challenge when the user also has TOTP or WebAuthn.',
         notes: 'Client certificate must be presented at the TLS layer. A certificate that is revoked or on hold is refused with 401 and the attempt is audited, whatever the credential row says. Rate limited per IP (10 requests per 5 minutes).',
     },
+    {
+        method: 'POST',
+        path: '/api/v1/auth/badge',
+        summary: 'Put an access badge on, switch to another, or take the worn badge off. Returns a fresh access token that carries the badge, and records it on the session so later refreshes keep it.',
+        auth: 'Authorize',
+        category: 'Authentication',
+        requestBody: [
+            { name: 'badgeId', type: 'guid', required: false, description: 'The badge to wear, one of the caller\'s own. Null takes the worn badge off.' },
+            { name: 'refreshToken', type: 'string', required: true, description: 'The refresh token of the session the badge is switched on' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: false, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for switch-badge. Required when the switch widens what the session may do.' },
+        ],
+        responseDescription: '{ token, expiresAt, badge }. badge is { id, name }, or null when the badge was taken off.',
+        notes: 'A badge narrows a session to some of the grant sources the account holds. Narrowing needs no step-up. Widening does: taking a badge off, or switching to a badge that keeps a source the worn one lacks, answers 403 { error, requiresStepUp: true, operation } without a valid token. Returns 401 when the refresh token is not a live session of this account and 404 when the account has no such badge. The new access token expires no later than the session\'s maximum lifetime. Every switch is audited with the badge worn before and after. Allowed in every instance mode.',
+    },
 ];

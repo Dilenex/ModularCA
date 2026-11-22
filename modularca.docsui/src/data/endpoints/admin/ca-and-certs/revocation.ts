@@ -198,4 +198,22 @@ export const adminRevocation: ApiEndpoint[] = [
         responseDescription: 'certificateId, serialNumber, subjectDN, notAfter, revoked, reason, fromTombstone (the revocation came from a serial recorded earlier, which was removed) and crlNumber.',
         notes: 'The certificate must name the CA as its issuer and its signature must verify under the key of the CA current certificate; anything else is refused with 400, as is a CA certificate (record the serial of a subordinate CA as revoked instead). 409 when the CA already holds a certificate with that serial. The adopted certificate is an ordinary certificate from then on, marked as adopted, with no profile, no request and no known requester: it appears in the certificate list, on the CRL and in OCSP like any other, and the revoke, hold and release endpoints act on it for a caller with cert.revoke on this CA. Audited as CertificateAdopted, and as CertificateRevoked when it is adopted revoked.',
     },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/certificates/bulk-revoke',
+        summary: 'Revoke several end-entity certificates by serial number with one shared reason, under one step-up token. Requires step-up MFA.',
+        auth: 'Authorize (cert.revoke on the CA of each certificate)',
+        category: 'Admin Revocation',
+        requestBody: [
+            { name: 'serialNumbers', type: 'string[]', required: true, description: 'Serial numbers in hex, such as 02C06F. At least one; blank entries and duplicates are ignored.' },
+            { name: 'reason', type: 'string', required: true, description: 'Revocation reason applied to every certificate (default Unspecified)' },
+            { name: 'invalidityDate', type: 'datetime', required: false, description: 'When the key is believed to have been compromised (RFC 5280 invalidity date)' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: revoke-cert, no target)' },
+        ],
+        responseDescription: '{ revoked, skipped, failed, results }. Each result is { serialNumber, status }; a revoked one also carries previousReason.',
+        notes: 'Each serial is handled on its own and one failure does not stop the others. status is revoked, not_found, ambiguous (the serial names more than one certificate; revoke that one by certificate id), skipped_ca (CA certificates are revoked one at a time, through their own endpoint), already_revoked, already_held (the certificate is on hold and the reason asked for is CertificateHold), denied (outside the spaces the caller can access), or failed. A certificate on hold is revoked permanently with the given reason, and its entry carries previousReason CertificateHold. Returns 400 for an empty list and 403 { error, requiresStepUp: true } without a valid token. Refused with 503 in DR mode.',
+    },
 ];

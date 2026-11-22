@@ -268,11 +268,18 @@ export default function AdminUiGuide() {
                     <li>If the list changes between the moment you read it and the moment you confirm (another administrator revoked some, or the signer refused a newer CRL), nothing is revoked and the dialog says so; read the list again and confirm what it shows now. Ticking every row is treated as Revoke all.</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
-                    The Enrollment Protocols card lists every enabled protocol configuration that cannot run on its CA, with the
-                    reason: today, SCEP on a CA whose key is not RSA. Such a configuration could be saved before the console
-                    refused it, and it is not switched off for you; SCEP clients sent to that CA are refused with the same reason.
-                    Turn it off under Protocol Configuration, or serve SCEP from an RSA CA. The CA&apos;s own page shows the
-                    reason beside the protocol.
+                    The Enrollment Protocols card lists every enabled protocol configuration that cannot serve a request on its
+                    CA, with the reason its endpoint refuses on: SCEP on a CA whose key is not RSA, a missing signing or
+                    certificate profile, a signing profile of another certificate, EST or MSAE with no authentication method,
+                    a disabled CA, or a CA certificate that is revoked or outside its validity. Nothing is switched off for you.
+                    Fix it under Protocol Configuration, or turn the protocol off. An OCSP responder that cannot sign is on the
+                    OCSP Responders card. The CA&apos;s own page and the protocol map show the same reasons.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Below those, the card lists every enabled protocol that issues under a profile the system keeps for its
+                    own certificates (CMP signer, OCSP responder, TSA, Web TLS). A CA created after setup by a build before
+                    0.4.6 took the CMP signer profile by mistake. Nothing is rewritten for you: under Protocol Configuration,
+                    choose a profile for end-entity certificates for each and save.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /health/ready<br />
@@ -447,6 +454,14 @@ export default function AdminUiGuide() {
                     CA&apos;s key cannot be changed, replacing it means creating a new CA now, moving issuance to it, and retiring
                     the old one once what it issued has expired or been reissued. The same rule and notice apply to SSH CA keys.
                 </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Where the server runs on Windows, the platform cannot check a certificate chain that has an Ed25519 or
+                    Ed448 key. A CA with such a key, or under one, still issues, but a certificate from it is refused wherever
+                    the platform builds the chain: certificate sign-in, mTLS, EST re-enrollment and SCEP renewal. The CA&apos;s
+                    page, a group&apos;s page where such a CA is chosen, and the setup wizard say so. The notice
+                    appears only where the server answers that it cannot check such a chain; a Linux server was seen to check
+                    Ed25519.
+                </p>
                 <h3 className="text-lg font-semibold text-ink mt-4 mb-2">Renewing a CA certificate</h3>
                 <p className="text-ink leading-relaxed mb-3">
                     A CA&apos;s page lists every certificate the CA has had under Certificate History and Renewal, and offers
@@ -513,9 +528,19 @@ export default function AdminUiGuide() {
                     client. A protocol that is switched off for the whole instance by its feature flag is
                     not offered here.
                 </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    On a wide screen the page opens with a map: the CAs on one side, the protocols on the
+                    other, and a curve from each CA to every protocol it has on: solid when it is served,
+                    dotted in red when it is on but cannot run on that CA (the reason is the one System
+                    Health gives), dashed when the protocol is switched off for the instance. Select a CA
+                    to see its protocols and open its cards; select a protocol to see which CAs run it. On
+                    a phone the map is a list of CAs under a row of protocols. A card whose protocol issues
+                    under a profile the system keeps for its own certificates says System profile on its
+                    heading and warns inside, and such a profile is not offered in its picker.
+                </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The protocols are EST, SCEP, CMP, ACME, OCSP and MSAE (Windows autoenrollment). SCEP can be served only by a CA whose key is RSA</li>
-                    <li>EST: HTTP authentication and Require Client Certificate</li>
+                    <li>EST: HTTP authentication and Require Client Certificate. After EST is turned on for a CA, the first connection that presents a client certificate of that CA can be refused at the TLS handshake. The server keeps its list of EST CAs for <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Est.TrustAnchorRefreshSeconds</code> (60 by default) and reads it again in the background once a connection finds it older than that, so a retry a few seconds later is accepted</li>
                     <li>SCEP: Require Challenge Password</li>
                     <li>CMP: Require Signature Protection</li>
                     <li>ACME: Require External Account Binding makes a client register with an EAB key from the ACME page; the self-service ACME page (/user/acme) then tells a signed-in person that the CA requires it</li>
@@ -531,8 +556,8 @@ export default function AdminUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>With nothing set, a new CA has every protocol on under the Main Certificate Profile, or the first end-entity profile by name when there is none of that name</li>
-                    <li>A profile the system keeps for its own certificates (CMP signer, OCSP responder, TSA, Web TLS) is never a default</li>
-                    <li>A new CA whose key is not RSA starts with SCEP off, whatever the default says</li>
+                    <li>A profile the system keeps for its own certificates is never a default: the CMP signer, OCSP responder, TSA and Web TLS profiles, a profile any CA issues its timestamp signer, OCSP responder or CMP signer from, and a profile that lists time stamping or OCSP signing. A default stored before this was refused is kept, a new CA gets the built-in profile instead, and the card says so</li>
+                    <li>A new CA whose key is not RSA starts with SCEP off, whatever the default says. So does the root CA the setup wizard creates</li>
                     <li>The signing profile is always the new CA&apos;s own</li>
                     <li>The instance&apos;s defaults are a system administrator&apos;s to set; a space&apos;s can also be set by someone who may manage CAs in that space</li>
                 </ul>
@@ -1229,6 +1254,8 @@ sshd -t && systemctl reload ssh`}</pre>
                     <li>Every tab filters by CA, From and To. General also filters by Action, Outcome, User (the exact username) and Revoked serial</li>
                     <li>Export CSV saves the rows on the page, or the rows you ticked</li>
                     <li>A row opens the record, and the record has a page of its own</li>
+                    <li>A canceled key ceremony is recorded as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">KeyCeremonyCanceled</code>; records from before 0.4.6 say <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">KeyCeremonyCancelled</code>. The Action filter lists the new name and returns both. A rule in a log collector has to match both</li>
+                    <li>In a record&apos;s details, a value whose name suggests a secret (password, token, key and the like) is stored as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">***</code>. From 0.4.6 the values that only describe a key are kept: its algorithm, size, type and usages, and a profile&apos;s allowed lists. Records written before stay as they were</li>
                     <li>
                         <span className="font-semibold">Revoked serial</span> (General tab): finds the records that restored a revocation from the
                         signer&apos;s journal or recorded a serial with no certificate, by the serial. When more than 1,000 revocations
@@ -1285,7 +1312,7 @@ sshd -t && systemctl reload ssh`}</pre>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>New Space</strong> asks for a Space Name, a Description, Max Cert Validity in days (0 for no ceiling) and what happens to a request over the ceiling: shorten it or refuse it. The form says what a space shares. An instance may have any number of spaces</li>
                     <li><strong>All Spaces</strong> lists each space with its Status and its numbers of CAs, users and certificates</li>
-                    <li>A space&apos;s page has Space Ceilings, Key Ceremonies, Per-CA Issuance Quotas, where each CA&apos;s certificate limit (Max) and pending-request limit (Max Pend) are set, and User Approval Quorum. One Save stores the page. The old address /admin/quotas opens the list</li>
+                    <li>A space&apos;s page has Space Ceilings, Key Ceremonies, Per-CA Issuance Quotas, where each CA&apos;s certificate limit (Max) and pending-request limit (Max Pend) are set as totals, not as numbers per hour or day, and User Approval Quorum. The pending-request limit is stored and shown; nothing refuses a request over it yet. One Save stores the page. The old address /admin/quotas opens the list</li>
                     <li>Disable and Enable are on a space&apos;s page. A space is not deleted</li>
                     <li>The Instance card shows the instance beside the spaces: its key ceremony setting, its validity ceiling, its users and certificates and its own CAs</li>
                 </ul>

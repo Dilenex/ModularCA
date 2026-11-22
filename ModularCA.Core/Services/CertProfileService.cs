@@ -24,7 +24,8 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
-        /// Returns all certificate profiles with resolved EKU friendly names. With
+        /// Returns all certificate profiles with resolved EKU friendly names, each marked when it
+        /// is an infrastructure profile (<see cref="InfrastructureCertProfiles.InfrastructureIdsAsync"/>). With
         /// <paramref name="caVisible"/>, a profile's uses by CAs the caller may not see are
         /// counted rather than named.
         /// </summary>
@@ -36,6 +37,7 @@ namespace ModularCA.Core.Services
                 .ToListAsync();
 
             var usedBy = await InfrastructureUsesAsync(null, caVisible);
+            var infrastructure = await InfrastructureCertProfiles.InfrastructureIdsAsync(_db, profiles);
             var profilesDto = new List<CertProfileDto>();
             foreach (var profile in profiles)
             {
@@ -46,6 +48,7 @@ namespace ModularCA.Core.Services
                 var dto = MapToDto(profile, ekuFriendlyNames);
                 if (usedBy.TryGetValue(profile.Id, out var uses))
                     dto.InfrastructureUses = uses;
+                dto.IsInfrastructure = infrastructure.Contains(profile.Id);
                 profilesDto.Add(dto);
             }
 
@@ -59,6 +62,9 @@ namespace ModularCA.Core.Services
         /// expiry warning settings are refused (<see cref="ErrorCodes.ExpiryWarningSettingsInvalid"/>).
         /// A key usage or extended key usage the OID catalog does not hold is refused
         /// (<see cref="EnsureUsagesInCatalogAsync"/>, <see cref="ErrorCodes.CertProfileUsageNotInCatalog"/>).
+        /// An end-entity profile whose key usages, after inheritance, leave every key it allows
+        /// nothing it can perform is refused (<see cref="CertProfileKeyUsageCheck"/>,
+        /// <see cref="ErrorCodes.KeyUsageUnusableForKey"/>).
         /// </summary>
         public async Task<CertProfileDto> CreateAsync(CreateCertProfileRequest request, Guid? spaceId = null, Func<Guid?, Guid?, bool>? parentAllowed = null)
         {
@@ -86,6 +92,8 @@ namespace ModularCA.Core.Services
                 InheritanceEnabled = request.InheritanceEnabled
             };
             ApplyExpiryWarnings(profile, request);
+            if (await CertProfileKeyUsageCheck.RefusalAsync(_db, profile) is { } unusable)
+                throw unusable;
 
             _db.CertProfiles.Add(profile);
             await _db.SaveChangesAsync();
@@ -103,7 +111,10 @@ namespace ModularCA.Core.Services
         /// (<see cref="CertificateExpiry.SaveAndRecomputeAsync"/>): if the re-compute fails, the
         /// profile is left as it was. A key usage or extended key usage the update adds that the
         /// OID catalog does not hold is refused (<see cref="EnsureUsagesInCatalogAsync"/>,
-        /// <see cref="ErrorCodes.CertProfileUsageNotInCatalog"/>).
+        /// <see cref="ErrorCodes.CertProfileUsageNotInCatalog"/>). An update that would leave the
+        /// key usages, after inheritance, with nothing any key the profile allows can perform is
+        /// refused (<see cref="EnsureKeyUsagesUsableAsync"/>, <see cref="ErrorCodes.KeyUsageUnusableForKey"/>);
+        /// a profile stored that way is refused until its usages or its keys are changed.
         /// </summary>
         /// <returns>How many certificates had their expiry warning instants re-computed.</returns>
         public async Task<int> UpdateAsync(Guid id, UpdateCertProfileRequest request, Func<Guid?, Guid?, bool>? parentAllowed = null)
@@ -115,6 +126,7 @@ namespace ModularCA.Core.Services
             await EnsureUsesSurviveAsync(profile, request);
             EnsureExpiryWarningsValid(request);
             await EnsureUsagesInCatalogAsync(request, profile);
+            await EnsureKeyUsagesUsableAsync(profile, request);
             var before = ExpiryInputs(profile);
 
             profile.Name = request.Name;
@@ -181,6 +193,33 @@ namespace ModularCA.Core.Services
             var catalog = await CertProfileUsageCatalog.LoadAsync(_db);
             if (catalog.Problem(request.KeyUsages, request.ExtendedKeyUsages, existing?.KeyUsages, existing?.ExtendedKeyUsages) is string problem)
                 throw new ConfigurationValidationException(problem, ErrorCodes.CertProfileUsageNotInCatalog);
+        }
+
+        /// <summary>
+        /// Refuses an update that would leave the profile's key usages, after inheritance, with
+        /// nothing any key it allows can perform (<see cref="CertProfileKeyUsageCheck"/>,
+        /// <see cref="ConfigurationValidationException"/>, <see cref="ErrorCodes.KeyUsageUnusableForKey"/>).
+        /// Judged on a copy, so <paramref name="profile"/> is left as stored when it is refused.
+        /// </summary>
+        /// <param name="profile">The profile as stored.</param>
+        /// <param name="request">The update.</param>
+        private async Task EnsureKeyUsagesUsableAsync(CertProfileEntity profile, UpdateCertProfileRequest request)
+        {
+            var changed = new CertProfileEntity
+            {
+                Id = profile.Id,
+                Name = request.Name,
+                IsCaProfile = request.IsCaProfile,
+                KeyUsages = EnforceCaKeyUsages(NormalizeJsonStringArray(request.KeyUsages), request.IsCaProfile),
+                ExtendedKeyUsages = NormalizeJsonStringArray(request.ExtendedKeyUsages),
+                AllowedKeyAlgorithms = request.AllowedKeyAlgorithms,
+                CertificateAuthorityId = request.CertificateAuthorityId,
+                SpaceId = profile.SpaceId,
+                InheritsFromId = request.InheritsFromId,
+                InheritanceEnabled = request.InheritanceEnabled,
+            };
+            if (await CertProfileKeyUsageCheck.RefusalAsync(_db, changed) is { } unusable)
+                throw unusable;
         }
 
         /// <summary>Copies the expiry warning settings of <paramref name="request"/> onto <paramref name="profile"/>, blank windows as null.</summary>
@@ -300,8 +339,8 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
-        /// Retrieves a single certificate profile by GUID, including resolved EKU names.
-        /// Returns null if not found.
+        /// Retrieves a single certificate profile by GUID, including resolved EKU names and whether
+        /// it is an infrastructure profile. Returns null if not found.
         /// </summary>
         /// <param name="id">The profile.</param>
         /// <param name="caVisible">Whether the caller may see a CA of the given space (null for the instance); null to name every CA.</param>
@@ -318,6 +357,7 @@ namespace ModularCA.Core.Services
             var dto = MapToDto(profile, ekuFriendlyNames);
             if ((await InfrastructureUsesAsync(id, caVisible)).TryGetValue(id, out var uses))
                 dto.InfrastructureUses = uses;
+            dto.IsInfrastructure = await InfrastructureCertProfiles.WhyInfrastructureAsync(_db, profile) != null;
             return dto;
         }
 

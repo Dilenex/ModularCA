@@ -93,6 +93,13 @@ public class CertProfileDto
     public List<string> InfrastructureUses { get; set; } = new();
 
     /// <summary>
+    /// Whether the system keeps this profile for its own certificates: it is found by name, a CA
+    /// names it for a certificate of its own, or it lists time stamping or OCSP signing after
+    /// inheritance. Such a profile cannot be the one a protocol issues end-entity certificates under.
+    /// </summary>
+    public bool IsInfrastructure { get; set; }
+
+    /// <summary>
     /// Share of a certificate's lifetime, 1 to 100, that remains when its soft expiry warning
     /// starts; null for the parent's value or the default (30; a CA certificate warns 30 days ahead).
     /// </summary>

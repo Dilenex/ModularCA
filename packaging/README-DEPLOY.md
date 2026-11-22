@@ -232,7 +232,8 @@ It exits 0 when both databases are sound and 3 when not, and prints what it foun
 
 ### Upgrading to 0.4.6
 
-0.4.6 adds two migrations. One rewrites how every serial number is stored, so going back to
+0.4.6 adds three migrations: `SerialNumbersInWholeOctets`, `GroupMemberOrigin` and
+`ProtocolDefaults`. The first rewrites how every serial number is stored, so going back to
 0.4.5 means restoring the backup: take it first.
 
 1. **Run the upgrade check with the new build** and read its notes (see "Checking an upgrade
@@ -253,6 +254,21 @@ It exits 0 when both databases are sound and 3 when not, and prints what it foun
    sign in through the directory is no longer removed by it.
 6. **Split installs.** A factory reset given `--role signer --signer-dir <dir>` deletes
    `keystore.yaml` and `db.yaml` there; see "A factory reset on a split install".
+7. **After the upgrade, read the Enrollment Protocols card on System Health.** A CA created
+   after setup by 0.4.5 or earlier issues over its protocols under the CMP Signer Certificate
+   Profile. The upgrade rewrites nothing: for each CA listed, choose a profile for end-entity
+   certificates under Protocol Configuration and save.
+8. **Anonymous readers.** `GET /api/v1/public/info` no longer returns `enabledProtocols`, a CA
+   in `GET /api/v1/public/ca` no longer carries `protocols`, and the documentation needs
+   sign-in.
+9. **Devices that renew with a certificate.** EST, SCEP renewal and a CMP message protected by
+   a signature refuse a certificate the CA has no record of, or whose serial is recorded as
+   revoked. After a restore from an older backup, a device whose certificate was issued after
+   that backup enrolls again with another credential.
+10. **Key usages and CA keys.** An end-entity certificate leaves out the key usages its key
+    cannot perform: an ECDSA certificate under a seeded profile no longer carries
+    keyEncipherment. A new CA cannot be made with an Ed448 key; one that has such a key keeps
+    issuing.
 
 The changelog lists the rest.
 

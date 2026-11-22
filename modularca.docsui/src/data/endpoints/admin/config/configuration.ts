@@ -132,6 +132,10 @@ export const adminConfiguration: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
         ],
+        requestBody: [
+            { name: 'enabled', type: 'boolean', required: false, description: 'The master switch. Left out keeps the current setting; an explicit false turns the allow-list off.' },
+            { name: 'exemptPaths', type: 'string[]', required: false, description: 'Path prefixes exempt from IP whitelisting. Left out keeps the current list; empty clears it.' },
+        ],
         responseDescription: 'Update confirmation.',
     },
     {
@@ -223,7 +227,7 @@ export const adminConfiguration: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
         ],
         requestBody: [
-            { name: 'enabled', type: 'boolean', required: true, description: 'Whether the compliance scan job runs.' },
+            { name: 'enabled', type: 'boolean', required: false, description: 'Whether the compliance scan job runs. Left out keeps the current setting.' },
             { name: 'minRsaKeySize', type: 'number', required: false, description: 'RSA key length in bits below which a key is flagged as weak. A value under 2048 keeps the current setting. Default 2048.' },
             { name: 'warnOverValidityDays', type: 'number', required: false, description: 'Validity in days above which a certificate is flagged as OverLongValidity. It reports only and never blocks issuance. 0 or less keeps the current setting. Default 825.' },
             { name: 'schedule', type: 'string', required: false, description: 'Cron expression for the scan, in UTC. Left out or empty keeps the current schedule. Default 0 3 * * *.' },
@@ -255,6 +259,11 @@ export const adminConfiguration: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
+        ],
+        requestBody: [
+            { name: 'externalAccountRequired', type: 'boolean', required: false, description: 'Whether new ACME accounts must carry an external account binding. Left out keeps the current setting; an explicit false drops the requirement.' },
+            { name: 'enforceCaa', type: 'boolean', required: false, description: 'Whether CAA records are checked before issuance. Left out keeps the current setting; an explicit false turns the check off.' },
+            { name: 'termsOfServiceUrl', type: 'string', required: false, description: 'Absolute http(s) URL of the terms of service, or empty to publish none. Left out keeps the current one.' },
         ],
         responseDescription: 'Update confirmation with the refreshed ACME config.',
     },

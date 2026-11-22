@@ -470,8 +470,8 @@ public class AdminConfigController(
     /// Updates the outbound email configuration. Changing the SMTP host or port, or turning TLS off,
     /// while a password is stored, or the OAuth2 token URL while a client secret is stored, needs that
     /// secret re-entered (400), so a stored secret is never delivered to a server the caller just
-    /// chose or sent in the clear. Admin Recipients must each parse as a mail address (400).
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// chose or sent in the clear. Admin Recipients must each parse as a mail address (400). A field
+    /// left out of the body keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("email")]
@@ -484,7 +484,7 @@ public class AdminConfigController(
                               && (update.Password == null || IsRedactionSentinel(update.Password));
         if (smtpChanged && passwordMissing)
             return BadRequest(new { error = "Re-enter the password when changing the server." });
-        if (_config.Email.UseTls && !update.UseTls && passwordMissing)
+        if (_config.Email.UseTls && update.UseTls == false && passwordMissing)
             return BadRequest(new { error = "Re-enter the password when changing the server's security." });
         var tokenUrlChanged = update.OAuth2TokenUrl != null && update.OAuth2TokenUrl != _config.Email.OAuth2TokenUrl;
         if (tokenUrlChanged && !string.IsNullOrEmpty(_config.Email.OAuth2ClientSecret)
@@ -493,10 +493,10 @@ public class AdminConfigController(
         if (ConfigInputRules.EmailListError(update.AdminRecipients, "AdminRecipients") is { } recipientsError)
             return BadRequest(new { error = recipientsError });
 
-        _config.Email.Enabled = update.Enabled;
+        if (update.Enabled is { } enabled) _config.Email.Enabled = enabled;
         if (!string.IsNullOrEmpty(update.SmtpHost)) _config.Email.SmtpHost = update.SmtpHost;
         if (update.SmtpPort > 0) _config.Email.SmtpPort = update.SmtpPort;
-        _config.Email.UseTls = update.UseTls;
+        if (update.UseTls is { } useTls) _config.Email.UseTls = useTls;
         if (!string.IsNullOrEmpty(update.AuthMethod)) _config.Email.AuthMethod = update.AuthMethod;
         if (update.Username != null) _config.Email.Username = update.Username;
         if (update.Password != null && !IsRedactionSentinel(update.Password)) _config.Email.Password = update.Password;
@@ -509,7 +509,7 @@ public class AdminConfigController(
         if (update.FromName != null) _config.Email.FromName = update.FromName;
         if (update.AdminRecipients != null) _config.Email.AdminRecipients = update.AdminRecipients;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("Email", new { update.Enabled, update.SmtpHost, update.SmtpPort, update.AuthMethod });
+        await AuditConfigChange("Email", new { _config.Email.Enabled, update.SmtpHost, update.SmtpPort, update.AuthMethod });
         return Ok(new { message = "Email config updated", enabled = _config.Email.Enabled });
     }
 
@@ -561,25 +561,27 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the IP whitelist configuration for protocol endpoint access control.
-    /// Requires step-up MFA verification via the X-MFA-Token header.
+    /// Updates the IP whitelist configuration for protocol endpoint access control: the master
+    /// switch and the exempt paths (<see cref="IpWhitelistUpdateRequest"/>). A field left out of
+    /// the body keeps its stored value, so a partial body cannot turn the allow-list off; an
+    /// explicit <c>false</c> does. Requires step-up MFA verification via the X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ip-whitelist")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
-    public async Task<IActionResult> UpdateIpWhitelist([FromBody] IpWhitelistConfig update)
+    public async Task<IActionResult> UpdateIpWhitelist([FromBody] IpWhitelistUpdateRequest update)
     {
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null)
             return Unauthorized();
 
-        _config.IpWhitelist.Enabled = update.Enabled;
+        if (update.Enabled is { } enabled) _config.IpWhitelist.Enabled = enabled;
         // CIDR ranges live in the centralized Whitelists DB table; this endpoint only
         // toggles the on/off switch and the exempt-paths list.
         if (update.ExemptPaths != null) _config.IpWhitelist.ExemptPaths = update.ExemptPaths;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("IpWhitelist", new { update.Enabled });
-        _ = _alertService.RaiseAlertAsync("IpWhitelistChanged", AlertSeverity.Warning, $"IP whitelist configuration updated by {_currentUser.User?.Username}", new { update.Enabled });
+        await AuditConfigChange("IpWhitelist", new { _config.IpWhitelist.Enabled });
+        _ = _alertService.RaiseAlertAsync("IpWhitelistChanged", AlertSeverity.Warning, $"IP whitelist configuration updated by {_currentUser.User?.Username}", new { _config.IpWhitelist.Enabled });
         return Ok(new { message = "IP whitelist config updated", config = _config.IpWhitelist });
     }
 
@@ -677,8 +679,8 @@ public class AdminConfigController(
     /// issues its own client certificates. Only paths the operator actually named are checked.
     /// </para>
     /// <para>
-    /// <c>RequiredPaths</c> and <c>TrustedCaCertPaths</c> left out of the body (or null) keep their
-    /// current value; an empty list clears them. <c>MtlsMiddleware</c> reads <c>RequiredPaths</c>
+    /// <c>Enabled</c>, <c>RequiredPaths</c> and <c>TrustedCaCertPaths</c> left out of the body (or
+    /// null) keep their current value; an empty list clears a list. <c>MtlsMiddleware</c> reads <c>RequiredPaths</c>
     /// on every request, so clearing it means no path demands a client certificate from the next
     /// request on: mTLS login on the auth subdomain is unaffected, but no API path is gated on a
     /// client certificate any more. The audit record carries both lists before and after, and a
@@ -732,7 +734,7 @@ public class AdminConfigController(
 
         var previousRequired = _config.Mtls.RequiredPaths.ToList();
         var previousTrusted = _config.Mtls.TrustedCaCertPaths.ToList();
-        _config.Mtls.Enabled = update.Enabled;
+        if (update.Enabled is { } enabled) _config.Mtls.Enabled = enabled;
         if (!string.IsNullOrEmpty(update.AuthSubdomain)) _config.Mtls.AuthSubdomain = update.AuthSubdomain;
         // The body's lists are nullable, so an omitted key (null) is told apart from an explicit
         // empty list: omission must never clear the trust anchors, but removing the last entry must.
@@ -743,7 +745,7 @@ public class AdminConfigController(
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Mtls", new
         {
-            update.Enabled,
+            _config.Mtls.Enabled,
             update.AuthSubdomain,
             RequiredPaths = new { Before = previousRequired, After = _config.Mtls.RequiredPaths },
             TrustedCaCertPaths = new { Before = previousTrusted, After = _config.Mtls.TrustedCaCertPaths },
@@ -785,51 +787,51 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the automatic certificate renewal configuration.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the automatic certificate renewal configuration. A field left out of the body keeps
+    /// its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("auto-renewal")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateAutoRenewal([FromBody] AutoRenewalUpdateRequest request)
     {
-        _config.AutoRenewal.Enabled = request.Enabled;
+        if (request.Enabled is { } enabled) _config.AutoRenewal.Enabled = enabled;
         if (request.RenewDaysBeforeExpiry > 0) _config.AutoRenewal.RenewDaysBeforeExpiry = request.RenewDaysBeforeExpiry;
-        _config.AutoRenewal.AutoApprove = request.AutoApprove;
+        if (request.AutoApprove is { } autoApprove) _config.AutoRenewal.AutoApprove = autoApprove;
         if (!string.IsNullOrEmpty(request.Schedule)) _config.AutoRenewal.Schedule = request.Schedule;
-        _config.AutoRenewal.RequireKeyRotation = request.RequireKeyRotation;
+        if (request.RequireKeyRotation is { } requireKeyRotation) _config.AutoRenewal.RequireKeyRotation = requireKeyRotation;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("AutoRenewal", new { request.Enabled, request.RenewDaysBeforeExpiry, request.AutoApprove, request.Schedule, request.RequireKeyRotation });
+        await AuditConfigChange("AutoRenewal", new { _config.AutoRenewal.Enabled, request.RenewDaysBeforeExpiry, _config.AutoRenewal.AutoApprove, request.Schedule, _config.AutoRenewal.RequireKeyRotation });
         return Ok(new { message = "Auto-renewal config updated", config = _config.AutoRenewal });
     }
 
     /// <summary>
     /// Updates the certificate compliance scan configuration, including whether the health score
     /// judges TLS server certificates by the public TLS validity limit
-    /// (<see cref="ComplianceScanUpdateRequest.ScorePublicTlsValidity"/>; left out, it is kept).
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// (<see cref="ComplianceScanUpdateRequest.ScorePublicTlsValidity"/>). A field left out of the
+    /// body keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("compliance-scan")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateComplianceScan([FromBody] ComplianceScanUpdateRequest request)
     {
-        _config.ComplianceScan.Enabled = request.Enabled;
+        if (request.Enabled is { } enabled) _config.ComplianceScan.Enabled = enabled;
         if (request.MinRsaKeySize >= 2048) _config.ComplianceScan.MinRsaKeySize = request.MinRsaKeySize;
         if (request.WarnOverValidityDays > 0) _config.ComplianceScan.WarnOverValidityDays = request.WarnOverValidityDays;
         if (!string.IsNullOrEmpty(request.Schedule)) _config.ComplianceScan.Schedule = request.Schedule;
         if (request.DeprecatedAlgorithms != null) _config.ComplianceScan.DeprecatedAlgorithms = request.DeprecatedAlgorithms;
         if (request.ScorePublicTlsValidity is bool scorePublicTls) _config.ComplianceScan.ScorePublicTlsValidity = scorePublicTls;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("ComplianceScan", new { request.Enabled, request.MinRsaKeySize, request.WarnOverValidityDays, request.Schedule, _config.ComplianceScan.ScorePublicTlsValidity });
+        await AuditConfigChange("ComplianceScan", new { _config.ComplianceScan.Enabled, request.MinRsaKeySize, request.WarnOverValidityDays, request.Schedule, _config.ComplianceScan.ScorePublicTlsValidity });
         return Ok(new { message = "Compliance scan config updated", config = _config.ComplianceScan });
     }
 
     /// <summary>
     /// Updates the certificate expiry notification configuration. The marks arrive as
     /// <c>WarningDays</c> and are stored as <c>WarningDaysBeforeExpiry</c>, the name GET returns;
-    /// each must be from 1 to <see cref="ConfigInputRules.MaxWarningDays"/> (400 otherwise).
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// each must be from 1 to <see cref="ConfigInputRules.MaxWarningDays"/> (400 otherwise). A field
+    /// left out of the body keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("cert-expiry-notifications")]
@@ -838,16 +840,18 @@ public class AdminConfigController(
     {
         if (ConfigInputRules.WarningDaysError(request.WarningDays) is { } daysError)
             return BadRequest(new { error = daysError });
-        _config.CertExpiryNotification.Enabled = request.Enabled;
+        if (request.Enabled is { } enabled) _config.CertExpiryNotification.Enabled = enabled;
         if (request.WarningDays != null) _config.CertExpiryNotification.WarningDaysBeforeExpiry = request.WarningDays;
         if (!string.IsNullOrEmpty(request.Schedule)) _config.CertExpiryNotification.Schedule = request.Schedule;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("CertExpiryNotification", new { request.Enabled, request.WarningDays, request.Schedule });
+        await AuditConfigChange("CertExpiryNotification", new { _config.CertExpiryNotification.Enabled, request.WarningDays, request.Schedule });
         return Ok(new { message = "Cert expiry notification config updated", config = _config.CertExpiryNotification });
     }
 
     /// <summary>
-    /// Updates the ACME protocol policy configuration.
+    /// Updates the ACME protocol policy configuration: the external account binding and CAA
+    /// requirements and the terms of service. A field left out of the body keeps its stored value,
+    /// so a partial body cannot drop the EAB or CAA requirement; an explicit <c>false</c> does.
     /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -858,19 +862,19 @@ public class AdminConfigController(
         // A malformed terms-of-service URL is worse than none: it gets advertised in the ACME
         // directory, clients surface it to the operator, and new-account starts demanding
         // agreement to something unreachable. Validate before it can be published.
-        var termsUrl = request.TermsOfServiceUrl?.Trim() ?? string.Empty;
-        if (termsUrl.Length > 0 &&
+        var termsUrl = request.TermsOfServiceUrl?.Trim();
+        if (!string.IsNullOrEmpty(termsUrl) &&
             !(Uri.TryCreate(termsUrl, UriKind.Absolute, out var termsUri) &&
               (termsUri.Scheme == Uri.UriSchemeHttps || termsUri.Scheme == Uri.UriSchemeHttp)))
         {
             return BadRequest(new { error = "TermsOfServiceUrl must be an absolute http(s) URL, or empty to publish no terms." });
         }
 
-        _config.Acme.ExternalAccountRequired = request.ExternalAccountRequired;
-        _config.Acme.EnforceCaa = request.EnforceCaa;
-        _config.Acme.TermsOfServiceUrl = termsUrl;
+        if (request.ExternalAccountRequired is { } eabRequired) _config.Acme.ExternalAccountRequired = eabRequired;
+        if (request.EnforceCaa is { } enforceCaa) _config.Acme.EnforceCaa = enforceCaa;
+        if (termsUrl != null) _config.Acme.TermsOfServiceUrl = termsUrl;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("Acme", new { request.ExternalAccountRequired, request.EnforceCaa, TermsOfServiceUrl = termsUrl });
+        await AuditConfigChange("Acme", new { _config.Acme.ExternalAccountRequired, _config.Acme.EnforceCaa, _config.Acme.TermsOfServiceUrl });
         return Ok(new { message = "ACME policies updated", config = _config.Acme });
     }
 
@@ -897,76 +901,76 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the security alert configuration.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the security alert configuration. A field left out of the body keeps its current
+    /// value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("alert")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateAlert([FromBody] AlertUpdateRequest request)
     {
-        _config.Alert.Enabled = request.Enabled;
+        if (request.Enabled is { } enabled) _config.Alert.Enabled = enabled;
         if (!string.IsNullOrEmpty(request.MinimumSeverity)) _config.Alert.MinimumSeverity = request.MinimumSeverity;
         if (request.CooldownMinutes > 0) _config.Alert.CooldownMinutes = request.CooldownMinutes;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("Alert", new { request.Enabled, request.MinimumSeverity, request.CooldownMinutes });
+        await AuditConfigChange("Alert", new { _config.Alert.Enabled, request.MinimumSeverity, request.CooldownMinutes });
         return Ok(new { message = "Alert config updated", config = _config.Alert });
     }
 
     /// <summary>
-    /// Updates the webhook notification configuration.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the webhook notification configuration. A field left out of the body keeps its
+    /// current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("webhook")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateWebhook([FromBody] WebhookUpdateRequest request)
     {
-        _config.Webhook.Enabled = request.Enabled;
+        if (request.Enabled is { } enabled) _config.Webhook.Enabled = enabled;
         if (request.MaxRetries > 0) _config.Webhook.MaxRetries = request.MaxRetries;
         if (request.RetryDelaySeconds > 0) _config.Webhook.RetryDelaySeconds = request.RetryDelaySeconds;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("Webhook", new { request.Enabled, request.MaxRetries, request.RetryDelaySeconds });
+        await AuditConfigChange("Webhook", new { _config.Webhook.Enabled, request.MaxRetries, request.RetryDelaySeconds });
         return Ok(new { message = "Webhook config updated", config = new { _config.Webhook.Enabled, _config.Webhook.MaxRetries, _config.Webhook.RetryDelaySeconds } });
     }
 
     /// <summary>
-    /// Updates the network audit (request logging) configuration.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the network audit (request logging) configuration. A field left out of the body
+    /// keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("network-audit")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateNetworkAudit([FromBody] NetworkAuditUpdateRequest request)
     {
-        _config.NetworkAudit.Enabled = request.Enabled;
-        _config.NetworkAudit.LogAllRequests = request.LogAllRequests;
+        if (request.Enabled is { } enabled) _config.NetworkAudit.Enabled = enabled;
+        if (request.LogAllRequests is { } logAll) _config.NetworkAudit.LogAllRequests = logAll;
         if (request.ExcludePaths != null) _config.NetworkAudit.ExcludePaths = request.ExcludePaths;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("NetworkAudit", new { request.Enabled, request.LogAllRequests, request.ExcludePaths });
+        await AuditConfigChange("NetworkAudit", new { _config.NetworkAudit.Enabled, _config.NetworkAudit.LogAllRequests, request.ExcludePaths });
         return Ok(new { message = "Network audit config updated", config = _config.NetworkAudit });
     }
 
     /// <summary>
-    /// Updates the GitOps-style policy synchronization configuration.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the GitOps-style policy synchronization configuration. A field left out of the body
+    /// keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("policy-sync")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdatePolicySync([FromBody] PolicySyncUpdateRequest request)
     {
-        _config.PolicySync.Enabled = request.Enabled;
+        if (request.Enabled is { } enabled) _config.PolicySync.Enabled = enabled;
         if (!string.IsNullOrEmpty(request.PolicyDirectory)) _config.PolicySync.PolicyDirectory = request.PolicyDirectory;
-        _config.PolicySync.SyncOnStartup = request.SyncOnStartup;
+        if (request.SyncOnStartup is { } syncOnStartup) _config.PolicySync.SyncOnStartup = syncOnStartup;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("PolicySync", new { request.Enabled, request.PolicyDirectory, request.SyncOnStartup });
+        await AuditConfigChange("PolicySync", new { _config.PolicySync.Enabled, request.PolicyDirectory, _config.PolicySync.SyncOnStartup });
         return Ok(new { message = "Policy sync config updated", config = _config.PolicySync });
     }
 
     /// <summary>
-    /// Updates the Kubernetes cert-manager integration configuration.
-    /// Requires a restart to take full effect.
+    /// Updates the Kubernetes cert-manager integration configuration. A field left out of the body
+    /// keeps its current value. Requires a restart to take full effect.
     /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -974,19 +978,19 @@ public class AdminConfigController(
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateCertManager([FromBody] CertManagerUpdateRequest request)
     {
-        _config.CertManager.Enabled = request.Enabled;
+        if (request.Enabled is { } enabled) _config.CertManager.Enabled = enabled;
         if (request.ApiKey != null && !IsRedactionSentinel(request.ApiKey))
             _config.CertManager.ApiKey = request.ApiKey;
         if (request.DefaultCertProfileId.HasValue) _config.CertManager.DefaultCertProfileId = request.DefaultCertProfileId;
         if (request.DefaultSigningProfileId.HasValue) _config.CertManager.DefaultSigningProfileId = request.DefaultSigningProfileId;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("CertManager", new { request.Enabled, request.DefaultCertProfileId, request.DefaultSigningProfileId });
+        await AuditConfigChange("CertManager", new { _config.CertManager.Enabled, request.DefaultCertProfileId, request.DefaultSigningProfileId });
         return Ok(new { message = "Cert-manager config updated (restart required)", config = new { _config.CertManager.Enabled, ApiKey = !string.IsNullOrEmpty(_config.CertManager.ApiKey) ? RedactSecret("CertManager.ApiKey") : "", _config.CertManager.DefaultCertProfileId, _config.CertManager.DefaultSigningProfileId } });
     }
 
     /// <summary>
-    /// Updates the infrastructure integration API configuration.
-    /// Requires a restart to take full effect.
+    /// Updates the infrastructure integration API configuration. A field left out of the body keeps
+    /// its current value. Requires a restart to take full effect.
     /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -994,11 +998,11 @@ public class AdminConfigController(
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateIntegrationApi([FromBody] IntegrationApiUpdateRequest request)
     {
-        _config.IntegrationApi.Enabled = request.Enabled;
+        if (request.Enabled is { } enabled) _config.IntegrationApi.Enabled = enabled;
         if (request.ApiKey != null && !IsRedactionSentinel(request.ApiKey))
             _config.IntegrationApi.ApiKey = request.ApiKey;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("IntegrationApi", new { request.Enabled });
+        await AuditConfigChange("IntegrationApi", new { _config.IntegrationApi.Enabled });
         return Ok(new { message = "Integration API config updated (restart required)", config = new { _config.IntegrationApi.Enabled, ApiKey = !string.IsNullOrEmpty(_config.IntegrationApi.ApiKey) ? RedactSecret("IntegrationApi.ApiKey") : "" } });
     }
 
@@ -1095,14 +1099,29 @@ public class AdminConfigController(
 }
 
 /// <summary>
-/// Request body for PUT /config/mtls. <see cref="RequiredPaths"/> and
-/// <see cref="TrustedCaCertPaths"/> left out (null) keep their current value; an empty list
-/// clears them.
+/// Request body for PUT /config/ip-whitelist. Every field left out (null) keeps its current value.
+/// The CIDR rules themselves are managed under <c>/api/v1/admin/whitelists</c>.
+/// </summary>
+public class IpWhitelistUpdateRequest
+{
+    /// <summary>
+    /// Whether IP whitelisting is enforced on protocol endpoints (the master switch). Null or left
+    /// out keeps the current value; an explicit <c>false</c> turns the allow-list off.
+    /// </summary>
+    public bool? Enabled { get; set; }
+
+    /// <summary>Path prefixes exempt from IP whitelisting; null keeps the current list, empty clears it.</summary>
+    public List<string>? ExemptPaths { get; set; }
+}
+
+/// <summary>
+/// Request body for PUT /config/mtls. Every field left out (null) keeps its current value; an
+/// empty <see cref="RequiredPaths"/> or <see cref="TrustedCaCertPaths"/> clears that list.
 /// </summary>
 public class MtlsUpdateRequest
 {
-    /// <summary>Whether mTLS client-certificate login is offered.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether mTLS client-certificate login is offered. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
 
     /// <summary>The auth subdomain; null or empty keeps the current one.</summary>
     public string? AuthSubdomain { get; set; }
@@ -1125,26 +1144,26 @@ public class CaLifecycleUpdateRequest
     public int KeyUsagePeriodDays { get; set; }
 }
 
-/// <summary>Request body for PUT /config/auto-renewal.</summary>
+/// <summary>Request body for PUT /config/auto-renewal. Every field left out keeps its current value.</summary>
 public class AutoRenewalUpdateRequest
 {
-    /// <summary>Whether the automatic renewal job runs.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether the automatic renewal job runs. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
     /// <summary>Days before a certificate's expiry at which it is renewed; zero or less keeps the current value.</summary>
     public int RenewDaysBeforeExpiry { get; set; }
-    /// <summary>Whether renewal requests are issued without admin approval, unless their request profile requires approval.</summary>
-    public bool AutoApprove { get; set; }
+    /// <summary>Whether renewal requests are issued without admin approval, unless their request profile requires approval. Null or left out keeps the current value.</summary>
+    public bool? AutoApprove { get; set; }
     /// <summary>Cron expression for the renewal job, in UTC; null or empty keeps the current schedule.</summary>
     public string? Schedule { get; set; }
-    /// <summary>Whether a renewal generates a fresh key pair instead of reusing the original request's key.</summary>
-    public bool RequireKeyRotation { get; set; }
+    /// <summary>Whether a renewal generates a fresh key pair instead of reusing the original request's key. Null or left out keeps the current value.</summary>
+    public bool? RequireKeyRotation { get; set; }
 }
 
-/// <summary>Request body for PUT /config/compliance-scan.</summary>
+/// <summary>Request body for PUT /config/compliance-scan. Every field left out keeps its current value.</summary>
 public class ComplianceScanUpdateRequest
 {
-    /// <summary>Whether the compliance scan job runs.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether the compliance scan job runs. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
     /// <summary>RSA key length in bits below which a key is flagged as weak; values under 2048 keep the current setting.</summary>
     public int MinRsaKeySize { get; set; }
     /// <summary>
@@ -1164,29 +1183,35 @@ public class ComplianceScanUpdateRequest
     public bool? ScorePublicTlsValidity { get; set; }
 }
 
-/// <summary>Request body for PUT /config/cert-expiry-notifications.</summary>
+/// <summary>Request body for PUT /config/cert-expiry-notifications. Every field left out keeps its current value.</summary>
 public class CertExpiryNotificationUpdateRequest
 {
-    /// <summary>Whether expiry warning emails are sent.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether expiry warning emails are sent. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
     /// <summary>Days before expiry at which a warning is sent, each from 1 to <see cref="ConfigInputRules.MaxWarningDays"/>; null keeps the current list.</summary>
     public List<int>? WarningDays { get; set; }
     /// <summary>Cron expression for the expiry check, in UTC; null or empty keeps the current schedule.</summary>
     public string? Schedule { get; set; }
 }
 
-/// <summary>Request body for PUT /config/acme-policies.</summary>
+/// <summary>Request body for PUT /config/acme-policies. Every field left out keeps its current value.</summary>
 public class AcmePoliciesUpdateRequest
 {
-    /// <summary>Whether new ACME accounts must carry an external account binding (RFC 8555 §7.3.4).</summary>
-    public bool ExternalAccountRequired { get; set; }
-    /// <summary>Whether CAA DNS records are checked before an ACME certificate is issued.</summary>
-    public bool EnforceCaa { get; set; }
+    /// <summary>
+    /// Whether new ACME accounts must carry an external account binding (RFC 8555 §7.3.4). Null or
+    /// left out keeps the current requirement; an explicit <c>false</c> drops it.
+    /// </summary>
+    public bool? ExternalAccountRequired { get; set; }
+    /// <summary>
+    /// Whether CAA DNS records are checked before an ACME certificate is issued. Null or left out
+    /// keeps the current setting; an explicit <c>false</c> turns the check off.
+    /// </summary>
+    public bool? EnforceCaa { get; set; }
 
     /// <summary>
-    /// Absolute http(s) URL of the terms of service, or empty to publish none. Setting this
-    /// both advertises <c>meta.termsOfService</c> in the ACME directory and makes
-    /// <c>new-account</c> require <c>termsOfServiceAgreed</c> (RFC 8555 §7.3.3).
+    /// Absolute http(s) URL of the terms of service, or empty to publish none; null or left out
+    /// keeps the current one. Setting this both advertises <c>meta.termsOfService</c> in the ACME
+    /// directory and makes <c>new-account</c> require <c>termsOfServiceAgreed</c> (RFC 8555 §7.3.3).
     /// </summary>
     public string? TermsOfServiceUrl { get; set; }
 }
@@ -1198,55 +1223,55 @@ public class TsaUpdateRequest
     public string? PolicyOid { get; set; }
 }
 
-/// <summary>Request body for PUT /config/alert.</summary>
+/// <summary>Request body for PUT /config/alert. Every field left out keeps its current value.</summary>
 public class AlertUpdateRequest
 {
-    /// <summary>Whether security alerts are raised.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether security alerts are raised. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
     /// <summary>Lowest severity that raises an alert: <c>Critical</c>, <c>Warning</c> or <c>Info</c>; null or empty keeps the current value.</summary>
     public string? MinimumSeverity { get; set; }
     /// <summary>Minutes to suppress repeat alerts of the same event type; zero or less keeps the current value.</summary>
     public int CooldownMinutes { get; set; }
 }
 
-/// <summary>Request body for PUT /config/webhook.</summary>
+/// <summary>Request body for PUT /config/webhook. Every field left out keeps its current value.</summary>
 public class WebhookUpdateRequest
 {
-    /// <summary>Whether webhook events are delivered.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether webhook events are delivered. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
     /// <summary>Retry attempts for a failed delivery; zero or less keeps the current value.</summary>
     public int MaxRetries { get; set; }
     /// <summary>Base delay in seconds between retries, grown by exponential backoff; zero or less keeps the current value.</summary>
     public int RetryDelaySeconds { get; set; }
 }
 
-/// <summary>Request body for PUT /config/network-audit.</summary>
+/// <summary>Request body for PUT /config/network-audit. Every field left out keeps its current value.</summary>
 public class NetworkAuditUpdateRequest
 {
-    /// <summary>Whether HTTP requests are written to the network audit log.</summary>
-    public bool Enabled { get; set; }
-    /// <summary>True logs every request; false logs only protocol and admin endpoints.</summary>
-    public bool LogAllRequests { get; set; }
+    /// <summary>Whether HTTP requests are written to the network audit log. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
+    /// <summary>True logs every request; false logs only protocol and admin endpoints. Null or left out keeps the current value.</summary>
+    public bool? LogAllRequests { get; set; }
     /// <summary>Request paths never logged (e.g. <c>/health</c>); null keeps the current list.</summary>
     public List<string>? ExcludePaths { get; set; }
 }
 
-/// <summary>Request body for PUT /config/policy-sync.</summary>
+/// <summary>Request body for PUT /config/policy-sync. Every field left out keeps its current value.</summary>
 public class PolicySyncUpdateRequest
 {
-    /// <summary>Whether policy sync from YAML files is enabled. Takes effect after a restart.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether policy sync from YAML files is enabled. Takes effect after a restart. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
     /// <summary>Directory holding the YAML policy files, relative paths resolving from the application base directory; null or empty keeps the current one.</summary>
     public string? PolicyDirectory { get; set; }
-    /// <summary>Whether policies are synced from the directory when the application starts.</summary>
-    public bool SyncOnStartup { get; set; }
+    /// <summary>Whether policies are synced from the directory when the application starts. Null or left out keeps the current value.</summary>
+    public bool? SyncOnStartup { get; set; }
 }
 
-/// <summary>Request body for PUT /config/cert-manager.</summary>
+/// <summary>Request body for PUT /config/cert-manager. Every field left out keeps its current value.</summary>
 public class CertManagerUpdateRequest
 {
-    /// <summary>Whether the cert-manager integration endpoints are enabled.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether the cert-manager integration endpoints are enabled. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
     /// <summary>Shared key cert-manager presents in the <c>X-API-Key</c> header. Null or the redaction placeholder (<c>***</c> or <c>(env)</c>) keeps the stored key.</summary>
     public string? ApiKey { get; set; }
     /// <summary>Certificate profile used when a signing request names none; null keeps the current one.</summary>
@@ -1255,29 +1280,29 @@ public class CertManagerUpdateRequest
     public Guid? DefaultSigningProfileId { get; set; }
 }
 
-/// <summary>Request body for PUT /config/integration-api.</summary>
+/// <summary>Request body for PUT /config/integration-api. Every field left out keeps its current value.</summary>
 public class IntegrationApiUpdateRequest
 {
-    /// <summary>Whether the infrastructure integration API endpoints are enabled.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether the infrastructure integration API endpoints are enabled. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
     /// <summary>Shared key clients present in the <c>X-API-Key</c> header. Null or the redaction placeholder (<c>***</c> or <c>(env)</c>) keeps the stored key.</summary>
     public string? ApiKey { get; set; }
 }
 
 /// <summary>
-/// Request body for PUT /config/email. Secret fields left null, or sent back as the redaction
-/// placeholder (<c>***</c> or <c>(env)</c>), keep their stored value.
+/// Request body for PUT /config/email. Every field left out keeps its current value, and secret
+/// fields sent back as the redaction placeholder (<c>***</c> or <c>(env)</c>) keep theirs too.
 /// </summary>
 public class EmailConfigUpdateRequest
 {
-    /// <summary>Whether outbound email is sent.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Whether outbound email is sent. Null or left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
     /// <summary>SMTP server host name; null or empty keeps the current one.</summary>
     public string? SmtpHost { get; set; }
     /// <summary>SMTP server port; zero or less keeps the current one.</summary>
     public int SmtpPort { get; set; }
-    /// <summary>True requires STARTTLS on the connection; false lets the client negotiate whatever the server offers.</summary>
-    public bool UseTls { get; set; } = true;
+    /// <summary>True requires STARTTLS on the connection; false lets the client negotiate whatever the server offers. Null or left out keeps the current value.</summary>
+    public bool? UseTls { get; set; }
     /// <summary><c>Password</c>, <c>OAuth2Token</c> or <c>OAuth2ClientCredentials</c>; null or empty keeps the current method.</summary>
     public string? AuthMethod { get; set; }
     /// <summary>SMTP login name; null keeps the current one.</summary>

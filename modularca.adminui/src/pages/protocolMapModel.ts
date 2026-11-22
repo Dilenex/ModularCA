@@ -11,13 +11,23 @@
  * AdminProtocolConfigController.GetByCa both do), so for such a protocol a missing row does not
  * say "not enabled": it says nothing, and the map calls it `unreported`. The `notServed` state
  * (enabled for the CA, off instance-wide) appears as soon as a row for an off protocol is
- * reported; no server does that today.
+ * reported; no server does that today. Each row carries `advisories`, the server's reasons the
+ * protocol cannot serve a request on that CA (ProtocolRunnability.Blockers, the rule System
+ * Health and the endpoints' refusals share); an enabled row with any is `cannotRun`, not served.
  */
+
+/** A reason the server gives for a protocol that cannot serve a request on a CA. */
+export interface RowBlocker {
+    reason: string;
+    message: string;
+}
 
 /** One protocol row of a CA, as the hierarchy and the per-CA configuration endpoint report it. */
 export interface ProtocolRow {
     protocol: string;
     enabled: boolean;
+    /** Why it cannot serve a request on the CA; absent when nothing is known to stop it. */
+    blockers?: RowBlocker[];
 }
 
 /** A CA as the map needs it. */
@@ -34,13 +44,15 @@ export interface MapCa {
 export const NO_SPACE = '__none__';
 
 /**
- * - `served`: enabled for the CA and switched on instance-wide.
+ * - `served`: enabled for the CA, switched on instance-wide, and nothing known stops it.
+ * - `cannotRun`: enabled for the CA and switched on instance-wide, but the server says it cannot
+ *   serve a request there (the CA's key, a missing profile or setting, a disabled CA, and so on).
  * - `notServed`: enabled for the CA, but the protocol is switched off instance-wide.
  * - `off`: not enabled for the CA.
  * - `unreported`: the protocol is off instance-wide and the server reports no row for it, so
  *   whether this CA has it enabled is not known here.
  */
-export type RelationState = 'served' | 'notServed' | 'off' | 'unreported';
+export type RelationState = 'served' | 'cannotRun' | 'notServed' | 'off' | 'unreported';
 
 /** A box measured in the map's own coordinates. */
 export interface Box {
@@ -68,7 +80,13 @@ export function toMapCa(ca: any, fresh?: any[] | null): MapCa {
         spaceName: String(ca?.spaceName || ''),
         rows: source
             .filter((row) => row && typeof row.protocol === 'string')
-            .map((row) => ({ protocol: row.protocol.toUpperCase(), enabled: row.enabled === true })),
+            .map((row) => {
+                const blockers: RowBlocker[] = Array.isArray(row.advisories)
+                    ? row.advisories.filter((a: any) => a && typeof a.reason === 'string' && typeof a.message === 'string')
+                        .map((a: any) => ({ reason: a.reason, message: a.message }))
+                    : [];
+                return { protocol: row.protocol.toUpperCase(), enabled: row.enabled === true, ...(blockers.length > 0 ? { blockers } : {}) };
+            }),
     };
 }
 
@@ -83,17 +101,27 @@ export function systemServes(protocol: string, systemProtocols: string[] | null)
 export function relationState(rows: ProtocolRow[], protocol: string, systemProtocols: string[] | null): RelationState {
     const row = rows.find((r) => r.protocol.toUpperCase() === protocol.toUpperCase());
     const on = systemServes(protocol, systemProtocols);
-    if (row?.enabled) return on ? 'served' : 'notServed';
+    if (row?.enabled) {
+        if (!on) return 'notServed';
+        return (row.blockers?.length ?? 0) > 0 ? 'cannotRun' : 'served';
+    }
     if (!on && !row) return 'unreported';
     return 'off';
 }
 
+/** The first reason the server gives for the protocol not running on the CA, or null when it gives none. */
+export function blockerOf(rows: ProtocolRow[], protocol: string): RowBlocker | null {
+    const row = rows.find((r) => r.protocol.toUpperCase() === protocol.toUpperCase());
+    return row?.blockers?.[0] ?? null;
+}
+
 /** Whether a CA has the protocol enabled, served or not: what "uses" means in the map. */
-export const isEnabledState = (state: RelationState): boolean => state === 'served' || state === 'notServed';
+export const isEnabledState = (state: RelationState): boolean => state === 'served' || state === 'cannotRun' || state === 'notServed';
 
 /** A few words for a chip or a node. */
 export const RELATION_SHORT: Record<RelationState, string> = {
     served: 'On',
+    cannotRun: 'Cannot run',
     notServed: 'Not served',
     off: 'Off',
     unreported: 'Off instance-wide',
@@ -102,17 +130,20 @@ export const RELATION_SHORT: Record<RelationState, string> = {
 /** The same in a phrase, for a sentence a screen reader gets. */
 export const RELATION_LONG: Record<RelationState, string> = {
     served: 'Enabled and served',
+    cannotRun: 'Enabled but cannot run on this CA',
     notServed: 'Enabled but not served, switched off instance-wide',
     off: 'Not enabled',
     unreported: 'Not reported while switched off instance-wide',
 };
 
 /**
- * How a relationship is drawn: a solid curve when served, a dashed one when enabled but not
- * served, and no curve otherwise. The dash, and not the color, is what tells the two apart.
+ * How a relationship is drawn: a solid curve when served, a dotted one when enabled but unable
+ * to run, a dashed one when enabled but not served, and no curve otherwise. The line style, and
+ * not the color, is what tells them apart.
  */
 export function curveStyle(state: RelationState): { dash: string | null } | null {
     if (state === 'served') return { dash: null };
+    if (state === 'cannotRun') return { dash: '1 4' };
     if (state === 'notServed') return { dash: '6 5' };
     return null;
 }
@@ -128,7 +159,7 @@ export function relationsOf(ca: MapCa, protocols: readonly string[], systemProto
  */
 export function caSummary(ca: MapCa, protocols: readonly string[], systemProtocols: string[] | null): string {
     const relations = relationsOf(ca, protocols, systemProtocols);
-    const order: RelationState[] = ['served', 'notServed', 'off', 'unreported'];
+    const order: RelationState[] = ['served', 'cannotRun', 'notServed', 'off', 'unreported'];
     return order
         .map((state) => ({ state, names: relations.filter((r) => r.state === state).map((r) => r.protocol) }))
         .filter((group) => group.names.length > 0)
@@ -163,6 +194,11 @@ export function filterCas(cas: MapCa[], spaceFilter: string, text: string): MapC
 /** How many of the CAs have the protocol enabled, served or not. */
 export function usageCount(cas: MapCa[], protocol: string, systemProtocols: string[] | null): number {
     return cas.filter((ca) => isEnabledState(relationState(ca.rows, protocol, systemProtocols))).length;
+}
+
+/** How many of the CAs have the protocol enabled but cannot run it. */
+export function cannotRunCount(cas: MapCa[], protocol: string, systemProtocols: string[] | null): number {
+    return cas.filter((ca) => relationState(ca.rows, protocol, systemProtocols) === 'cannotRun').length;
 }
 
 /**
@@ -315,13 +351,18 @@ export function selectionAnnouncement(args: {
 }): string {
     const { ca, protocol, protocols, systemProtocols, listed } = args;
     if (ca && protocol) {
-        return systemServes(protocol, systemProtocols)
-            ? `${protocol} settings for ${ca.name} are open below.`
-            : `${protocol} is switched off instance-wide, so its settings for ${ca.name} are not shown.`;
+        if (!systemServes(protocol, systemProtocols))
+            return `${protocol} is switched off instance-wide, so its settings for ${ca.name} are not shown.`;
+        const blocker = relationState(ca.rows, protocol, systemProtocols) === 'cannotRun' ? blockerOf(ca.rows, protocol) : null;
+        return blocker
+            ? `${protocol} settings for ${ca.name} are open below. It cannot run there: ${blocker.message}`
+            : `${protocol} settings for ${ca.name} are open below.`;
     }
     if (ca) return `${ca.name} selected. ${caSummary(ca, protocols, systemProtocols)} Select a protocol to open its settings.`;
     if (protocol) {
-        return `${protocol} selected. ${usageLine(usageCount(listed, protocol, systemProtocols), listed.length, protocol, systemServes(protocol, systemProtocols))} Its defaults for new CAs are below; select a CA to open that CA's ${protocol} settings.`;
+        const stuck = cannotRunCount(listed, protocol, systemProtocols);
+        const cannot = stuck === 0 ? '' : ` ${stuck} of them cannot run it.`;
+        return `${protocol} selected. ${usageLine(usageCount(listed, protocol, systemProtocols), listed.length, protocol, systemServes(protocol, systemProtocols))}${cannot} Its defaults for new CAs are below; select a CA to open that CA's ${protocol} settings.`;
     }
     return 'Nothing is selected: the map shows the protocols of every CA listed.';
 }

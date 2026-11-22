@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    SYSTEM_PROFILE_NAMES, builtInChoiceLabel, defaultableProfiles, defaultsScope, removeLabel, sourceLine,
+    builtInChoiceLabel, defaultableProfiles, defaultsScope, issuableCertProfiles, removeLabel, setAsideNotice, sourceLine,
     type ProtocolDefault,
 } from '@adminui/pages/protocolDefaultsModel';
 import { NO_SPACE } from '@adminui/pages/protocolMapModel';
@@ -37,15 +37,32 @@ describe('the profiles offered as a default', () => {
         { id: '3', name: 'Other Devices', spaceId: 's2' },
         { id: '4', name: 'Bound', spaceId: 's1', certificateAuthorityId: 'ca' },
         { id: '5', name: 'A CA profile', isCaProfile: true },
-        ...SYSTEM_PROFILE_NAMES.map((name, i) => ({ id: `sys${i}`, name })),
+        // Marked by the server, by role or kind: a system one, a CA's custom responder, one listing time stamping.
+        { id: '6', name: 'CMP Signer Certificate Profile', isInfrastructure: true },
+        { id: '7', name: 'Custom responder', isInfrastructure: true },
+        { id: '8', name: 'Staging TSA', spaceId: 's1', isInfrastructure: true },
     ];
 
     it('are instance-wide leaf profiles for the instance', () => {
         expect(defaultableProfiles(profiles, null).map((p) => p.name)).toEqual(['Web Server']);
     });
 
-    it('add the space\'s own for a space, and never another space\'s, a CA\'s, a CA profile or a system one', () => {
+    it('add the space\'s own for a space, and never another space\'s, a CA\'s, a CA profile or an infrastructure one', () => {
         expect(defaultableProfiles(profiles, 's1').map((p) => p.name)).toEqual(['Staging Devices', 'Web Server']);
+    });
+
+    it('leave out an infrastructure profile by the server\'s mark, never by its name', () => {
+        expect(defaultableProfiles([{ id: 'x', name: 'TSA Certificate Profile' }], null).map((p) => p.id)).toEqual(['x']);
+        const model = read('modularca.adminui/src/pages/protocolDefaultsModel.ts');
+        expect(model).not.toMatch(/Certificate Profile'/);
+        expect(model).not.toContain('SYSTEM_PROFILE_NAMES');
+    });
+
+    it('a CA\'s protocol card offers every profile but an infrastructure one, in the order given', () => {
+        expect(issuableCertProfiles(profiles).map((p) => p.id)).toEqual(['1', '2', '3', '4', '5']);
+        const page = read('modularca.adminui/src/pages/ProtocolConfig.tsx');
+        expect(page).toContain('{issuableCertProfiles(certProfiles).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}');
+        expect(page).toContain('(kept for the system; choose another)');
     });
 
     it('are listed by name, ignoring case, and leave the list given in its own order', () => {
@@ -55,31 +72,48 @@ describe('the profiles offered as a default', () => {
         expect(given.map((p) => p.name)).toEqual(before);
     });
 
-    it('name the same system profiles the server refuses', () => {
-        const server = read('ModularCA.Shared/Utils/SystemCertProfiles.cs');
-        const names = [...server.matchAll(/public const string \w+ = "([^"]+)";/g)].map((m) => m[1]);
-        expect([...SYSTEM_PROFILE_NAMES].sort()).toEqual(names.sort());
+    it('the server refuses, with its own code, by role and kind', () => {
+        const server = read('ModularCA.API/Controllers/v1/Admin/AdminProtocolDefaultsController.cs');
+        expect(server).toContain('ProtocolDefaults.WhyNotDefaultAsync(db, profile, spaceId');
+        expect(server).toContain('ErrorCodes.InfrastructureProfileAsDefault');
+    });
+});
+
+describe('a stored default that can no longer be one', () => {
+    it('gets an amber notice of 20 to 40 words naming the profile set aside', () => {
+        const notice = setAsideNotice({ protocol: 'EST', setAsideCertProfileName: 'Custom responder' });
+        expect(notice?.title).toBe('The stored EST default is not used');
+        expect(notice!.detail).toContain('"Custom responder"');
+        expect(words(notice!.detail)).toBeGreaterThanOrEqual(20);
+        expect(words(notice!.detail)).toBeLessThanOrEqual(40);
+        expect(setAsideNotice({ protocol: 'EST', setAsideCertProfileName: null })).toBeNull();
+        expect(setAsideNotice({ protocol: 'EST' })).toBeNull();
+        const card = read('modularca.adminui/src/pages/ProtocolDefaults.tsx');
+        expect(card).toContain('<InlineNotice severity="warning" notice={setAside} />');
     });
 });
 
 describe('a protocol that issues under a system profile', () => {
-    it('gets a notice of 20 to 40 words that names the profile, and OCSP gets none', () => {
-        const notice = systemProfileNotice({ protocol: 'est', certProfileName: 'CMP Signer Certificate Profile' });
+    it('gets a notice of 20 to 40 words that names the profile, keyed on the server\'s mark, and OCSP gets none', () => {
+        const notice = systemProfileNotice({ protocol: 'est', certProfileName: 'Custom responder', certProfileInfrastructure: true });
         expect(notice?.reason).toBe('ProtocolIssuesUnderSystemProfile');
-        expect(notice!.message).toContain('EST on this CA issues under "CMP Signer Certificate Profile"');
+        expect(notice!.message).toContain('EST on this CA issues under "Custom responder"');
         expect(words(notice!.message)).toBeGreaterThanOrEqual(20);
         expect(words(notice!.message)).toBeLessThanOrEqual(40);
-        expect(systemProfileNotice({ protocol: 'OCSP', certProfileName: 'CMP Signer Certificate Profile' })).toBeNull();
-        expect(systemProfileNotice({ protocol: 'EST', certProfileName: 'Main Certificate Profile' })).toBeNull();
+        expect(systemProfileNotice({ protocol: 'OCSP', certProfileName: 'Custom responder', certProfileInfrastructure: true })).toBeNull();
+        // A name alone says nothing: only the server's mark does.
+        expect(systemProfileNotice({ protocol: 'EST', certProfileName: 'CMP Signer Certificate Profile' })).toBeNull();
+        expect(systemProfileNotice({ protocol: 'EST', certProfileName: 'Main Certificate Profile', certProfileInfrastructure: false })).toBeNull();
         expect(systemProfileNotice({ protocol: 'EST' })).toBeNull();
         expect(systemProfileNotice(null)).toBeNull();
     });
 
     it('is listed on System Health for every enabled protocol of every CA, children included', () => {
-        const row = (protocol: string, enabled: boolean, certProfileName: string) => ({ protocol, enabled, certProfileName });
+        const row = (protocol: string, enabled: boolean, certProfileName: string, certProfileInfrastructure = true) =>
+            ({ protocol, enabled, certProfileName, certProfileInfrastructure });
         const hierarchy = [
             { id: 'b', name: 'Beta', protocolConfigs: [row('EST', true, 'CMP Signer Certificate Profile'), row('ACME', false, 'CMP Signer Certificate Profile'), row('OCSP', true, 'CMP Signer Certificate Profile')],
-                children: [{ id: 'a', name: 'Alpha', protocolConfigs: [row('cmp', true, 'TSA Certificate Profile'), row('EST', true, 'Main Certificate Profile')] }] },
+                children: [{ id: 'a', name: 'Alpha', protocolConfigs: [row('cmp', true, 'TSA Certificate Profile'), row('EST', true, 'Main Certificate Profile', false)] }] },
         ];
         expect(systemProfileFindings(hierarchy)).toEqual([
             { caId: 'a', caName: 'Alpha', protocol: 'CMP', profileName: 'TSA Certificate Profile' },

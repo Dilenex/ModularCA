@@ -1304,7 +1304,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                     {/* JWT (read-only) */}
                     <div className={cardClass}>
                         <SectionHeader title="JWT" expanded={expanded === 'jwt'} onToggle={() => toggle('jwt')}
-                            description={`Expiry: ${config.jwt?.expirationMinutes || 120}m`} tag="restart" />
+                            description={`Expiry: ${config.jwt?.expirationMinutes || 15}m`} tag="restart" />
                         {expanded === 'jwt' && (
                             <div className="p-4 border-t border-line space-y-2">
                                 <DetailField label="Expiration (minutes)" value={String(config.jwt.expirationMinutes)} />

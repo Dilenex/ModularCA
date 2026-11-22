@@ -68,6 +68,8 @@ public sealed class ProtocolConfigEndpointTests
             SubjectDN = "CN=Test CA",
             Issuer = "CN=Test CA",
             IsCA = true,
+            NotBefore = DateTime.UtcNow.AddDays(-1),
+            NotAfter = DateTime.UtcNow.AddYears(1),
         };
         var ca = new CertificateAuthorityEntity
         {
@@ -80,8 +82,21 @@ public sealed class ProtocolConfigEndpointTests
         };
         db.Certificates.Add(cert);
         db.CertificateAuthorities.Add(ca);
-        foreach (var protocol in configuredProtocols)
-            db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = ca.Id, Protocol = protocol, IsEnabled = true });
+        // Each row is configured so that nothing but the CA's key can stop it: both profiles,
+        // the signing one issuing from this CA, and EST with an authentication method on.
+        if (configuredProtocols.Length > 0)
+        {
+            var signing = new SigningProfileEntity { Id = Guid.NewGuid(), Name = "seeded-signing", IssuerId = cert.CertificateId };
+            var leaf = new CertProfileEntity { Id = Guid.NewGuid(), Name = "seeded-leaf", KeyUsages = "[]", ExtendedKeyUsages = "[]" };
+            db.SigningProfiles.Add(signing);
+            db.CertProfiles.Add(leaf);
+            foreach (var protocol in configuredProtocols)
+                db.CaProtocolConfigs.Add(new CaProtocolConfigEntity
+                {
+                    CaId = ca.Id, Protocol = protocol, IsEnabled = true,
+                    SigningProfileId = signing.Id, CertProfileId = leaf.Id, EstHttpAuthEnabled = true,
+                });
+        }
         db.SaveChanges();
         return ca.Id;
     }
@@ -96,7 +111,8 @@ public sealed class ProtocolConfigEndpointTests
             new CurrentUserStub(Operator),
             cache,
             new List<IEnrollmentProtocol>(),
-            flags)!;
+            flags,
+            new ModularCA.Core.Services.Ocsp.OcspResponderReadiness(db, new StubSecurityPolicyService(), flags))!;
 
     private static void GiveHttpContext(object controller)
     {
@@ -111,7 +127,8 @@ public sealed class ProtocolConfigEndpointTests
     private static async Task<IActionResult> GetByCaAsync(object controller, Guid caId)
         => await (Task<IActionResult>)controller.GetType().GetMethod("GetByCa")!.Invoke(controller, new object[] { caId })!;
 
-    private static async Task<IActionResult> UpsertAsync(object controller, Guid caId, string protocol, bool enabled, string? mfaToken)
+    /// <summary>Sends an upsert; <paramref name="enabled"/> null leaves the field out of the body.</summary>
+    private static async Task<IActionResult> UpsertAsync(object controller, Guid caId, string protocol, bool? enabled, string? mfaToken)
     {
         var request = Activator.CreateInstance(ApiAssembly.TypeNamed(RequestName))!;
         request.GetType().GetProperty("Enabled")!.SetValue(request, enabled);
@@ -193,6 +210,33 @@ public sealed class ProtocolConfigEndpointTests
         Assert.IsType<OkObjectResult>(result);
         // The row survives — this is about enabling, not migrating.
         Assert.False(db.CaProtocolConfigs.Single().IsEnabled);
+    }
+
+    /// <summary>
+    /// A body without <c>enabled</c> keeps the stored switch, and a protocol with no configuration
+    /// yet stays off; an explicit value still turns it on or off.
+    /// </summary>
+    [Fact]
+    public async Task Enabled_left_out_keeps_the_stored_switch_and_an_explicit_value_sets_it()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST");
+        var cache = new StubCache();
+        var controller = NewController(db, new FlagStub("EST.Enabled", "CMP.Enabled"), cache);
+        GiveHttpContext(controller);
+        var est = db.CaProtocolConfigs.Single(c => c.Protocol == "EST");
+
+        Assert.IsType<OkObjectResult>(await UpsertAsync(controller, caId, "EST", null, SeedStepUp(cache, caId)));
+        Assert.True(est.IsEnabled);
+        Assert.IsType<OkObjectResult>(await UpsertAsync(controller, caId, "EST", false, SeedStepUp(cache, caId)));
+        Assert.False(est.IsEnabled);
+        Assert.IsType<OkObjectResult>(await UpsertAsync(controller, caId, "EST", null, SeedStepUp(cache, caId)));
+        Assert.False(est.IsEnabled);
+        Assert.IsType<OkObjectResult>(await UpsertAsync(controller, caId, "EST", true, SeedStepUp(cache, caId)));
+        Assert.True(est.IsEnabled);
+
+        Assert.IsType<OkObjectResult>(await UpsertAsync(controller, caId, "CMP", null, SeedStepUp(cache, caId)));
+        Assert.False(db.CaProtocolConfigs.Single(c => c.Protocol == "CMP").IsEnabled);
     }
 
     /// <summary>
@@ -474,6 +518,155 @@ public sealed class ProtocolConfigEndpointTests
 
         var enabled = Rows(result).GetProperty("enabledProtocols").EnumerateArray().Select(p => p.GetString()).ToList();
         Assert.Equal(["ACME", "OCSP"], enabled);
+    }
+
+    // ---- 5. a protocol that is on but cannot run -------------------------------------------
+
+    /// <summary>The CA of the hierarchy feed with id <paramref name="caId"/>, as the console reads it.</summary>
+    private static async Task<JsonElement> HierarchyCaAsync(ModularCADbContext db, IFeatureFlagService flags, Guid caId)
+    {
+        var type = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminCaController");
+        var controller = Activator.CreateInstance(
+            type, null, null, db, null, null, null, null, null, null, flags,
+            new ModularCA.Core.Services.Ocsp.OcspResponderReadiness(db, new StubSecurityPolicyService(), flags))!;
+        GiveHttpContext(controller);
+        ModularCA.Auth.Authorization.SpaceFence.Store(((ControllerBase)controller).HttpContext,
+            ModularCA.Auth.Authorization.SpaceFence.Of([], instanceScope: true,
+                systemCapabilities: [ModularCA.Shared.Authorization.Capabilities.CertView]));
+        var result = await (Task<IActionResult>)type.GetMethod("GetHierarchy")!.Invoke(controller, null)!;
+        var json = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(result).Value,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        return JsonDocument.Parse(json).RootElement.EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == caId);
+    }
+
+    private static string[] ReasonsOf(JsonElement rows, string protocol)
+        => rows.EnumerateArray().Single(r => r.GetProperty("protocol").GetString() == protocol)
+            .GetProperty("advisories").EnumerateArray().Select(a => a.GetProperty("reason").GetString()!).ToArray();
+
+    /// <summary>
+    /// The protocol map and System Health read <c>advisories</c> as "cannot run here". A row that is
+    /// on but lacks what its endpoint refuses without (its profiles, an EST authentication method,
+    /// an OCSP responder) says so in both feeds, with the same reasons.
+    /// </summary>
+    [Fact]
+    public async Task A_row_that_is_on_but_missing_what_it_needs_carries_the_reasons_in_both_feeds()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST", "ACME", "OCSP");
+        var est = db.CaProtocolConfigs.Single(c => c.Protocol == "EST");
+        est.EstHttpAuthEnabled = false;
+        db.CaProtocolConfigs.Single(c => c.Protocol == "ACME").CertProfileId = null;
+        db.SaveChanges();
+        var flags = new FlagStub("EST.Enabled", "ACME.Enabled", "OCSP.Enabled");
+
+        var listing = Rows(await GetByCaAsync(NewController(db, flags, new StubCache()), caId));
+        var hierarchy = (await HierarchyCaAsync(db, flags, caId)).GetProperty("protocolConfigs");
+
+        foreach (var rows in new[] { listing, hierarchy })
+        {
+            Assert.Equal([ProtocolRunnability.EstNoAuthentication], ReasonsOf(rows, "EST"));
+            Assert.Equal([ProtocolRunnability.ProfilesNotAssigned], ReasonsOf(rows, "ACME"));
+            // No responder certificate and direct signing off: every OCSP request is refused.
+            Assert.Equal([ProtocolRunnability.OcspResponderUnusable], ReasonsOf(rows, "OCSP"));
+        }
+    }
+
+    /// <summary>The refusals the feeds report are the refusals the resolver makes: one rule, two readers.</summary>
+    [Fact]
+    public async Task The_resolver_refuses_exactly_where_the_feed_reports_missing_or_foreign_profiles()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST");
+        var flags = new FlagStub("EST.Enabled");
+        var resolver = new ModularCA.Core.Services.CaResolverService(db);
+        var row = db.CaProtocolConfigs.Single();
+
+        Assert.Empty(ReasonsOf(Rows(await GetByCaAsync(NewController(db, flags, new StubCache()), caId)), "EST"));
+        await resolver.ResolveAsync("test-ca", "EST");
+
+        row.SigningProfileId = null;
+        db.SaveChanges();
+        Assert.Equal([ProtocolRunnability.ProfilesNotAssigned], ReasonsOf(Rows(await GetByCaAsync(NewController(db, flags, new StubCache()), caId)), "EST"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.ResolveAsync("test-ca", "EST"));
+
+        var foreign = new SigningProfileEntity { Id = Guid.NewGuid(), Name = "foreign", IssuerId = Guid.NewGuid() };
+        db.SigningProfiles.Add(foreign);
+        row.SigningProfileId = foreign.Id;
+        db.SaveChanges();
+        Assert.Equal([ProtocolRunnability.SigningProfileNotThisCa], ReasonsOf(Rows(await GetByCaAsync(NewController(db, flags, new StubCache()), caId)), "EST"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.ResolveAsync("test-ca", "EST"));
+    }
+
+    [Fact]
+    public async Task A_disabled_ca_reports_every_enabled_protocol_as_unable_to_run()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST", "SCEP");
+        db.CertificateAuthorities.Single(c => c.Id == caId).IsEnabled = false;
+        db.SaveChanges();
+        var flags = new FlagStub("EST.Enabled", "SCEP.Enabled");
+
+        var rows = (await HierarchyCaAsync(db, flags, caId)).GetProperty("protocolConfigs");
+
+        Assert.Equal([ProtocolRunnability.CaDisabled], ReasonsOf(rows, "EST"));
+        Assert.Equal([ProtocolRunnability.CaDisabled], ReasonsOf(rows, "SCEP"));
+    }
+
+    // ---- 6. infrastructure profiles are not a protocol's profile ----------------------------
+
+    /// <summary>
+    /// A protocol issues end-entity certificates, so the profile a CA's protocol issues under may
+    /// not be one the system keeps for its own: a CA's chosen OCSP responder profile (role), or a
+    /// profile listing OCSP signing (kind). Refused with MCA-CFG-025; an ordinary one is taken. A
+    /// stored row that already names one is reported in the listing and may still be switched off.
+    /// </summary>
+    [Fact]
+    public async Task Upsert_refuses_an_infrastructure_profile_and_the_listing_marks_a_stored_one()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST");
+        var ca = db.CertificateAuthorities.Single(c => c.Id == caId);
+        var chosenForOcsp = new CertProfileEntity { Id = Guid.NewGuid(), Name = "Custom responder", KeyUsages = "[]", ExtendedKeyUsages = "[]" };
+        var lists = new CertProfileEntity { Id = Guid.NewGuid(), Name = "Lists OCSP signing", KeyUsages = "[]", ExtendedKeyUsages = """["1.3.6.1.5.5.7.3.9"]""" };
+        var ordinary = new CertProfileEntity { Id = Guid.NewGuid(), Name = "Devices", KeyUsages = "[]", ExtendedKeyUsages = """["1.3.6.1.5.5.7.3.2"]""" };
+        db.CertProfiles.AddRange(chosenForOcsp, lists, ordinary);
+        ca.OcspResponderCertProfileId = chosenForOcsp.Id;
+        db.SaveChanges();
+        var cache = new StubCache();
+        var controller = NewController(db, new FlagStub("EST.Enabled"), cache);
+        GiveHttpContext(controller);
+
+        async Task<IActionResult> Upsert(Guid profile, bool enabled = true)
+        {
+            var request = Activator.CreateInstance(ApiAssembly.TypeNamed(RequestName))!;
+            request.GetType().GetProperty("Enabled")!.SetValue(request, enabled);
+            request.GetType().GetProperty("CertProfileId")!.SetValue(request, profile);
+            return await (Task<IActionResult>)controller.GetType().GetMethod("Upsert")!
+                .Invoke(controller, new object?[] { caId, "EST", request, SeedStepUp(cache, caId) })!;
+        }
+
+        string CodeOf(IActionResult result)
+        {
+            var json = JsonSerializer.Serialize(Assert.IsType<BadRequestObjectResult>(result).Value,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            return JsonDocument.Parse(json).RootElement.GetProperty("code").GetString()!;
+        }
+
+        var seeded = db.CaProtocolConfigs.Single().CertProfileId;
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault, CodeOf(await Upsert(chosenForOcsp.Id)));
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault, CodeOf(await Upsert(lists.Id)));
+        Assert.Equal(seeded, db.CaProtocolConfigs.Single().CertProfileId);
+        Assert.IsType<OkObjectResult>(await Upsert(ordinary.Id));
+
+        // A row stored before this rule: reported, never rewritten, and it may still be turned off.
+        db.CaProtocolConfigs.Single().CertProfileId = lists.Id;
+        db.SaveChanges();
+        var row = Assert.Single(Rows(await GetByCaAsync(controller, caId)).EnumerateArray().ToList());
+        Assert.True(row.GetProperty("certProfileInfrastructure").GetBoolean());
+        Assert.Equal(lists.Id, db.CaProtocolConfigs.Single().CertProfileId);
+        Assert.IsType<BadRequestObjectResult>(await Upsert(lists.Id, enabled: true));
+        Assert.IsType<OkObjectResult>(await Upsert(lists.Id, enabled: false));
+        Assert.False(db.CaProtocolConfigs.Single().IsEnabled);
     }
 
     // ---- stubs -----------------------------------------------------------------------------

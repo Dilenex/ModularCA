@@ -9,7 +9,7 @@ import { StepUpOps } from '@shared/generated';
 import { apiDeleteWithMfa, apiGet, apiPutWithMfa } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
 import {
-    builtInChoiceLabel, defaultableProfiles, removeLabel, sourceLine,
+    builtInChoiceLabel, defaultableProfiles, removeLabel, setAsideNotice, sourceLine,
     type DefaultableProfile, type ProtocolDefault,
 } from './protocolDefaultsModel';
 
@@ -111,6 +111,10 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({ protocol, spaceId, 
                 {item && (
                     <>
                         <p className="text-xs text-ink-muted">{sourceLine(item.source, spaceName)}</p>
+                        {(() => {
+                            const setAside = setAsideNotice(item);
+                            return setAside && <InlineNotice severity="warning" notice={setAside} />;
+                        })()}
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div>
                                 <label htmlFor="protocol-default-enabled" className={labelClass}>Enabled on a new CA</label>

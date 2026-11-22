@@ -405,6 +405,81 @@ public class ScepPkiOperationTests
     }
 
     /// <summary>
+    /// A serial revoked with no certificate row, which is what a restore from an older backup
+    /// leaves, does not renew: the renewal is refused as revoked, with a first octet below 0x10
+    /// and with the top bit set. The same serial recorded for another CA's certificate does not
+    /// stop a good signer.
+    /// </summary>
+    [Theory]
+    [InlineData("0A01")]
+    [InlineData("FF0102")]
+    public async Task A_renewal_signed_by_a_serial_revoked_without_its_certificate_is_refused(string storedSerial)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer8.lab.test";
+        var (signer, row) = IssuedSigner(h, key, storedSerial, subject);
+        var ca = h.Db.CertificateAuthorities.Single();
+
+        void Tombstone(Guid caCertificateId)
+        {
+            h.Db.RevokedSerialTombstones.Add(new RevokedSerialTombstoneEntity
+            {
+                CaCertificateId = caCertificateId,
+                CertificateAuthorityId = ca.Id,
+                IssuerDN = h.Ca.SubjectDn,
+                SerialNumber = storedSerial,
+                RevocationDate = DateTime.UtcNow,
+                RevocationReason = "KeyCompromise",
+                ListedUntil = DateTime.UtcNow.AddYears(1),
+                Note = "Issued after the backup that was restored.",
+                CreatedByUsername = "admin",
+            });
+            h.Db.SaveChanges();
+        }
+
+        // Recorded under some other CA certificate: this CA's signer is on record and good.
+        Tombstone(Guid.NewGuid());
+        var renewed = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "19", "tx-tomb-good", Csr(key, subject)), "lab", "10.0.0.5"));
+        Assert.Equal("0", renewed.PkiStatus);
+        Assert.Single(h.Db.CertificateRequests);
+
+        // The row is gone, as after a restore, and the serial is recorded as revoked for this CA.
+        h.Db.Certificates.Remove(row);
+        Tombstone(ca.CertificateId!.Value);
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "19", "tx-tomb-revoked", Csr(key, subject)), "lab", "10.0.0.5"));
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo);
+        Assert.Empty(refused.Certs);
+        Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error == "Renewal signer certificate is revoked.");
+        Assert.Single(h.Db.CertificateRequests);
+    }
+
+    /// <summary>
+    /// A signer the CA issued and has no record of is not known to be good, so it does not renew:
+    /// the rule the mTLS gate and MSAE renewal apply.
+    /// </summary>
+    [Fact]
+    public async Task A_renewal_signed_by_a_certificate_the_CA_has_no_record_of_is_refused()
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer9.lab.test";
+        var signer = h.Ca.Issue(new BigInteger("0A7701", 16), subject, key.Public);
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "19", "tx-no-record", Csr(key, subject)), "lab", "10.0.0.5"));
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo);
+        Assert.Empty(refused.Certs);
+        Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error == "Renewal signer certificate is not on record with this CA.");
+        Assert.Empty(h.Db.CertificateRequests);
+    }
+
+    /// <summary>
     /// Whether a renewal signed by a revoked certificate is refused as revoked, before and after
     /// <paramref name="upgrade"/>, when the certificate is recorded twice: revoked on a row in the
     /// minimal form of 0.4.5 and good on a row in whole octets (<see cref="SerialRecordedTwice"/>).

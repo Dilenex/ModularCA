@@ -81,6 +81,130 @@ public sealed class AuthRateLimitAndCsrfCookieTests
         Assert.Equal(StatusCodes.Status429TooManyRequests, last);
     }
 
+    /// <summary>The rate limiter in front of a counter, and a documentation-range address no other test uses.</summary>
+    private sealed class Limiter
+    {
+        private readonly object _middleware;
+        private readonly MethodInfo _invoke;
+        private readonly IPAddress _ip = IPAddress.Parse($"203.0.113.{Random.Shared.Next(1, 254)}");
+
+        /// <summary>How many requests the limiter let through.</summary>
+        public int Passed { get; private set; }
+
+        public Limiter()
+        {
+            RequestDelegate next = _ => { Passed++; return Task.CompletedTask; };
+            _middleware = Activator.CreateInstance(ApiAssembly.TypeNamed(RateLimitName), next, new SystemConfig())!;
+            _invoke = _middleware.GetType().GetMethod("InvokeAsync")!;
+        }
+
+        /// <summary>Sends one request from this limiter's address and returns the status it was answered with.</summary>
+        public async Task<int> SendAsync(string method, string path)
+        {
+            var http = new DefaultHttpContext { RequestServices = new ServiceCollection().BuildServiceProvider() };
+            http.Request.Method = method;
+            http.Request.Path = path;
+            http.Connection.RemoteIpAddress = _ip;
+            http.Response.Body = new MemoryStream();
+            await (Task)_invoke.Invoke(_middleware, new object[] { http })!;
+            return http.Response.StatusCode;
+        }
+    }
+
+    /// <summary>
+    /// The CSP report sink is anonymous and writes what it is sent to the log. Its budget is
+    /// spent by POSTs through the middleware itself: sixty pass, and the next is answered 429.
+    /// A GET of the same path is no report and draws from nothing.
+    /// </summary>
+    [Fact]
+    public async Task The_csp_report_sink_answers_429_once_its_budget_is_spent()
+    {
+        var limiter = new Limiter();
+        const string path = "/api/v1/public/csp-report";
+        Assert.Equal((path, 60, 5), Bucket("POST", path));
+
+        for (var i = 0; i < 60; i++)
+            Assert.Equal(StatusCodes.Status200OK, await limiter.SendAsync("POST", path));
+        Assert.Equal(60, limiter.Passed);
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, await limiter.SendAsync("POST", path));
+        Assert.Equal(60, limiter.Passed);
+
+        Assert.Null(Bucket("GET", path));
+        Assert.Equal(StatusCodes.Status200OK, await limiter.SendAsync("GET", path));
+    }
+
+    /// <summary>
+    /// Routing matches a method without regard to letter case, so a request sent as
+    /// <c>post</c> reaches the same action. It draws from the same budget as <c>POST</c>: the
+    /// limiter compared the method exactly, and a lower-case one passed every POST budget.
+    /// </summary>
+    [Theory]
+    [InlineData("post")]
+    [InlineData("Post")]
+    public async Task A_post_in_another_letter_case_draws_from_the_same_budget(string method)
+    {
+        var limiter = new Limiter();
+        const string path = "/api/v1/auth/totp/recovery";
+        var max = Bucket("POST", path)!.Value.Max;
+        Assert.Equal(Bucket("POST", path), Bucket(method, path));
+
+        for (var i = 0; i < max; i++)
+            Assert.Equal(StatusCodes.Status200OK, await limiter.SendAsync(i % 2 == 0 ? method : "POST", path));
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, await limiter.SendAsync(method, path));
+        Assert.Equal(StatusCodes.Status429TooManyRequests, await limiter.SendAsync("POST", path));
+        Assert.Equal(max, limiter.Passed);
+    }
+
+    /// <summary>
+    /// Confirming a new authenticator has a budget of five, its own. It stood after
+    /// <c>/totp/verify</c> in the table, whose prefix it starts with, and drew from that budget
+    /// of twenty-five. Spending it leaves the sign-in verification's budget untouched.
+    /// </summary>
+    [Theory]
+    [InlineData("/api/v1/auth/totp/verify-setup")]
+    [InlineData("/auth/totp/verify-setup")]
+    public async Task Confirming_a_new_authenticator_has_its_own_budget_of_five(string path)
+    {
+        var limiter = new Limiter();
+        Assert.Equal(("/api/v1/auth/totp/verify-setup", 5, 5), Bucket("POST", path));
+        Assert.Equal(("/api/v1/auth/totp/verify", 25, 5), Bucket("POST", "/api/v1/auth/totp/verify"));
+
+        for (var i = 0; i < 5; i++)
+            Assert.Equal(StatusCodes.Status200OK, await limiter.SendAsync("POST", path));
+        Assert.Equal(StatusCodes.Status429TooManyRequests, await limiter.SendAsync("POST", path));
+        Assert.Equal(5, limiter.Passed);
+
+        Assert.Equal(StatusCodes.Status200OK, await limiter.SendAsync("POST", "/api/v1/auth/totp/verify"));
+    }
+
+    /// <summary>
+    /// Every entry of both tables is its own bucket: a request for exactly that path, or for
+    /// anything under it, draws from that entry and from no shorter one that it also starts
+    /// with. Fails for an entry added later that another would shadow, whatever their order.
+    /// </summary>
+    [Theory]
+    [InlineData("POST")]
+    [InlineData("GET")]
+    public void No_entry_of_the_table_is_shadowed_by_a_shorter_one(string method)
+    {
+        var prefixes = (IReadOnlyCollection<string>)ApiAssembly.TypeNamed(RateLimitName)
+            .GetMethod("BucketPrefixes", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!
+            .Invoke(null, new object?[] { method })!;
+        Assert.NotEmpty(prefixes);
+        // The table does hold an entry that starts with another, so this is not vacuous.
+        if (method == "POST")
+            Assert.Contains(prefixes, p => prefixes.Any(q => q != p && p.StartsWith(q, StringComparison.OrdinalIgnoreCase)));
+
+        foreach (var prefix in prefixes)
+        {
+            Assert.Equal(prefix, Bucket(method, prefix)!.Value.Prefix);
+            Assert.Equal(prefix, Bucket(method, prefix + "/")!.Value.Prefix);
+            Assert.Equal(prefix, Bucket(method, prefix + ";x=1")!.Value.Prefix);
+        }
+    }
+
     private static async Task<(HttpContext Http, bool Passed)> SendCsrfAsync(string scheme, string method, string path, string? cookie, string? header)
     {
         var passed = false;

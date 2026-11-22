@@ -33,6 +33,11 @@ namespace ModularCA.Tests.Enrollment;
 /// </summary>
 public sealed class EdDsaRelyingPartyPlatformTests
 {
+    // These tests are of a CA that has an Ed448 key. From 0.4.6 no new one is made, so each is
+    // made here as it could be up to 0.4.5.
+    private readonly bool _madeBefore046 = MadeBefore046();
+    private static bool MadeBefore046() { ModularCA.Shared.Utils.CaKeyPolicy.AsACaMadeBefore046(); return true; }
+
     /// <summary>The CA's key and the certificate's key, for the pairings that involve an EdDSA key.</summary>
     public static TheoryData<string, string> SignedByAnEdDsaCa() => new()
     {

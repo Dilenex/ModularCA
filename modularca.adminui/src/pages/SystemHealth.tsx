@@ -440,7 +440,7 @@ const ProtocolFindingsCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ 
             {findings?.ok && findings.value.length > 0 && (
                 <div className="space-y-2">
                     <p className="text-xs text-crit max-w-3xl">
-                        These protocols are enabled on a CA they cannot run on, so no client can enroll through them there. Turn them off under <Link to="/authorities/protocols" className="underline hover:no-underline">Protocol Configuration</Link>, or serve them from another CA.
+                        These protocols are switched on for a CA but cannot serve a request there, so every client is refused. Each line says why; fix it under <Link to="/authorities/protocols" className="underline hover:no-underline">Protocol Configuration</Link>, or turn the protocol off.
                     </p>
                     {findings.value.map((f) => (
                         <div key={`${f.caId}-${f.protocol}-${f.advisory.reason}`} className="flex items-baseline gap-2 text-xs flex-wrap">
@@ -455,7 +455,7 @@ const ProtocolFindingsCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ 
             {systemProfiles.length > 0 && (
                 <div className={`space-y-2 ${findings?.ok && findings.value.length > 0 ? 'mt-4' : ''}`}>
                     <p className="text-xs text-warn max-w-3xl">
-                        These protocols issue under a profile the system keeps for its own certificates, which a CA created after setup by an earlier build took by mistake. Choose a profile for end-entity certificates for each under <Link to="/authorities/protocols" className="underline hover:no-underline">Protocol Configuration</Link>.
+                        These protocols issue under a profile the system keeps for its own certificates, chosen before such a choice was refused. Choose a profile for end-entity certificates for each under <Link to="/authorities/protocols" className="underline hover:no-underline">Protocol Configuration</Link>.
                     </p>
                     {systemProfiles.map((f) => (
                         <div key={`${f.caId}-${f.protocol}-system-profile`} className="flex items-baseline gap-2 text-xs flex-wrap">

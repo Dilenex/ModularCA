@@ -53,7 +53,7 @@ export const userCertificates: ApiEndpoint[] = [
     {
         method: 'GET',
         path: '/api/v1/user/certificates/{serial}/chain',
-        summary: 'Download the PEM trust chain for a certificate (leaf + intermediates, root excluded per RFC 8446).',
+        summary: 'Download the PEM trust chain for a certificate (leaf + intermediates; the root is left out unless it is the direct issuer).',
         auth: 'Authorize (CaUser)',
         category: 'User Certificates',
         headers: [
@@ -71,5 +71,22 @@ export const userCertificates: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Renewal request ID and confirmation message.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/user/certificates/{serial}/revoke',
+        summary: 'Revoke one of the caller\'s own end-entity certificates. The revocation is permanent. Requires step-up MFA.',
+        auth: 'Authorize (CaUser)',
+        category: 'User Certificates',
+        requestBody: [
+            { name: 'reason', type: 'string', required: false, description: 'Unspecified (the default), KeyCompromise, AffiliationChanged, Superseded, CessationOfOperation, or PrivilegeWithdrawn. Any other reason is refused with 400.' },
+            { name: 'invalidityDate', type: 'datetime', required: false, description: 'When the key is believed to have been compromised (RFC 5280 invalidity date). May be earlier than the revocation.' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: false, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for revoke-self-cert, issued for the serial as written in the path. Required for this operation.' },
+        ],
+        responseDescription: '{ serialNumber, status, reason, previousReason, revocationDate, crlNumber }.',
+        notes: 'The caller needs manage access to the certificate. A certificate an administrator has put on hold can be revoked permanently here; the response then carries previousReason CertificateHold. Returns 403 { error, requiresStepUp: true } without a valid step-up token; 404 if the certificate does not exist, is a CA certificate, or is not the caller\'s to manage; 409 with code when it is already revoked permanently. Refused with 503 in DR mode.',
     },
 ];

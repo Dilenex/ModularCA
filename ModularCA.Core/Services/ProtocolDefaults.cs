@@ -20,8 +20,14 @@ namespace ModularCA.Core.Services;
 /// The profile the deciding row names, when it names one that can still be used; null when the
 /// row leaves the choice to the built-in rule, or there is no row.
 /// </param>
+/// <param name="SetAsideCertProfileName">
+/// The profile the deciding row names when it can no longer be a default (another scope now, a
+/// CA profile, bound to a CA, or kept for the system's own certificates), so the built-in
+/// profile is used instead; null otherwise. The row itself is left as it is.
+/// </param>
 public sealed record ProtocolDefault(
-    string Protocol, bool Enabled, Guid? CertProfileId, string? CertProfileName, string Source, Guid? StoredCertProfileId);
+    string Protocol, bool Enabled, Guid? CertProfileId, string? CertProfileName, string Source, Guid? StoredCertProfileId,
+    string? SetAsideCertProfileName = null);
 
 /// <summary>
 /// What each protocol starts with on a CA created at run time
@@ -53,13 +59,15 @@ public static class ProtocolDefaults
         => Protocols.FirstOrDefault(p => string.Equals(p, protocol?.Trim(), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Whether the protocol issues certificates under a profile. OCSP issues none.</summary>
-    public static bool TakesProfile(string protocol) => !string.Equals(protocol, "OCSP", StringComparison.OrdinalIgnoreCase);
+    public static bool TakesProfile(string protocol) => ProtocolRunnability.TakesProfiles(protocol);
 
     /// <summary>
-    /// Whether a certificate profile may be a default for the scope: a leaf profile, not one of
-    /// the profiles the application finds by name for its own certificates
-    /// (<see cref="SystemCertProfiles"/>), bound to no CA, and either instance-wide or of the
-    /// space itself. An instance default takes instance-wide profiles only.
+    /// Whether a certificate profile may be a default for the scope, as far as its own row says:
+    /// a leaf profile, not one of the profiles the application finds by name for its own
+    /// certificates (<see cref="SystemCertProfiles"/>), bound to no CA, and either instance-wide or
+    /// of the space itself. An instance default takes instance-wide profiles only. A profile that
+    /// passes may still be kept for the system's own certificates by its role or kind
+    /// (<see cref="WhyNotDefaultAsync"/>).
     /// </summary>
     /// <param name="profile">The profile.</param>
     /// <param name="spaceId">The scope: a space, or null for the instance.</param>
@@ -70,30 +78,53 @@ public static class ProtocolDefaults
            && (profile.SpaceId == null || profile.SpaceId == spaceId);
 
     /// <summary>
+    /// Why <paramref name="profile"/> cannot be a default for the scope, or null when it can: it
+    /// fails <see cref="MayBeDefault"/>, or it is an infrastructure profile
+    /// (<see cref="InfrastructureCertProfiles.WhyInfrastructureAsync"/>).
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="profile">The profile.</param>
+    /// <param name="spaceId">The scope: a space, or null for the instance.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    public static async Task<string?> WhyNotDefaultAsync(ModularCADbContext db, CertProfileEntity profile, Guid? spaceId, CancellationToken cancellationToken = default)
+    {
+        if (!MayBeDefault(profile, spaceId))
+            return $"'{profile.Name}' cannot be a default: choose a certificate profile for end-entity certificates that is bound to no CA and is not one the system keeps for its own certificates.";
+        return await InfrastructureCertProfiles.WhyInfrastructureAsync(db, profile, cancellationToken) is string reason
+            ? $"{reason} It cannot be a default: choose a certificate profile for end-entity certificates."
+            : null;
+    }
+
+    /// <summary>
     /// The leaf profile the built-in rule gives a new CA <paramref name="caId"/> of
     /// <paramref name="spaceId"/>: of the leaf profiles <c>CertProfileScope</c> admits for it,
-    /// leaving out those the application finds by name for its own certificates (the CMP signer,
-    /// OCSP responder, TSA and Web TLS profiles), <see cref="PreferredLeafProfileName"/> when it
-    /// is among them, else the first by name then id. Null when there is none.
+    /// leaving out the infrastructure profiles (<see cref="InfrastructureCertProfiles.InfrastructureIdsAsync"/>:
+    /// those found by name, those a CA issues its own certificates from, and those that list
+    /// time stamping or OCSP signing), <see cref="PreferredLeafProfileName"/> when it is among
+    /// them, else the first by name then id. Null when there is none.
     /// </summary>
     public static async Task<CertProfileEntity?> BuiltInLeafProfileAsync(
         ModularCADbContext db, Guid caId, Guid? spaceId, CancellationToken cancellationToken = default)
     {
         var reserved = SystemCertProfiles.Names.ToArray();
-        return await db.CertProfiles
+        var candidates = await db.CertProfiles
             .Where(cp => !cp.IsCaProfile
                 && !reserved.Contains(cp.Name)
                 && ((cp.SpaceId == null && cp.CertificateAuthorityId == null)
                     || (cp.SpaceId == spaceId && (cp.CertificateAuthorityId == null || cp.CertificateAuthorityId == caId))))
             .OrderBy(cp => cp.Name == PreferredLeafProfileName ? 0 : 1).ThenBy(cp => cp.Name).ThenBy(cp => cp.Id)
-            .FirstOrDefaultAsync(cancellationToken);
+            .ToListAsync(cancellationToken);
+        var infrastructure = await InfrastructureCertProfiles.InfrastructureIdsAsync(db, candidates, cancellationToken);
+        return candidates.FirstOrDefault(cp => !infrastructure.Contains(cp.Id));
     }
 
     /// <summary>
     /// What each protocol starts with on a CA created in <paramref name="spaceId"/> (null: an
     /// instance CA): for each of <see cref="Protocols"/>, the space's row when it has one, else
     /// the instance's, else on under the built-in profile. A row whose profile is gone, or can no
-    /// longer be a default for the scope, keeps its switch and takes the built-in profile.
+    /// longer be a default for the scope (<see cref="WhyNotDefaultAsync"/>), keeps its switch and
+    /// takes the built-in profile; the profile it names is reported as set aside, and the row is
+    /// not changed.
     /// </summary>
     /// <param name="db">The database.</param>
     /// <param name="spaceId">The space the CA belongs to, or null.</param>
@@ -107,6 +138,8 @@ public static class ProtocolDefaults
             .Where(d => d.SpaceId == null || d.SpaceId == spaceId)
             .ToListAsync(cancellationToken);
         var builtIn = await BuiltInLeafProfileAsync(db, caId, spaceId, cancellationToken);
+        var infrastructure = await InfrastructureCertProfiles.InfrastructureIdsAsync(
+            db, rows.Where(d => d.CertProfile != null).Select(d => d.CertProfile!).DistinctBy(p => p.Id).ToList(), cancellationToken);
 
         var resolved = new List<ProtocolDefault>(Protocols.Count);
         foreach (var protocol in Protocols)
@@ -114,11 +147,11 @@ public static class ProtocolDefaults
             var row = (spaceId != null ? rows.FirstOrDefault(d => d.SpaceId == spaceId && d.Protocol == protocol) : null)
                 ?? rows.FirstOrDefault(d => d.SpaceId == null && d.Protocol == protocol);
             var source = row == null ? SourceBuiltIn : row.SpaceId == null ? SourceInstance : SourceSpace;
-            var stored = row?.CertProfile != null && TakesProfile(protocol) && MayBeDefault(row.CertProfile, spaceId)
-                ? row.CertProfile
-                : null;
+            var named = row?.CertProfile != null && TakesProfile(protocol) ? row.CertProfile : null;
+            var stored = named != null && MayBeDefault(named, spaceId) && !infrastructure.Contains(named.Id) ? named : null;
             var profile = stored ?? builtIn;
-            resolved.Add(new ProtocolDefault(protocol, row?.IsEnabled ?? true, profile?.Id, profile?.Name, source, stored?.Id));
+            resolved.Add(new ProtocolDefault(protocol, row?.IsEnabled ?? true, profile?.Id, profile?.Name, source, stored?.Id,
+                named != null && stored == null ? named.Name : null));
         }
         return resolved;
     }

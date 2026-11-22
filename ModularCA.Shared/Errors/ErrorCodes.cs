@@ -161,6 +161,23 @@ public static class ErrorCodes
     /// </summary>
     public const string ParentCaCannotSignCa = "MCA-CFG-023";
 
+    /// <summary>
+    /// The certificate profile's key usages leave the requested key none it can perform: they are
+    /// all encipherment (or key agreement), and only an RSA key enciphers. Usages a key cannot
+    /// perform are otherwise left out of the certificate without a refusal; see
+    /// <c>SubjectKeyUsageRules</c>. Raised when the certificate is built, and when an end-entity
+    /// certificate profile is saved whose usages leave every key it allows none.
+    /// </summary>
+    public const string KeyUsageUnusableForKey = "MCA-CFG-024";
+
+    /// <summary>
+    /// The certificate profile chosen for a protocol to issue end-entity certificates under, on a
+    /// CA or as a default for new CAs, is an infrastructure profile: one the application finds by
+    /// name, one a CA issues its timestamp signer, OCSP responder or CMP signer from, or one that
+    /// lists time stamping or OCSP signing. See <c>InfrastructureCertProfiles.WhyInfrastructureAsync</c>.
+    /// </summary>
+    public const string InfrastructureProfileAsDefault = "MCA-CFG-025";
+
     // ---- RES: missing resource, or collision with existing state ---------------------------
 
     /// <summary>A resource the request named does not exist or is not of the required kind.</summary>

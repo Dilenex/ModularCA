@@ -320,6 +320,33 @@ public sealed class InfrastructureCertProfileTests
         Assert.Contains(TimeStamping, db.CertProfiles.Single().ExtendedKeyUsages);
     }
 
+    /// <summary>
+    /// The profile list marks the infrastructure profiles by role and kind, not by name: found by
+    /// name, named by a CA, listing time stamping or OCSP signing, including through inheritance.
+    /// </summary>
+    [Fact]
+    public async Task The_profile_list_marks_infrastructure_profiles_by_role_and_kind()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var system = Profile(SystemCertProfiles.WebTls, "[\"1.3.6.1.5.5.7.3.1\"]");
+        var named = Profile("Signer for CMP");
+        var tsa = Profile("Long TSA", $"[\"{TimeStamping}\"]");
+        var parent = Profile("Responder parent", $"[\"{OcspSigning}\"]");
+        var child = Profile("Responder child");
+        child.InheritsFromId = parent.Id;
+        child.InheritanceEnabled = true;
+        var leaf = Profile("Devices", "[\"1.3.6.1.5.5.7.3.2\"]");
+        db.CertProfiles.AddRange(system, named, tsa, parent, child, leaf);
+        db.CertificateAuthorities.Add(new CertificateAuthorityEntity { Name = "Issuing CA", Label = "issuing", CmpSignerCertProfileId = named.Id });
+        await db.SaveChangesAsync();
+        var service = new CertProfileService(db);
+
+        var marked = (await service.GetAllAsync()).Where(p => p.IsInfrastructure).Select(p => p.Name).Order().ToArray();
+        Assert.Equal(new[] { "Long TSA", "Responder child", "Responder parent", "Signer for CMP", SystemCertProfiles.WebTls }.Order().ToArray(), marked);
+        Assert.False((await service.GetByIdAsync(leaf.Id))!.IsInfrastructure);
+        Assert.True((await service.GetByIdAsync(child.Id))!.IsInfrastructure);
+    }
+
     [Fact]
     public async Task A_profile_a_ca_names_stays_usable_by_that_ca_and_is_not_deleted()
     {

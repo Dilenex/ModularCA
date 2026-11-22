@@ -59,17 +59,18 @@ public class AdminAuditController : ControllerBase
 
     /// <summary>
     /// The texts a <c>targetEntityId</c> filter matches: the value as given, and, when it is
-    /// plain hex of at most twenty octets and so may be a certificate serial, the serial's
-    /// stored form (whole octets) and its minimal form. Anything else (a GUID, a name) is
-    /// matched as given only.
+    /// hex of at most twenty octets (colons and spaces between the digits allowed, as a serial
+    /// is pasted from <c>openssl</c> or a certificate viewer) and so may be a certificate serial,
+    /// the serial's stored form (whole octets) and its minimal form. Anything else (a GUID, a
+    /// name) is matched as given only.
     /// </summary>
     /// <param name="targetEntityId">The filter value.</param>
     private static IReadOnlyList<string> TargetIdForms(string targetEntityId)
     {
-        var given = targetEntityId.Trim();
-        if (given.Length == 0 || given.Length > 41 || !given.All(Uri.IsHexDigit))
+        var digits = new string(targetEntityId.Where(c => c != ':' && !char.IsWhiteSpace(c)).ToArray());
+        if (digits.Length == 0 || digits.Length > 41 || !digits.All(Uri.IsHexDigit))
             return [targetEntityId];
-        return ModularCA.Shared.Utils.CertificateUtil.SerialForms(given).Append(targetEntityId).Distinct(StringComparer.Ordinal).ToList();
+        return ModularCA.Shared.Utils.CertificateUtil.SerialForms(digits).Append(targetEntityId).Distinct(StringComparer.Ordinal).ToList();
     }
 
     /// <summary>The actions whose records carry revoked serials in their details, for the <c>revokedSerial</c> filter.</summary>
@@ -188,16 +189,17 @@ public class AdminAuditController : ControllerBase
         if (caId.HasValue)
             query = query.Where(a => a.CertificateAuthorityId == caId.Value);
 
-        // Apply group-based access filtering
+        // Apply group-based access filtering. A request with no caller is refused: the filter
+        // below is what keeps a CA-scoped auditor to their CAs, and skipping it shows every row.
         var userId = _currentUser.UserId;
-        if (userId.HasValue)
+        if (!userId.HasValue)
+            return Unauthorized();
+
+        var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
+        if (!isSystemLevel)
         {
-            var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
-            if (!isSystemLevel)
-            {
-                var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
-                query = query.Where(a => a.CertificateAuthorityId != null && accessibleCaIds.Contains(a.CertificateAuthorityId.Value));
-            }
+            var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
+            query = query.Where(a => a.CertificateAuthorityId != null && accessibleCaIds.Contains(a.CertificateAuthorityId.Value));
         }
 
         var total = await query.CountAsync();
@@ -259,20 +261,20 @@ public class AdminAuditController : ControllerBase
         // CA-scope check. System-level auditors see everything; CA-
         // scoped auditors only see rows for their accessible CAs, and never system-wide
         // rows (null CertificateAuthorityId). Mismatches return 404 so audit GUIDs can
-        // not be used as an existence oracle.
+        // not be used as an existence oracle. A request with no caller is refused.
         var userId = _currentUser.UserId;
-        if (userId.HasValue)
-        {
-            var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
-            if (!isSystemLevel)
-            {
-                if (entry.CertificateAuthorityId == null)
-                    return NotFound();
+        if (!userId.HasValue)
+            return Unauthorized();
 
-                var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
-                if (!accessibleCaIds.Contains(entry.CertificateAuthorityId.Value))
-                    return NotFound();
-            }
+        var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
+        if (!isSystemLevel)
+        {
+            if (entry.CertificateAuthorityId == null)
+                return NotFound();
+
+            var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
+            if (!accessibleCaIds.Contains(entry.CertificateAuthorityId.Value))
+                return NotFound();
         }
 
         return Ok(Present(entry, "chainId"));
@@ -312,27 +314,28 @@ public class AdminAuditController : ControllerBase
         if (entry == null)
             return NotFound();
 
+        // A request with no caller is refused, never answered unscoped.
         var userId = _currentUser.UserId;
-        if (userId.HasValue)
+        if (!userId.HasValue)
+            return Unauthorized();
+
+        var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
+        if (!isSystemLevel)
         {
-            var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
-            if (!isSystemLevel)
-            {
-                var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
-                if (caIdOf(entry) is Guid entryCaId)
-                    return accessibleCaIds.Contains(entryCaId) ? Ok(Present(entry)) : NotFound();
+            var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
+            if (caIdOf(entry) is Guid entryCaId)
+                return accessibleCaIds.Contains(entryCaId) ? Ok(Present(entry)) : NotFound();
 
-                var label = caLabel(entry);
-                if (label == null)
-                    return NotFound();
+            var label = caLabel(entry);
+            if (label == null)
+                return NotFound();
 
-                var accessibleLabels = await _mainDb.CertificateAuthorities
-                    .Where(ca => accessibleCaIds.Contains(ca.Id))
-                    .Select(ca => ca.Label)
-                    .ToListAsync();
-                if (!accessibleLabels.Contains(label))
-                    return NotFound();
-            }
+            var accessibleLabels = await _mainDb.CertificateAuthorities
+                .Where(ca => accessibleCaIds.Contains(ca.Id))
+                .Select(ca => ca.Label)
+                .ToListAsync();
+            if (!accessibleLabels.Contains(label))
+                return NotFound();
         }
 
         return Ok(Present(entry));
@@ -560,7 +563,8 @@ public class AdminAuditController : ControllerBase
     /// Applies group-based access filtering to a protocol audit query. System-level auditors see
     /// all logs. CA-scoped auditors only see logs of CAs they can access, matched by the row's CA
     /// id, or by its <c>CaLabel</c> for a legacy row written without one (<see cref="WhereCa{T}"/>).
-    /// System-wide logs (neither) are only visible to system-level users.
+    /// System-wide logs (neither) are only visible to system-level users. With no caller the
+    /// query matches nothing.
     /// </summary>
     private async Task<IQueryable<T>> ApplyCaAccessFilterAsync<T>(
         IQueryable<T> query,
@@ -569,7 +573,7 @@ public class AdminAuditController : ControllerBase
     {
         var userId = _currentUser.UserId;
         if (!userId.HasValue)
-            return query;
+            return query.Where(_ => false);
 
         var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
         if (isSystemLevel)

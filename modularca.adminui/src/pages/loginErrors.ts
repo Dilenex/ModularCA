@@ -51,3 +51,13 @@ export function withLoginError(path: string, code: string | null | undefined): s
     const trimmed = code?.trim();
     return trimmed ? `${path}?error=${encodeURIComponent(trimmed)}` : path;
 }
+
+/**
+ * Heading and line for the sign-in page's password change form: one for a password that has
+ * expired, one for a change an administrator required.
+ */
+export function passwordChangeCopy(expired: boolean): { title: string; body: string } {
+    return expired
+        ? { title: 'Password Expired', body: 'Your password has expired. Choose a new one to continue.' }
+        : { title: 'Password Change Required', body: 'You must change your password before continuing.' };
+}

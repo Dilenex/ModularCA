@@ -82,12 +82,88 @@ public sealed class EstIntermediateRevocationTests
         }
     }
 
+    /// <summary>Puts <paramref name="leaf"/> on record as issuance leaves it: a good row under the issuing CA.</summary>
+    private static CertificateEntity Record(ModularCADbContext db, StoredIntermediateCa pki, X509Certificate2 leaf)
+    {
+        var row = StoredIntermediateCa.Row(Guid.NewGuid(), leaf, isCa: false, issuerId: pki.IssuingCertificateId);
+        row.SerialNumber = ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(leaf.SerialNumber);
+        db.Certificates.Add(row);
+        db.SaveChanges();
+        return row;
+    }
+
+    /// <summary>Records <paramref name="storedSerial"/> as revoked with no certificate row, under CA certificate <paramref name="caCertificateId"/>.</summary>
+    private static void Tombstone(ModularCADbContext db, Guid caCertificateId, Guid caId, string storedSerial)
+    {
+        db.RevokedSerialTombstones.Add(new RevokedSerialTombstoneEntity
+        {
+            CaCertificateId = caCertificateId,
+            CertificateAuthorityId = caId,
+            IssuerDN = "CN=issuer",
+            SerialNumber = storedSerial,
+            RevocationDate = DateTime.UtcNow,
+            RevocationReason = "KeyCompromise",
+            ListedUntil = DateTime.UtcNow.AddYears(1),
+            Note = "Issued after the backup that was restored.",
+            CreatedByUsername = "admin",
+        });
+        db.SaveChanges();
+    }
+
+    /// <summary>
+    /// A serial revoked with no certificate row, which is what a restore from an older backup
+    /// leaves, is rejected as revoked: with a first octet below 0x10 and with the top bit set.
+    /// The same serial recorded as revoked for another CA does not touch a good certificate here.
+    /// </summary>
+    [Theory]
+    [InlineData(new byte[] { 0x0A, 0x1B, 0x2C, 0x3D }, "0A1B2C3D")]
+    [InlineData(new byte[] { 0x00, 0xFF, 0x01, 0x02 }, "FF0102")]
+    public async Task A_serial_revoked_without_its_certificate_is_rejected_as_revoked(byte[] serial, string stored)
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        using var pki = new StoredIntermediateCa(db);
+        var (leaf, _) = pki.IssueClient(serial: serial);
+        Assert.Equal(stored, ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(leaf.SerialNumber));
+
+        // Recorded for another CA (the root): the certificate here is on record and good.
+        var row = Record(db, pki, leaf);
+        Tombstone(db, pki.RootCertificateId, Guid.NewGuid(), stored);
+        Assert.Null(await RejectionAsync(db, pki, leaf, requireRevocationCheck: false));
+
+        // The row is gone, as after a restore, and the serial is recorded as revoked for this CA.
+        db.Certificates.Remove(row);
+        Tombstone(db, pki.IssuingCertificateId, pki.IssuingCaId, stored);
+        Assert.Equal(
+            "Client certificate has been revoked and cannot be used for enrollment.",
+            await RejectionAsync(db, pki, leaf, requireRevocationCheck: false));
+    }
+
+    /// <summary>
+    /// A certificate the CA signed and has no record of is not known to be good, so it is not a
+    /// credential: the rule the mTLS gate and MSAE renewal apply.
+    /// </summary>
+    [Fact]
+    public async Task A_certificate_the_CA_has_no_record_of_is_rejected()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        using var pki = new StoredIntermediateCa(db);
+        var (leaf, _) = pki.IssueClient(serial: [0x0A, 0x55, 0x66, 0x77]);
+
+        Assert.Equal(
+            "Client certificate is not on record with the CA being enrolled against and cannot be used for enrollment.",
+            await RejectionAsync(db, pki, leaf, requireRevocationCheck: false));
+
+        Record(db, pki, leaf);
+        Assert.Null(await RejectionAsync(db, pki, leaf, requireRevocationCheck: false));
+    }
+
     [Fact]
     public async Task A_certificate_of_an_issuing_CA_is_accepted_with_the_online_check_required()
     {
         using var db = InMemoryDbContextFactory.Create();
         using var pki = new StoredIntermediateCa(db);
         var (leaf, crlUrl) = pki.IssueClient();
+        Record(db, pki, leaf);
 
         Assert.Null(await RejectionAsync(db, pki, leaf, requireRevocationCheck: true));
         Assert.True(pki.Crls.RequestsFor(crlUrl) > 0, "the certificate's CRL was never fetched, so its revocation was not checked");
@@ -145,6 +221,7 @@ public sealed class EstIntermediateRevocationTests
         using var db = InMemoryDbContextFactory.Create();
         using var pki = new StoredIntermediateCa(db, storeRoot: false);
         var (leaf, _) = pki.IssueClient();
+        Record(db, pki, leaf);
 
         Assert.Equal(
             "Client certificate does not chain to the CA being enrolled against.",

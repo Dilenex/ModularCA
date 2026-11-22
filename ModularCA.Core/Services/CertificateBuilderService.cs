@@ -209,6 +209,14 @@ namespace ModularCA.Core.Services
             // self-signed path so both builders enforce one rule set.
             CaCertificateRules.EnsureKeyUsagesPermitted(isCa, usageFlags, standardOids);
 
+            // An end-entity certificate says only what its key can do. The profile's list is the
+            // same for every key its policy allows, and the seeded profiles name keyEncipherment,
+            // which only an RSA key performs: for any other key the bit is left out here.
+            usageFlags = SubjectKeyUsageRules.ForSubjectKey(isCa, subjectPublicKey, usageFlags, standardOids, out var unusableBits);
+            if (unusableBits != 0)
+                _logger.LogDebug(
+                    "Key usages the subject key cannot perform were left out of the certificate (mask 0x{Removed:X}).", unusableBits);
+
             // When building a CA certificate, always normalise in keyCertSign and cRLSign.
             // These bits are MANDATORY on any BasicConstraints.cA=TRUE certificate (RFC 5280
             // §4.2.1.3) — a CA cert without keyCertSign makes every chain it signs fail path

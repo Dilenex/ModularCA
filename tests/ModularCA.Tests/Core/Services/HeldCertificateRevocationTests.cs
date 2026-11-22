@@ -252,9 +252,11 @@ public sealed class HeldCertificateRevocationTests
     /// Calls one of the by-serial endpoints (<c>HoldByCertSerial</c>, <c>UnholdByCertSerial</c>,
     /// <c>RevokeByCertSerial</c>) with <paramref name="urlSerial"/> as the route's serial and
     /// <paramref name="request"/> as the body, as an operator who has just stepped up for
-    /// <paramref name="operation"/> on the body's serial.
+    /// <paramref name="operation"/> on the body's serial. The audit records go to
+    /// <paramref name="audit"/> when given.
     /// </summary>
-    private static async Task<IActionResult> CallBySerialAsync(ModularCADbContext db, string action, string operation, string urlSerial, object request)
+    private static async Task<IActionResult> CallBySerialAsync(ModularCADbContext db, string action, string operation, string urlSerial, object request,
+        RecordingAuditService? audit = null)
     {
         var actor = Guid.NewGuid();
         var bodySerial = (string)request.GetType().GetProperty("SerialNumber")!.GetValue(request)!;
@@ -262,7 +264,7 @@ public sealed class HeldCertificateRevocationTests
         cache.SetString($"mfa-stepup:{actor}:{operation}:{bodySerial}", "token");
         var controller = (ControllerBase)Activator.CreateInstance(
             ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminRevocationController"),
-            Service(db, new RecordingCrls()), new CurrentUserStub(actor), new RecordingAuditService(), cache, new RecordingAlertService(), db, null)!;
+            Service(db, new RecordingCrls()), new CurrentUserStub(actor), audit ?? new RecordingAuditService(), cache, new RecordingAlertService(), db, null)!;
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", actor.ToString())], "test")) };
         SpaceFence.Store(http, SpaceFence.Of([], instanceScope: true, isSystemAdmin: true));
         controller.ControllerContext = new ControllerContext { HttpContext = http };
@@ -304,6 +306,69 @@ public sealed class HeldCertificateRevocationTests
         Assert.True(row.Revoked);
         Assert.Equal(nameof(RevocationReason.KeyCompromise), row.RevocationReason);
         Assert.False(Reload(db, other.CertificateId).Revoked);
+    }
+
+    /// <summary>
+    /// The audit record of a hold, a release and a revoke by serial names the serial in its
+    /// stored form, however the caller typed it: in lower case, with leading zeros, with colons
+    /// or spaces. A search of the audit log for the serial then finds every record. They used
+    /// to name it exactly as typed.
+    /// </summary>
+    [Theory]
+    [InlineData("02c06f")]
+    [InlineData("2C06F")]
+    [InlineData("0002C06F")]
+    [InlineData("02:c0:6f")]
+    [InlineData("02 C0 6F")]
+    public async Task Hold_release_and_revoke_by_serial_audit_the_serial_in_its_stored_form(string typed)
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var leaf = Leaf(db, "02C06F");
+        var audit = new RecordingAuditService();
+
+        Assert.IsType<OkObjectResult>(await CallBySerialAsync(db, "HoldByCertSerial", StepUpOps.HoldCert, typed,
+            new HoldCertificateRequestByCertSerial { SerialNumber = typed }, audit));
+        Assert.IsType<OkObjectResult>(await CallBySerialAsync(db, "UnholdByCertSerial", StepUpOps.UnholdCert, typed,
+            new HoldCertificateRequestByCertSerial { SerialNumber = typed }, audit));
+        Assert.IsType<OkObjectResult>(await CallBySerialAsync(db, "RevokeByCertSerial", StepUpOps.RevokeCert, typed,
+            new RevokeCertificateRequestByCertSerial { SerialNumber = typed, Reason = RevocationReason.KeyCompromise }, audit));
+
+        Assert.True(Reload(db, leaf.CertificateId).Revoked);
+        Assert.Equal(
+            [(AuditActionType.CertificateHeld, "02C06F"), (AuditActionType.CertificateUnheld, "02C06F"), (AuditActionType.CertificateRevoked, "02C06F")],
+            audit.Entries.Select(e => (e.Action, e.TargetId)).ToArray());
+    }
+
+    /// <summary>
+    /// A bulk revoke audits each certificate under its serial's stored form too, while the
+    /// summary it answers with still names each serial as it was sent.
+    /// </summary>
+    [Fact]
+    public async Task A_bulk_revoke_audits_each_serial_in_its_stored_form()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var first = Leaf(db, "02C06F");
+        var second = Leaf(db, "0A0B");
+        var actor = Guid.NewGuid();
+        var audit = new RecordingAuditService();
+        IDistributedCache cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+        cache.SetString($"mfa-stepup:{actor}:{StepUpOps.RevokeCert}", "token");
+        var controller = (ControllerBase)Activator.CreateInstance(
+            ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminRevocationController"),
+            Service(db, new RecordingCrls()), new CurrentUserStub(actor), audit, cache, new RecordingAlertService(), db, null)!;
+        var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", actor.ToString())], "test")) };
+        SpaceFence.Store(http, SpaceFence.Of([], instanceScope: true, isSystemAdmin: true));
+        controller.ControllerContext = new ControllerContext { HttpContext = http };
+
+        var request = new BulkRevokeRequest { SerialNumbers = ["02:c0:6f", "a0b"], Reason = RevocationReason.Superseded };
+        var result = await (Task<IActionResult>)controller.GetType().GetMethod("BulkRevoke")!.Invoke(controller, [request, "token"])!;
+
+        var body = JsonDocument.Parse(JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(result).Value)).RootElement;
+        Assert.Equal(2, body.GetProperty("revoked").GetInt32());
+        Assert.Equal(new string?[] { "02:c0:6f", "a0b" }, body.GetProperty("results").EnumerateArray().Select(r => r.GetProperty("serialNumber").GetString()).ToArray());
+        Assert.True(Reload(db, first.CertificateId).Revoked);
+        Assert.True(Reload(db, second.CertificateId).Revoked);
+        Assert.Equal(new string?[] { "02C06F", "0A0B" }, audit.Entries.Where(e => e.Action == AuditActionType.CertificateRevoked).Select(e => e.TargetId).ToArray());
     }
 
     /// <summary>

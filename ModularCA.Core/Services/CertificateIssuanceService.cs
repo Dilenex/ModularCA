@@ -1893,6 +1893,8 @@ namespace ModularCA.Core.Services
         /// including the serial number of the CA certificate whose public key encrypted the private key,
         /// and the expiry warning and alert instants <paramref name="expiryWarnings"/> (the effective
         /// certificate profile's settings) give it. Every issuance and reissue goes through here.
+        /// The key usages recorded are those of <paramref name="standardOids"/> the issued
+        /// certificate carries (<see cref="CarriedKeyUsages"/>), not the profile's whole list.
         /// </summary>
         private static CertificateInfoModel BuildCertModel(
             X509Certificate issuedCert, string certPem,
@@ -1923,7 +1925,7 @@ namespace ModularCA.Core.Services
                 Thumbprints = GetCertThumbprints(issuedCert),
                 CertProfileId = certProfileId,
                 SigningProfileId = signingProfileId,
-                KeyUsages = standardOids ?? [],
+                KeyUsages = CarriedKeyUsages(issuedCert, standardOids ?? []),
                 ExtendedKeyUsages = extendedOids ?? [],
                 SubjectAlternativeNames = ExtractSansFromCert(issuedCert),
                 // Propagate the issuing CA's certificate FK so
@@ -1933,6 +1935,24 @@ namespace ModularCA.Core.Services
                 ExpiryWarningAt = expiryWarningAt,
                 ExpiryAlertAt = expiryAlertAt,
             };
+        }
+
+        /// <summary>
+        /// The names of <paramref name="profileKeyUsages"/> whose bit the issued certificate's key
+        /// usage extension carries, in the profile's order and spelling. The builder leaves out of
+        /// an end-entity certificate the usages its key cannot perform
+        /// (<see cref="SubjectKeyUsageRules"/>); reading the certificate itself keeps the recorded
+        /// list from saying more than the certificate does, whatever the builder decides.
+        /// </summary>
+        /// <param name="issuedCert">The certificate as issued.</param>
+        /// <param name="profileKeyUsages">The key usage names resolved from the certificate profile.</param>
+        internal static List<string> CarriedKeyUsages(X509Certificate issuedCert, List<string> profileKeyUsages)
+        {
+            var extension = issuedCert.GetExtensionValue(X509Extensions.KeyUsage);
+            var carried = extension == null
+                ? 0
+                : KeyUsage.GetInstance(Org.BouncyCastle.X509.Extension.X509ExtensionUtilities.FromExtensionValue(extension)).IntValue;
+            return profileKeyUsages.Where(name => (KeyUsageFriendlyNames.Parse(name) & carried) != 0).ToList();
         }
 
         /// <summary>

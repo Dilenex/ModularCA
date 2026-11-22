@@ -111,6 +111,8 @@ public class AdminCertProfileController(
     /// of existing CT log ids are refused with 400 (<see cref="CtLogIdsErrorAsync"/>). A key usage
     /// or extended key usage the OID catalog does not hold is refused with 400
     /// (<c>MCA-PRF-002</c>, naming it), whether the field is a JSON array or a comma-separated list.
+    /// An end-entity profile whose key usages leave every key it allows nothing it can perform is
+    /// refused with 400 (<c>MCA-CFG-024</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
@@ -152,7 +154,8 @@ public class AdminCertProfileController(
     /// profile needs cert.revoke at system scope (403, <see cref="InstanceWideRefusalAsync"/>).
     /// Invalid expiry warning settings are refused (400, <c>MCA-PRF-001</c>), and so is a key
     /// usage or extended key usage the update adds that the OID catalog does not hold (400,
-    /// <c>MCA-PRF-002</c>). When the expiry
+    /// <c>MCA-PRF-002</c>), and so is one that leaves every key the profile allows no key usage it
+    /// can perform (400, <c>MCA-CFG-024</c>). When the expiry
     /// warning settings or the inheritance change, the live certificates of the profile and of the
     /// profiles inheriting from it get their warning instants re-computed; the audit entry records
     /// how many (<c>ExpiryWarningsRecomputed</c>).

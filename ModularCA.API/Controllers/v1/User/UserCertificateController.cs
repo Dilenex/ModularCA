@@ -257,6 +257,7 @@ public class UserCertificateController(
     /// <summary>
     /// Exports a user-accessible certificate as a PKCS#12 (PFX) file with the private key.
     /// Requires Manage-level access and step-up MFA verification since the export includes the private key.
+    /// The audit record names the serial in its stored form, however it was typed.
     /// </summary>
     /// <param name="serial">The serial number of the certificate to export.</param>
     /// <param name="request">Export request containing the password to protect the PFX file.</param>
@@ -307,7 +308,7 @@ public class UserCertificateController(
             AuditActionType.CertificateExported,
             _currentUser.User.Id,
             _currentUser.User.Username,
-            "Certificate", serial,
+            "Certificate", CertificateUtil.SerialForAudit(serial),
             new { Format = "pfx", IncludeChain = true },
             HttpContext.Connection.RemoteIpAddress?.ToString());
 
@@ -466,6 +467,7 @@ public class UserCertificateController(
     /// </para>
     /// A certificate that disappears between the ownership check and the revoke answers 404, as a
     /// missing one does; the revocation service's not-found refusal used to come back as a 400.
+    /// The audit record names the serial in its stored form, however it was typed.
     /// </summary>
     /// <param name="serial">The serial number of the certificate to revoke.</param>
     /// <param name="request">Revocation request containing the reason and optional invalidity date.</param>
@@ -524,7 +526,7 @@ public class UserCertificateController(
             AuditActionType.CertificateRevoked,
             _currentUser.User.Id,
             _currentUser.User.Username,
-            "Certificate", serial,
+            "Certificate", CertificateUtil.SerialForAudit(serial),
             new { Reason = request.Reason.ToString(), PreviousReason = result.PreviousReason?.ToString(), SelfService = true, request.InvalidityDate },
             HttpContext.Connection.RemoteIpAddress?.ToString());
 

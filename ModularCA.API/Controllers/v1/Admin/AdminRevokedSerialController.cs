@@ -11,6 +11,7 @@ using ModularCA.Shared.Authorization;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Revocation;
+using ModularCA.Shared.Utils;
 
 namespace ModularCA.API.Controllers.v1.Admin;
 
@@ -90,7 +91,9 @@ public class AdminRevokedSerialController(
     /// for every serial a refused CRL left out. Each serial is recorded, audited and alerted as
     /// <see cref="Record"/> does one. A serial the CA holds a certificate for, one already
     /// recorded, and one that is not a serial are answered in <c>refused</c> with the reason and
-    /// do not stop the others; 400 for a missing note.
+    /// do not stop the others; 400 for a missing note. The audit record of a refused serial names
+    /// it in its stored form (<see cref="CertificateUtil.SerialForAudit"/>), or as typed when it
+    /// is not a serial.
     /// </summary>
     [HttpPost("revoked-serials/bulk")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
@@ -141,7 +144,8 @@ public class AdminRevokedSerialController(
                     HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: caId, spaceId: spaceId);
             else
                 await audit.LogAsync(AuditActionType.RevokedSerialRecorded, currentUser.User.Id, currentUser.User.Username,
-                    "RevokedSerial", outcome.SerialNumber, new { outcome.SerialNumber, Bulk = true },
+                    "RevokedSerial", CertificateUtil.SerialForAudit(outcome.SerialNumber),
+                    new { SerialNumber = CertificateUtil.SerialForAudit(outcome.SerialNumber), Bulk = true },
                     HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: outcome.Refusal,
                     certificateAuthorityId: caId, spaceId: spaceId);
         }
@@ -354,7 +358,8 @@ public class AdminRevokedSerialController(
     /// entry stays on the CRL until the longest validity the CA's profiles allow has passed.
     /// Refused with 409 when the CA holds a certificate with that serial (revoke the certificate)
     /// or the serial is already recorded; 400 for a serial that is not hexadecimal, a hold, or a
-    /// missing note. A refusal is audited with <c>success=false</c>.
+    /// missing note. A refusal is audited with <c>success=false</c>, naming the serial in its
+    /// stored form (<see cref="CertificateUtil.SerialForAudit"/>), or as typed when it is not a serial.
     /// </summary>
     [HttpPost("revoked-serials")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
@@ -374,8 +379,9 @@ public class AdminRevokedSerialController(
         }
         catch (Exception ex)
         {
-            await TryAuditFailureAsync(AuditActionType.RevokedSerialRecorded, "RevokedSerial", request.SerialNumber,
-                new { request.SerialNumber, request.Reason }, ex, caId, spaceId);
+            var asRecorded = CertificateUtil.SerialForAudit(request.SerialNumber);
+            await TryAuditFailureAsync(AuditActionType.RevokedSerialRecorded, "RevokedSerial", asRecorded,
+                new { SerialNumber = asRecorded, request.Reason }, ex, caId, spaceId);
             throw;
         }
 

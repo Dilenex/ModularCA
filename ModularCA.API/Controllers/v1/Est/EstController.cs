@@ -343,7 +343,7 @@ public class EstController(IEstService estService, ModularCADbContext db) : Cont
         if (protocolConfig == null)
             return null;
 
-        if (!protocolConfig.EstRequireClientCert && !protocolConfig.EstHttpAuthEnabled)
+        if (!ModularCA.Shared.Enrollment.ProtocolRunnability.EstHasAuthentication(protocolConfig.EstRequireClientCert, protocolConfig.EstHttpAuthEnabled))
         {
             Log.Warning(
                 "EST enrollment refused for CA {CaLabel}: neither EstRequireClientCert nor EstHttpAuthEnabled is set. Remote IP {RemoteIp}",

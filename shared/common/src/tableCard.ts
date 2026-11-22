@@ -77,3 +77,37 @@ export function sortFromOptionValue(value: string): { key: string; dir: 'asc' | 
     if (at < 1 || (dir !== 'asc' && dir !== 'desc') || at === value.length - 1) return null;
     return { key: value.slice(at + 1), dir };
 }
+
+/** The attribute DataTable puts on a card's expanded panel, so a tap can be told to be inside it. */
+export const CARD_PANEL_ATTRIBUTE = 'data-card-expanded';
+
+/** Matches a card's expanded panel. */
+export const CARD_PANEL_SELECTOR = `[${CARD_PANEL_ATTRIBUTE}]`;
+
+/** The controls a tap on which is the control's own business and never opens the card. */
+export const CARD_CONTROL_SELECTOR = 'button,input,a,select,textarea,label';
+
+/** As much of the tapped element as the decision reads: `Element.closest`. */
+export interface CardTapTarget<E> {
+    closest(selectors: string): E | null;
+}
+
+/** As much of the card element as the decision reads: `Node.contains`. */
+export interface CardTapCard<E> {
+    contains(other: E | null): boolean;
+}
+
+/**
+ * Whether a tap that reached a card opens it (or, for a card that expands in place, toggles it).
+ *
+ * A tap on a control never does. Neither does a tap anywhere inside the card's own expanded
+ * panel: the panel is rendered inside the card, so every tap in it bubbles to the card, and
+ * a tap on its text, or the end of selecting some of it, used to shut the row. The panel must be
+ * this card's own: a card of a table shown inside another card's panel still opens from its header.
+ */
+export function cardTapOpens<E>(target: CardTapTarget<E> | null, card: CardTapCard<E>): boolean {
+    if (!target) return false;
+    const panel = target.closest(CARD_PANEL_SELECTOR);
+    if (panel !== null && card.contains(panel)) return false;
+    return target.closest(CARD_CONTROL_SELECTOR) === null;
+}

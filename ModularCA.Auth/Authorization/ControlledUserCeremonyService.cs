@@ -597,7 +597,8 @@ public class ControlledUserCeremonyService(
     /// and re-reads its status, so of two concurrent executes only one finds it Approved; the other
     /// gets <see cref="CeremonyNotExecutableException"/>. It then takes the role lock where a role is
     /// involved and recomputes the tier the change confers or removes now. When a promoted account's
-    /// password, MFA or identity changed since initiation, an identity change's account no longer
+    /// password, MFA or identity changed since initiation, the account a promotion, deletion or
+    /// account change names no longer exists, an identity change's account no longer
     /// matches the state it was opened against, a promotion or identity change carries no such
     /// state because it was opened before it was recorded (<see cref="PredatesCredentialCheck"/>),
     /// that tier is higher than the approved one, an account change opened below system scope
@@ -634,10 +635,14 @@ public class ControlledUserCeremonyService(
         var (current, stale) = predates ? ((ControlledTier?)null, "it predates the credential check") : await RecomputeTierAsync(p);
         if (stale == null && p.CredentialSnapshots is { } snapshots && await ControlledCredentials.AnyChangedAsync(db, snapshots))
             stale = "the password, MFA or account of a user it promotes changed after it was opened";
-        if (stale == null && p.Identity is { Before: { } before } identity
-            && await ControlledCredentials.AccountStateAsync(db, p.TargetUserId) is { } state
-            && !ControlledCredentials.Unchanged(before, state, identity))
-            stale = "the account changed after it was opened";
+        if (stale == null && p.Identity is { Before: { } before } identity)
+        {
+            var state = await ControlledCredentials.AccountStateAsync(db, p.TargetUserId);
+            if (state == null)
+                stale = "the account no longer exists";
+            else if (!ControlledCredentials.Unchanged(before, state, identity))
+                stale = "the account changed after it was opened";
+        }
         if (stale == null && p.TargetScopes is { } pinnedScopes && await UserAdministrationAccess.HoldsOutsideAsync(db, p.TargetUserId, pinnedScopes))
             stale = "the account now holds a membership, grant or role in a scope it held none in when this was opened";
         if (stale == null && current is { } now && !approved.Dominates(now))
@@ -857,11 +862,20 @@ public class ControlledUserCeremonyService(
     /// target account's covering tier for an account change, against the current state, taking the
     /// row lock on every role involved first. Null when the change no longer touches a controlled
     /// tier (including a demotion whose record is already gone). <c>Stale</c> is set when a record
-    /// the change needs has disappeared, an identity change's username or email was taken, or a
-    /// password reset's account is now a Directory account, which would never use a local password.
+    /// the change needs has disappeared (the account a promotion, deletion or account change names
+    /// included, deleted or kept only as a deleted record), an identity change's username or email
+    /// was taken, or a password reset's account is now a Directory account, which would never use a
+    /// local password.
     /// </summary>
     private async Task<(ControlledTier? Tier, string? Stale)> RecomputeTierAsync(ControlledUserChangeParameters p)
     {
+        // Read through the query filter, so a deleted account kept for its history counts as gone:
+        // nothing is granted to it, and the credential comparison, which skips missing accounts,
+        // is not left to decide.
+        if (p.TargetUserId != Guid.Empty && NamesAccount(p.ChangeType)
+            && !await db.Users.AnyAsync(u => u.Id == p.TargetUserId))
+            return (null, "the account no longer exists");
+
         switch (p.ChangeType)
         {
             case "GrantCapability":
@@ -926,8 +940,6 @@ public class ControlledUserCeremonyService(
 
             case "ResetPassword" or "ResetMfa" or "UpdateIdentity":
                 {
-                    if (!await db.Users.AnyAsync(u => u.Id == p.TargetUserId))
-                        return (null, "the account no longer exists");
                     // Learned or set as Directory since: a local password would never be used.
                     if (p.ChangeType == "ResetPassword"
                         && await db.Users.AnyAsync(u => u.Id == p.TargetUserId && u.PasswordSource == PasswordSource.Directory))
@@ -943,6 +955,14 @@ public class ControlledUserCeremonyService(
                 return (null, null);
         }
     }
+
+    /// <summary>
+    /// True for the change types that act on the account they name and so need it to exist: the
+    /// promotions, a deletion, and the account changes. A demotion acts on a record, which a
+    /// deletion has already removed.
+    /// </summary>
+    private static bool NamesAccount(string changeType)
+        => IsPromotion(changeType) || changeType is "DeleteUser" or "ResetPassword" or "ResetMfa" or "UpdateIdentity";
 
     /// <summary>Takes the role lock on every role assigned to <paramref name="groupId"/>, in id order.</summary>
     private async Task LockGroupRolesAsync(Guid groupId)

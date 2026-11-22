@@ -28,6 +28,11 @@ public sealed record ProtocolAdvisory(string Reason, string Message);
 /// Kept as pure functions over the CA's certificate so the same judgement backs both the refusal
 /// when the combination is being enabled and the advisory shown beside an existing row.
 /// </para>
+/// <para>
+/// The wider question, whether an enabled protocol can serve a request on a CA at all (its
+/// profiles, its authentication, the CA's own state), is <see cref="ProtocolRunnability"/>,
+/// whose reasons start with these.
+/// </para>
 /// </remarks>
 public static class ProtocolCompatibility
 {

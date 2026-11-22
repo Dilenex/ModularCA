@@ -26,6 +26,11 @@ namespace ModularCA.Tests.Core.Services;
 /// </summary>
 public sealed class EdDsaIssuanceTests
 {
+    // These tests are of a CA that has an Ed448 key. From 0.4.6 no new one is made, so each is
+    // made here as it could be up to 0.4.5.
+    private readonly bool _madeBefore046 = MadeBefore046();
+    private static bool MadeBefore046() { ModularCA.Shared.Utils.CaKeyPolicy.AsACaMadeBefore046(); return true; }
+
     private const string Password = "correct horse battery";
 
     /// <summary>An issuance world with a requester, the request service and the held-key service over one database.</summary>
@@ -274,18 +279,19 @@ public sealed class EdDsaIssuanceTests
     }
 
     /// <summary>
-    /// A known gap, recorded as it stands: the key usages of an end-entity certificate are the
-    /// certificate profile's, whatever the subject key. The seeded TLS and client profiles list
-    /// keyEncipherment, so a certificate with an Ed25519 or Ed448 key issued under one asserts it,
-    /// which RFC 8410 section 5 does not allow for these keys (an ECDSA key under RFC 5480 section
-    /// 3 is in the same position). The certificate is otherwise sound and verifies. Whether such
-    /// a bit is dropped, refused or left is for the owner to decide; when that changes, so does
-    /// this test.
+    /// The seeded TLS and client profiles list keyEncipherment, which RFC 8410 section 5 does not
+    /// allow for an Ed25519 or Ed448 key. Up to 0.4.5 the certificate carried the profile's usages
+    /// whatever its key. From 0.4.6 (the owner's decision) a usage the key cannot perform is left
+    /// out of the certificate, and the rest of the profile's usages stay
+    /// (<see cref="ModularCA.Shared.Utils.SubjectKeyUsageRules"/>). An RSA key can encipher, and its
+    /// certificate carries the bit: without that row this test would pass if no certificate ever did.
     /// </summary>
     [Theory]
-    [InlineData("Ed25519")]
-    [InlineData("Ed448")]
-    public async Task A_profiles_key_encipherment_usage_is_issued_on_an_eddsa_certificate_as_written_known_gap(string curve)
+    [InlineData("Ed25519", false)]
+    [InlineData("Ed448", false)]
+    [InlineData("ECDSA", false)]
+    [InlineData("RSA", true)]
+    public async Task A_profiles_key_encipherment_usage_is_carried_only_by_a_key_that_can_encipher(string curve, bool carried)
     {
         var world = new World();
         var ca = await EdDsa.RootAsync(world.W, "ECDSA");
@@ -297,7 +303,49 @@ public sealed class EdDsaIssuanceTests
 
         var usage = cert.GetKeyUsage();
         Assert.True(usage[0], "digitalSignature");
-        Assert.True(usage[2], "keyEncipherment is written as the profile lists it");
+        Assert.True(usage[2] == carried, carried ? "keyEncipherment is carried: an RSA key enciphers" : "keyEncipherment is left out: the key cannot encipher");
+        Assert.Contains("2.5.29.15", cert.GetCriticalExtensionOids());
+    }
+
+    /// <summary>
+    /// The key usages recorded for a certificate, which the consoles and the API show, are the
+    /// ones the certificate carries: without keyEncipherment for an ECDSA or Ed25519 key, with it
+    /// for an RSA key, on first issue and on reissue. The profile's whole list was recorded
+    /// whatever the key, so the record said more than the certificate.
+    /// </summary>
+    [Theory]
+    [InlineData("ECDSA", false)]
+    [InlineData("Ed25519", false)]
+    [InlineData("RSA", true)]
+    public async Task The_recorded_key_usages_are_the_ones_the_certificate_carries(string algorithm, bool enciphers)
+    {
+        var world = new World();
+        var ca = await EdDsa.RootAsync(world.W, "ECDSA");
+        world.W.Db.OIDOptions.Add(new OIDOptionEntity { OID = "2.5.29.15.2", FriendlyName = "keyEncipherment", KeyUsage = "Standard" });
+        world.W.Db.CertProfiles.Single(p => p.Id == world.W.LeafProfileId).KeyUsages = "[\"Digital Signature\",\"Key Encipherment\"]";
+        world.W.Db.SaveChanges();
+
+        var cert = await world.IssueFromCsrAsync(ca, Keys(algorithm), "CN=device-5");
+        var serial = CertificateUtil.FormatSerialNumber(cert.SerialNumber);
+        var issued = world.W.Db.Certificates.Single(c => c.SerialNumber == serial);
+        AssertRecordedAsCarried(issued, cert);
+
+        var request = world.W.Db.CertificateRequests.Single(r => r.IssuedCertificateId == issued.CertificateId);
+        var reissued = CertificateUtil.ParseFromPem((await world.W.Issuance.ReissueCertificateAsync(null, null, request.Id, null, null)).Pem);
+        var successorSerial = CertificateUtil.FormatSerialNumber(reissued.SerialNumber);
+        Assert.NotEqual(serial, successorSerial);
+        AssertRecordedAsCarried(world.W.Db.Certificates.Single(c => c.SerialNumber == successorSerial), reissued);
+
+        void AssertRecordedAsCarried(CertificateEntity row, X509Certificate certificate)
+        {
+            var recorded = JsonSerializer.Deserialize<List<string>>(row.KeyUsagesJson!)!;
+            var usage = certificate.GetKeyUsage();
+            Assert.True(usage[0]);
+            Assert.Equal(enciphers, usage[2]);
+            Assert.Contains("digitalSignature", recorded);
+            Assert.Equal(enciphers, recorded.Contains("keyEncipherment"));
+            Assert.Equal(enciphers ? 2 : 1, recorded.Count);
+        }
     }
 
     private static AsymmetricKeyParameter PublicOf(AsymmetricKeyParameter privateKey) => privateKey switch

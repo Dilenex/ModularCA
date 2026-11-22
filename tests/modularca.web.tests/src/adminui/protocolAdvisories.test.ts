@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { advisoriesOf, openEnrollmentNotice, protocolFindings, SCEP_WITHOUT_CHALLENGE } from '@adminui/pages/protocolAdvisories';
+import { OCSP_RESPONDER_UNUSABLE, advisoriesOf, openEnrollmentNotice, protocolFindings, SCEP_WITHOUT_CHALLENGE } from '@adminui/pages/protocolAdvisories';
 
 const scepOnEc = { reason: 'ScepRequiresRsaKey', message: 'SCEP cannot run on this CA: its key is ECDSA.' };
 
@@ -29,6 +29,16 @@ describe('which protocol configurations System Health lists', () => {
         expect(ids).not.toContain('ec-off');
         expect(ids).not.toContain('root');
         expect(ids).not.toContain('old');
+    });
+
+    it('lists every reason the server gives, and leaves an OCSP responder that cannot sign to the OCSP card', () => {
+        const noProfile = { reason: 'ProtocolProfilesNotAssigned', message: 'ACME on this CA has no certificate profile assigned.' };
+        const responder = { reason: OCSP_RESPONDER_UNUSABLE, message: 'Every OCSP request for this CA is answered "unauthorized".' };
+        const feed = [{ id: 'x', name: 'X', protocolConfigs: [
+            { protocol: 'ACME', enabled: true, advisories: [noProfile] },
+            { protocol: 'OCSP', enabled: true, advisories: [responder] },
+        ] }];
+        expect(protocolFindings(feed)).toEqual([{ caId: 'x', caName: 'X', protocol: 'ACME', advisory: noProfile }]);
     });
 
     it('is empty for an empty or missing feed', () => {

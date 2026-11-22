@@ -5,8 +5,9 @@ namespace ModularCA.Shared.Models.Issuance
 {
     /// <summary>
     /// Request body for requesting a certificate with a server-generated key pair. The server
-    /// generates the key pair, builds a PKCS#10 CSR and submits it as a pending request; the
-    /// private key is returned in the response, once, and is not stored by the CA.
+    /// generates the key pair, builds a PKCS#10 CSR and submits it as a pending request. The
+    /// private key is not in the response: it is held encrypted with the request and handed
+    /// over once, as a PKCS#12 file, after the certificate is issued, then deleted.
     /// </summary>
     public class IssueWithKeyRequest
     {

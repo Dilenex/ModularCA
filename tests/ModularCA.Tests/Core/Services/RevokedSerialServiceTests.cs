@@ -831,6 +831,37 @@ public sealed class RevokedSerialServiceTests
         Assert.Empty(w.Db.RevokedSerialTombstones);
     }
 
+    /// <summary>
+    /// A refused serial is audited under its stored form however it was typed, so a search for
+    /// the serial finds the refusal; text that is not a serial at all is audited exactly as
+    /// typed, so that refusal can still be traced. Single and bulk alike.
+    /// </summary>
+    [Fact]
+    public async Task A_refused_serial_is_audited_in_its_stored_form_and_text_that_is_not_one_as_typed()
+    {
+        var w = new World();
+        w.IssuedRow(LostSerial);
+        var (controller, audit, _) = MissingController(w, null);
+
+        await Assert.ThrowsAsync<ResourceConflictException>(() => (Task<IActionResult>)controller.GetType().GetMethod("Record")!.Invoke(controller,
+            [w.CaId, new RecordRevokedSerialRequest { SerialNumber = "0a:1b:2c:3d:4e:5f", Reason = RevocationReason.KeyCompromise, Note = "n" }])!);
+        await Assert.ThrowsAsync<InvalidRequestException>(() => (Task<IActionResult>)controller.GetType().GetMethod("Record")!.Invoke(controller,
+            [w.CaId, new RecordRevokedSerialRequest { SerialNumber = "serial 12?", Reason = RevocationReason.KeyCompromise, Note = "n" }])!);
+        await OkBodyAsync(controller.GetType().GetMethod("RecordMany")!.Invoke(controller,
+            [w.CaId, new RecordRevokedSerialsRequest
+            {
+                Serials = [new RevokedSerialItem { SerialNumber = "a1b2c3d4e5f", Reason = RevocationReason.Superseded },
+                           new RevokedSerialItem { SerialNumber = "zz-top", Reason = RevocationReason.Superseded }],
+                Note = "n",
+            }])!);
+
+        var refused = audit.Entries.Where(e => e.Action == AuditActionType.RevokedSerialRecorded).ToList();
+        Assert.Equal(new string?[] { "0A1B2C3D4E5F", "serial 12?", "0A1B2C3D4E5F", "zz-top" }, refused.Select(e => e.TargetId).ToArray());
+        Assert.Contains("\"SerialNumber\":\"0A1B2C3D4E5F\"", JsonSerializer.Serialize(refused[0].Details));
+        Assert.Contains("\"SerialNumber\":\"zz-top\"", JsonSerializer.Serialize(refused[3].Details));
+        Assert.Empty(w.Db.RevokedSerialTombstones);
+    }
+
     [Fact]
     public async Task The_endpoint_adopts_and_audits_a_certificate_and_its_revocation()
     {

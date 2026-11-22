@@ -230,8 +230,8 @@ public class SetupSecurity
     /// </summary>
     public int LockoutMinutes { get; set; } = 15;
 
-    /// <summary>JWT access-token lifetime in minutes.</summary>
-    public int JwtExpirationMinutes { get; set; } = 30;
+    /// <summary>JWT access-token lifetime in minutes. Defaults to 15, the same as <c>JWT.ExpirationMinutes</c> in the server configuration.</summary>
+    public int JwtExpirationMinutes { get; set; } = 15;
 
     /// <summary>Whether the Swagger/OpenAPI UI is exposed. Defaults to false to minimize the exposed surface; admins opt in via the setup wizard or PUT /admin/config.</summary>
     public bool SwaggerEnabled { get; set; } = false;

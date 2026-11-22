@@ -30,5 +30,10 @@
   </ItemGroup>
 
 
+  <ItemGroup>
+    <!-- CaKeyPolicy.AsACaMadeBefore046, for the tests of an Ed448 CA made before 0.4.6. -->
+    <InternalsVisibleTo Include="ModularCA.Tests" />
+  </ItemGroup>
+
 </Project>
 

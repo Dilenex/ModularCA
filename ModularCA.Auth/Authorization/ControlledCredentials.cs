@@ -34,7 +34,9 @@ public static class ControlledCredentials
 
     /// <summary>
     /// True when an account in <paramref name="snapshots"/> that still exists has a different
-    /// security stamp or MFA marker now. An account deleted since is not promoted, so it is skipped.
+    /// security stamp or MFA marker now. An account deleted since is skipped: a deleted member of a
+    /// group is not promoted by a role assigned to the group, and a promotion of a single named
+    /// account is refused before this is asked when that account is gone.
     /// </summary>
     public static async Task<bool> AnyChangedAsync(ModularCADbContext db, IReadOnlyCollection<ControlledCredentialSnapshot> snapshots)
     {

@@ -226,6 +226,84 @@ public static class InfrastructureCertProfiles
             : $"Every CA that names no other profile issues its {role.CertType} certificate from it.";
     }
 
+    /// <summary>
+    /// The roles <paramref name="effective"/> is of by its kind: each role whose required extended
+    /// key usage it lists after inheritance (time stamping, OCSP signing). A CA treats a
+    /// certificate it issued with OCSP signing as a delegated responder for itself (RFC 6960
+    /// section 4.2.2.2), so such a profile is never an end-entity default. The CMP signer needs
+    /// only digitalSignature, which most end-entity profiles list, so it is a role only when a CA
+    /// names the profile for it.
+    /// </summary>
+    public static IReadOnlyList<InfrastructureCertRole> KindsOf(EffectiveCertProfile effective)
+        => All.Where(r => r.RequiredEkuOid != null && ListsExtendedKeyUsage(effective.ExtendedKeyUsages, r.RequiredEkuOid, r.RequiredEkuName!)).ToList();
+
+    /// <summary>
+    /// The ids of the infrastructure profiles among <paramref name="candidates"/>: the profiles
+    /// the system keeps for its own certificates. Such a profile may not be the profile a
+    /// protocol issues end-entity certificates under (<see cref="WhyInfrastructureAsync"/>).
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="candidates">The profiles to judge.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public static async Task<HashSet<Guid>> InfrastructureIdsAsync(
+        ModularCADbContext db, IReadOnlyCollection<CertProfileEntity> candidates, CancellationToken ct = default)
+    {
+        var found = new HashSet<Guid>();
+        if (candidates.Count == 0) return found;
+        var named = await NamedByCasAsync(db, ct);
+        var byId = await db.CertProfiles.AsNoTracking().ToDictionaryAsync(p => p.Id, ct);
+        foreach (var profile in candidates)
+            if (Reason(profile, named, byId, db) != null)
+                found.Add(profile.Id);
+        return found;
+    }
+
+    /// <summary>
+    /// Why <paramref name="profile"/> is a profile the system keeps for its own certificates, or
+    /// null when it is not. It is when the application finds it by name
+    /// (<see cref="SystemCertProfiles"/>), when a CA names it for its timestamp signer, OCSP
+    /// responder or CMP signer (its role), or when after inheritance it lists the usage a
+    /// timestamp signer or an OCSP responder exists for (its kind, <see cref="KindsOf"/>).
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="profile">The profile.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public static async Task<string?> WhyInfrastructureAsync(ModularCADbContext db, CertProfileEntity profile, CancellationToken ct = default)
+    {
+        var named = await NamedByCasAsync(db, ct);
+        var byId = await db.CertProfiles.AsNoTracking().ToDictionaryAsync(p => p.Id, ct);
+        return Reason(profile, named, byId, db);
+    }
+
+    /// <summary>For each profile a CA names for one of its own certificates, the first role it is named for.</summary>
+    private static async Task<Dictionary<Guid, InfrastructureCertRole>> NamedByCasAsync(ModularCADbContext db, CancellationToken ct)
+    {
+        var cas = await db.CertificateAuthorities.AsNoTracking()
+            .Where(ca => ca.TsaCertProfileId != null || ca.OcspResponderCertProfileId != null || ca.CmpSignerCertProfileId != null)
+            .ToListAsync(ct);
+        var named = new Dictionary<Guid, InfrastructureCertRole>();
+        foreach (var ca in cas)
+            foreach (var role in All)
+                if (ChosenId(ca, role) is Guid id)
+                    named.TryAdd(id, role);
+        return named;
+    }
+
+    /// <summary><see cref="WhyInfrastructureAsync"/> over facts already loaded.</summary>
+    private static string? Reason(CertProfileEntity profile, Dictionary<Guid, InfrastructureCertRole> named,
+        IReadOnlyDictionary<Guid, CertProfileEntity> byId, ModularCADbContext db)
+    {
+        if (SystemCertProfiles.PurposeOf(profile.Name) is string purpose)
+            return $"'{profile.Name}' is a profile the system keeps for its own certificates: {purpose}.";
+        if (named.TryGetValue(profile.Id, out var role))
+            return $"'{profile.Name}' is a profile the system keeps for its own certificates: a CA issues its {role.CertType} certificate from it.";
+        if (profile.IsCaProfile)
+            return null;
+        var kind = KindsOf(Effective(profile, ParentOf(profile, byId, db), db)).FirstOrDefault();
+        return kind == null ? null
+            : $"'{profile.Name}' lists {kind.RequiredUsageWords} ({kind.RequiredEkuOid}), the usage of a CA's {kind.CertType} certificate, so it is kept for the system's own certificates.";
+    }
+
     /// <summary>Whether the stored extended key usage list <paramref name="storedJson"/> names the usage, by OID or by catalog name.</summary>
     internal static bool ListsExtendedKeyUsage(string? storedJson, string oid, string friendly)
     {

@@ -384,14 +384,18 @@ export default function CertIssuanceFlow() {
                 </div>
                 <h3 className="text-lg font-semibold text-ink mb-2">What is offered where</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>A new CA in the console</strong> (New certificate authority under Authorities): RSA, ECDSA, Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87 and, of SLH-DSA, the six SHA2 sets (128F, 128S, 192F, 192S, 256F, 256S). The form marks the three S sets as high compute, because a key and every signature made with it take seconds, and warns that few systems can validate a post-quantum certificate yet</li>
-                    <li><strong>The first CA in the setup wizard:</strong> of SLH-DSA, the same six SHA2 sets</li>
-                    <li><strong>The API</strong> accepts every key on the list above for a new CA</li>
+                    <li><strong>A new CA in the console</strong> (New certificate authority under Authorities): RSA, ECDSA, Ed25519, ML-DSA-44, ML-DSA-65, ML-DSA-87 and, of SLH-DSA, the six SHA2 sets (128F, 128S, 192F, 192S, 256F, 256S). The form marks the three S sets as high compute, because a key and every signature made with it take seconds, and warns that few systems can validate a post-quantum certificate yet</li>
+                    <li><strong>The first CA in the setup wizard:</strong> RSA, ECDSA, Ed25519, ML-DSA and, of SLH-DSA, the same six SHA2 sets. The wizard does not offer Ed448</li>
+                    <li><strong>The API</strong> accepts every key on the list above for a new CA but Ed448: from 0.4.6 a new CA with an Ed448 key is refused with 400, in the console, the API, a key ceremony and a bootstrap file. A CA that already has such a key keeps issuing</li>
                     <li><strong>A CA key on an HSM</strong> (PKCS#11) can be RSA, ECDSA, Ed25519 or Ed448. ML-DSA and SLH-DSA keys are software keys only</li>
                     <li><strong>A request with its own key</strong> (a CSR) may carry any key on the list that the two profiles allow. The signing profile made with each CA and the profile editor list the six SHA2 sets of SLH-DSA. The certificate profiles a new install starts with for servers, users and devices list one, SLH-DSA-SHA2-128F; add another set to a profile to issue with it</li>
                     <li><strong>A profile that already exists is not changed.</strong> One made by a version before 0.4.6 lists SLH-DSA-SHA2-128F as its only SLH-DSA set. Because an intermediate CA&apos;s key is checked against its parent&apos;s signing profile and the CA certificate profile, an intermediate with another set is refused under such a parent until an administrator adds the set to both profiles</li>
                     <li><strong>A key the server generates</strong> is one of RSA 2048, 3072, 4096, 7680 or 8192, ECDSA P-256, P-384 or P-521, Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87 or SLH-DSA-SHA2-128F, and the request form offers only those the chosen profiles allow</li>
-                    <li><strong>SCEP</strong> is served only by a CA whose key is RSA</li>
+                    <li><strong>SCEP</strong> is served only by a CA whose key is RSA, and a CA with any other key starts with SCEP off</li>
+                    <li><strong>Key usages follow the key.</strong> A certificate profile lists the usages its certificates carry, and the profiles a new install starts with list keyEncipherment. From 0.4.6 an end-entity certificate leaves out the usages its key cannot perform: keyEncipherment and dataEncipherment for every key but RSA, and keyAgreement as well for Ed25519, Ed448, ML-DSA and SLH-DSA. A profile whose usages leave such a key none is refused with MCA-CFG-024</li>
+                    <li><strong>The timestamp service</strong> of a CA whose key is Ed448, made before 0.4.6, answers every request with a rejection: its timestamp certificate has an Ed448 key, and this version cannot sign a timestamp token with one</li>
+                    <li><strong>The Web TLS certificate</strong> of the instance is reissued and renewed with an RSA or ECDSA key only</li>
+                    <li><strong>On Windows</strong> the platform cannot check a chain signed with Ed25519 or Ed448, so certificate sign-in, mTLS, EST re-enrollment and SCEP renewal refuse a certificate of such a CA and name the algorithm</li>
                 </ul>
             </section>
 

@@ -360,6 +360,40 @@ public sealed class DocsContentGateTests : IDisposable
     [InlineData("/docs/content::$INDEX_ALLOCATION/overview-AAAA1111.js")]
     [InlineData("/docs/assets/../content/overview-AAAA1111.js")]
     [InlineData("/docs/./content/overview-AAAA1111.js")]
+    // The first segment is folded like every other one.
+    [InlineData("/docs./content/manifest.json")]
+    [InlineData("/docs./content/overview-AAAA1111.js")]
+    [InlineData("/docs../content/overview-AAAA1111.js")]
+    [InlineData("/docs /content/overview-AAAA1111.js")]
+    [InlineData("/docs. ./content/overview-AAAA1111.js")]
+    [InlineData("/ docs/content/overview-AAAA1111.js")]
+    [InlineData("/docs\t/content/overview-AAAA1111.js")]
+    [InlineData("/docs::$DATA/content/overview-AAAA1111.js")]
+    [InlineData("/docs:x/content/overview-AAAA1111.js")]
+    [InlineData("/DOCS./CONTENT./overview-AAAA1111.js")]
+    [InlineData("/docs.\\content\\overview-AAAA1111.js")]
+    // The documentation directory need not be the first segment.
+    [InlineData("/x\\..\\docs\\content\\overview-AAAA1111.js")]
+    [InlineData("/.\\docs/content/overview-AAAA1111.js")]
+    [InlineData("/./docs/content/overview-AAAA1111.js")]
+    [InlineData("/x/../docs/content/overview-AAAA1111.js")]
+    [InlineData("/x/../docs./content/overview-AAAA1111.js")]
+    [InlineData("/admin/../docs/content/overview-AAAA1111.js")]
+    [InlineData("/docs/content/../../docs/content/overview-AAAA1111.js")]
+    [InlineData("/content/../docs/content/overview-AAAA1111.js")]
+    [InlineData("/\\docs\\content\\overview-AAAA1111.js")]
+    [InlineData("/\\\\docs\\content\\overview-AAAA1111.js")]
+    [InlineData("/.../docs/content/overview-AAAA1111.js")]
+    // Dot segments and other names between the two directories.
+    [InlineData("/docs/x/../content/overview-AAAA1111.js")]
+    [InlineData("/docs/.\\content/overview-AAAA1111.js")]
+    [InlineData("/docs/assets\\..\\content\\overview-AAAA1111.js")]
+    [InlineData("/docs/assets/..\\content::$DATA/overview-AAAA1111.js")]
+    [InlineData("/docs/. /content/overview-AAAA1111.js")]
+    [InlineData("/docs/content. ./overview-AAAA1111.js")]
+    [InlineData("/docs/content:$I30:$INDEX_ALLOCATION/overview-AAAA1111.js")]
+    [InlineData("/docs/..")]
+    [InlineData("/docs/../docs/content")]
     public async Task Another_spelling_of_the_content_directory_is_no_way_around_the_gate(string path)
     {
         // With no ticket it is refused like any content file...
@@ -371,6 +405,88 @@ public sealed class DocsContentGateTests : IDisposable
         var administrator = await Send(path, Ticket([.. DocsAudiences.All]));
         Assert.False(administrator.Passed);
         Assert.Equal(StatusCodes.Status403Forbidden, administrator.Status);
+    }
+
+    [Theory]
+    [InlineData("/docs")]
+    [InlineData("/docs/")]
+    [InlineData("/Docs")]
+    [InlineData("/docs/index.html")]
+    [InlineData("/docs/assets/index-abc123.js")]
+    [InlineData("/docs/assets/content-abc123.js")]
+    [InlineData("/docs/content-types")]
+    [InlineData("/docs/contents")]
+    [InlineData("/docs/quick-start")]
+    [InlineData("/")]
+    [InlineData("/content/overview-AAAA1111.js")]
+    [InlineData("/content/docs")]
+    [InlineData("/api/v1/me/docs-session")]
+    [InlineData("/api/v1/me")]
+    [InlineData("/api/v1/admin/certificates")]
+    [InlineData("/admin/")]
+    [InlineData("/admin/assets/index-abc123.js")]
+    [InlineData("/admin/settings/content")]
+    [InlineData("/user/certificates")]
+    [InlineData("/documents/content/x.js")]
+    [InlineData("/docs-old/content/x.js")]
+    [InlineData("/.well-known/est/cacerts")]
+    public async Task A_path_that_cannot_reach_the_content_directory_still_passes_the_gate(string path)
+    {
+        Assert.False(DocsContentGate.IsContentPath(path));
+
+        var (status, passed, _) = await Send(path, ticket: null);
+        Assert.True(passed);
+        Assert.Equal(StatusCodes.Status200OK, status);
+    }
+
+    [Fact]
+    public void Every_spelling_the_file_system_resolves_to_a_content_file_is_a_content_path()
+    {
+        // The static files are read through a PhysicalFileProvider over wwwroot. Whatever spelling
+        // that provider resolves to the gated file on this machine's file system (on Windows:
+        // other letter case, trailing dots and spaces, stream suffixes, backslashes, dot segments)
+        // must be one the gate answers for. On a case-sensitive file system fewer spellings
+        // resolve, and the rule must still cover each one that does.
+        var root = Path.Combine(_dir, "wwwroot");
+        Directory.CreateDirectory(Path.Combine(root, "docs", "content"));
+        Directory.CreateDirectory(Path.Combine(root, "docs", "assets"));
+        Directory.CreateDirectory(Path.Combine(root, "x"));
+        File.WriteAllText(Path.Combine(root, "docs", "content", "page.js"), "gated");
+        using var files = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(root);
+
+        string[] prefixes = ["/", "\\", "//", "/./", "/.\\", "/x/../", "/x\\..\\", "/x/..\\", "/docs/../", "/docs/content/../../", "/x/./../"];
+        string[] docs = ["docs", "Docs", "DOCS", "docs.", "docs..", "docs ", "docs. ", "docs::$DATA", "docs::$INDEX_ALLOCATION", "docs:$I30:$INDEX_ALLOCATION", " docs"];
+        string[] between = ["/", "\\", "//", "/./", "\\.\\", "/assets/../", "/assets\\..\\", "/x/../", "/content/../"];
+        string[] content = ["content", "Content", "CONTENT", "content.", "content ", "content. .", "content::$DATA", "content::$INDEX_ALLOCATION", "content:$I30:$INDEX_ALLOCATION"];
+        string[] tails = ["/page.js", "\\page.js", "/./page.js", "/page.js.", "/page.js ", "/page.js::$DATA", "/PAGE.JS", "/x/../page.js"];
+
+        var resolved = 0;
+        var missed = new List<string>();
+        foreach (var p in prefixes)
+            foreach (var d in docs)
+                foreach (var b in between)
+                    foreach (var c in content)
+                        foreach (var t in tails)
+                        {
+                            var path = p + d + b + c + t;
+                            bool exists;
+                            try { exists = files.GetFileInfo(path).Exists; }
+                            catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException) { exists = false; }
+                            if (!exists) continue;
+                            resolved++;
+                            if (!DocsContentGate.IsContentPath(path)) missed.Add(path);
+                        }
+
+        // The plain spelling resolves everywhere, so the loop above did look at the file system.
+        Assert.True(files.GetFileInfo("/docs/content/page.js").Exists);
+        Assert.True(resolved > 0);
+        Assert.True(missed.Count == 0, "Resolved to the gated file but not judged content: " + string.Join(" | ", missed.Take(20)));
+        // Whether or not this file system resolves them, none of these is ever "not content".
+        foreach (var p in prefixes)
+            foreach (var d in docs)
+                foreach (var b in between)
+                    foreach (var c in content)
+                        Assert.True(DocsContentGate.IsContentPath(p + d + b + c + "/page.js"), p + d + b + c + "/page.js");
     }
 
     [Theory]

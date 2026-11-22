@@ -184,7 +184,8 @@ public interface IControlledUserCeremonyService
     /// current state, and marks it Executed in the same transaction. Returns a summary for audit.
     /// Throws <see cref="Shared.Interfaces.CeremonyNotExecutableException"/> when the ceremony is no
     /// longer Approved (a concurrent execute ran it), and <see cref="ControlledUserChangeRefusedException"/>
-    /// when the privilege grew after approval, the approvals no longer cover it, a promoted account's
+    /// when the privilege grew after approval, the approvals no longer cover it, the account it
+    /// promotes, deletes or changes no longer exists, a promoted account's
     /// credentials or an identity change's account state changed since initiation, a promotion or
     /// identity change was opened before that state was recorded, or a demotion,
     /// deletion, disable or lock would leave its scope without a dominating user. A password reset's

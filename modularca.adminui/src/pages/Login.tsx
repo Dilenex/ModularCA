@@ -8,7 +8,7 @@ import type { ClaimedState } from './Claim';
 import { setMfaSetupRequired } from '../components/auth';
 import { useAuth } from '../context/AuthContext';
 import { rememberReturnUrl, consumeReturnUrl, homeFor, type PortalUser } from '../portal';
-import { CERTIFICATE_PICKER_HINT, loginErrorMessage, withLoginError } from './loginErrors';
+import { CERTIFICATE_PICKER_HINT, loginErrorMessage, passwordChangeCopy, withLoginError } from './loginErrors';
 
 const Login: React.FC = () => {
     const navigate = useNavigate();
@@ -23,6 +23,7 @@ const Login: React.FC = () => {
 
     // Password change form state
     const [showPasswordChange, setShowPasswordChange] = useState(false);
+    const [passwordExpired, setPasswordExpired] = useState(false);
     const [newPassword, setNewPassword] = useState('');
     const [confirmNewPassword, setConfirmNewPassword] = useState('');
     const [changeSuccess, setChangeSuccess] = useState<string | null>(
@@ -81,7 +82,8 @@ const Login: React.FC = () => {
             const data = await apiLogin(username, password);
 
             if (data.requirePasswordChange) {
-                // Password change required — show inline form
+                // Password change required or password expired: show inline form
+                setPasswordExpired(!!data.passwordExpired);
                 setShowPasswordChange(true);
                 setError(null);
             } else if (data.requiresMfa) {
@@ -240,9 +242,9 @@ const Login: React.FC = () => {
                     onSubmit={handlePasswordChange}
                     className="bg-raised p-5 sm:p-8 rounded-lg w-full max-w-md space-y-6 border border-line"
                 >
-                    <h2 className="text-2xl font-semibold text-center text-ink">Password Change Required</h2>
+                    <h2 className="text-2xl font-semibold text-center text-ink">{passwordChangeCopy(passwordExpired).title}</h2>
                     <p className="text-sm text-ink-muted text-center">
-                        You must change your password before continuing.
+                        {passwordChangeCopy(passwordExpired).body}
                     </p>
 
                     {error && <InlineNotice notice={error} />}
@@ -293,7 +295,7 @@ const Login: React.FC = () => {
 
                     <button
                         type="button"
-                        onClick={() => { setShowPasswordChange(false); setError(null); }}
+                        onClick={() => { setShowPasswordChange(false); setPasswordExpired(false); setError(null); }}
                         className="w-full text-ink-muted hover:text-ink text-sm transition-colors"
                     >
                         Back to login
