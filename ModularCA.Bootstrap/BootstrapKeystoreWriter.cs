@@ -110,7 +110,10 @@ public static class BootstrapKeystoreWriter
     /// <summary>
     /// Inserts a keystore metadata record (name, scrypt parameters, encrypted blob) into the
     /// database. <paramref name="pinnedSigningCaSpkiHex"/> records the SHA-256 fingerprint of the
-    /// CA that signed the keystore so runtime loads can refuse signatures from any other CA.
+    /// CA that signed the keystore so runtime loads can refuse signatures from any other CA, and
+    /// with <paramref name="secondaryPassForMac"/> the row is sealed with the version 2 pin MAC,
+    /// which covers the entry count the save recorded (<see cref="KeystoreSaveResult.EntryCount"/>)
+    /// (<see cref="KeystoreService.ComputeKeystoreRowMac"/>). A row without both is refused at load.
     /// <para>
     /// The master passphrase is deliberately NOT a parameter. It used to be, solely to store an
     /// unsalted SHA-256 of it in a column nothing read. The passphrase reaches the database only
@@ -136,13 +139,13 @@ public static class BootstrapKeystoreWriter
             CreatedAt = DateTime.UtcNow,
             Enabled = true,
             SigningCaSpkiSha256 = pinnedSigningCaSpkiHex,
-            // Compute the MAC at row-creation time when we have both the pin
-            // and the secondary passphrase. DB-write-only compromise cannot forge a matching
-            // MAC because the key comes from the secondary (not stored in DB).
-            SigningCaSpkiSha256Mac = (!string.IsNullOrEmpty(pinnedSigningCaSpkiHex) && !string.IsNullOrEmpty(secondaryPassForMac))
-                ? KeystoreService.ComputeSpkiPinMac(pinnedSigningCaSpkiHex, secondaryPassForMac!)
-                : null,
+            EntryCount = scryptParams.EntryCount,
         };
+        // Seal the row (version 2 pin MAC, bound to its name and wrap fields) when we have both
+        // the pin and the secondary passphrase. DB-write-only compromise cannot forge a matching
+        // MAC because the key comes from the secondary (not stored in DB).
+        if (!string.IsNullOrEmpty(pinnedSigningCaSpkiHex) && !string.IsNullOrEmpty(secondaryPassForMac))
+            keystoreEntry.SigningCaSpkiSha256Mac = KeystoreService.ComputeKeystoreRowMac(keystoreEntry, secondaryPassForMac);
         db.Keystores.Add(keystoreEntry);
         db.SaveChanges();
         Console.WriteLine($"✓ Keystore '{keystoreName}' entry added to database.");

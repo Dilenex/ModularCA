@@ -889,7 +889,7 @@ public abstract partial class SigningServiceContractTests
         Assert.NotNull(ssh.SigningCaSpkiSha256Mac);
         // It shares the secondary passphrase of ca-certs.keystore, and no other.
         Assert.Equal(SignerKeystoreFiles.CertsSecondary, KeystoreYamlLoader.LoadSecondaryPassphrase(files.YamlPath, KeyRef.SshKeystore));
-        Assert.Equal(ModularCA.Keystore.Services.KeystoreService.ComputeSpkiPinMac(ssh.SigningCaSpkiSha256!, SignerKeystoreFiles.CertsSecondary), ssh.SigningCaSpkiSha256Mac);
+        Assert.Equal(ModularCA.Keystore.Services.KeystoreService.ComputeKeystoreRowMac(ssh, SignerKeystoreFiles.CertsSecondary), ssh.SigningCaSpkiSha256Mac);
 
         // Nothing went into the other two files: no certificate, no trust anchor.
         Assert.Equal(certsBefore, File.ReadAllBytes(files.Path(KeyRef.DefaultKeystore)));
@@ -916,8 +916,12 @@ public abstract partial class SigningServiceContractTests
         await RefusedAsync(SigningRefusalReason.IntegrityFailure,
             () => signer.ImportKeyAsync(new KeyMaterial(tampered, KeyMaterial.KeystoreFile, Guid.Empty, KeyRef.SshKeystore), restore), "restore an altered SSH keystore");
         Assert.Equal(second, File.ReadAllBytes(sshPath));
-        await signer.ImportKeyAsync(new KeyMaterial(first, KeyMaterial.KeystoreFile, Guid.Empty, KeyRef.SshKeystore), restore);
-        Assert.Equal(first, File.ReadAllBytes(sshPath));
+        // The first version holds fewer entries than the row records: an older copy, refused.
+        await RefusedAsync(SigningRefusalReason.IntegrityFailure,
+            () => signer.ImportKeyAsync(new KeyMaterial(first, KeyMaterial.KeystoreFile, Guid.Empty, KeyRef.SshKeystore), restore), "restore an older SSH keystore");
+        Assert.Equal(second, File.ReadAllBytes(sshPath));
+        await signer.ImportKeyAsync(new KeyMaterial(exported, KeyMaterial.KeystoreFile, Guid.Empty, KeyRef.SshKeystore), restore);
+        Assert.Equal(second, File.ReadAllBytes(sshPath));
     }
 
     [Fact]
@@ -1039,25 +1043,29 @@ public abstract partial class SigningServiceContractTests
 
     /// <summary>
     /// An earlier version of the file is still a file the system signer signed, so the format
-    /// does not tell it from the current one, for this keystore or the other two. What holds is
-    /// that a key the file no longer contains is not served, whatever its row says.
+    /// does not tell it from the current one, for this keystore or the other two. Its row records
+    /// how many entries the file held at the last write, under the pin MAC, so the earlier file is
+    /// refused at the unlock instead of loading and silently losing the key added since.
     /// </summary>
     [Fact]
-    public async Task An_ssh_keystore_rolled_back_to_an_earlier_version_serves_no_key_it_does_not_hold()
+    public async Task An_ssh_keystore_rolled_back_to_an_earlier_version_is_refused_at_the_unlock()
     {
         var world = SignerTestWorld.CreateWithKeystoreFiles();
         var signer = await CreateSignerAsync(world);
         var sshPath = world.Files!.Path(KeyRef.SshKeystore);
         var (_, _, kept, _) = await CommitSshKeyAsync(world, signer);
         var earlier = File.ReadAllBytes(sshPath);
-        var (_, lostCa, lost, lostRef) = await CommitSshKeyAsync(world, signer);
+        var (_, _, lost, _) = await CommitSshKeyAsync(world, signer);
 
+        var current = File.ReadAllBytes(sshPath);
         File.WriteAllBytes(sshPath, earlier);
-        var restarted = await CreateSignerAsync(world.Restart());
+        var ex = Assert.Throws<SecurityException>(() => world.Restart());
+        Assert.Contains("older copy", ex.Message, StringComparison.Ordinal);
 
-        Assert.Equal(kept, Assert.Single(await ListedSshKeysAsync(restarted)).Key);
-        await RefusedAsync(SigningRefusalReason.UnknownKey, () => restarted.RetireKeyAsync(lostRef, SshCeremony(lostCa)), "retire the key the file lost");
-        Assert.DoesNotContain(lost, (await ListedSshKeysAsync(restarted)).Keys);
+        // With the newest file back, both keys are served again.
+        File.WriteAllBytes(sshPath, current);
+        var restarted = await CreateSignerAsync(world.Restart());
+        Assert.Equal(new[] { kept, lost }.Order(), (await ListedSshKeysAsync(restarted)).Keys.Order());
     }
 
     /// <summary>

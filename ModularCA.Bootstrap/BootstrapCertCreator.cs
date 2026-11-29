@@ -103,58 +103,13 @@ public static class BootstrapCertCreator
     }
 
     /// <summary>
-    /// Stores a signed certificate (with its encrypted private key) in the database.
-    /// The private key is AES-encrypted and the AES key is wrapped using the certificate's public key.
-    /// For non-RSA keys, the wrap key is derived via HKDF-SHA256(ikm: passphrase, salt: random, info: publicKeyDER).
+    /// Stores a bootstrap CA certificate in the database. The row carries the certificate only:
+    /// the private key is held in the keystore, and no copy of it is written to the row.
     /// </summary>
-    public static CertificateEntity CreateCertificateEntry(ModularCADbContext db, string certPem, Org.BouncyCastle.X509.X509Certificate caCert, byte[] privateKeyDer, string standardOidsJson, string extendedOidsJson, CertProfileEntity certProfile, SigningProfileEntity signingProfile, byte[]? passphrase = null, Guid? issuerCertificateId = null)
+    public static CertificateEntity CreateCertificateEntry(ModularCADbContext db, string certPem, Org.BouncyCastle.X509.X509Certificate caCert, string standardOidsJson, string extendedOidsJson, CertProfileEntity certProfile, SigningProfileEntity signingProfile, Guid? issuerCertificateId = null)
     {
-
         var thumbprints = GetCertThumbprints(caCert);
         string publicKeyPem = certPem;
-
-        var random = new SecureRandom();
-        var aesKey = new byte[32];
-        var iv = new byte[16];
-        random.NextBytes(aesKey);
-        random.NextBytes(iv);
-
-        var cipher = CipherUtilities.GetCipher("AES/CBC/PKCS7Padding");
-        cipher.Init(true, new ParametersWithIV(ParameterUtilities.CreateKeyParameter("AES", aesKey), iv));
-        var encryptedPrivateKey = cipher.DoFinal(privateKeyDer);
-
-        var publicKey = caCert.GetPublicKey();
-        byte[] encryptedAesKey;
-        if (publicKey is RsaKeyParameters rsaPubKey)
-        {
-            // Wrap with RSA-OAEP-SHA256/MGF1-SHA256 to match KeyEncryptionUtil and avoid
-            // the deprecated SHA-1 defaults baked into OaepEncoding(RsaEngine).
-            var engine = new OaepEncoding(new RsaEngine(), new Org.BouncyCastle.Crypto.Digests.Sha256Digest(), new Org.BouncyCastle.Crypto.Digests.Sha256Digest(), null);
-            engine.Init(true, rsaPubKey);
-            encryptedAesKey = engine.ProcessBlock(aesKey, 0, aesKey.Length);
-        }
-        else
-        {
-            if (passphrase == null || passphrase.Length == 0)
-                throw new ArgumentException("Passphrase is required for non-RSA key wrapping during bootstrap.", nameof(passphrase));
-
-            var pubKeyDer = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(publicKey).GetDerEncoded();
-
-            // Derive wrap key via HKDF-SHA256 with random salt and public key DER as info
-            var hkdfSalt = new byte[32];
-            RandomNumberGenerator.Fill(hkdfSalt);
-
-            var wrapKey = System.Security.Cryptography.HKDF.DeriveKey(
-                System.Security.Cryptography.HashAlgorithmName.SHA256,
-                passphrase,
-                32,
-                hkdfSalt,
-                pubKeyDer);
-
-            var (wNonce, wCiphertext, wTag) = AesGcmEncryptor.Encrypt(aesKey, wrapKey);
-            // Format: [32-byte HKDF salt][12-byte nonce][ciphertext][16-byte tag]
-            encryptedAesKey = hkdfSalt.Concat(wNonce).Concat(wCiphertext).Concat(wTag).ToArray();
-        }
 
         var emptyJson = new List<string>();
 
@@ -170,9 +125,6 @@ public static class BootstrapCertCreator
             SerialNumber = CertificateUtil.FormatSerialNumber(caCert.SerialNumber),
             Thumbprints = thumbprints,
             KeyUsagesJson = standardOidsJson,
-            EncryptedPrivateKey = encryptedPrivateKey,
-            AesKeyEncryptionIv = iv,
-            EncryptedAesForPrivateKey = encryptedAesKey,
             ExtendedKeyUsagesJson = extendedOidsJson,
             SubjectAlternativeNamesJson = JsonSerializer.Serialize(emptyJson),
             CertProfileId = certProfile.Id,

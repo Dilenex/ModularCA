@@ -1,5 +1,10 @@
 using System.Security;
+using System.Security.Cryptography;
+using System.Text;
+using ModularCA.Keystore.Crypto;
+using ModularCA.Keystore.KeystoreFormat;
 using ModularCA.Keystore.Services;
+using ModularCA.Keystore.Utils;
 using ModularCA.Shared.Entities;
 using ModularCA.Tests.TestUtils;
 using Xunit;
@@ -16,11 +21,9 @@ namespace ModularCA.Tests.Keystore;
 /// carries its own MAC, keyed by the secondary passphrase, which lives outside the database.
 /// </para>
 /// <para>
-/// Two call sites read the pin without that check and both mattered: the Unlocker (the
-/// break-glass tool, where the operator is already in an incident) and
-/// <c>BackupRestore.VerifyRestoredKeystoresOrThrow</c> (where the database being consulted was
-/// itself just restored from an archive). The runtime loader had always done it; these are the
-/// siblings that missed the pattern.
+/// Every bootstrap from 0.1.0 on writes the pin and its MAC, so a row without either is refused
+/// and the refusal names the backfill. A MAC that does not match is told apart: a secondary
+/// passphrase that does not open the row either is a wrong passphrase, not tampering.
 /// </para>
 /// </summary>
 public class PinnedSpkiMacTests
@@ -31,26 +34,58 @@ public class PinnedSpkiMacTests
     /// <summary>Arbitrary but well-formed SPKI SHA-256 hex.</summary>
     private const string Spki = "9f2c4a1b8e7d6350f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708";
 
-    private static KeystoreEntryEntity Row(string? spki, byte[]? mac) => new()
+    /// <summary>
+    /// A row whose wrapped main passphrase opens under <see cref="Secondary"/>, at the lowest
+    /// scrypt cost the loader accepts.
+    /// </summary>
+    private static KeystoreEntryEntity Row(string? spki, byte[]? mac)
     {
-        Name = Keystore,
-        Salt = string.Empty,
-        CreatedAt = DateTime.UtcNow,
-        Enabled = true,
-        SigningCaSpkiSha256 = spki,
-        SigningCaSpkiSha256Mac = mac,
-    };
+        var wrap = new KeystoreFile { ScryptSalt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)), ScryptN = 1 << 14, ScryptR = 8, ScryptP = 1 };
+        var kek = ScryptKeyDeriver.DeriveFileKey(KeystorePasswordWrapping.WrapDomainTag, Secondary, wrap);
+        var (nonce, ciphertext, tag) = AesGcmEncryptor.Encrypt(Encoding.UTF8.GetBytes("main-passphrase-for-test"), kek);
+        return new KeystoreEntryEntity
+        {
+            Name = Keystore,
+            Passblob = nonce.Concat(ciphertext).Concat(tag).ToArray(),
+            Salt = wrap.ScryptSalt,
+            ScryptN = wrap.ScryptN,
+            ScryptR = wrap.ScryptR,
+            ScryptP = wrap.ScryptP,
+            CreatedAt = DateTime.UtcNow,
+            Enabled = true,
+            SigningCaSpkiSha256 = spki,
+            SigningCaSpkiSha256Mac = mac,
+        };
+    }
 
     [Fact]
     public void Returns_the_pin_when_the_mac_matches()
     {
         using var db = InMemoryDbContextFactory.Create();
-        db.Keystores.Add(Row(Spki, KeystoreService.ComputeSpkiPinMac(Spki, Secondary)));
+        db.Keystores.Add(Row(Spki, KeystoreService.ComputeLegacySpkiPinMac(Spki, Secondary)));
         db.SaveChanges();
 
         var pinned = KeystoreService.LoadVerifiedPinnedSpki(db, Keystore, Secondary);
 
         Assert.Equal(Spki, pinned);
+    }
+
+    [Fact]
+    public void Returns_the_pin_when_a_version_2_mac_matches_and_refuses_it_under_another_name()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var row = Row(Spki, mac: null);
+        row.EntryCount = 3;
+        row.SigningCaSpkiSha256Mac = KeystoreService.ComputeKeystoreRowMac(row, Secondary);
+        db.Keystores.Add(row);
+        db.SaveChanges();
+        Assert.Equal(Spki, KeystoreService.LoadVerifiedPinnedSpki(db, Keystore, Secondary));
+
+        // The same row under the name of a keystore that shares the secondary.
+        row.Name = "journal.keystore";
+        db.SaveChanges();
+        var ex = Assert.Throws<SecurityException>(() => KeystoreService.LoadVerifiedPinnedSpki(db, "journal.keystore", Secondary));
+        Assert.Contains("MAC mismatch", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -61,7 +96,7 @@ public class PinnedSpkiMacTests
         const string attackerSpki = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
         using var db = InMemoryDbContextFactory.Create();
-        db.Keystores.Add(Row(attackerSpki, KeystoreService.ComputeSpkiPinMac(Spki, Secondary)));
+        db.Keystores.Add(Row(attackerSpki, KeystoreService.ComputeLegacySpkiPinMac(Spki, Secondary)));
         db.SaveChanges();
 
         var ex = Assert.Throws<SecurityException>(
@@ -70,50 +105,60 @@ public class PinnedSpkiMacTests
     }
 
     [Fact]
-    public void Throws_when_the_secondary_passphrase_is_wrong()
+    public void A_wrong_secondary_passphrase_is_a_decrypt_failure_and_not_tampering()
     {
-        // Same failure, benign cause: the secondary passphrase was rotated after the pin's MAC
-        // was written. Worth failing on — keystores written under the old passphrase cannot be
-        // decrypted with the new one either, so this surfaces the real problem early.
+        // The MAC does not match, and the wrong passphrase does not open the row's wrapped main
+        // passphrase either: that is a wrong passphrase, reported as one, never as a swapped pin.
         using var db = InMemoryDbContextFactory.Create();
-        db.Keystores.Add(Row(Spki, KeystoreService.ComputeSpkiPinMac(Spki, Secondary)));
+        db.Keystores.Add(Row(Spki, KeystoreService.ComputeLegacySpkiPinMac(Spki, Secondary)));
         db.SaveChanges();
 
-        Assert.Throws<SecurityException>(
+        var ex = Assert.ThrowsAny<CryptographicException>(
             () => KeystoreService.LoadVerifiedPinnedSpki(db, Keystore, "a-different-secondary"));
+        Assert.Contains("does not open its Keystores row", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("a-different-secondary", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Accepts_a_legacy_row_that_has_no_mac()
+    public void A_row_with_a_pin_and_no_mac_is_refused_and_the_message_names_the_backfill()
     {
-        // Installs predating the MAC column must keep loading; the MAC is populated on the next
-        // keystore rewrite. VerifySpkiPinMac warns once and proceeds.
         using var db = InMemoryDbContextFactory.Create();
         db.Keystores.Add(Row(Spki, mac: null));
         db.SaveChanges();
 
-        Assert.Equal(Spki, KeystoreService.LoadVerifiedPinnedSpki(db, Keystore, Secondary));
+        var ex = Assert.Throws<SecurityException>(() => KeystoreService.LoadVerifiedPinnedSpki(db, Keystore, Secondary));
+        Assert.Contains(KeystoreService.BackfillCommand, ex.Message, StringComparison.Ordinal);
+        Assert.Contains("SPKI pin MAC", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Returns_null_when_no_pin_is_stored()
+    public void A_row_with_no_pin_is_refused_and_the_message_names_the_backfill()
     {
-        // No pin at all is the older legacy shape. Callers pass the null through to
-        // FindValidSigner, which falls back to "any IsCA cert" with a loud warning — unchanged
-        // behaviour, and not this method's decision to make.
         using var db = InMemoryDbContextFactory.Create();
         db.Keystores.Add(Row(spki: null, mac: null));
         db.SaveChanges();
 
-        Assert.Null(KeystoreService.LoadVerifiedPinnedSpki(db, Keystore, Secondary));
+        var ex = Assert.Throws<SecurityException>(() => KeystoreService.LoadVerifiedPinnedSpki(db, Keystore, Secondary));
+        Assert.Contains(KeystoreService.BackfillCommand, ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Returns_null_when_the_keystore_has_no_row()
+    public void A_keystore_with_no_row_is_refused()
     {
         using var db = InMemoryDbContextFactory.Create();
 
-        Assert.Null(KeystoreService.LoadVerifiedPinnedSpki(db, "never-seen.keystore", Secondary));
+        var ex = Assert.Throws<SecurityException>(() => KeystoreService.LoadVerifiedPinnedSpki(db, "never-seen.keystore", Secondary));
+        Assert.Contains("no Keystores row", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_database_that_cannot_be_read_fails_as_itself_and_not_as_a_missing_pin()
+    {
+        var db = InMemoryDbContextFactory.Create();
+        db.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => KeystoreService.LoadVerifiedPinnedSpki(db, Keystore, Secondary));
+        Assert.Throws<ObjectDisposedException>(() => KeystoreService.GetPinnedSignerSpki(db, Keystore));
     }
 
     [Fact]
@@ -121,12 +166,12 @@ public class PinnedSpkiMacTests
     {
         // Guards the derivation itself: a MAC that ignored either input would let one of the two
         // tampering routes above through, and neither test above would catch it on its own.
-        var baseline = KeystoreService.ComputeSpkiPinMac(Spki, Secondary);
+        var baseline = KeystoreService.ComputeLegacySpkiPinMac(Spki, Secondary);
 
-        Assert.NotEqual(baseline, KeystoreService.ComputeSpkiPinMac(Spki, "other-secondary"));
+        Assert.NotEqual(baseline, KeystoreService.ComputeLegacySpkiPinMac(Spki, "other-secondary"));
         Assert.NotEqual(
             baseline,
-            KeystoreService.ComputeSpkiPinMac("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", Secondary));
-        Assert.Equal(baseline, KeystoreService.ComputeSpkiPinMac(Spki, Secondary));
+            KeystoreService.ComputeLegacySpkiPinMac("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", Secondary));
+        Assert.Equal(baseline, KeystoreService.ComputeLegacySpkiPinMac(Spki, Secondary));
     }
 }

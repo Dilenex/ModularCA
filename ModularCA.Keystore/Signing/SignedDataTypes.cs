@@ -75,6 +75,41 @@ internal static class SignedDataTypes
     /// <summary>A PKCS#10 CertificationRequestInfo, the part of a CSR its key signs.</summary>
     public static CertificationRequestInfo? CertificationRequestInfo(byte[] data) => Sequence(data, Org.BouncyCastle.Asn1.Pkcs.CertificationRequestInfo.GetInstance);
 
+    /// <summary>
+    /// A PKCS#10 CertificationRequest, the content of a SCEP PKCSReq envelope: one DER object,
+    /// signed by the key it carries, under an algorithm with no parameters or with the RSASSA-PSS
+    /// parameters this signer writes. With the signature checked and the parameters held to
+    /// those forms, no field of the request is one its key did not sign or a verifier ignores.
+    /// </summary>
+    public static CertificationRequest? CertificationRequest(byte[] data)
+    {
+        var request = Sequence(data, Org.BouncyCastle.Asn1.Pkcs.CertificationRequest.GetInstance);
+        if (request == null || !PlainOrKnownPss(request.SignatureAlgorithm))
+            return null;
+        try
+        {
+            return new Org.BouncyCastle.Pkcs.Pkcs10CertificationRequest(data).Verify() ? request : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The RSASSA-PSS identifiers <see cref="CertificationRequest"/> accepts, DER-encoded as the signer writes them.</summary>
+    private static readonly byte[][] KnownPss = new[] { "SHA256withRSAandMGF1", "SHA384withRSAandMGF1", "SHA512withRSAandMGF1" }
+        .Select(name => DefaultSignatureAlgorithmFinder.Instance.Find(name).GetEncoded(Asn1Encodable.Der))
+        .ToArray();
+
+    /// <summary>Whether <paramref name="algorithm"/> has absent or NULL parameters, or is one of <see cref="KnownPss"/>.</summary>
+    private static bool PlainOrKnownPss(AlgorithmIdentifier algorithm)
+    {
+        if (algorithm.Parameters == null || algorithm.Parameters is Asn1Null)
+            return true;
+        var encoded = algorithm.GetEncoded(Asn1Encodable.Der);
+        return KnownPss.Any(known => known.AsSpan().SequenceEqual(encoded));
+    }
+
     /// <summary>A CMP ProtectedPart: the header and body a signature-protected PKIMessage signs.</summary>
     public static ProtectedPart? CmpProtectedPart(byte[] data) => Sequence(data, s => s.Count == 2 ? ProtectedPart.GetInstance(s) : null!);
 

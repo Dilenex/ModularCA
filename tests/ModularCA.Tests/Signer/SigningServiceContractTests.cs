@@ -374,7 +374,18 @@ public abstract partial class SigningServiceContractTests
 
     // ------------------------------------------------------------------ Decrypt
 
-    private static readonly byte[] Secret = Encoding.ASCII.GetBytes("the enveloped content for the signer contract");
+    /// <summary>
+    /// The content of the test envelopes: a signed PKCS#10 request, the one content the signer
+    /// returns from an envelope.
+    /// </summary>
+    private static readonly byte[] Secret = SignedRequest("CN=signer contract envelope");
+
+    /// <summary>A PKCS#10 request for <paramref name="subject"/>, signed by a fresh P-256 key, DER-encoded.</summary>
+    private static byte[] SignedRequest(string subject)
+    {
+        var pair = ModularCA.Shared.Utils.KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256");
+        return new Org.BouncyCastle.Pkcs.Pkcs10CertificationRequest("SHA256withECDSA", new X509Name(subject), pair.Public, null, pair.Private).GetEncoded();
+    }
 
     /// <summary>Builds a CMS EnvelopedData addressed to <paramref name="cert"/>, as a SCEP client does.</summary>
     private static byte[] EnvelopeTo(X509Certificate cert, byte[] content)
@@ -462,19 +473,29 @@ public abstract partial class SigningServiceContractTests
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(enveloped)), row.DataHash);
     }
 
+    /// <summary>
+    /// An envelope the key does not open is refused, and audited, as one whose content is not a
+    /// request: the caller learns nothing about why it was refused.
+    /// </summary>
     [Fact]
-    public async Task An_envelope_not_addressed_to_the_key_fails_after_the_decision_was_allowed()
+    public async Task An_envelope_not_addressed_to_the_key_is_refused_as_untyped()
     {
         var world = SignerTestWorld.Create();
         var signer = await CreateSignerAsync(world);
-        var enveloped = EnvelopeTo(world["keyless"].Certificate, Secret);
+        var context = ContextFor(world, "ca-rsa", SigningPurpose.Scep);
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(
-            () => signer.DecryptAsync(world["ca-rsa"].Ref, enveloped, ContextFor(world, "ca-rsa", SigningPurpose.Scep)));
+        var unopened = await Assert.ThrowsAsync<SigningRefusedException>(
+            () => signer.DecryptAsync(world["ca-rsa"].Ref, EnvelopeTo(world["keyless"].Certificate, Secret), context));
+        var notARequest = await Assert.ThrowsAsync<SigningRefusedException>(
+            () => signer.DecryptAsync(world["ca-rsa"].Ref, EnvelopeTo(world["ca-rsa"].Certificate, Encoding.ASCII.GetBytes("not a request")), context));
 
-        Assert.IsNotType<SigningRefusedException>(ex);
-        var row = Assert.Single(await ReadAuditAsync(world));
-        Assert.Equal(SignerAuditEntity.AllowedOutcome, row.Outcome);
+        Assert.Equal(SigningRefusalReason.UntypedData, unopened.Reason);
+        Assert.Equal(SigningRefusalReason.UntypedData, notARequest.Reason);
+        Assert.Equal(notARequest.Message, unopened.Message);
+        var rows = await ReadAuditAsync(world);
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.Equal(SignerAuditEntity.RefusedOutcome, r.Outcome));
+        Assert.Equal(rows[0].Reason, rows[1].Reason);
     }
 
     // ------------------------------------------------------------------ GenerateKey

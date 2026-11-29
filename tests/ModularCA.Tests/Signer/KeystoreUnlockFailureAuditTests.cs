@@ -70,17 +70,12 @@ public sealed class KeystoreUnlockFailureAuditTests : IDisposable
             (written ?? string.Empty).Contains(secret, StringComparison.Ordinal), $"{where} holds a passphrase or a form of one"));
 
     /// <summary>
-    /// Makes <c>ca-certs.keystore</c> a row from before pins had a MAC and gives the passphrase
-    /// file a wrong secondary passphrase for it: the pin cannot notice, and the unlock fails when
-    /// the wrong passphrase does not unwrap the main one.
+    /// Gives the passphrase file a wrong secondary passphrase for <c>ca-certs.keystore</c>. The
+    /// pin MAC does not match, and since the wrong passphrase does not unwrap the main one either,
+    /// the unlock fails as a failure to decrypt rather than as tampering with the pin.
     /// </summary>
     private static void GiveWrongSecondary(SignerTestWorld world)
     {
-        using (var db = world.OpenDb())
-        {
-            db.Keystores.Single(k => k.Name == KeyRef.DefaultKeystore).SigningCaSpkiSha256Mac = null;
-            db.SaveChanges();
-        }
         File.WriteAllLines(world.Files!.YamlPath,
         [
             $"{KeyRef.DefaultKeystore}: {WrongSecondary}",
@@ -91,12 +86,6 @@ public sealed class KeystoreUnlockFailureAuditTests : IDisposable
     /// <summary>Puts the passphrase file back as the world wrote it.</summary>
     private static void GiveRightSecondary(SignerTestWorld world)
     {
-        using (var db = world.OpenDb())
-        {
-            var row = db.Keystores.Single(k => k.Name == KeyRef.DefaultKeystore);
-            row.SigningCaSpkiSha256Mac = KeystoreService.ComputeSpkiPinMac(row.SigningCaSpkiSha256!, SignerKeystoreFiles.CertsSecondary);
-            db.SaveChanges();
-        }
         File.WriteAllLines(world.Files!.YamlPath,
         [
             $"{KeyRef.DefaultKeystore}: {SignerKeystoreFiles.CertsSecondary}",
@@ -118,6 +107,8 @@ public sealed class KeystoreUnlockFailureAuditTests : IDisposable
         });
         var (nonce, ciphertext, tag) = AesGcmEncryptor.Encrypt(Encoding.UTF8.GetBytes(WrongMain), kek);
         row.Passblob = nonce.Concat(ciphertext).Concat(tag).ToArray();
+        // Sealed again, as only a holder of the secondary could: the test is about the main passphrase, not the MAC.
+        row.SigningCaSpkiSha256Mac = KeystoreService.ComputeKeystoreRowMac(row, SignerKeystoreFiles.TrustSecondary);
         db.SaveChanges();
     }
 

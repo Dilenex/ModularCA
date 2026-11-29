@@ -481,6 +481,13 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// the node reported before the signer existed. The audit row carries the hash of the
     /// enveloped bytes. A key in <see cref="KeyRef.SshKeystore"/> decrypts nothing, for any
     /// purpose.
+    /// <para>
+    /// Decryption is typed, as signing is: the content is returned only when it is a PKCS#10
+    /// request whose signature verifies (<see cref="SignedDataTypes.CertificationRequest"/>).
+    /// An envelope that does not open and one whose content is anything else are refused alike,
+    /// as <see cref="SigningRefusalReason.UntypedData"/> with one message, so a caller cannot
+    /// learn which happened. A private key wrapped as CMS content under a CA key never leaves.
+    /// </para>
     /// </remarks>
     public async Task<byte[]> DecryptAsync(KeyRef key, byte[] enveloped, SigningContext context, CancellationToken cancellationToken = default)
     {
@@ -502,8 +509,27 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             throw refusal;
         }
 
+        byte[]? content;
+        try
+        {
+            content = OpenEnvelope(((SoftwarePrivateKeyHandle)handle!).PrivateKey, enveloped);
+        }
+        catch (Exception)
+        {
+            content = null;
+        }
+        if (content == null || SignedDataTypes.CertificationRequest(content) == null)
+        {
+            if (content != null)
+                CryptographicOperations.ZeroMemory(content);
+            refusal = new SigningRefusedException(SigningRefusalReason.UntypedData,
+                $"Under {SigningPurpose.Scep} the signer returns only a signed PKCS#10 request from an envelope addressed to the key; this envelope did not open to one.");
+            await RecordAsync("Decrypt", context, key, null, allowed: false, refusal.Message, dataHash, cancellationToken);
+            throw refusal;
+        }
+
         await RecordAsync("Decrypt", context, key, null, allowed: true, reason: null, dataHash, cancellationToken);
-        return OpenEnvelope(((SoftwarePrivateKeyHandle)handle!).PrivateKey, enveloped);
+        return content;
     }
 
     /// <inheritdoc />

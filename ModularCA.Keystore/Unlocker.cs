@@ -4,6 +4,7 @@ using ModularCA.Keystore.Config;
 using ModularCA.Keystore.Crypto;
 using ModularCA.Keystore.Services;
 using ModularCA.Keystore.Utils;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 using System.Security;
 using System.Security.Cryptography;
@@ -30,22 +31,54 @@ namespace ModularCA.Keystore;
 /// own copy of a format-dependent routine.
 /// </para>
 /// <para>
-/// The SSH keystore (<c>ssh-ca.keystore</c>) shares the secondary passphrase of
-/// <c>ca-certs.keystore</c>, and its main passphrase is one the signer generated: it exists only
-/// in the keystore's database row, wrapped under that secondary passphrase. For that keystore
-/// the tool reads the main passphrase from the row instead of asking for it, and without the
-/// application database it cannot open the file at all.
+/// Every keystore the product writes has a main passphrase that was generated at random — by
+/// the bootstrap for <c>ca-certs.keystore</c> and <c>ca-trust.keystore</c>, by the signer for
+/// <c>ssh-ca.keystore</c> and <c>journal.keystore</c> — and never shown to anyone. It exists
+/// only in the keystore's <c>Keystores</c> row, wrapped under the secondary passphrase, so the
+/// tool reads it from there and never asks for it. The tool used to prompt for it for every
+/// keystore but the SSH one, and no answer could be right. The application database, or a
+/// restored copy of it, is therefore required for every keystore, with or without
+/// <c>--insecure-no-verify</c>.
 /// </para>
 /// </summary>
 public static class Unlocker
 {
+    /// <summary>The keystore file names the product writes, each with a <c>Keystores</c> row holding its main passphrase.</summary>
+    private static readonly string[] ProductKeystores =
+        [KeyRef.DefaultKeystore, KeyRef.TrustKeystore, KeyRef.SshKeystore, KeyRef.JournalKeystore];
+
     /// <summary>
     /// Parses command-line arguments and decrypts keystore entries to stdout (as PEM) or to
-    /// file (as DER). The default mode requires a DB-backed signature verification;
-    /// <c>--insecure-no-verify</c> opts out explicitly, and writing decrypted output to disk
-    /// requires that flag either way.
+    /// file (as DER), then exits with the code <see cref="Execute"/> returns. The default mode
+    /// requires a DB-backed signature verification; <c>--insecure-no-verify</c> opts out
+    /// explicitly, and writing decrypted output to disk requires that flag either way. The
+    /// database is required in both modes, for the main passphrase. <c>--db-config &lt;dir&gt;</c>
+    /// names the directory holding <c>config.yaml</c> and <c>db.yaml</c>, for example to open a
+    /// copy of the database restored from a backup; the default is the tool's own
+    /// <c>config</c> directory.
     /// </summary>
     public static void Run(string[] args)
+    {
+        var configDir = GetArg(args, "--db-config") ?? Path.Combine(AppContext.BaseDirectory, "config");
+        var code = Execute(args, () => OpenAppDb(configDir), Console.Out, Console.Error, Console.IsOutputRedirected);
+        if (code != 0)
+            Environment.Exit(code);
+    }
+
+    /// <summary>
+    /// The body of <see cref="Run"/>, with its database, its output and whether standard output
+    /// is redirected supplied by the caller. Returns the process exit code: 0 on success, 1 when
+    /// the database cannot be opened, 2 when a signature does not verify, 3 when a write is
+    /// refused for want of <c>--insecure-no-verify</c>, 4 when an entry does not decrypt, 5 when
+    /// the main passphrase cannot be read from the keystore's row, and 6 when the file is not
+    /// named as a keystore the product writes.
+    /// </summary>
+    /// <param name="args">The command-line arguments.</param>
+    /// <param name="openDb">Opens the application database, or returns null when it cannot.</param>
+    /// <param name="output">Where entries and progress go.</param>
+    /// <param name="error">Where errors and warnings go.</param>
+    /// <param name="outputIsRedirected">Whether <paramref name="output"/> is a file rather than a terminal; a redirected output counts as a write.</param>
+    internal static int Execute(string[] args, Func<ModularCADbContext?> openDb, TextWriter output, TextWriter error, bool outputIsRedirected)
     {
         var path = GetArg(args, "--keystore") ?? throw new ArgumentException("Missing --keystore");
         var yamlPath = GetArg(args, "--yaml") ?? "config/keystore.yaml";
@@ -53,13 +86,23 @@ public static class Unlocker
         var print = args.Contains("--print");
         var insecureNoVerify = args.Contains("--insecure-no-verify");
 
-        Console.WriteLine($"Loading keystore: {path}");
+        output.WriteLine($"Loading keystore: {path}");
+
+        var keystoreName = Path.GetFileName(path);
+        // The row, the secondary passphrase and the pin are all found by file name, so a copy
+        // under another name cannot be opened; say so before anything else is read.
+        if (!HasMainPassphraseInDatabase(keystoreName))
+        {
+            error.WriteLine(
+                $"[ERROR] '{keystoreName}' is not the name of a keystore the product writes ({string.Join(", ", ProductKeystores)}). " +
+                "Its main passphrase and signer pin are found by that name; copy the file to a directory of its own under its original name and open the copy.");
+            return 6;
+        }
 
         var keystore = KeystoreFileParser.Parse(path);
-        var keystoreName = Path.GetFileName(path);
         // The format version decides how entry keys are derived, so it is the first thing an
         // operator needs when a recovery attempt misbehaves.
-        Console.WriteLine($"Keystore format: v{keystore.FormatVersion}");
+        output.WriteLine($"Keystore format: v{keystore.FormatVersion}");
 
         // Loaded before the verification block because the SPKI pin's MAC is keyed by the
         // secondary passphrase, so the pin cannot be validated without it.
@@ -69,58 +112,60 @@ public static class Unlocker
         // The trust keystore holds X.509 certificates; every other keystore holds PKCS#8
         // private keys. Both are DER on disk and indistinguishable without parsing, so the
         // PEM label is taken from the keystore name.
-        var pemLabel = keystoreName.Equals("ca-trust.keystore", StringComparison.OrdinalIgnoreCase)
+        var pemLabel = keystoreName.Equals(KeyRef.TrustKeystore, StringComparison.OrdinalIgnoreCase)
             ? "CERTIFICATE"
             : "PRIVATE KEY";
 
-        // Verify the file-level signature against the pinned signing CA unless
-        // the operator explicitly opted out. The pin comes from the Keystores row in the app
-        // DB; legacy rows fall through to the loud-warning "any IsCA cert" path in
-        // FindValidSigner and the operator should run --backfill-keystore-pins --write to
-        // close the gap.
-        ModularCADbContext? db = null;
+        var db = openDb();
         try
         {
+            if (db == null)
+            {
+                error.WriteLine(
+                    $"[ERROR] Unlocker could not open the application database. The main passphrase of '{keystoreName}' was generated at random " +
+                    "and is kept only in its Keystores row, wrapped under the secondary passphrase, so no keystore can be opened without that " +
+                    "database or a copy restored from a backup. --insecure-no-verify does not change this.");
+                return 1;
+            }
+
+            // Verify the file-level signature against the pinned signing CA unless the operator
+            // explicitly opted out. The pin comes from the Keystores row and its MAC must verify;
+            // a row without either is refused and the message names --backfill-keystore-pins --write.
             if (!insecureNoVerify)
             {
-                db = OpenAppDb();
-                if (db == null)
-                {
-                    Console.Error.WriteLine(
-                        "[ERROR] Unlocker could not open the app database. Re-run with " +
-                        "--insecure-no-verify to force an offline decryption (will NOT write output " +
-                        "unless that flag is set).");
-                    Environment.Exit(1);
-                    return;
-                }
-
-                // Verify the pin's own MAC before trusting it. GetPinnedSignerSpki, used here
-                // previously, returns the pin unchecked — so a DB-write-only compromise could
-                // swap it and this tool would validate the keystore against the attacker's CA.
-                pinnedSpki = KeystoreService.LoadVerifiedPinnedSpki(db, keystoreName, secondaryPass);
                 try
                 {
+                    // Verify the pin's own MAC before trusting it. GetPinnedSignerSpki, used here
+                    // previously, returns the pin unchecked — so a DB-write-only compromise could
+                    // swap it and this tool would validate the keystore against the attacker's CA.
+                    // The entry count is checked too, so an older copy of the file is refused.
+                    // Nothing is rewritten: this tool leaves the database as it found it.
                     // Verify the object we already parsed, NOT the path. Re-reading the file
                     // here would check different bytes from the ones about to be decrypted, and
                     // the window between the two reads is wide — a DB open and an EF query sit
                     // inside it. An attacker who can write to the keystore path could present a
                     // correctly-passphrase-encrypted file of their own, then swap the genuine
                     // signed file back in before the verification read.
-                    KeystoreService.VerifyKeystoreFileSignature(keystore, db, pinnedSpki);
+                    pinnedSpki = KeystoreService.VerifyKeystoreRowAndFile(db, keystoreName, secondaryPass, keystore);
                 }
                 catch (SecurityException ex)
                 {
-                    Console.Error.WriteLine($"[ERROR] Keystore signature verification failed: {ex.Message}");
-                    Console.Error.WriteLine("        Refusing to decrypt — pass --insecure-no-verify to override.");
-                    Environment.Exit(2);
-                    return;
+                    error.WriteLine($"[ERROR] Keystore signature verification failed: {ex.Message}");
+                    error.WriteLine("        Refusing to decrypt — pass --insecure-no-verify to override.");
+                    return 2;
+                }
+                catch (CryptographicException ex)
+                {
+                    // The pin MAC did not match and the secondary does not open the row either.
+                    error.WriteLine($"[ERROR] {ex.Message}");
+                    return 5;
                 }
 
-                Console.WriteLine("Keystore file-level signature verified against pinned CA.");
+                output.WriteLine("Keystore file-level signature verified against pinned CA.");
             }
             else
             {
-                Console.Error.WriteLine(
+                error.WriteLine(
                     "[WARNING] Unlocker running with --insecure-no-verify. Keystore signature is NOT checked; " +
                     "this mode exists for disaster recovery and must not be used in production.");
             }
@@ -134,51 +179,26 @@ public static class Unlocker
             // the --output gate exists to prevent — every CA private key in PEM, at default
             // permissions, with no acknowledgement flag and none of the owner-only ACL the
             // --output path applies. Treat a non-interactive stdout as a write.
-            var writeRequested = !string.IsNullOrWhiteSpace(outputPath) || Console.IsOutputRedirected;
+            var writeRequested = !string.IsNullOrWhiteSpace(outputPath) || outputIsRedirected;
             if (writeRequested && !insecureNoVerify)
             {
-                Console.Error.WriteLine(
+                error.WriteLine(
                     "[ERROR] Unlocker refuses to write decrypted private keys to disk without " +
                     "--insecure-no-verify. Re-run with that flag to acknowledge the risk.");
-                Environment.Exit(3);
-                return;
+                return 3;
             }
 
             byte[] mainPassBytes;
-            if (HasSignerGeneratedMainPassphrase(keystoreName))
+            try
             {
-                // Nobody was ever shown this passphrase, so there is none to type: it is in the
-                // keystore's database row, wrapped under the secondary passphrase.
-                var passphraseDb = db ?? OpenAppDb();
-                try
-                {
-                    if (passphraseDb == null)
-                    {
-                        Console.Error.WriteLine(
-                            $"[ERROR] The main passphrase of '{keystoreName}' was generated by the signer and is kept only in the application " +
-                            "database, wrapped under the secondary passphrase. Without that database this keystore cannot be opened.");
-                        Environment.Exit(5);
-                        return;
-                    }
-                    mainPassBytes = KeystoreDbPassphraseLoader.RetrieveFromDatabase(passphraseDb, keystoreName, secondaryPass);
-                    Console.WriteLine("Main passphrase read from the keystore's database row; the signer generated it, so there is none to enter.");
-                }
-                catch (Exception ex)
-                {
-                    Console.Error.WriteLine($"[ERROR] The main passphrase of '{keystoreName}' could not be read from the application database " +
-                        $"(a wrong secondary passphrase, or no Keystores row for it): {ex.Message}");
-                    Environment.Exit(5);
-                    return;
-                }
-                finally
-                {
-                    if (!ReferenceEquals(passphraseDb, db))
-                        passphraseDb?.Dispose();
-                }
+                mainPassBytes = KeystoreDbPassphraseLoader.RetrieveFromDatabase(db, keystoreName, secondaryPass);
+                output.WriteLine("Main passphrase read from the keystore's database row; it was generated at random, so there is none to enter.");
             }
-            else
+            catch (Exception ex)
             {
-                mainPassBytes = ReadMainPassphraseBytes();
+                error.WriteLine($"[ERROR] The main passphrase of '{keystoreName}' could not be read from the application database " +
+                    $"(a wrong secondary passphrase, or no Keystores row for it): {ex.Message}");
+                return 5;
             }
 
             byte[]? key = null;
@@ -203,8 +223,8 @@ public static class Unlocker
                             // Entries hold DER, not text. Decoding as UTF-8 produced mojibake
                             // and, worse, looked like a decryption failure. PEM is what an
                             // operator can actually feed to openssl or re-import.
-                            Console.WriteLine($"Entry {index}:");
-                            Console.WriteLine(ToPem(decrypted, pemLabel));
+                            output.WriteLine($"Entry {index}:");
+                            output.WriteLine(ToPem(decrypted, pemLabel));
                         }
                         else
                         {
@@ -218,29 +238,26 @@ public static class Unlocker
                             // file at this path (or during a create-then-chmod window, which the
                             // previous empty-file-first approach still had) never sees the key.
                             FileSecurityUtil.CreateOwnerOnly(numberedPath, decrypted, replaceExisting: true);
-                            Console.WriteLine($"Entry {index} written to: {numberedPath}");
+                            output.WriteLine($"Entry {index} written to: {numberedPath}");
                         }
                     });
 
-                Console.WriteLine($"Decrypted {keystore.Entries.Count} entr" +
+                output.WriteLine($"Decrypted {keystore.Entries.Count} entr" +
                                   $"{(keystore.Entries.Count == 1 ? "y" : "ies")} successfully.");
             }
             catch (CryptographicException ex)
             {
-                // An authentication-tag failure here means the derived key is wrong, which in
-                // practice is a passphrase problem — say so instead of surfacing the raw
-                // "tag mismatch", which reads like file corruption and sends operators looking
-                // in the wrong place during an incident.
-                Console.Error.WriteLine(
+                // The row's wrapped passphrase opened under the secondary passphrase (AES-GCM
+                // authenticates it), so the passphrases are the ones on record. An entry that
+                // still fails means the file and the row are not from the same install or the
+                // same point in time.
+                error.WriteLine(
                     $"[ERROR] Entry decryption failed: {ex.Message}");
-                Console.Error.WriteLine(
-                    insecureNoVerify
-                        ? "        The keystore parsed cleanly, so this is almost certainly a wrong " +
-                          "main or secondary passphrase."
-                        : "        The keystore parsed and its file signature verified, so this is " +
-                          "almost certainly a wrong main or secondary passphrase.");
-                Environment.Exit(4);
-                return;
+                error.WriteLine(
+                    "        The main passphrase came from this keystore's database row and opened under the secondary " +
+                    "passphrase, so the file and that row do not belong together: a file from another install, or a " +
+                    "database restored from a different backup than the file.");
+                return 4;
             }
             finally
             {
@@ -253,23 +270,26 @@ public static class Unlocker
         {
             db?.Dispose();
         }
+        return 0;
     }
 
     /// <summary>
-    /// Opens a <see cref="ModularCADbContext"/> against the runtime app database using
-    /// <c>config/config.yaml</c> + <c>config/db.yaml</c> — mirroring the loader path the API
-    /// uses at startup. Returns null if the config files are missing (a brand-new install
-    /// that has never been bootstrapped).
+    /// Opens a <see cref="ModularCADbContext"/> against the app database named by
+    /// <c>config.yaml</c> + <c>db.yaml</c> in <paramref name="configDir"/>, mirroring the loader
+    /// path the API uses at startup. Returns null if <c>config.yaml</c> is missing.
     /// </summary>
-    private static ModularCADbContext? OpenAppDb()
+    /// <param name="configDir">The directory holding <c>config.yaml</c> and <c>db.yaml</c>.</param>
+    private static ModularCADbContext? OpenAppDb(string configDir)
     {
         try
         {
-            var configDir = Path.Combine(AppContext.BaseDirectory, "config");
             var configPath = Path.Combine(configDir, "config.yaml");
             var dbYamlPath = Path.Combine(configDir, "db.yaml");
             if (!File.Exists(configPath))
+            {
+                Console.Error.WriteLine($"[WARNING] Unlocker found no config.yaml in '{configDir}'.");
                 return null;
+            }
 
             var cfg = YamlConfigLoader.Load(configPath);
             if (File.Exists(dbYamlPath))
@@ -295,78 +315,26 @@ public static class Unlocker
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[WARNING] Unlocker failed to open app DB for signature verification: {ex.Message}");
+            Console.Error.WriteLine($"[WARNING] Unlocker failed to open the application database: {ex.Message}");
             return null;
         }
     }
 
     /// <summary>
-    /// Whether the keystore's main passphrase is one the signer generated and nobody typed:
-    /// true for <c>ssh-ca.keystore</c>, whose passphrase exists only in its <c>Keystores</c> row,
-    /// wrapped under the secondary passphrase. The tool reads it from there instead of asking.
+    /// Whether the keystore's main passphrase is kept in its <c>Keystores</c> row, wrapped under
+    /// the secondary passphrase: true for every keystore the product writes
+    /// (<c>ca-certs.keystore</c>, <c>ca-trust.keystore</c>, <c>ssh-ca.keystore</c> and
+    /// <c>journal.keystore</c>), whose main passphrases were all generated at random and never
+    /// shown. The tool reads it from there, and opens no file under any other name.
     /// </summary>
-    /// <param name="keystoreName">The keystore's file name.</param>
-    public static bool HasSignerGeneratedMainPassphrase(string keystoreName)
-        => string.Equals(Path.GetFileName(keystoreName), ModularCA.Shared.Signing.KeyRef.SshKeystore, StringComparison.OrdinalIgnoreCase);
+    /// <param name="keystoreName">The keystore's file name, or a path ending in it.</param>
+    public static bool HasMainPassphraseInDatabase(string keystoreName)
+        => ProductKeystores.Contains(Path.GetFileName(keystoreName), StringComparer.OrdinalIgnoreCase);
 
     private static string? GetArg(string[] args, string name)
     {
         var index = Array.IndexOf(args, name);
         return index >= 0 && index < args.Length - 1 ? args[index + 1] : null;
-    }
-
-    /// <summary>
-    /// Prompts for the main passphrase without echoing it, returning raw UTF-8 bytes the caller
-    /// can zero.
-    /// <para>
-    /// This used to be <c>Console.ReadLine()</c> into a <c>string</c>: the passphrase that
-    /// protects every CA private key was echoed to the terminal — into scrollback, screen
-    /// shares and session recordings — and then pinned on the managed heap where it could not
-    /// be erased. Falls back to echoing only when stdin is redirected, where character-by-
-    /// character reading is not available; that path is announced.
-    /// </para>
-    /// </summary>
-    private static byte[] ReadMainPassphraseBytes()
-    {
-        Console.Write("Enter main passphrase: ");
-
-        if (Console.IsInputRedirected)
-        {
-            Console.WriteLine();
-            Console.Error.WriteLine(
-                "[WARNING] stdin is redirected; the passphrase cannot be read without echo.");
-            var piped = Console.ReadLine();
-            if (string.IsNullOrEmpty(piped))
-                throw new InvalidOperationException("Main passphrase is required.");
-            return Encoding.UTF8.GetBytes(piped);
-        }
-
-        var chars = new List<char>();
-        try
-        {
-            while (true)
-            {
-                var pressed = Console.ReadKey(intercept: true);
-                if (pressed.Key == ConsoleKey.Enter) break;
-                if (pressed.Key == ConsoleKey.Backspace)
-                {
-                    if (chars.Count > 0) chars.RemoveAt(chars.Count - 1);
-                    continue;
-                }
-                if (!char.IsControl(pressed.KeyChar)) chars.Add(pressed.KeyChar);
-            }
-            Console.WriteLine();
-
-            if (chars.Count == 0)
-                throw new InvalidOperationException("Main passphrase is required.");
-
-            return Encoding.UTF8.GetBytes(chars.ToArray());
-        }
-        finally
-        {
-            // The List<char> itself still held the secret; clear it before it reaches the GC.
-            for (int i = 0; i < chars.Count; i++) chars[i] = '\0';
-        }
     }
 
     /// <summary>

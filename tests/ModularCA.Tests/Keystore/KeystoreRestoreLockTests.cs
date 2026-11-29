@@ -29,7 +29,10 @@ public sealed class KeystoreRestoreLockTests
     /// <summary>
     /// A world with real keystore files, whose <c>ca-trust.keystore</c> has been appended to
     /// once: <c>Earlier</c> is the file before the append, as a backup would hold it, and
-    /// <c>Current</c> the live file after it. Both verify against the pinned signer.
+    /// <c>Current</c> the live file after it. Both verify against the pinned signer. The
+    /// database then holds the row as it was before the append, as a restore leaves it once it
+    /// has put the archive's database back, so <c>Earlier</c> agrees with it and is not refused
+    /// as an older copy of the file.
     /// </summary>
     private static Setup Create()
     {
@@ -37,6 +40,12 @@ public sealed class KeystoreRestoreLockTests
         var files = world.Files!;
         var livePath = files.Path(KeyRef.TrustKeystore);
         var earlier = File.ReadAllBytes(livePath);
+        (int? Count, byte[]? Mac) archivedRow;
+        using (var db = world.OpenDb())
+        {
+            var row = db.Keystores.Single(k => k.Name == KeyRef.TrustKeystore);
+            archivedRow = (row.EntryCount, row.SigningCaSpkiSha256Mac);
+        }
         using (var db = world.OpenDb())
         {
             KeystoreService.AppendEntries(livePath, files.YamlPath, KeyRef.TrustKeystore,
@@ -44,6 +53,12 @@ public sealed class KeystoreRestoreLockTests
         }
         var current = File.ReadAllBytes(livePath);
         Assert.NotEqual(earlier, current);
+        using (var db = world.OpenDb())
+        {
+            var row = db.Keystores.Single(k => k.Name == KeyRef.TrustKeystore);
+            (row.EntryCount, row.SigningCaSpkiSha256Mac) = archivedRow;
+            db.SaveChanges();
+        }
         // The append's own pre-image is not what these tests look for.
         File.Delete(livePath + ".bak");
         return new Setup(world, livePath, earlier, current, new FileKeystorePersistence(files.Directory, files.YamlPath, world.Scopes, world.Keystore));

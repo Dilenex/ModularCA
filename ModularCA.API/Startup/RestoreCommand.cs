@@ -9,7 +9,7 @@ using Serilog;
 namespace ModularCA.API.Startup;
 
 /// <summary>
-/// <c>--restore &lt;archive&gt; [--restore-audit] [--unattended] [--key-file &lt;file&gt;] [--password-file &lt;file&gt;]</c>:
+/// <c>--restore &lt;archive&gt; [--restore-audit] [--unattended] [--key-file &lt;file&gt;] [--password-file &lt;file&gt;] [--allow-unauthenticated-keystore-pin]</c>:
 /// the command-line restore (<see cref="BackupRestore.RestoreWithVerdictAsync"/>), run with the
 /// node stopped, and on a split install the signer service too. The restore checks: while either
 /// runs, or another restore does, it is refused with status 3 and nothing changed, and while it
@@ -39,6 +39,13 @@ namespace ModularCA.API.Startup;
 /// <c>--password &lt;password&gt;</c> still works for a person at a terminal and is refused with
 /// <see cref="UnattendedFlag"/>: an argument is readable by every process on the host.
 /// </para>
+/// <para>
+/// <b>Keystore pins.</b> Each restored keystore file is verified against the pin in the restored
+/// database, and the pin's MAC needs the keystore's secondary passphrase. When the signer's
+/// <c>keystore.yaml</c> or <c>MODULARCA_KEYSTORE_SECONDARY_PASSPHRASE</c> cannot supply it, the
+/// restore is refused before anything changes, unless <see cref="AllowUnauthenticatedKeystorePinFlag"/>
+/// is given.
+/// </para>
 /// </remarks>
 public static class RestoreCommand
 {
@@ -54,13 +61,21 @@ public static class RestoreCommand
     /// <summary>The flag that gives the backup password as an argument; for a person at a terminal only.</summary>
     public const string PasswordFlag = "--password";
 
+    /// <summary>
+    /// The flag that lets a restored keystore file be verified against a pin whose MAC cannot be
+    /// checked, because the secondary passphrases are not in place. Read by the maintenance
+    /// signer the restore runs through (<c>StartModularCA</c>'s <c>MaintenanceSignerFor</c>).
+    /// </summary>
+    public const string AllowUnauthenticatedKeystorePinFlag = "--allow-unauthenticated-keystore-pin";
+
     /// <summary>The usage lines printed for missing or wrong arguments.</summary>
     public const string Usage =
-        "Usage: --restore <archive> [--restore-audit] [--unattended] [--key-file <file>] [--password-file <file>]\n"
+        "Usage: --restore <archive> [--restore-audit] [--unattended] [--key-file <file>] [--password-file <file>] [--allow-unauthenticated-keystore-pin]\n"
         + "  --restore-audit    Replace this host's audit database with the archive's. Without it the audit database is kept.\n"
         + "  --unattended       Ask nothing: no confirmation and no password prompt. For an orchestrator.\n"
         + "  --key-file         The archive's key file (backup.key, or backup-password.key), when it is not this host's.\n"
         + "  --password-file    A file holding the backup password, for an archive protected by one.\n"
+        + "  --allow-unauthenticated-keystore-pin  Restore keystores without checking the pin MAC, when keystore.yaml is not in place yet.\n"
         + "Exit status: 0 done; 3 refused, nothing was changed; 4 failed after something was changed; 75 a database could not be reached, try again.";
 
     /// <summary>True when <paramref name="args"/> ask for a restore.</summary>
@@ -107,6 +122,16 @@ public static class RestoreCommand
 
         var unattended = args.Contains(UnattendedFlag, StringComparer.OrdinalIgnoreCase);
         var restoreAudit = args.Contains(RestoreAuditFlag, StringComparer.OrdinalIgnoreCase);
+
+        if (!args.Contains(AllowUnauthenticatedKeystorePinFlag, StringComparer.OrdinalIgnoreCase)
+            && ModularCA.Keystore.Config.KeystoreYamlLoader.DescribeUnresolvedBootstrapSecondary(signerPaths.KeystoreYamlPath) is { } missing)
+        {
+            Console.WriteLine($"❌ {missing}");
+            Console.WriteLine("   The restored keystores are verified against the archive's pins, whose MAC needs these passphrases.");
+            Console.WriteLine($"   Put keystore.yaml in place (or set {ModularCA.Keystore.Config.KeystoreYamlLoader.SecondaryPassphraseEnvVar}) and run the restore again,");
+            Console.WriteLine($"   or pass {AllowUnauthenticatedKeystorePinFlag} to restore without that check. Nothing was changed.");
+            return RestoreResult.Refused($"{missing}; nothing was changed");
+        }
 
         BackupKeySource keys;
         try

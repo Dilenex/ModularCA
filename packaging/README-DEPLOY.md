@@ -232,9 +232,10 @@ It exits 0 when both databases are sound and 3 when not, and prints what it foun
 
 ### Upgrading to 0.4.6
 
-0.4.6 adds three migrations: `SerialNumbersInWholeOctets`, `GroupMemberOrigin` and
-`ProtocolDefaults`. The first rewrites how every serial number is stored, so going back to
-0.4.5 means restoring the backup: take it first.
+0.4.6 adds five migrations: `SerialNumbersInWholeOctets`, `GroupMemberOrigin`,
+`ProtocolDefaults`, `RemoveBootstrapCaKeyCopies` and `KeystoreEntryCount`. The first rewrites how
+every serial number is stored, and the signer reseals each keystore row in a form 0.4.5 cannot
+read, so going back to 0.4.5 means restoring the backup: take it first.
 
 1. **Run the upgrade check with the new build** and read its notes (see "Checking an upgrade
    before installing it" above). It refuses when one serial number is recorded twice in
@@ -269,6 +270,19 @@ It exits 0 when both databases are sound and 3 when not, and prints what it foun
     cannot perform: an ECDSA certificate under a seeded profile no longer carries
     keyEncipherment. A new CA cannot be made with an Ed448 key; one that has such a key keeps
     issuing.
+11. **`MODULARCA_KEYSTORE_SECONDARY_PASSPHRASE`** must be a JSON object naming each keystore,
+    `{"ca-certs.keystore":"...","ca-trust.keystore":"..."}`. A single value, a blank value or JSON
+    that does not parse now stops the start with a message naming this form.
+12. **Keystore rows.** A keystore whose `Keystores` row has no signer pin or no pin MAC stops the
+    signer; the message names `--backfill-keystore-pins --write`, which repairs it. The
+    `KeystoreEntryCount` migration adds a column, and at the first start the signer records each
+    keystore's entry count and rewrites its pin MAC. From then on a keystore file with fewer
+    entries than its row records (an older `.bak`, snapshot or copy) is refused: restore the
+    database and the keystore files of one archive together. 0.4.5 cannot read the new pin MAC.
+13. **Old copies of the CA keys.** Earlier builds stored an unused copy of the Root and System
+    Signing CA keys in the database; the `RemoveBootstrapCaKeyCopies` migration clears it. After
+    the upgrade, run `VACUUM (FULL) "Certificates";` once in a maintenance window. Backups, WAL
+    archives and replicas made before the upgrade still hold the copy: protect or retire them.
 
 The changelog lists the rest.
 
@@ -917,7 +931,11 @@ Three things, and a restore needs all three. Losing any one of them loses the CA
 | The keystore passphrases, `keystore.yaml` | `config/`; with the signer apart, the signer's directory (`signer/`, or the pod's `modularca-signer-config` volume) | Never |
 
 Copy the key and the passphrases off the host once, when you install, and keep them apart from
-the archives: an archive with its key and the passphrases is the CA. Copy each new archive off
+the archives: an archive with its key and the passphrases is the CA. The same holds for the live
+host: each keystore's main passphrase is kept in the database, wrapped under the secondary
+passphrase in `keystore.yaml`, so whoever can read the database, `keystore.yaml` and the keystore
+files can open the keystores; the two passphrases are not two independent secrets. Protect `keystore.yaml` (on a split install, the signer's directory) as you would
+the keys themselves. Copy each new archive off
 the host as it is made. Nothing does this for you; `backups/` is on the same disk as everything
 else.
 
@@ -1156,7 +1174,7 @@ exactly that case. A runner that must not put instance A's archive over instance
 
 #### The restore: `--restore ... --unattended`
 
-    ModularCA.API --restore <archive> --unattended [--restore-audit] [--key-file <file>] [--password-file <file>]
+    ModularCA.API --restore <archive> --unattended [--restore-audit] [--key-file <file>] [--password-file <file>] [--allow-unauthenticated-keystore-pin]
 
 With `--unattended` nothing is asked: not the word `RESTORE`, and not the backup password. The
 node must be stopped, and on a split install the signer too. The restore checks: while either is
@@ -1232,6 +1250,11 @@ acknowledges.
 | The archive's key, for an archive made under a backup password | `config/backup-password.key` (the stored key the password was turned into), or the path `Backup.PasswordFilePath` names | `--key-file <file>`, or the password itself in a file: `--password-file <file>` |
 | The database credentials | `config/db.yaml` | |
 | The keystore passphrases | `keystore.yaml`: `config/keystore.yaml`, or the signer's directory with `--role signer --signer-dir` | |
+
+The restore verifies each keystore file against the restored database's pin, and the pin's MAC
+needs the secondary passphrases. Without them the restore exits 3 with nothing changed.
+`--allow-unauthenticated-keystore-pin` restores the files with the signature check only; the
+keystores still cannot be unlocked until `keystore.yaml` is in place.
 
 No key and no password is read from an environment variable. `--password <password>` still works
 for a person at a terminal and is refused with `--unattended`: an argument can be read by every
@@ -2927,17 +2950,29 @@ without systemd, run it from cron with the same variables or with `--url`, `--de
     sudo -u modularca ./ModularCA.Keystore.Unlocker \
         --keystore keystores/ca-certs.keystore --print
 
-It verifies the keystore's file signature and each entry's signature against the pinned signing
-CA, then prints the entries as PEM. `--insecure-no-verify` skips the database-backed checks for
-the case where the database is what you have lost; it is also required before the tool will
-write decrypted keys to disk.
+It opens `ca-certs.keystore`, `ca-trust.keystore`, `ssh-ca.keystore` (only on an install that has
+an SSH CA) and `journal.keystore`, each under its own file name. It verifies the keystore's file
+signature and each entry's signature against the pinned signing CA, then prints the entries as
+PEM. `--insecure-no-verify` skips those signature checks; it is also required before the tool will
+write decrypted keys to disk, and a redirected standard output counts as a write.
 
-The SSH CA keys are in a third file, `keystores/ssh-ca.keystore`, which exists only on an install
-that has an SSH CA. The tool opens it the same way, with one difference: it asks for no main
-passphrase. The signer generated that passphrase, and it is kept only in the application database
-(the file's `Keystores` row), wrapped under the secondary passphrase the file shares with
-`ca-certs.keystore`. Without the application database this file cannot be opened, by this tool or
-any other, so a backup that holds the SSH keystore is only as good as the database dump beside it.
+The tool asks for no passphrase. It needs two things besides the file:
+
+- **The secondary passphrase**, from `MODULARCA_KEYSTORE_SECONDARY_PASSPHRASE` or
+  `config/keystore.yaml` (`--yaml` names another file). `ssh-ca.keystore` and `journal.keystore`
+  share the one of `ca-certs.keystore`.
+- **The application database** named in `config/db.yaml`. Every keystore's main passphrase was
+  generated at random, by the bootstrap or the signer, and was never shown to anyone. It is kept
+  only in the file's `Keystores` row, wrapped under the secondary passphrase, and the tool reads it
+  from there.
+
+No keystore can be opened without that database, by this tool or any other, and
+`--insecure-no-verify` does not change this. This is deliberate: the database is one of the
+factors that opens a keystore, and a tested backup is the recovery path. If the database is lost,
+restore the latest backup with `--restore` (which needs the backup key or password and
+`keystore.yaml`), or restore its database dump into a scratch PostgreSQL and pass
+`--db-config <dir>`, a directory holding a `config.yaml` and a `db.yaml` that names the scratch
+database. A copy of the keystore files is only as good as the database dump taken with them.
 
 `ssh-ca.keystore` and its `Keystores` row exist together. A restore keeps them together: an archive
 without an SSH keystore moves the live file aside as `ssh-ca.keystore.bak.<timestamp>`, and a reset

@@ -24,7 +24,13 @@ public static class MaintenanceSigner
     /// <param name="keystoresDirectory">The directory holding the keystore files.</param>
     /// <param name="yamlPath">The keystore configuration file the secondary passphrases are read from.</param>
     /// <param name="appConnectionString">The application database, for the pinned signer and the audit.</param>
-    public static ISigningService Create(string keystoresDirectory, string yamlPath, string appConnectionString)
+    /// <param name="allowUnauthenticatedPinOnRestore">
+    /// Whether a restored keystore file may be verified against a pin whose MAC cannot be checked
+    /// because the secondary passphrase cannot be resolved; the restore's
+    /// <c>--allow-unauthenticated-keystore-pin</c>. False refuses such a restore.
+    /// </param>
+    public static ISigningService Create(string keystoresDirectory, string yamlPath, string appConnectionString,
+        bool allowUnauthenticatedPinOnRestore = false)
     {
         ArgumentNullException.ThrowIfNull(keystoresDirectory);
         ArgumentNullException.ThrowIfNull(yamlPath);
@@ -40,7 +46,7 @@ public static class MaintenanceSigner
             registry,
             scopes,
             new DatabaseSignerAuditSink(scopes),
-            new FileKeystorePersistence(keystoresDirectory, yamlPath, scopes, registry),
+            new FileKeystorePersistence(keystoresDirectory, yamlPath, scopes, registry, allowUnauthenticatedPinOnRestore),
             provider.GetRequiredService<ILogger<InProcessSigningService>>(),
             unlocked: false);
     }

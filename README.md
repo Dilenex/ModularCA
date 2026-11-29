@@ -152,7 +152,7 @@ A restore exits 0 when done, 3 when refused with nothing changed, 4 when it fail
 | `--upgrade-check` | — | Says whether this build would refuse to upgrade the installed instance. It rehearses the migrations in a dry run that it rolls back. Run it with the new build before installing it. Exits 0 when clean, 3 when refused, 75 when a database could not be reached. |
 | `--read-only` | — | With `--upgrade-check`: no dry run and no migration lock, for a check beside a node that is still serving. Exits 5 when migrations are pending and were not rehearsed. |
 | `--db-ownership` | `check` | Reports who owns the database schemas and prints the repair where one is needed. It changes nothing. |
-| `--backfill-keystore-pins` | — | Reports the keystores whose signing CA pin was never stored, and with `--write` stores it. |
+| `--backfill-keystore-pins` | — | Reports the keystores whose signing CA pin or pin MAC is missing, and with `--write` stores both. Needs the secondary passphrases. |
 | `--write` | — | With `--backfill-keystore-pins`: saves the pins. Without it the run is a report only. |
 
 **Accounts and settings, from the host**

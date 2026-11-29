@@ -267,12 +267,14 @@ if (args.Contains("--bootstrap", StringComparer.OrdinalIgnoreCase))
 // The command-line backup and restore run before the node's container exists, so the keystore
 // files go through a maintenance signer: locked, holding no key, auditing to the application
 // database the operation names. The node's own paths use its signer instead. keystore.yaml is
-// the signer's (signerPaths): config/keystore.yaml, or the one in --signer-dir.
+// the signer's (signerPaths): config/keystore.yaml, or the one in --signer-dir. A restore given
+// --allow-unauthenticated-keystore-pin lets that signer verify restored files without the pin MAC.
 ModularCA.Shared.Signing.ISigningService MaintenanceSignerFor(string appConnectionString)
     => ModularCA.Keystore.Signing.MaintenanceSigner.Create(
         signerPaths.KeystoresDirectory,
         signerPaths.KeystoreYamlPath,
-        appConnectionString);
+        appConnectionString,
+        allowUnauthenticatedPinOnRestore: args.Contains(ModularCA.API.Startup.RestoreCommand.AllowUnauthenticatedKeystorePinFlag, StringComparer.OrdinalIgnoreCase));
 
 // The command-line backup also wraps the Data Protection key ring and the SSH CA keys, which
 // needs the keystore unlocked; where it cannot be (a node whose signer is remote) the backup
@@ -312,12 +314,11 @@ if (ModularCA.API.Startup.RestoreCommand.IsNamedIn(args))
 }
 if (args.Contains("--backfill-keystore-pins", StringComparer.OrdinalIgnoreCase))
 {
-    // Backfill Keystores.SigningCaSpkiSha256 for legacy rows whose pin was
-    // never populated. This walks every Keystores row, reparses the file under the legacy
-    // unpinned path, identifies which CA actually signed it, and writes the SPKI hex back
-    // to the row. After a clean run the legacy fallback in KeystoreService.FindValidSigner
-    // should never execute again and operators can treat a new fallback invocation as a
-    // tamper signal. Read-only by default — pass --write to actually persist changes.
+    // Store the pin and its MAC for Keystores rows that lack either. The loaders refuse such a
+    // row and name this command. For a row with no pin, the CA that signed the file is found
+    // among every CA in the database (the only place that search runs); the row must then open
+    // the file and every entry must verify. Needs the secondary passphrases: a row whose
+    // secondary cannot be resolved gets nothing. Read-only by default — pass --write to persist.
     var writeMode = args.Contains("--write", StringComparer.OrdinalIgnoreCase);
     Log.Warning("Operator triggered keystore pin backfill writeMode={WriteMode}", writeMode);
 
@@ -349,15 +350,19 @@ if (args.Contains("--backfill-keystore-pins", StringComparer.OrdinalIgnoreCase))
         .Options;
     using var backfillDb = new ModularCADbContext(dbOptions);
     var keystoresDir = signerPaths.KeystoresDirectory;
-    // Supply the secondary passphrase so the backfill can authenticate the pin it writes.
-    // Without it the pin goes in unprotected, which is the state the backfill exists to clear.
+    // Supply the secondary passphrase so the backfill can authenticate the pin it writes; a row
+    // whose secondary cannot be resolved is reported as failed and nothing is written for it.
     var keystoreYamlPath = signerPaths.KeystoreYamlPath;
     var report = ModularCA.Keystore.Services.KeystoreService.BackfillPinnedSpki(
         backfillDb, keystoresDir, persist: writeMode,
         secondaryPassphraseResolver: name =>
         {
             try { return ModularCA.Keystore.Config.KeystoreYamlLoader.LoadSecondaryPassphrase(keystoreYamlPath, name); }
-            catch { return null; }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"  The secondary passphrase for '{name}' could not be resolved ({ex.GetType().Name}: {ex.Message}).");
+                return null;
+            }
         });
 
     Console.WriteLine($"Backfill report ({(writeMode ? "persisted" : "dry-run — re-run with --write")}):");

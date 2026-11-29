@@ -664,11 +664,10 @@ public class BootstrapModularCA
         BootstrapKeystoreWriter.WriteCertsToKeystore(keystorePasswords, secondaryPasses, keystoreEntries, sysPrivKey, dbContext, signedSysCert);
 
         // === Store Certificates in DB ===
-        var kwPassphrase = System.Text.Encoding.UTF8.GetBytes(secondaryPasses["ca-certs.keystore"]);
-        var rootCaEntry = BootstrapCertCreator.CreateCertificateEntry(dbContext, caCertPem, signedCaCert, caPrivateKeyDer, RootCaStandardOidsJson, RootCaExtendedOidsJson, caCertProfile, signingProfile, kwPassphrase);
+        var rootCaEntry = BootstrapCertCreator.CreateCertificateEntry(dbContext, caCertPem, signedCaCert, RootCaStandardOidsJson, RootCaExtendedOidsJson, caCertProfile, signingProfile);
         // The system signing CA is issued by the root, so its
         // IssuerCertificateId FK points at rootCaEntry.CertificateId.
-        BootstrapCertCreator.CreateCertificateEntry(dbContext, sysCertPem, signedSysCert, sysPrivateKeyDer, RootCaStandardOidsJson, RootCaExtendedOidsJson, caCertProfile, signingProfile, kwPassphrase, issuerCertificateId: rootCaEntry.CertificateId);
+        BootstrapCertCreator.CreateCertificateEntry(dbContext, sysCertPem, signedSysCert, RootCaStandardOidsJson, RootCaExtendedOidsJson, caCertProfile, signingProfile, issuerCertificateId: rootCaEntry.CertificateId);
 
         // Update signing profile issuer now that the root CA entry exists
         signingProfile.Issuer = rootCaEntry;

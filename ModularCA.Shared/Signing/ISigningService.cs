@@ -158,9 +158,10 @@ public interface ISigningService
 
     /// <summary>
     /// Decrypts a CMS envelope addressed to the key. SCEP is the only protocol that needs this:
-    /// its clients encrypt the request to the CA (RA) certificate. An SSH CA key decrypts nothing.
+    /// its clients encrypt the request to the CA (RA) certificate. The content is returned only
+    /// when it is a PKCS#10 request whose signature verifies. An SSH CA key decrypts nothing.
     /// </summary>
-    /// <exception cref="SigningRefusedException">The key is unknown, or policy refuses the purpose or CA.</exception>
+    /// <exception cref="SigningRefusedException">The key is unknown, policy refuses the purpose or CA, or the envelope does not open to a signed PKCS#10 request (<see cref="SigningRefusalReason.UntypedData"/>).</exception>
     Task<byte[]> DecryptAsync(KeyRef key, byte[] enveloped, SigningContext context, CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -41,13 +41,27 @@ public class KeystoreEntryEntity
     public string? SigningCaSpkiSha256 { get; set; }
 
     /// <summary>
-    /// HMAC-SHA256 over <see cref="SigningCaSpkiSha256"/>, keyed by a value derived from the
-    /// keystore's secondary passphrase (which lives outside the database). Closes the attack
-    /// where DB-write access alone could swap the pin for an attacker-controlled CA's
-    /// fingerprint: forging a matching MAC requires the secondary passphrase too, which the
-    /// DB does not have.
-    /// Null on legacy rows; verification treats null as "unprotected, warn loudly" so existing
-    /// installs keep working. On the next keystore rewrite the MAC is populated automatically.
+    /// The MAC that seals this row, keyed by a value derived from the keystore's secondary
+    /// passphrase (which lives outside the database). Closes the attack where DB-write access
+    /// alone could swap the pin for an attacker-controlled CA's fingerprint: forging a matching
+    /// MAC requires the secondary passphrase too, which the DB does not have.
+    /// <para>
+    /// Two forms, told apart by length: version 1 (32 bytes, written up to 0.4.5) is an
+    /// HMAC-SHA256 over the pin alone; version 2 (33 bytes, first byte 0x02) also covers the
+    /// keystore's name and the fields that open its file, so a row cannot be moved to another
+    /// keystore (<see cref="ModularCA.Keystore.Services.KeystoreService.ComputeKeystoreRowMac"/>).
+    /// Every writer stores version 2, and the signer rewrites a version 1 MAC at load. A row
+    /// with no MAC is refused.
+    /// </para>
     /// </summary>
     public byte[]? SigningCaSpkiSha256Mac { get; set; }
+
+    /// <summary>
+    /// How many entries the keystore file held at its last verified write or load. A keystore
+    /// only grows, so a file with fewer entries is an older copy (a <c>.bak</c>, a snapshot or
+    /// an earlier backup) that would silently drop the keys added since, and it is refused.
+    /// Covered by the version 2 pin MAC, so it cannot be lowered without the secondary
+    /// passphrase. Null on rows from before 0.4.6; the signer records it at the first load.
+    /// </summary>
+    public int? EntryCount { get; set; }
 }

@@ -1437,6 +1437,141 @@ public class PostgresUpgradeHarnessTests
     }
 
     /// <summary>
+    /// <c>RemoveBootstrapCaKeyCopies</c> (0.4.6): the copy of a CA private key that bootstrap
+    /// wrote to a CA's certificate row is removed. Every CA row loses all three key columns, a
+    /// partial set included; an end-entity row keeps its stored key; a second run writes nothing.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class RemoveBootstrapCaKeyCopies
+    {
+        /// <summary>The migration before <c>RemoveBootstrapCaKeyCopies</c>.</summary>
+        private const string Before = "ProtocolDefaults";
+        private const string Migration = "RemoveBootstrapCaKeyCopies";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Ca_rows_lose_the_key_copy_and_end_entity_rows_keep_theirs()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                app.SuppressSignerFacts = true;
+
+                CertificateEntity Row(string name, bool isCa, bool key, bool iv, bool wrap)
+                {
+                    var row = new CertificateEntity
+                    {
+                        SubjectDN = $"CN={name}", Issuer = $"CN={name}", SerialNumber = Convert.ToHexString(Guid.NewGuid().ToByteArray()),
+                        Pem = "", IsCA = isCa, NotBefore = DateTime.UtcNow, NotAfter = DateTime.UtcNow.AddYears(1),
+                        EncryptedPrivateKey = key ? [1, 2, 3] : null,
+                        AesKeyEncryptionIv = iv ? [4, 5, 6] : null,
+                        EncryptedAesForPrivateKey = wrap ? [7, 8, 9] : null,
+                    };
+                    app.Certificates.Add(row);
+                    return row;
+                }
+                var root = Row("root", isCa: true, key: true, iv: true, wrap: true);
+                var partial = Row("partial", isCa: true, key: true, iv: false, wrap: false);
+                var clear = Row("clear", isCa: true, key: false, iv: false, wrap: false);
+                var leaf = Row("leaf", isCa: false, key: true, iv: true, wrap: true);
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+
+                await MigrateThroughAsync(app, Migration);
+
+                var after = await app.Certificates.AsNoTracking().IgnoreQueryFilters().ToDictionaryAsync(c => c.CertificateId);
+                foreach (var ca in new[] { root, partial, clear })
+                {
+                    Assert.Null(after[ca.CertificateId].EncryptedPrivateKey);
+                    Assert.Null(after[ca.CertificateId].AesKeyEncryptionIv);
+                    Assert.Null(after[ca.CertificateId].EncryptedAesForPrivateKey);
+                    Assert.False(after[ca.CertificateId].HasExportablePrivateKey());
+                }
+                Assert.Equal(leaf.EncryptedPrivateKey, after[leaf.CertificateId].EncryptedPrivateKey);
+                Assert.Equal(leaf.AesKeyEncryptionIv, after[leaf.CertificateId].AesKeyEncryptionIv);
+                Assert.Equal(leaf.EncryptedAesForPrivateKey, after[leaf.CertificateId].EncryptedAesForPrivateKey);
+
+                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
+                var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
+                var update = Assert.Single(assembly.CreateMigration(type, app.Database.ProviderName!).UpOperations
+                    .OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
+                Assert.Equal(0, await app.Database.ExecuteSqlRawAsync(update.Sql));
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>KeystoreEntryCount</c> (0.4.6): <c>Keystores</c> gains a nullable <c>EntryCount</c>.
+    /// A row as 0.4.5 stored it, with its version 1 pin MAC, keeps every value and has no count:
+    /// the signer records the count and the version 2 MAC at the first load, which the keystore
+    /// tests cover. The model reads the row, and the count is stored and read back.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class KeystoreEntryCount
+    {
+        /// <summary>The migration before <c>KeystoreEntryCount</c>.</summary>
+        private const string Before = "RemoveBootstrapCaKeyCopies";
+        private const string Migration = "KeystoreEntryCount";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task A_row_from_before_keeps_its_values_and_has_no_count_until_the_signer_records_one()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                // A 0.4.5 row: a 32-byte version 1 MAC and no count column.
+                await ExecAsync(app, """
+                    INSERT INTO "Keystores" ("Name", "Passblob", "ScryptN", "ScryptR", "ScryptP", "Salt", "CreatedAt", "Enabled",
+                                             "SigningCaSpkiSha256", "SigningCaSpkiSha256Mac")
+                    VALUES ('ca-certs.keystore', '\x0102030405', 65536, 8, 1, 'c2FsdA==', now(), true,
+                            '9f2c4a1b8e7d6350f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708', decode(repeat('ab', 32), 'hex'));
+                    """);
+
+                await MigrateThroughAsync(app, Migration);
+
+                var row = await app.Keystores.AsNoTracking().SingleAsync();
+                Assert.Null(row.EntryCount);
+                Assert.Equal("ca-certs.keystore", row.Name);
+                Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, row.Passblob);
+                Assert.Equal(65536, row.ScryptN);
+                Assert.Equal("9f2c4a1b8e7d6350f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708", row.SigningCaSpkiSha256);
+                Assert.Equal(Enumerable.Repeat((byte)0xab, 32).ToArray(), row.SigningCaSpkiSha256Mac);
+
+                var tracked = await app.Keystores.SingleAsync();
+                tracked.EntryCount = 7;
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+                Assert.Equal(7, await ScalarAsync(app, "SELECT \"EntryCount\" FROM \"Keystores\""));
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
     /// <c>TighterDefaults</c> (0.4.5): an installed instance keeps every setting it has stored, and
     /// only a new install gets the new defaults.
     /// </summary>

@@ -182,7 +182,8 @@ public abstract partial class SigningServiceContractTests
     /// <summary>
     /// The break-glass tool against the SSH keystore. Nobody was ever shown its main passphrase:
     /// the signer generated it, and it is kept only in the keystore's row, wrapped under the
-    /// secondary passphrase. The tool reads it from there, where it asks for the other two.
+    /// secondary passphrase. The tool reads it from there, as it does for every keystore the
+    /// product writes; <see cref="ModularCA.Tests.Keystore.UnlockerBreakGlassTests"/> covers the others.
     /// </summary>
     [Fact]
     public async Task The_break_glass_tool_opens_the_ssh_keystore_with_the_main_passphrase_its_row_holds()
@@ -192,10 +193,21 @@ public abstract partial class SigningServiceContractTests
         var (generated, _, _, _) = await CommitSshKeyAsync(world, signer, "ECDSA", "P-256");
         var sshPath = world.Files!.Path(KeyRef.SshKeystore);
 
-        Assert.True(Unlocker.HasSignerGeneratedMainPassphrase(sshPath));
-        Assert.True(Unlocker.HasSignerGeneratedMainPassphrase(KeyRef.SshKeystore));
-        Assert.False(Unlocker.HasSignerGeneratedMainPassphrase(world.Files.Path(KeyRef.DefaultKeystore)));
-        Assert.False(Unlocker.HasSignerGeneratedMainPassphrase(world.Files.Path(KeyRef.TrustKeystore)));
+        Assert.True(Unlocker.HasMainPassphraseInDatabase(sshPath));
+        Assert.True(Unlocker.HasMainPassphraseInDatabase(KeyRef.SshKeystore));
+        Assert.True(Unlocker.HasMainPassphraseInDatabase(world.Files.Path(KeyRef.DefaultKeystore)));
+        Assert.True(Unlocker.HasMainPassphraseInDatabase(world.Files.Path(KeyRef.TrustKeystore)));
+
+        // The tool itself, end to end: it prints the one key, and asks for nothing.
+        var printed = new StringWriter();
+        var printErrors = new StringWriter();
+        Assert.True(Unlocker.Execute(["--keystore", sshPath, "--yaml", world.Files.YamlPath, "--print"],
+            () => world.OpenDb(), printed, printErrors, outputIsRedirected: false) == 0, printErrors.ToString());
+        Assert.DoesNotContain("Enter main passphrase", printed.ToString());
+        var pem = printed.ToString();
+        var body = pem[(pem.IndexOf("-----BEGIN PRIVATE KEY-----", StringComparison.Ordinal) + 27)..pem.IndexOf("-----END PRIVATE KEY-----", StringComparison.Ordinal)];
+        var printedKey = PrivateKeyFactory.CreateKey(Convert.FromBase64String(body.Replace("\r", "").Replace("\n", "")));
+        Assert.Equal(SshKeyOf(generated.PublicKeyDer), SshPublicKey.FromKeyParameter(PublicOf(printedKey)));
 
         // What the tool does for it: the passphrase from the row, the pin verified, every entry decrypted and verified.
         using var db = world.OpenDb();

@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using ModularCA.Database;
+using ModularCA.Keystore.Crypto;
+using ModularCA.Keystore.KeystoreFormat;
 using ModularCA.Keystore.Services;
 using ModularCA.Shared.Models;
 using Org.BouncyCastle.Crypto;
@@ -28,6 +30,7 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
     private readonly string _yamlPath;
     private readonly IServiceScopeFactory _scopes;
     private readonly ISignerKeyRegistry _registry;
+    private readonly bool _allowUnauthenticatedPinOnRestore;
 
     /// <summary>
     /// Creates the persistence over the keystore directory and configuration file.
@@ -36,12 +39,19 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
     /// <param name="yamlPath">The keystore configuration file the secondary passphrases fall back to.</param>
     /// <param name="scopes">Opens a database scope of its own for the pinned signer and the pin MAC refresh.</param>
     /// <param name="registry">The runtime registry the system signer is resolved from.</param>
-    public FileKeystorePersistence(string keystoresDirectory, string yamlPath, IServiceScopeFactory scopes, ISignerKeyRegistry registry)
+    /// <param name="allowUnauthenticatedPinOnRestore">
+    /// Whether a restored keystore file may be verified against a pin whose MAC cannot be
+    /// checked, because the secondary passphrase cannot be resolved. False unless the operator
+    /// passed <c>--allow-unauthenticated-keystore-pin</c> to the restore.
+    /// </param>
+    public FileKeystorePersistence(string keystoresDirectory, string yamlPath, IServiceScopeFactory scopes, ISignerKeyRegistry registry,
+        bool allowUnauthenticatedPinOnRestore = false)
     {
         _keystoresDirectory = keystoresDirectory ?? throw new ArgumentNullException(nameof(keystoresDirectory));
         _yamlPath = yamlPath ?? throw new ArgumentNullException(nameof(yamlPath));
         _scopes = scopes ?? throw new ArgumentNullException(nameof(scopes));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+        _allowUnauthenticatedPinOnRestore = allowUnauthenticatedPinOnRestore;
     }
 
     /// <inheritdoc />
@@ -86,14 +96,12 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
         var pinned = KeystoreService.GetPinnedSignerSpki(db, SshKeystore);
         if (string.IsNullOrEmpty(pinned))
         {
+            // Refuses a ca-certs row without an authenticated pin, naming the backfill.
             var secondary = Config.KeystoreYamlLoader.LoadSecondaryPassphrase(_yamlPath, CertsKeystore);
             pinned = KeystoreService.LoadVerifiedPinnedSpki(db, CertsKeystore, secondary);
-            if (string.IsNullOrEmpty(pinned))
-                throw new InvalidOperationException(
-                    $"'{CertsKeystore}' has no pinned signer, so there is no system signer to pin '{SshKeystore}' to. Backfill the keystore pin first.");
         }
 
-        var (systemSigner, systemSignerDer, signerSpki) = ResolveSigner(pinned, fallBackToFirst: false);
+        var (systemSigner, systemSignerDer, signerSpki) = ResolveSigner(pinned);
         try
         {
             KeystoreService.AppendOrCreateEntries(
@@ -131,16 +139,17 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
     /// the one every keystore append takes, so it waits for a write in progress and no write
     /// starts until it is done. The bytes are written beside the live file first, as
     /// <c>name.restoring</c>, flushed to disk, and verified there: the pin for
-    /// <paramref name="name"/> is authenticated with the secondary passphrase when one can be
-    /// resolved, and the file's signature is checked against it. Only then does the verified file
+    /// <paramref name="name"/> is authenticated with the secondary passphrase, the file must hold
+    /// at least the entries the row records, and its signature is checked against the pin
+    /// (<see cref="VerifyStaged"/>). Only then does the verified file
     /// take the live file's name, in one step (<see cref="File.Replace(string, string, string?, bool)"/>),
     /// with the previous file kept beside it as <c>name.bak.&lt;timestamp&gt;</c>; there is no
     /// moment without a file under the name. A verification failure deletes the staged file and
-    /// leaves the live one untouched. When the secondary passphrase cannot be resolved the pin is
-    /// read without its MAC and the gap is said aloud, as the restore did before the signer owned
-    /// this step. The SSH keystore has no allowance for a missing pin: offered where the database
-    /// has no pinned signer for it, which is a database without its <c>Keystores</c> row, it is
-    /// refused with a <see cref="System.Security.SecurityException"/> and nothing is replaced.
+    /// leaves the live one untouched. A database with no pinned signer for the keystore, or no
+    /// pin MAC, is refused with a <see cref="System.Security.SecurityException"/> and nothing is
+    /// replaced. So is a secondary passphrase that cannot be resolved, unless the persistence was
+    /// made with <c>allowUnauthenticatedPinOnRestore</c>: then the pin is used without its MAC
+    /// and the gap is said aloud (<see cref="VerifyStaged"/>).
     /// </remarks>
     public void ImportKeystoreFile(string name, byte[] bytes)
     {
@@ -157,12 +166,7 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
             using (var scope = _scopes.CreateScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
-                var pinned = ResolvePinnedSpki(db, name);
-                if (string.IsNullOrEmpty(pinned) && string.Equals(name, SshKeystore, StringComparison.Ordinal))
-                    throw new System.Security.SecurityException(
-                        $"The database has no Keystores row with a pinned signer for '{name}', and this keystore is never without one. "
-                        + "Restore the application database the file belongs to first. Nothing was replaced.");
-                KeystoreService.VerifyKeystoreFileSignature(stagedPath, db, pinned);
+                VerifyStaged(db, name, KeystoreFileParser.Parse(stagedPath));
             }
 
             if (File.Exists(livePath))
@@ -219,12 +223,17 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
     private static string BackupPathFor(string livePath) => $"{livePath}.bak.{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}";
 
     /// <summary>
-    /// The pin a restored file is verified against. Authenticated through its MAC when the
-    /// secondary passphrase for the keystore resolves, which is the normal case on the host the
-    /// keystore belongs to; otherwise the unauthenticated pin, with a warning, since the
-    /// alternative is refusing every restore on a host whose keystore.yaml is not yet in place.
+    /// Verifies a staged restore file against the restored database: the pin MAC, authenticated
+    /// with the secondary passphrase for the keystore, which is the normal case on the host the
+    /// keystore belongs to, then the entry count and the file signature
+    /// (<see cref="KeystoreService.VerifyKeystoreRowAndFile"/>). The database and files of one
+    /// archive agree, so a restore of one archive passes; a file older than its row is refused.
+    /// A row with no pin or no MAC is refused. When the secondary passphrase cannot be resolved
+    /// the restore is refused with a <see cref="System.Security.SecurityException"/>, unless the
+    /// operator allowed an unauthenticated pin: then only the file signature is checked, against
+    /// the pin read without its MAC, with a warning, and the pin must still exist.
     /// </summary>
-    private string? ResolvePinnedSpki(ModularCADbContext db, string name)
+    private void VerifyStaged(ModularCADbContext db, string name, KeystoreFile staged)
     {
         string? secondary = null;
         string? whyNot = null;
@@ -238,14 +247,27 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
         }
 
         if (secondary != null)
-            return KeystoreService.LoadVerifiedPinnedSpki(db, name, secondary);
+        {
+            KeystoreService.VerifyKeystoreRowAndFile(db, name, secondary, staged);
+            return;
+        }
 
+        if (!_allowUnauthenticatedPinOnRestore)
+            throw new System.Security.SecurityException(
+                $"The secondary passphrase for '{name}' could not be resolved ({whyNot}), so the restored database's SPKI pin MAC cannot be checked. "
+                + "Put keystore.yaml in place on the signer, or set MODULARCA_KEYSTORE_SECONDARY_PASSPHRASE, and restore again; "
+                + "--allow-unauthenticated-keystore-pin accepts the pin as it is. Nothing was replaced.");
+
+        var pinned = KeystoreService.GetPinnedSignerSpki(db, name);
+        if (string.IsNullOrEmpty(pinned))
+            throw new System.Security.SecurityException(
+                $"The database has no Keystores row with a pinned signer for '{name}'. Restore the application database the file belongs to first. Nothing was replaced.");
         Console.WriteLine(
             $"  [WARNING] Could not resolve the secondary passphrase for '{name}' ({whyNot}), " +
-            "so its SPKI pin could not be authenticated. Signature verification proceeds " +
-            "against an UNVERIFIED pin. Set MODULARCA_KEYSTORE_SECONDARY_PASSPHRASE or " +
-            "restore config/keystore.yaml before re-running to close this gap.");
-        return KeystoreService.GetPinnedSignerSpki(db, name);
+            "so its SPKI pin could not be authenticated. --allow-unauthenticated-keystore-pin was given: signature " +
+            "verification proceeds against an UNVERIFIED pin. The keystore cannot be unlocked until " +
+            "keystore.yaml or MODULARCA_KEYSTORE_SECONDARY_PASSPHRASE is in place.");
+        KeystoreService.VerifyKeystoreFileSignature(staged, db, pinned);
     }
 
     /// <summary>
@@ -265,22 +287,24 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
     /// matching the SPKI pinned for <c>ca-certs.keystore</c>. The pinned signer is not
     /// necessarily the first registered one, which is whatever came first out of the keystore
     /// file, usually the Root CA, and signing with the wrong one produces a keystore whose
-    /// signature no longer matches the pin.
+    /// signature no longer matches the pin. A missing pin, or one no registered signer matches,
+    /// is an <see cref="InvalidOperationException"/> before anything is written; the append
+    /// authenticates the pin itself.
     /// </summary>
     private (AsymmetricKeyParameter Signer, byte[] Der) ResolveSystemSigner(ModularCADbContext db)
     {
-        var (signer, der, _) = ResolveSigner(KeystoreService.GetPinnedSignerSpki(db, CertsKeystore), fallBackToFirst: true);
+        var (signer, der, _) = ResolveSigner(KeystoreService.GetPinnedSignerSpki(db, CertsKeystore));
         return (signer, der);
     }
 
     /// <summary>
     /// The registered signer whose SPKI is <paramref name="pinnedSpki"/>, with its exported key
-    /// and the SPKI SHA-256 of its certificate. With <paramref name="fallBackToFirst"/> a pin
-    /// that is missing or matches nothing falls back to the first registered signer, which is
-    /// what an older keystore with no pin needs; without it that is an
-    /// <see cref="InvalidOperationException"/>.
+    /// and the SPKI SHA-256 of its certificate. A pin that is missing or matches no registered
+    /// signer is an <see cref="InvalidOperationException"/>: it no longer falls back to the first
+    /// registered signer, which only an older keystore with no pin needed and which re-signed a
+    /// file that then no longer verified.
     /// </summary>
-    private (AsymmetricKeyParameter Signer, byte[] Der, string SpkiSha256Hex) ResolveSigner(string? pinnedSpki, bool fallBackToFirst)
+    private (AsymmetricKeyParameter Signer, byte[] Der, string SpkiSha256Hex) ResolveSigner(string? pinnedSpki)
     {
         var signers = _registry.GetSigners();
         if (signers.Count < 1)
@@ -298,9 +322,10 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
                 }
             }
         }
-        if (matched == null && !fallBackToFirst)
-            throw new InvalidOperationException("The signer pinned for the keystore is not among the keys the signer holds.");
-        matched ??= signers[0];
+        if (matched == null)
+            throw new InvalidOperationException(pinnedSpki == null
+                ? "The keystore has no pinned signer, so there is no system signer to re-sign it with. Nothing was written."
+                : "The signer pinned for the keystore is not among the keys the signer holds.");
 
         var handle = _registry.GetPrivateKeyFor(matched.PublicCertificate)
             ?? throw new InvalidOperationException("System signer private key handle is null");

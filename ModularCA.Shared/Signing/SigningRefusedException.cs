@@ -91,6 +91,8 @@ public enum SigningRefusalReason
     /// structure itself, this is the reason for fields it builds no certificate from: a
     /// certificate type, subject key or validity that does not parse, and any field that breaks
     /// one of the SSH CA key's rules (type, validity, principals, serial, options, subject key).
+    /// For <see cref="ISigningService.DecryptAsync"/>, an envelope that does not open to a
+    /// signed PKCS#10 request, whether it does not open or holds anything else.
     /// </summary>
     UntypedData,
 
