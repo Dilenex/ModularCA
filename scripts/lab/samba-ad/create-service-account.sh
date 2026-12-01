@@ -4,13 +4,13 @@
 #   ./create-service-account.sh svc-lab-msae 'password-modularca-generated'
 #   ./create-service-account.sh svc-lab-msae                 # keep the current password
 #
-# Leaves: an AES-only account with no expiry holding SPN=HTTP/ca4.maroongang.net (override
+# Leaves: an AES-only account with no expiry holding SPN=HTTP/ca.lab.example (override
 # with SPN=...). Prints the key version number so the ModularCA Keys tab can match it.
 set -euo pipefail
 
 ACCOUNT="${1:?account name, e.g. svc-lab-msae}"
 PASSWORD="${2:-}"
-SPN="${SPN:-HTTP/ca4.maroongang.net}"
+SPN="${SPN:-HTTP/ca.lab.example}"
 
 # Samba's base DN, from its own view of the domain.
 base_dn="$(samba-tool domain info 127.0.0.1 2>/dev/null | awk -F': ' '/^Domain *:/{print $2}' | sed 's/\./,DC=/g; s/^/DC=/')"

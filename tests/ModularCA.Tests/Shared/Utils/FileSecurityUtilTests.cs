@@ -1,3 +1,4 @@
+using ModularCA.Tests.TestUtils;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -216,7 +217,7 @@ public class FileSecurityUtilTests : IDisposable
     /// POSIX gave a read-only file its write bit back and overwrote it (the migrate tool's
     /// ConfigUpdateTests caught it on Linux).
     /// </summary>
-    [Fact]
+    [FilePermissionsFact]
     public void WriteOwnerOnly_refuses_a_file_its_owner_made_read_only()
     {
         var file = Path.Combine(_root, "db.yaml");

@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Continue'
-$url = 'https://ca4.maroongang.net/msae/staging-ca-r1'
+$url = 'https://ca.lab.example/msae/staging-ca-r1'
 "== identity: " + [Security.Principal.WindowsIdentity]::GetCurrent().Name
 pktmon stop 2>$null | Out-Null
 pktmon filter remove | Out-Null

@@ -100,6 +100,19 @@ public static class RestoreLock
         await command.ExecuteScalarAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Releases every advisory lock the session holds. Closing a connection releases them too,
+    /// but only once the server's backend has exited, which can trail the close; this does it
+    /// before the close returns.
+    /// </summary>
+    /// <param name="connection">The connection that holds them.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public static async Task UnlockAllAsync(NpgsqlConnection connection, CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand("SELECT pg_advisory_unlock_all()", connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     /// <summary>True when <paramref name="connection"/> is open and its session still answers.</summary>
     /// <param name="connection">A connection that holds a lock.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -531,7 +544,10 @@ public sealed class ServingDatabaseLock : IRestoreExclusion, IAsyncDisposable
         try { await dropped.DisposeAsync(); } catch (Exception) { /* it is gone either way */ }
     }
 
-    /// <summary>Stops the keeper and closes the connection, which releases the lock.</summary>
+    /// <summary>
+    /// Stops the keeper, releases the lock on its connection and closes it, so a restore started
+    /// right after this returns does not still find this node serving.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
@@ -541,7 +557,16 @@ public sealed class ServingDatabaseLock : IRestoreExclusion, IAsyncDisposable
         if (_keeper != null)
             try { await _keeper; } catch (Exception) { /* stopping */ }
         await _gate.WaitAsync();
-        try { await DropAsync(); }
+        try
+        {
+            if (_connection != null)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await RestoreLock.UnlockAllAsync(_connection, timeout.Token); }
+                catch (Exception) { /* closing releases it as well, a moment later */ }
+            }
+            await DropAsync();
+        }
         finally { _gate.Release(); }
         _stop.Dispose();
     }

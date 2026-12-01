@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Continue'
-$url = 'https://ca4.maroongang.net/msae/staging-ca-r1/cep'
+$url = 'https://ca.lab.example/msae/staging-ca-r1/cep'
 "== identity: " + [Security.Principal.WindowsIdentity]::GetCurrent().Name
 "== policy-server entries pushed by Group Policy"
 Get-ChildItem 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\PolicyServers' -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath | Select-Object URL, PolicyID, Flags, AuthFlags, Cost | Format-List | Out-String }

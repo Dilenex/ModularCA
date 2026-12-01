@@ -10,7 +10,7 @@ Names in this spike:
 
 | Name | What answers |
 |---|---|
-| `ca4.maroongang.net` | the host install (staging), as before |
+| `ca.lab.example` | the host install (staging), as before |
 | `ca.lab.msae.test` | the spike node, in the pod |
 
 Both resolve to the ca4 address; nginx tells them apart.
@@ -105,7 +105,7 @@ the node only its client certificate and pin; the unit files show where each vol
 
 Replace the `stream` block in the host's nginx configuration with `nginx-sni.conf`, then
 `nginx -t && systemctl reload nginx`. From this point `https://ca.lab.msae.test/` reaches the
-node and `https://ca4.maroongang.net/` still reaches the host install.
+node and `https://ca.lab.example/` still reaches the host install.
 
 ## 5. DNS and the forest
 

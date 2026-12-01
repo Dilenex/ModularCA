@@ -8,7 +8,7 @@
 # a failure; once /var/lib/samba/private/sam.ldb exists it only refreshes the lab accounts.
 #
 #   REALM=LAB.MSAE.TEST DOMAIN=LAB HOST_IP=192.168.1.10 ADMIN_PASSWORD='Lab-Admin-P@ss-1' \
-#     DNS_FORWARDER=1.1.1.1 SPN=HTTP/ca4.maroongang.net ./provision-dc.sh
+#     DNS_FORWARDER=1.1.1.1 SPN=HTTP/ca.lab.example ./provision-dc.sh
 #
 # What it leaves behind:
 #   - a domain controller dc1.<realm> serving DNS (forwarding everything else upstream, so the
@@ -24,7 +24,7 @@ DOMAIN="${DOMAIN:-LAB}"
 HOST_IP="${HOST_IP:?set HOST_IP to the static address of this host}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:?set ADMIN_PASSWORD for the domain Administrator}"
 DNS_FORWARDER="${DNS_FORWARDER:-1.1.1.1}"
-SPN="${SPN:-HTTP/ca4.maroongang.net}"
+SPN="${SPN:-HTTP/ca.lab.example}"
 SVC="${SVC:-svc-modularca-enroll}"
 DC_NAME="${DC_NAME:-dc1}"
 

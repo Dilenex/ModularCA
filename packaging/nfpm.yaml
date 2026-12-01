@@ -25,7 +25,7 @@ release: "1"
 
 section: net
 priority: optional
-maintainer: ModularCA <noreply@edwardssite.com>
+maintainer: Dilenex <edphemeral@dilenex.com>
 homepage: https://github.com/edphemeral/modularCA
 license: AGPL-3.0-only
 

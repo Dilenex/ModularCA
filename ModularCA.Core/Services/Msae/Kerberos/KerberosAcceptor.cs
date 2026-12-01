@@ -13,7 +13,7 @@ namespace ModularCA.Core.Services.Msae.Kerberos;
 /// </summary>
 /// <param name="Realm">Upper-case Kerberos realm, e.g. <c>CORP.CUSTOMER-A.LOCAL</c>.</param>
 /// <param name="SpaceId">The space the forest belongs to, or null for an instance realm; the isolation boundary.</param>
-/// <param name="ServicePrincipal">The SPN registered in the forest, e.g. <c>HTTP/ca4.maroongang.net</c>. Tickets for any other name are refused.</param>
+/// <param name="ServicePrincipal">The SPN registered in the forest, e.g. <c>HTTP/ca.lab.example</c>. Tickets for any other name are refused.</param>
 /// <param name="DnsDomain">Lower-case DNS domain used to build machine names and UPNs.</param>
 /// <param name="EnrollmentUserId">The ModularCA user whose capabilities the forest's principals act with.</param>
 /// <param name="EnrollmentUsername">That user's username, which the capability checks are made for.</param>

@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Continue'
 klist purge | Out-Null
-$base = 'https://ca4.maroongang.net/msae/<other-space-ca-label>'
+$base = 'https://ca.lab.example/msae/<other-space-ca-label>'
 "== identity: " + [Security.Principal.WindowsIdentity]::GetCurrent().Name
 "== whoami against <other-space-ca-label> with the LAB.MSAE.TEST machine ticket"
 $b = New-Object -ComObject WinHttp.WinHttpRequest.5.1
@@ -20,5 +20,5 @@ try {
 "== control: staging-ca-r1 still issues"
 $c = New-Object -ComObject WinHttp.WinHttpRequest.5.1
 $c.SetAutoLogonPolicy(0)
-$c.Open('GET', 'https://ca4.maroongang.net/msae/staging-ca-r1/whoami', $false); $c.Send()
+$c.Open('GET', 'https://ca.lab.example/msae/staging-ca-r1/whoami', $false); $c.Send()
 "status: " + $c.Status

@@ -17,7 +17,7 @@ set -euo pipefail
 
 MODE="${1:?password <pw> | keytab}"
 SVC="${SVC:-svc-modularca-enroll}"
-SPN="${SPN:-HTTP/ca4.maroongang.net}"
+SPN="${SPN:-HTTP/ca.lab.example}"
 REALM="${REALM:-$(grep -m1 'default_realm' /etc/krb5.conf | awk '{print $3}')}"
 
 case "$MODE" in

@@ -378,7 +378,7 @@ public class SignerJournalTests
         Assert.Equal((2, theirBytes + 1000), JournalLayout.SetAside(home));
     }
 
-    [Fact]
+    [FilePermissionsFact]
     public async Task A_home_that_cannot_be_written_leaves_the_journal_unavailable_and_says_why()
     {
         var world = SignerTestWorld.Create();

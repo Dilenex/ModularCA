@@ -86,7 +86,10 @@ public sealed class AuthRateLimitAndCsrfCookieTests
     {
         private readonly object _middleware;
         private readonly MethodInfo _invoke;
-        private readonly IPAddress _ip = IPAddress.Parse($"203.0.113.{Random.Shared.Next(1, 254)}");
+        private static int _next;
+
+        // An address no other limiter in this process is given, so no two share a budget.
+        private readonly IPAddress _ip = IPAddress.Parse($"2001:db8::{Interlocked.Increment(ref _next):x}");
 
         /// <summary>How many requests the limiter let through.</summary>
         public int Passed { get; private set; }

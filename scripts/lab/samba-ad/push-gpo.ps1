@@ -14,7 +14,7 @@
   by hand (HKLM\SOFTWARE\Microsoft\Cryptography\PolicyServers\<hash>), placed under the Policies
   key instead. PolicyId comes from the CEP GetPolicies response for the CA.
 
-    .\push-gpo.ps1 -CepUrl https://ca4.maroongang.net/msae/staging-ca-r1/cep `
+    .\push-gpo.ps1 -CepUrl https://ca.lab.example/msae/staging-ca-r1/cep `
                    -PolicyId '{C862CB48-E273-4B4F-8F85-9150C1D719E0}' -FriendlyName 'Staging CA R1 (ModularCA)'
 
   Then on any member: gpupdate /force; certutil -pulse. The space's root still has to be trusted;

@@ -28,7 +28,7 @@ public class KerberosRealmEntity
     [MaxLength(255)]
     public string DnsDomain { get; set; } = string.Empty;
 
-    /// <summary>The SPN registered on the forest's service account, e.g. <c>HTTP/ca4.maroongang.net</c>.</summary>
+    /// <summary>The SPN registered on the forest's service account, e.g. <c>HTTP/ca.lab.example</c>.</summary>
     [MaxLength(255)]
     public string ServicePrincipal { get; set; } = string.Empty;
 

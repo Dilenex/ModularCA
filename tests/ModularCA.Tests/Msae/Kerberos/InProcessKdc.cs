@@ -20,7 +20,7 @@ namespace ModularCA.Tests.Msae.Kerberos;
 /// </summary>
 public sealed class InProcessKdc
 {
-    public const string ServicePrincipal = "HTTP/ca4.maroongang.net";
+    public const string ServicePrincipal = "HTTP/ca.lab.example";
 
     private readonly KdcServer _kdc;
     private readonly ConcurrentDictionary<string, Principal> _principals = new(StringComparer.OrdinalIgnoreCase);

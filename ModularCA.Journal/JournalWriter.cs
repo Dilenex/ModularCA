@@ -359,6 +359,8 @@ public sealed class JournalWriter : IAsyncDisposable
         {
             var failure = ex as JournalUnavailableException ?? new JournalUnavailableException($"The journal could not take the record: {ex.Message}", ex);
             Abandon(failure.Message);
+            // As on success: whoever is told a record was refused and then asks sees the journal unavailable.
+            Publish();
             foreach (var request in batch)
                 request.Done.TrySetException(failure);
             while (reader.TryRead(out var queued))

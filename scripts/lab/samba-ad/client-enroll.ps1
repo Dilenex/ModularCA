@@ -28,7 +28,7 @@ param(
   [string]$DcIp,
   [string]$DnsDomain = 'lab.msae.test',
   [string]$RootCer,
-  [string]$CaHost = 'ca4.maroongang.net',
+  [string]$CaHost = 'ca.lab.example',
   [string]$CaLabel = 'staging-ca-r1',
   [string]$Template = 'LabDevice',
   [string]$InterfaceAlias = 'Ethernet'

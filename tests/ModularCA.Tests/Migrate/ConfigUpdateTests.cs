@@ -1,3 +1,4 @@
+using ModularCA.Tests.TestUtils;
 using ModularCA.Migrate;
 using ModularCA.Shared.Utils;
 using Xunit;
@@ -154,7 +155,7 @@ public class ConfigUpdateTests : IDisposable
         Assert.Contains("command line", result.Reason);
     }
 
-    [Fact]
+    [FilePermissionsFact]
     public void A_failure_to_write_is_reported_rather_than_thrown()
     {
         // The migration has already succeeded and been verified by this point. A configuration

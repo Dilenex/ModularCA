@@ -172,7 +172,7 @@ public class KerberosRealmServiceTests
         Assert.All(stored.Keys, k => Assert.DoesNotContain(password, k.ProtectedKey));
 
         var script = KerberosRealmService.SetupScript(stored, "Customer A", "https://ca4.example/msae/customer-a/cep", "svc-modularca-enroll", null);
-        Assert.Contains("setspn -S HTTP/ca4.maroongang.net svc-modularca-enroll", script);
+        Assert.Contains("setspn -S HTTP/ca.lab.example svc-modularca-enroll", script);
         Assert.Contains("CORP.CUSTOMER-A.LOCAL", script);
         Assert.Contains("https://ca4.example/msae/customer-a/cep", script);
         Assert.DoesNotContain(password, script);
@@ -198,7 +198,7 @@ public class KerberosRealmServiceTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => w.Service.DeleteAsync(realm.Id));
 
-        var second = await w.Service.CreateAsync(w.SpaceId, new KerberosRealmSpec("CORP.CUSTOMER-A2.LOCAL", null, "HTTP/ca4.maroongang.net", w.EnrollmentUser.Id));
+        var second = await w.Service.CreateAsync(w.SpaceId, new KerberosRealmSpec("CORP.CUSTOMER-A2.LOCAL", null, "HTTP/ca.lab.example", w.EnrollmentUser.Id));
         await w.Service.DeleteAsync(realm.Id); // another enabled realm now covers the CA
         Assert.Null(await w.Service.GetAsync(realm.Id));
         Assert.NotNull(await w.Service.GetAsync(second.Id));
