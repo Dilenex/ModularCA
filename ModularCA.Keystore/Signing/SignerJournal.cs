@@ -1008,7 +1008,7 @@ public sealed class SignerJournal : IAsyncDisposable
             {
                 var tbs = TbsCertificateList.GetInstance(Asn1Object.FromByteArray(holder.Tbs));
                 var crl = new Org.BouncyCastle.X509.X509Crl(CertificateList.GetInstance(new DerSequence(tbs, tbs.Signature, new DerBitString(holder.Signature))));
-                crl.Verify(caPublicKey);
+                SignatureVerification.VerifyCrl(crl, caPublicKey);
                 ok = true;
             }
         }

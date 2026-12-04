@@ -1,6 +1,5 @@
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
-using Org.BouncyCastle.Operators.Utilities;
 
 namespace ModularCA.Shared.Signing;
 
@@ -9,8 +8,8 @@ namespace ModularCA.Shared.Signing;
 /// certificate, CRL and OCSP generators keep working unchanged while the key they sign with is
 /// held by the signer. Collects the to-be-signed bytes the generator streams in and hands them
 /// to <see cref="ISigningService.SignAsync"/> once, with the context the caller supplied.
-/// Classical (RSA, ECDSA, EdDSA) and post-quantum (ML-DSA, SLH-DSA) algorithm names resolve
-/// through <see cref="DefaultSignatureAlgorithmFinder"/>.
+/// Classical (RSA, ECDSA, EdDSA), post-quantum (ML-DSA, SLH-DSA) and Composite ML-DSA algorithm
+/// names resolve through <see cref="SignatureAlgorithm.ToAlgorithmIdentifier"/>.
 /// </summary>
 public sealed class SigningServiceSignatureFactory : ISignatureFactory
 {
@@ -30,7 +29,7 @@ public sealed class SigningServiceSignatureFactory : ISignatureFactory
         _key = key ?? throw new ArgumentNullException(nameof(key));
         _algorithm = algorithm;
         _context = context ?? throw new ArgumentNullException(nameof(context));
-        _algorithmIdentifier = DefaultSignatureAlgorithmFinder.Instance.Find(algorithm.Name);
+        _algorithmIdentifier = algorithm.ToAlgorithmIdentifier();
     }
 
     /// <summary>The <see cref="AlgorithmIdentifier"/> the generator writes into the signed structure.</summary>

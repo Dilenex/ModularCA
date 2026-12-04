@@ -194,15 +194,18 @@ public class SignatureAlgorithmVocabularyTests
 
     /// <summary>
     /// The signature algorithms the profile editor offers: the literal in <c>keyPolicy.ts</c>,
-    /// with the shared SLH-DSA list it spreads in.
+    /// with the shared SLH-DSA list and the shared Composite ML-DSA list it spreads in, in that order.
     /// </summary>
     private static List<string> OfferedSignatureAlgorithms()
     {
         var source = ReadRepoFile(Path.Combine("modularca.adminui", "src", "pages", "profiles", "keyPolicy.ts"));
         var offered = ListLiteral(source, "export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS", '[', ']');
         var start = source.IndexOf("export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS", StringComparison.Ordinal);
-        if (source[start..source.IndexOf(']', start)].Contains("...SLH_DSA_SHA2_SETS", StringComparison.Ordinal))
+        var literal = source[start..source.IndexOf(']', start)];
+        if (literal.Contains("...SLH_DSA_SHA2_SETS", StringComparison.Ordinal))
             offered.AddRange(SlhDsaSetListTests.SharedFrontEndSets());
+        if (literal.Contains("...CONSOLE_COMPOSITE_ALGORITHMS", StringComparison.Ordinal))
+            offered.AddRange(ModularCA.Tests.PostQuantum.CompositeConsoleListTests.SharedFrontEndList());
         return offered;
     }
 

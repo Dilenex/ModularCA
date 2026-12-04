@@ -35,6 +35,11 @@ public static class MtlsChainValidator
     /// down into <c>ModularCA.Shared</c>; this method stays as the login path's entry point and
     /// is behaviourally unchanged.
     /// </para>
+    /// <para>
+    /// A post-quantum chain (<see cref="PlatformChainBuild.IsPostQuantumChain"/>) is decided there
+    /// by the managed validator, and with <paramref name="requireRevocationCheck"/> it is refused:
+    /// this entry point says nothing of a revocation gate of the caller's.
+    /// </para>
     /// </summary>
     public static bool ValidateAgainstCa(
         X509Certificate2 clientCert,
@@ -55,6 +60,15 @@ public static class MtlsChainValidator
     /// to check revocation on every platform. They do not change which certificates count as
     /// issued by the signing CA. Without the revocation requirement nothing more is read than
     /// before.
+    /// </para>
+    /// <para>
+    /// Every caller has already refused a credential whose certificate this instance's records
+    /// show revoked, on hold or not on record, or under a CA that is not in good standing
+    /// (<see cref="MtlsCredentialStatus.FindForAuthenticationAsync"/>), and says so to the
+    /// validator. For a post-quantum chain, which the operating system's engine is not asked
+    /// about and so cannot be checked online, those records are then what decides revocation
+    /// when <paramref name="requireRevocationCheck"/> is set; for every other chain the online
+    /// check is made as before.
     /// </para>
     /// </summary>
     /// <param name="db">The context to read the signing CA through.</param>
@@ -101,6 +115,7 @@ public static class MtlsChainValidator
         using var caCert = X509CertificateLoader.LoadCertificate(caCertFull.RawCertificate);
         using var caIssuers = await AnchorIssuerPath.LoadAsync(db, caCertFull, requireRevocationCheck: true);
         return X509ChainValidationUtil.ValidateAgainstAnchor(
-            clientCert, caCert, caIssuers.Certificates, requireRevocationCheck: true, out _);
+            clientCert, caCert, caIssuers.Certificates, requireRevocationCheck: true,
+            revocationDecidedByCallerRecords: true, out _);
     }
 }

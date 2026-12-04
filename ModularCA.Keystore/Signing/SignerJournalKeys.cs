@@ -28,7 +28,7 @@ internal sealed class HandleJournalKey : IJournalSigningKey
     public HandleJournalKey(IPrivateKeyHandle handle, AsymmetricKeyParameter publicKey)
     {
         _handle = handle ?? throw new ArgumentNullException(nameof(handle));
-        PublicKey = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(publicKey).GetDerEncoded();
+        PublicKey = KeyCodec.SubjectPublicKeyInfoOf(publicKey).GetDerEncoded();
         Algorithm = SignatureAlgorithm.ForPublicKey(publicKey).Name;
     }
 
@@ -84,7 +84,7 @@ internal static class SignerJournalKeys
                      ?? signers[0];
         var systemHandle = registry.GetPrivateKeyFor(system.PublicCertificate)
             ?? throw new JournalUnavailableException("The signer holds no private key for the system signing CA, so the journal's checkpoint key cannot be signed.");
-        var systemKey = new HandleJournalKey(systemHandle, system.PublicCertificate.GetPublicKey());
+        var systemKey = new HandleJournalKey(systemHandle, KeyCodec.PublicKeyOf(system.PublicCertificate));
         var instanceId = InstanceId(db, pinned) ?? Convert.ToHexStringLower(JournalSignatures.KeyHash(systemKey.PublicKey));
 
         var keys = new List<AsymmetricKeyParameter>();
@@ -94,7 +94,7 @@ internal static class SignerJournalKeys
             keys.AddRange(KeystoreService.LoadJournalKeys(path, yamlPath, db, log).Select(k => k.PrivateKey));
             if (keys.Count == 0)
             {
-                var made = Generate(system.PublicCertificate.GetPublicKey());
+                var made = Generate(KeyCodec.PublicKeyOf(system.PublicCertificate));
                 Store(path, yamlPath, db, made.Private, systemHandle, system.PublicCertificate);
                 keys.Add(made.Private);
                 log($"The journal's checkpoint key was made ({KeyAlgorithmPolicy.DetectKeyAlgorithm(made.Public)}) and stored in {KeyRef.JournalKeystore}.");
@@ -102,7 +102,7 @@ internal static class SignerJournalKeys
         }
         else
         {
-            keys.Add(Generate(system.PublicCertificate.GetPublicKey()).Private);
+            keys.Add(Generate(KeyCodec.PublicKeyOf(system.PublicCertificate)).Private);
             log("The system key is not exportable (a PKCS#11 key), so no keystore file can be signed for the journal's checkpoint key: "
                 + "a checkpoint key was made for this run and is held in memory; the system key signed for it on the token.");
         }
@@ -111,7 +111,7 @@ internal static class SignerJournalKeys
         foreach (var signer in signers)
         {
             if (registry.GetPrivateKeyFor(signer.PublicCertificate) is { } handle)
-                held.Add(new HandleJournalKey(handle, signer.PublicCertificate.GetPublicKey()));
+                held.Add(new HandleJournalKey(handle, KeyCodec.PublicKeyOf(signer.PublicCertificate)));
         }
 
         return new JournalWriterOptions
@@ -177,11 +177,11 @@ internal static class SignerJournalKeys
     {
         var systemDer = systemHandle.ExportPrivateKeyDer()
             ?? throw new JournalUnavailableException("The system signing CA's key could not be exported to sign the journal's keystore file.");
-        var keyDer = PrivateKeyInfoFactory.CreatePrivateKeyInfo(checkpointKey).GetDerEncoded();
+        var keyDer = KeyCodec.PrivateKeyInfoOf(checkpointKey).GetDerEncoded();
         try
         {
             KeystoreService.AppendOrCreateEntries(path, yamlPath, KeyRef.JournalKeystore, new[] { keyDer },
-                PrivateKeyFactory.CreateKey(systemDer), KeystoreService.ComputeSpkiSha256Hex(systemCertificate), db);
+                KeyCodec.PrivateKey(systemDer), KeystoreService.ComputeSpkiSha256Hex(systemCertificate), db);
         }
         finally
         {

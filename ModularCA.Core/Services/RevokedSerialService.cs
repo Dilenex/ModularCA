@@ -8,6 +8,7 @@ using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Errors;
 using ModularCA.Shared.Interfaces;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.X509;
@@ -371,7 +372,7 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
                 $"The certificate names another issuer ({supplied.IssuerDN}). This CA is {ca.Certificate.SubjectDN}.");
         try
         {
-            supplied.Verify(ca.Certificate.GetPublicKey());
+            SignatureVerification.VerifyCertificate(supplied, KeyCodec.PublicKeyOf(ca.Certificate));
         }
         catch (Exception ex)
         {

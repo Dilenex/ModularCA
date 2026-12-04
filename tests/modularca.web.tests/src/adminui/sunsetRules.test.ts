@@ -48,4 +48,27 @@ describe('sunset rules: rows', () => {
         expect(SUNSET_ALGORITHM_SUGGESTIONS.every((s) => sunsetAlgorithmWarning(s) === null && sunsetRuleError(`${s}:2030-01-01`) === null)).toBe(true);
         expect(hasRowErrors(sunsetRowsFromList(['SHA-256:2035-01-01']), SUNSET_COLUMNS)).toBe(false);
     });
+
+    it('takes a Composite ML-DSA name, offered or not, as a name the server compares with', () => {
+        for (const name of ['MLDSA65-ECDSA-P384-SHA512', 'mldsa65-rsa3072-pss-sha512', 'MLDSA87-Ed448-SHAKE256', 'MLDSA44-ECDSA-P256-SHA256']) {
+            expect(sunsetRuleError(`${name}:2040-01-01`)).toBeNull();
+            expect(sunsetAlgorithmWarning(name)).toBeNull();
+            expect(hasRowErrors(sunsetRowsFromList([`${name}:2040-01-01`]), SUNSET_COLUMNS)).toBe(false);
+        }
+        // The server names a composite key without "id-", and a made-up composite matches nothing.
+        expect(sunsetAlgorithmWarning('id-MLDSA65-ECDSA-P384-SHA512')).toMatch(/not a name/);
+        expect(sunsetAlgorithmWarning('MLDSA65-ECDSA-P384')).toMatch(/not a name/);
+        expect(sunsetAlgorithmWarning('Composite ML-DSA')).toMatch(/not a name/);
+    });
+
+    it('suggests the six composites a CA is offered, each with what it is made of', () => {
+        const suggestions = SUNSET_COLUMNS[0].suggestions!;
+        const composite = suggestions.filter((s) => s.value.startsWith('MLDSA'));
+        expect(composite.map((s) => s.value)).toEqual([
+            'MLDSA65-ECDSA-P256-SHA512', 'MLDSA65-ECDSA-P384-SHA512', 'MLDSA87-ECDSA-P384-SHA512',
+            'MLDSA65-Ed25519-SHA512', 'MLDSA65-RSA3072-PSS-SHA512', 'MLDSA65-RSA4096-PSS-SHA512',
+        ]);
+        expect(composite[1].label).toBe('MLDSA65-ECDSA-P384-SHA512 (ML-DSA-65 with ECDSA P-384)');
+        expect(suggestions.find((s) => s.value === 'RSA-2048')!.label).toBe('RSA-2048');
+    });
 });

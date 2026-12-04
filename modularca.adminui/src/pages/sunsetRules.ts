@@ -4,14 +4,15 @@
  *
  * Stored as `ALG:YYYY-MM-DD` strings. CertPolicyService splits each at its last colon and compares
  * ALG, ignoring case, with the request's key algorithm and size joined by a hyphen (`RSA-2048`,
- * `ECDSA-P-256`), its key algorithm alone (`RSA`, `Ed25519`, `ML-DSA-65`), or its signature
- * algorithm (`SHA1withRSA`). From the date on, issuance is refused; in the 90 days before, it
+ * `ECDSA-P-256`), its key algorithm alone (`RSA`, `Ed25519`, `ML-DSA-65`, a Composite ML-DSA name
+ * such as the ones the CA form offers), or its signature algorithm (`SHA1withRSA`). From the date on, issuance is refused; in the 90 days before, it
  * warns. The save-time check is ConfigInputRules.AlgorithmSunsetRuleError; shared cases:
  * tests/modularca.web.tests/src/adminui/sunset-rule-cases.json.
  */
 import type { RowTableColumn, TableRow } from '@shared/components/rowTable';
 import { filledRows } from '@shared/components/rowTable';
-import { POLICY_SIGNATURE_ALGORITHMS } from './settingsLists';
+import { isCompositeMlDsa } from '@shared/compositeMlDsa';
+import { POLICY_SIGNATURE_ALGORITHMS, policyAlgorithmLabel } from './settingsLists';
 
 export interface SunsetRow extends TableRow {
     algorithm: string;
@@ -39,6 +40,8 @@ export const validateSunsetAlgorithm = (raw: string): string | null => {
 export const sunsetAlgorithmWarning = (raw: string): string | null => {
     const v = raw.trim();
     if (!v || KNOWN.has(v.toLowerCase()) || /^RSA-\d+$/i.test(v) || /^\d+(\.\d+)+$/.test(v) || /^(ML-DSA|SLH-DSA)-/i.test(v)) return null;
+    // A Composite ML-DSA key is named whole, and its signature carries the same name: any of RFC 10073's algorithms is one the server compares with.
+    if (isCompositeMlDsa(v) && !/^id-/i.test(v)) return null;
     return `"${v}" is not a name the server compares with; it matches only a key algorithm, an algorithm-size pair such as RSA-2048, or a signature algorithm such as SHA256withRSA.`;
 };
 
@@ -75,7 +78,7 @@ export const sunsetRowsFromList = (list: readonly string[]): SunsetRow[] =>
 export const SUNSET_COLUMNS: readonly RowTableColumn<SunsetRow>[] = [
     {
         key: 'algorithm', label: 'Algorithm', kind: 'text', required: true, mono: true, placeholder: 'RSA-2048',
-        suggestions: SUNSET_ALGORITHM_SUGGESTIONS.map((value) => ({ value, label: value })),
+        suggestions: SUNSET_ALGORITHM_SUGGESTIONS.map((value) => ({ value, label: policyAlgorithmLabel(value) })),
         validate: (v) => validateSunsetAlgorithm(v), warn: (v) => sunsetAlgorithmWarning(v),
     },
     { key: 'date', label: 'Sunset date', kind: 'date', required: true, width: '11rem', validate: (v) => validateSunsetDate(v) },

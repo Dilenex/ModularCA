@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Chevron } from '@shared/components/Chevron';
+import { algorithmDisplay } from '@shared/compositeMlDsa';
 import { apiGet } from '../api/client';
 import { useTablePrefs } from '@shared/context/TablePrefsContext';
 
@@ -291,7 +292,7 @@ const LogPanel: React.FC = () => {
                                         {selectedLog.keyAlgorithm && (
                                             <>
                                                 <span className="text-ink-muted">Key</span>
-                                                <span className="text-ink">{selectedLog.keyAlgorithm} {selectedLog.keySize}</span>
+                                                <span className="text-ink">{algorithmDisplay(selectedLog.keyAlgorithm, selectedLog.keySize)}</span>
                                             </>
                                         )}
                                         {selectedLog.caLabel && (

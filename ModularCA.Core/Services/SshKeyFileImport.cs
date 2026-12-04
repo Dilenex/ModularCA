@@ -315,7 +315,7 @@ public sealed class SshKeyFileImport
                 continue;
             try
             {
-                if (SshPublicKey.FromKeyParameter(PublicKeyFactory.CreateKey(info.PublicKeyDer)).Equals(publicKey))
+                if (SshPublicKey.FromKeyParameter(KeyCodec.PublicKey(info.PublicKeyDer)).Equals(publicKey))
                     return true;
             }
             catch (Exception ex) when (ex is ArgumentException or FormatException or IOException)

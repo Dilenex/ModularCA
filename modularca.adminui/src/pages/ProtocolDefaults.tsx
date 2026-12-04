@@ -12,6 +12,7 @@ import {
     builtInChoiceLabel, defaultableProfiles, removeLabel, setAsideNotice, sourceLine,
     type DefaultableProfile, type ProtocolDefault,
 } from './protocolDefaultsModel';
+import { classicalOnlyNotice } from './protocolAdvisories';
 
 /**
  * What one protocol starts with on a CA created from now on, for the instance or for one space:
@@ -106,6 +107,7 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({ protocol, spaceId, 
                         detail: `A new CA starts with these ${protocol} settings. CAs that already exist keep their own: select a CA to change them. A space's defaults replace the instance's for CAs created in that space.`,
                     }}
                 />
+                {classicalOnlyNotice(protocol) && <InlineNotice severity="info" notice={classicalOnlyNotice(protocol)} />}
                 {error && <InlineNotice notice={error} />}
                 {!error && !item && <p className="text-sm text-ink-muted">Loading the defaults...</p>}
                 {item && (

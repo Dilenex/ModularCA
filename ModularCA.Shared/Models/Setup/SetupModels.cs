@@ -51,7 +51,10 @@ public class SetupRootCa
     /// <summary>2-letter country code (optional).</summary>
     public string? Country { get; set; }
 
-    /// <summary>Key algorithm: RSA, ECDSA, Ed25519, etc.</summary>
+    /// <summary>
+    /// Key algorithm: RSA, ECDSA, Ed25519, ML-DSA, SLH-DSA, or a Composite ML-DSA algorithm by its
+    /// product name (e.g. <c>MLDSA65-ECDSA-P384-SHA512</c>), which has no key size.
+    /// </summary>
     [System.Text.Json.Serialization.JsonPropertyName("keyAlgorithm")]
     public string Algorithm { get; set; } = "ECDSA";
 
@@ -63,6 +66,7 @@ public class SetupRootCa
     ///   <item><c>"P-256"</c>, <c>"P-384"</c>, <c>"P-521"</c> (or <c>"256"</c>/<c>"384"</c>/<c>"521"</c>) for ECDSA</item>
     ///   <item><c>null</c> / empty for Ed25519 / Ed448 (no parameter)</item>
     ///   <item><c>null</c> / empty for ML-DSA / SLH-DSA when the variant is encoded in <see cref="Algorithm"/> (e.g. <c>"SLH-DSA-SHA2-128F"</c>)</item>
+    ///   <item><c>null</c> / empty for a Composite ML-DSA algorithm; anything sent is ignored</item>
     /// </list>
     /// Bootstrap readers convert this to the int form expected by
     /// <c>CertificateRequestModel.KeySize</c> via <see cref="SetupKeySizeParser.ParseToInt"/>.
@@ -367,11 +371,14 @@ public static class SetupKeySizeParser
     /// Parses a setup-wizard key-size string for the given algorithm into the integer form the
     /// bootstrap certificate-request pipeline expects. Null / empty strings fall back to the
     /// algorithm's natural default (RSA → 3072, the smallest RSA key a new CA may have; ECDSA →
-    /// 256; everything else → 0).
+    /// 256; everything else → 0). A Composite ML-DSA name (<c>MLDSA65-ECDSA-P384-SHA512</c>) has
+    /// no size: 0 whatever rides beside it.
     /// </summary>
     public static int ParseToInt(string algorithm, string? keySize)
     {
         var upper = (algorithm ?? string.Empty).ToUpperInvariant();
+        if (IsComposite(algorithm))
+            return 0;
 
         if (string.IsNullOrWhiteSpace(keySize))
         {
@@ -411,11 +418,15 @@ public static class SetupKeySizeParser
     /// with the parameter set in <see cref="SetupRootCa.KeySize"/> (e.g. <c>"65"</c>,
     /// <c>"128f"</c>) — into the fully-qualified BouncyCastle name (<c>"ML-DSA-65"</c>,
     /// <c>"SLH-DSA-SHA2-128F"</c>). Algorithms whose variant is not carried in keySize
-    /// (RSA, ECDSA, Ed25519, Ed448, already-qualified PQC names) pass through unchanged.
+    /// (RSA, ECDSA, Ed25519, Ed448, already-qualified PQC names) pass through unchanged. A
+    /// Composite ML-DSA algorithm (RFC 10073) arrives whole as its name and leaves as its product
+    /// name (<c>MLDSA65-ECDSA-P384-SHA512</c>), whatever the key size field holds.
     /// </summary>
     public static string ResolveAlgorithm(string algorithm, string? keySize)
     {
         if (string.IsNullOrWhiteSpace(algorithm)) return algorithm ?? string.Empty;
+        if (ModularCA.Shared.Signing.Composite.CompositeMlDsaAlgorithm.FindByName(algorithm.Trim()) is { } composite)
+            return composite.ProductName;
         var upper = algorithm.ToUpperInvariant();
 
         if (upper == "ML-DSA" && !string.IsNullOrWhiteSpace(keySize))
@@ -441,4 +452,7 @@ public static class SetupKeySizeParser
 
         return algorithm;
     }
+
+    private static bool IsComposite(string? algorithm)
+        => !string.IsNullOrWhiteSpace(algorithm) && ModularCA.Shared.Signing.Composite.CompositeMlDsaAlgorithm.FindByName(algorithm.Trim()) is not null;
 }

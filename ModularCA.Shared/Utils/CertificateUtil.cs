@@ -1,5 +1,7 @@
 ﻿using ModularCA.Shared.Models;
 using ModularCA.Shared.Models.Csr;
+using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.Pkcs;
 using Org.BouncyCastle.Asn1.X509;
@@ -100,7 +102,7 @@ public static class CertificateUtil
         // Key Algorithm & Size — mirrors the CSR parser so cert detail/list views
         // surface the same algorithm names. Previously left blank, which is why
         // public/admin cert views showed an empty algorithm field.
-        var pubKey = cert.GetPublicKey();
+        var pubKey = KeyCodec.PublicKeyOf(cert);
         info.KeyAlgorithm = pubKey switch
         {
             Org.BouncyCastle.Crypto.Parameters.RsaKeyParameters => "RSA",
@@ -110,6 +112,7 @@ public static class CertificateUtil
             Org.BouncyCastle.Crypto.Parameters.Ed448PublicKeyParameters => "Ed448",
             Org.BouncyCastle.Crypto.Parameters.MLDsaPublicKeyParameters mlDsa => mlDsa.Parameters.Name,
             Org.BouncyCastle.Crypto.Parameters.SlhDsaPublicKeyParameters slhDsa => slhDsa.Parameters.Name,
+            CompositeMlDsaPublicKey composite => composite.Algorithm.ProductName,
             _ => "Unknown"
         };
 
@@ -252,7 +255,7 @@ public static class CertificateUtil
         }
 
         // Key Algorithm & Size
-        var pubKey = PublicKeyFactory.CreateKey(info.SubjectPublicKeyInfo);
+        var pubKey = KeyCodec.PublicKey(info.SubjectPublicKeyInfo);
         response.KeyAlgorithm = pubKey switch
         {
             Org.BouncyCastle.Crypto.Parameters.RsaKeyParameters => "RSA",
@@ -262,6 +265,7 @@ public static class CertificateUtil
             Org.BouncyCastle.Crypto.Parameters.Ed448PublicKeyParameters => "Ed448",
             Org.BouncyCastle.Crypto.Parameters.MLDsaPublicKeyParameters mlDsa => mlDsa.Parameters.Name,
             Org.BouncyCastle.Crypto.Parameters.SlhDsaPublicKeyParameters slhDsa => slhDsa.Parameters.Name,
+            CompositeMlDsaPublicKey composite => composite.Algorithm.ProductName,
             _ => "Unknown"
         };
 
@@ -339,7 +343,7 @@ public static class CertificateUtil
         // Verify CSR signature
         try
         {
-            response.Valid = csr.Verify();
+            response.Valid = SignatureVerification.VerifyRequest(csr);
         }
         catch
         {
@@ -349,6 +353,50 @@ public static class CertificateUtil
 
         response.ValidationErrors = errors;
         return response;
+    }
+
+    /// <summary>
+    /// <see cref="ParseCsr"/> for a request that arrives from outside: reads it and checks that it
+    /// is signed by the key it asks to have certified. A request over a Composite ML-DSA key is
+    /// signed only when both halves of its signature verify. A request that cannot be read, a
+    /// key that does not decode included, or whose signature does not verify is refused with
+    /// <see cref="ModularCA.Shared.Errors.InvalidRequestException"/>, which the API answers 400
+    /// and a protocol with its own refusal.
+    /// </summary>
+    /// <param name="pem">The PKCS#10 as PEM.</param>
+    /// <exception cref="ModularCA.Shared.Errors.InvalidRequestException">
+    /// The request cannot be read (<see cref="ModularCA.Shared.Errors.ErrorCodes.CsrUnreadable"/>) or is not signed by
+    /// its own key (<see cref="ModularCA.Shared.Errors.ErrorCodes.CsrSignatureInvalid"/>).
+    /// </exception>
+    public static ParsedCsrInfo ParseSignedCsr(string pem)
+    {
+        ParsedCsrInfo parsed;
+        Pkcs10CertificationRequest? request;
+        try
+        {
+            parsed = ParseCsr(pem);
+            using var reader = new StringReader(pem);
+            request = new PemReader(reader).ReadObject() as Pkcs10CertificationRequest;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            throw new ModularCA.Shared.Errors.InvalidRequestException(
+                $"The CSR could not be read ({ex.GetType().Name}).", ModularCA.Shared.Errors.ErrorCodes.CsrUnreadable);
+        }
+
+        bool signedByItsKey;
+        try
+        {
+            signedByItsKey = request is not null && SignatureVerification.VerifyRequest(request);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            signedByItsKey = false;
+        }
+        if (!signedByItsKey)
+            throw new ModularCA.Shared.Errors.InvalidRequestException(
+                "CSR signature verification failed. The CSR may be corrupted or tampered with.", ModularCA.Shared.Errors.ErrorCodes.CsrSignatureInvalid);
+        return parsed;
     }
 
     public static ParsedCsrInfo ParseCsr(string pem)
@@ -364,7 +412,7 @@ public static class CertificateUtil
         var subject = info.Subject.ToString();
 
         // Key Algorithm & Size
-        var pubKey = PublicKeyFactory.CreateKey(info.SubjectPublicKeyInfo);
+        var pubKey = KeyCodec.PublicKey(info.SubjectPublicKeyInfo);
         string keyAlgorithm = pubKey switch
         {
             Org.BouncyCastle.Crypto.Parameters.RsaKeyParameters => "RSA",
@@ -374,6 +422,7 @@ public static class CertificateUtil
             Org.BouncyCastle.Crypto.Parameters.Ed448PublicKeyParameters => "Ed448",
             Org.BouncyCastle.Crypto.Parameters.MLDsaPublicKeyParameters mlDsa => mlDsa.Parameters.Name,
             Org.BouncyCastle.Crypto.Parameters.SlhDsaPublicKeyParameters slhDsa => slhDsa.Parameters.Name,
+            CompositeMlDsaPublicKey composite => composite.Algorithm.ProductName,
             _ => "Unknown"
         };
         string keySize = "";
@@ -465,6 +514,8 @@ public static class CertificateUtil
 
     private static string MapSignatureAlgorithmOidToName(string oidOrName)
     {
+        if (CompositeMlDsaAlgorithm.FindByOid(oidOrName) is { } composite)
+            return composite.ProductName;
         return SignatureAlgorithmOidToName.TryGetValue(oidOrName, out var name) ? name : oidOrName;
     }
 
@@ -485,6 +536,19 @@ public static class CertificateUtil
             CertificateProfileId = certificateProfileId,
             SigningProfileId = signingProfileId
         };
+    }
+
+    /// <summary>
+    /// The name of the algorithm <paramref name="certificate"/> is signed with: BouncyCastle's
+    /// <c>SigAlgName</c>, except that a Composite ML-DSA signature (RFC 10073), which
+    /// BouncyCastle does not name, is given its product name.
+    /// </summary>
+    public static string SignatureAlgorithmNameOf(X509Certificate certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        if (CompositeMlDsaAlgorithm.FindByOid(certificate.SigAlgOid) is { } composite)
+            return composite.ProductName;
+        return certificate.SigAlgName;
     }
 
     public static byte[] ParseCrlFromPem(string pem)
@@ -515,11 +579,15 @@ public static class CertificateUtil
     /// X509Certificate.SigAlgName may return "SHA-256withECDSA" but the factory
     /// needs "SHA256withECDSA" (no hyphens in the hash prefix).
     /// Post-quantum algorithm names (ML-DSA-*, SLH-DSA-*) are preserved as-is
-    /// because their hyphens are part of the canonical name.
+    /// because their hyphens are part of the canonical name, and so is a Composite
+    /// ML-DSA name (MLDSA65-ECDSA-P384-SHA512, with or without <c>id-</c>).
     /// </summary>
     public static string NormalizeSigAlgName(string sigAlgName)
     {
         if (string.IsNullOrEmpty(sigAlgName))
+            return sigAlgName;
+
+        if (CompositeMlDsaAlgorithm.FindByName(sigAlgName) is not null)
             return sigAlgName;
 
         var upper = sigAlgName.ToUpperInvariant();

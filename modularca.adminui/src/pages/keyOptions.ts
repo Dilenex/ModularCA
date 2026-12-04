@@ -1,4 +1,8 @@
 import type { ServerKeyOption, ServerKeyRefusal } from '@shared/generated';
+import {
+    COMPOSITE_HIGH_COMPUTE_NOTICE, COMPOSITE_WHAT_IT_IS,
+    compositeDescription, compositeDetail, compositeOptionLabel, isCompositeMlDsa, isHighComputeComposite,
+} from '@shared/compositeMlDsa';
 
 /**
  * The key choice of the certificate request form's "Generate key pair" path. The server says
@@ -48,14 +52,43 @@ export function chooseAlgorithm(options: readonly ServerKeyOption[], algorithm: 
     return first ? { algorithm, keySize: first.keySize ?? null } : null;
 }
 
-/** `keySize` as the request handlers read it: the algorithm's own name where there is no size. */
+/**
+ * `keySize` as the request handlers read it: the algorithm's own name where there is no size,
+ * which is every algorithm but RSA and ECDSA, a Composite ML-DSA one included.
+ */
 export function requestKeySize(choice: KeyChoice): string {
     return choice.keySize ?? choice.algorithm;
 }
 
-/** "RSA 2048", "ECDSA P-256", "Ed25519". */
+/** "RSA 2048", "ECDSA P-256", "Ed25519"; a Composite ML-DSA key by what it is made of. */
 export function keyLabel(key: KeyLike): string {
+    if (isCompositeMlDsa(key.algorithm)) return compositeDescription(key.algorithm);
     return key.keySize ? `${key.algorithm} ${key.keySize}` : key.algorithm;
+}
+
+/** An algorithm as the picker's option reads: a composite by what it is made of, any other by its name. */
+export function algorithmOptionLabel(algorithm: string): string {
+    return compositeOptionLabel(algorithm);
+}
+
+/** The amber warning under the picker while a composite key is chosen for a certificate. */
+export const COMPOSITE_SUBJECT_KEY_WARNING =
+    'Composite ML-DSA is experimental. Only software that knows the algorithm can use or check a certificate with this key, '
+    + 'and no browser or mainstream TLS stack does. Choose it only for clients you have tested.';
+
+/**
+ * The lines under the algorithm picker for the chosen key: nothing for a classical or pure
+ * post-quantum key; for a composite, its name with what it is made of, the warning, and the high
+ * compute notice when its RSA half makes it slow to generate.
+ */
+export function keyChoiceHints(choice: KeyChoice | null): { tone: 'muted' | 'warn'; text: string }[] {
+    if (!choice || !isCompositeMlDsa(choice.algorithm)) return [];
+    const hints: { tone: 'muted' | 'warn'; text: string }[] = [
+        { tone: 'muted', text: `${choice.algorithm}: ${compositeDetail(choice.algorithm)}. ${COMPOSITE_WHAT_IT_IS}` },
+        { tone: 'warn', text: COMPOSITE_SUBJECT_KEY_WARNING },
+    ];
+    if (isHighComputeComposite(choice.algorithm)) hints.push({ tone: 'warn', text: COMPOSITE_HIGH_COMPUTE_NOTICE });
+    return hints;
 }
 
 /** The refused keys under the reason each was refused for, reasons in first-seen order. */

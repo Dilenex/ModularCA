@@ -102,7 +102,7 @@ public sealed partial class InProcessSigningService
             var parsed = TryParse(candidate.Row);
             if (parsed == null)
                 continue;
-            var spki = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(parsed.GetPublicKey()).GetDerEncoded();
+            var spki = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(parsed)).GetDerEncoded();
             if (!spki.AsSpan().SequenceEqual(shape.SubjectPublicKeyInfo))
                 continue;
             if (renewed != null)
@@ -137,7 +137,7 @@ public sealed partial class InProcessSigningService
         }
         try
         {
-            current.Verify(owner.Certificate.GetPublicKey());
+            SignatureVerification.VerifyCertificate(current, KeyCodec.PublicKeyOf(owner.Certificate));
         }
         catch (Exception ex) when (ex is GeneralSecurityException or InvalidOperationException or ArgumentException)
         {

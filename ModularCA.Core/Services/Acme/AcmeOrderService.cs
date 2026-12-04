@@ -162,11 +162,13 @@ public class AcmeOrderService(
     /// <para>
     /// Every refusal below reaches the client as one RFC 8555 problem document, because that is
     /// what the controller has always rendered a failed finalize as: 403 with type
-    /// <c>urn:ietf:params:acme:error:orderNotReady</c> and a fixed detail. The exception is a
+    /// <c>urn:ietf:params:acme:error:orderNotReady</c> and a fixed detail. The exceptions are a
     /// <see cref="ModularCA.Shared.Errors.CertificatePolicyViolationException"/>, a key or CSR the
     /// certificate policy refuses, which the controller answers 400 <c>badPublicKey</c> or
-    /// <c>badCSR</c>. The sentence a refusal carries is for the log and the ACME audit tab, and
-    /// the order state machine is what the client reads instead.
+    /// <c>badCSR</c>, and a CSR that cannot be read or is not signed by its own key
+    /// (<see cref="ReadFinalizeCsr"/>), which it answers 400 <c>badCSR</c>. The sentence a refusal
+    /// carries is for the log and the ACME audit tab, and the order state machine is what the
+    /// client reads instead.
     /// </para>
     /// <para>
     /// Every refusal after the order moved to processing, the key policy included, leaves the
@@ -210,10 +212,7 @@ public class AcmeOrderService(
         var pipelineAudited = false;
         try
         {
-            // Decode the base64url CSR to DER, then convert to PEM
-            var csrDer = Base64UrlDecode(csrBase64Url);
-            var csrPem = CertificateUtil.ConvertDerToPem(csrDer, "CERTIFICATE REQUEST");
-            var parsedCsr = CertificateUtil.ParseCsr(csrPem);
+            var (csrPem, parsedCsr) = ReadFinalizeCsr(csrBase64Url);
 
             // The order must have been placed at the CA that finalizes it, so an authorization
             // validated under one CA's policy (say a lab CA allowing private addresses) is never
@@ -237,7 +236,7 @@ public class AcmeOrderService(
 
             // The system key policy, before CAA and the pipeline; issuance checks it again.
             KeyAlgorithmPolicy.EnsureSubjectKeyAllowed(
-                Org.BouncyCastle.Security.PublicKeyFactory.CreateKey(parsedCsr.PublicKeyDer
+                ModularCA.Shared.Signing.KeyCodec.PublicKey(parsedCsr.PublicKeyDer
                     ?? throw new InvalidOperationException("The CSR carries no public key.")));
 
             // CAA record check (RFC 8659 / RFC 8555 §7.4.2)
@@ -706,6 +705,40 @@ public class AcmeOrderService(
 
         return dto;
     }
+
+    /// <summary>
+    /// Reads the base64url PKCS#10 of a finalize and checks that it is signed by the key it asks
+    /// to have certified; a request over a Composite ML-DSA key is signed only when both halves
+    /// of its signature verify. A CSR that cannot be read, a key that does not decode included,
+    /// or whose signature does not verify is refused with <see cref="ModularCA.Shared.Errors.InvalidRequestException"/>,
+    /// which the controller answers 400 <c>badCSR</c> (RFC 8555 section 7.4). Nothing has been
+    /// written for the request when it is refused here.
+    /// </summary>
+    /// <param name="csrBase64Url">The <c>csr</c> member of the finalize payload.</param>
+    /// <returns>The request as PEM and what it asks for.</returns>
+    internal static (string CsrPem, CertificateUtil.ParsedCsrInfo Parsed) ReadFinalizeCsr(string csrBase64Url)
+    {
+        string csrPem;
+        try
+        {
+            csrPem = CertificateUtil.ConvertDerToPem(Base64UrlDecode(csrBase64Url), "CERTIFICATE REQUEST");
+        }
+        catch (FormatException)
+        {
+            throw new ModularCA.Shared.Errors.InvalidRequestException(
+                "The CSR is not base64url.", ModularCA.Shared.Errors.ErrorCodes.CsrUnreadable);
+        }
+        return (csrPem, CertificateUtil.ParseSignedCsr(csrPem));
+    }
+
+    /// <summary>
+    /// Whether a refusal is of the CSR itself: one that cannot be read, or whose signature does
+    /// not verify under the key it asks to have certified (both halves, for a Composite ML-DSA
+    /// key). RFC 8555 section 7.4 answers those with <c>badCSR</c>.
+    /// </summary>
+    /// <param name="refusal">The refusal a finalize threw.</param>
+    public static bool RefusesTheCsr(ModularCA.Shared.Errors.InvalidRequestException refusal)
+        => refusal.Code is ModularCA.Shared.Errors.ErrorCodes.CsrSignatureInvalid or ModularCA.Shared.Errors.ErrorCodes.CsrUnreadable;
 
     private static byte[] Base64UrlDecode(string input)
     {

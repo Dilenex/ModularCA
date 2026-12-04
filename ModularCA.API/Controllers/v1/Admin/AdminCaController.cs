@@ -640,7 +640,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             // Enforce central key-algorithm policy before touching the service layer
             if (!KeyAlgorithmPolicy.IsAllowed(request.KeyAlgorithm, request.KeySize))
-                return BadRequest(new { error = $"Key algorithm '{request.KeyAlgorithm}' with size/curve '{request.KeySize}' is not permitted. Allowed: RSA 3072/4096/7680/8192, ECDSA P-256/P-384/P-521, Ed25519, ML-DSA-44/65/87, SLH-DSA-*." });
+                return BadRequest(new { error = $"Key algorithm '{request.KeyAlgorithm}' with size/curve '{request.KeySize}' is not permitted. Allowed: {KeyAlgorithmPolicy.AllowedCaKeysText}." });
             // A new CA's RSA key is at least 3072 bits; refused before any ceremony is opened.
             if (CaKeyPolicy.RefusalForNewCa(request.KeyAlgorithm, request.KeySize) is { } keyRefusal)
                 return BadRequest(new { error = keyRefusal });
@@ -968,7 +968,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                     {
                         var parsed = CertificateUtil.ParseFromPem(row.Pem);
                         keyId ??= Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
-                            Org.BouncyCastle.X509.SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(parsed.GetPublicKey()).GetDerEncoded()));
+                            ModularCA.Shared.Signing.KeyCodec.SubjectPublicKeyInfoOf(ModularCA.Shared.Signing.KeyCodec.PublicKeyOf(parsed)).GetDerEncoded()));
                         sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(parsed.GetEncoded()));
                     }
                     catch (Exception)
@@ -1097,7 +1097,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             // Enforce central key-algorithm policy before touching the service layer
             if (!KeyAlgorithmPolicy.IsAllowed(request.KeyAlgorithm, request.KeySize))
-                return BadRequest(new { error = $"Key algorithm '{request.KeyAlgorithm}' with size/curve '{request.KeySize}' is not permitted. Allowed: RSA 3072/4096/7680/8192, ECDSA P-256/P-384/P-521, Ed25519, ML-DSA-44/65/87, SLH-DSA-*." });
+                return BadRequest(new { error = $"Key algorithm '{request.KeyAlgorithm}' with size/curve '{request.KeySize}' is not permitted. Allowed: {KeyAlgorithmPolicy.AllowedCaKeysText}." });
             // A new CA's RSA key is at least 3072 bits; refused before any ceremony is opened.
             if (CaKeyPolicy.RefusalForNewCa(request.KeyAlgorithm, request.KeySize) is { } keyRefusal)
                 return BadRequest(new { error = keyRefusal });

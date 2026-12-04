@@ -6,6 +6,7 @@ using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Signing;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -264,7 +265,7 @@ public class ComplianceScanJob : SingletonCronJob
         // 1. Weak RSA key check
         if (bcCert != null)
         {
-            var pubKey = bcCert.GetPublicKey();
+            var pubKey = KeyCodec.PublicKeyOf(bcCert);
             if (pubKey is RsaKeyParameters rsaKey)
             {
                 var keySize = rsaKey.Modulus.BitLength;

@@ -34,6 +34,7 @@ export const mtls: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'PKCS#12 file download. Password returned in X-Pkcs12-Password response header.',
+        notes: 'The client key is RSA 2048, whatever key the CA has. Choose a CA whose chain is classical: where the server runs on Windows, a TLS handshake that presents a certificate signed by an ML-DSA or Composite ML-DSA CA fails inside the operating system\'s TLS stack, so the sign-in never reaches the server\'s own check (measured on Windows 11, Schannel, .NET 10; Linux is unmeasured).',
     },
     {
         method: 'GET',

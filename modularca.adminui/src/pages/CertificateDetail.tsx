@@ -7,8 +7,9 @@ import { Link, useParams, useNavigate } from 'react-router-dom';
 import { apiGet, apiPost, apiDelete, apiPostWithMfa, apiDeleteWithMfa, apiBlob } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
-import { StatusBadge } from '@shared/components/cards/StatusBadge';
+import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { COMPOSITE_EXPERIMENTAL_LABEL, algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import { actionButton, actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
 import CertificateReissueModal from '../components/CertificateReissueModal';
 import { DetailPage, DetailSection } from '../components/DetailPage';
@@ -21,6 +22,12 @@ import { canReissue, capitalize, channelNote, expiryHandling, expiryHandlingNote
 function formatDate(d: string | null) {
     if (!d) return '-';
     return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+/** A key or signature algorithm for a detail field: a Composite ML-DSA name with both halves and the experimental label. */
+function algorithmField(algorithm: string | null | undefined, keySize?: string | number | null): React.ReactNode {
+    const text = algorithmDisplay(algorithm, keySize);
+    if (!text || !isCompositeMlDsa(algorithm)) return text;
+    return <span className="inline-flex flex-wrap items-center gap-2">{text}<Tag label={COMPOSITE_EXPERIMENTAL_LABEL} /></span>;
 }
 function certStatus(cert: any): 'active' | 'revoked' | 'expired' {
     if (cert.revoked) return 'revoked';
@@ -403,8 +410,8 @@ const CertificateDetail: React.FC = () => {
                                     <DetailField label="Expiry Warning" value={`Warns from ${formatDate(cert.expiryWarningAt)}`} />
                                     {cert.expiryAlertAt && <DetailField label="Expiry Alert" value={`Alert from ${formatDate(cert.expiryAlertAt)}`} />}
                                 </>)}
-                            <DetailField label="Key Algorithm" value={[cert.keyAlgorithm, cert.keySize].filter(Boolean).join(' ')} />
-                            <DetailField label="Signature Algorithm" value={cert.signatureAlgorithm} />
+                            <DetailField label="Key Algorithm" value={algorithmField(cert.keyAlgorithm, cert.keySize)} />
+                            <DetailField label="Signature Algorithm" value={algorithmField(cert.signatureAlgorithm)} />
                         </div>
                     </div>
                     {thumbprints ? thumbprints.map((tp) => <DetailField key={tp.label} label={`Thumbprint (${tp.label})`} value={tp.value} mono />)

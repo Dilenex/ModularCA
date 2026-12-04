@@ -54,7 +54,8 @@ export const SunsetRulesEditor: React.FC<{ value: unknown; onChange: (rules: str
             <FieldHint id="cert-policy-sunset-hint">
                 From the date on, issuance with that algorithm is refused; in the 90 days before, it is allowed with a warning, so sunsets can be
                 entered years ahead. The algorithm is compared, ignoring case, with the key algorithm and size (RSA-2048, ECDSA-P-256), the key
-                algorithm alone (RSA, Ed25519, ML-DSA-65) or the signature algorithm (SHA1withRSA).
+                algorithm alone (RSA, Ed25519, ML-DSA-65, or a Composite ML-DSA name such as MLDSA65-ECDSA-P384-SHA512, which has no size) or the
+                signature algorithm (SHA1withRSA).
             </FieldHint>
         </fieldset>
     );

@@ -6,10 +6,9 @@ using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Crypto;
-using Org.BouncyCastle.Pkcs;
-using Org.BouncyCastle.Security;
 
 namespace ModularCA.Core.Services;
 
@@ -77,7 +76,8 @@ public interface IHeldKeyService
     /// Produces the PKCS#12 for an issued request's certificate, chain and held key under
     /// <paramref name="password"/>, deletes the held key and stamps the delivery time in one
     /// save, and audits the delivery. Refuses, with a reason, when the certificate is not
-    /// issued, the key was already delivered, or no key was ever held.
+    /// issued, the key was already delivered, or no key was ever held. The file is written by
+    /// <see cref="Pkcs12Codec.Write"/>, which gives a post-quantum key its modern form.
     /// </summary>
     Task<HeldKeyDelivery> DeliverAsync(Guid requestId, string password, HeldKeyRequester requester);
 
@@ -143,7 +143,7 @@ public sealed class HeldKeyService : IHeldKeyService
         if (request.Id == Guid.Empty)
             throw new ArgumentException("The request needs its id before a key can be bound to it.", nameof(request));
 
-        var der = PrivateKeyInfoFactory.CreatePrivateKeyInfo(privateKey).GetDerEncoded();
+        var der = KeyCodec.PrivateKeyInfoOf(privateKey).GetDerEncoded();
         try
         {
             request.HeldPrivateKey = ProtectorFor(request.Id).Protect(der);
@@ -196,20 +196,16 @@ public sealed class HeldKeyService : IHeldKeyService
 
         var issuers = await IssuerChainResolver.ResolveAsync(_db, cert, includeChain: true);
         var leaf = CertificateUtil.ParseFromPem(cert.Pem);
-        var chain = new List<X509CertificateEntry> { new(leaf) };
-        chain.AddRange(issuers.Chain.Select(der => new X509CertificateEntry(new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(der))));
+        var chain = new List<Org.BouncyCastle.X509.X509Certificate> { leaf };
+        chain.AddRange(issuers.Chain.Select(der => new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(der)));
 
         byte[] pkcs12;
         var der = ProtectorFor(request.Id).Unprotect(request.HeldPrivateKey);
         try
         {
-            var privateKey = PrivateKeyFactory.CreateKey(der);
-            var store = new Pkcs12StoreBuilder().Build();
+            var privateKey = KeyCodec.PrivateKey(der);
             var alias = CertificateUtil.ParseCnFromPem(cert.Pem);
-            store.SetKeyEntry(string.IsNullOrWhiteSpace(alias) ? cert.SerialNumber : alias, new AsymmetricKeyEntry(privateKey), chain.ToArray());
-            using var stream = new MemoryStream();
-            store.Save(stream, password.ToCharArray(), new SecureRandom());
-            pkcs12 = stream.ToArray();
+            pkcs12 = Pkcs12Codec.Write(string.IsNullOrWhiteSpace(alias) ? cert.SerialNumber : alias, privateKey, chain, password);
         }
         finally
         {

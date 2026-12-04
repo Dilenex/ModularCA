@@ -167,7 +167,7 @@ internal static class StartupKeystoreLoader
             }
 
             var pkcs11Handle = new Pkcs11PrivateKeyHandle(hsm, binding.Key, ca.HsmKeyLabel,
-                EcdsaSignatureEncoding.ComponentLength(cert.GetPublicKey()));
+                EcdsaSignatureEncoding.ComponentLength(KeyCodec.PublicKeyOf(cert)));
             results.Add((cert, pkcs11Handle));
         }
 

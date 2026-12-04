@@ -55,6 +55,9 @@ public static class ErrorCodes
     /// <summary>A SAN override was malformed, or named a SAN type this CA cannot encode.</summary>
     public const string SanOverrideInvalid = "MCA-REQ-004";
 
+    /// <summary>The CSR could not be read: it is not a PKCS#10, or its public key does not decode.</summary>
+    public const string CsrUnreadable = "MCA-REQ-005";
+
     // ---- CFG: configuration forbids an otherwise well-formed request -----------------------
 
     /// <summary>Configuration forbids the operation; no narrower classification yet.</summary>

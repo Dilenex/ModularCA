@@ -146,9 +146,15 @@ public sealed class NameConstraintIssuanceTests
         public ConfigurablePolicy Policy { get; } = new();
 
         /// <param name="journal">The signer's issuance journal, for the tests of what issuance records in it; none otherwise.</param>
-        public IssuanceWorld(ModularCA.Keystore.Signing.SignerJournal? journal = null)
+        /// <param name="signerOver">
+        /// The signer creation and issuance sign through, made over the signer world and the journal: a
+        /// client of a signer hosted over gRPC, for the lanes that run remote. The in-process signer when null.
+        /// </param>
+        public IssuanceWorld(ModularCA.Keystore.Signing.SignerJournal? journal = null,
+            Func<SignerTestWorld, ModularCA.Keystore.Signing.SignerJournal?, ModularCA.Shared.Signing.ISigningService>? signerOver = null)
         {
-            var signer = TestSigner.Over(_world.Keystore, _world.DatabaseName, _world.Persistence, journal);
+            var signer = signerOver?.Invoke(_world, journal)
+                ?? TestSigner.Over(_world.Keystore, _world.DatabaseName, _world.Persistence, journal);
             Signer = signer;
             Db = _world.OpenDb();
             BootstrapProfileSeeder.SeedBuiltInRoles(Db);

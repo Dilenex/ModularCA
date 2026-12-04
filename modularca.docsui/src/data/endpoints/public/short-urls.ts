@@ -58,7 +58,7 @@ export const publicShortUrls: ApiEndpoint[] = [
         auth: 'Anonymous',
         category: 'Public Short URLs',
         responseDescription: 'OCSP response.',
-        notes: 'The short form of POST /api/v1/public/ocsp/ca/{caLabel}. The body is the DER OCSPRequest, at most 8 KB.',
+        notes: 'The short form of POST /api/v1/public/ocsp/ca/{caLabel}. The body is the DER OCSPRequest, at most 128 KB.',
     },
     {
         method: 'GET',

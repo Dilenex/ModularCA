@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using ModularCA.Core.Helpers;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.X509;
@@ -194,7 +195,7 @@ public static class IssuerCertificateBackfill
 
     private static bool Verifies(X509Certificate cert, X509Certificate issuer)
     {
-        try { cert.Verify(issuer.GetPublicKey()); return true; }
+        try { SignatureVerification.VerifyCertificate(cert, KeyCodec.PublicKeyOf(issuer)); return true; }
         catch { return false; }
     }
 

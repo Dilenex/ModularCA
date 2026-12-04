@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Code, ConsoleLink, Ui } from '../components/DocBlocks';
+import { Code, ConsoleLink, Notice, Ui, proseLinkClass } from '../components/DocBlocks';
 
 const quickLinks = [
     {
@@ -70,7 +70,9 @@ export default function Overview() {
                         <h3 className="text-sm font-semibold text-ink mb-2">Post-Quantum Cryptography</h3>
                         <p className="text-sm text-ink-muted">
                             ML-DSA and SLH-DSA keys for certificate authorities and for the certificates they
-                            issue, alongside RSA, ECDSA, Ed25519 and Ed448.
+                            issue, alongside RSA, ECDSA, Ed25519 and Ed448. From 0.4.7, Composite ML-DSA
+                            (RFC 10073) as an experimental option. Few clients validate any of these yet; see
+                            below.
                         </p>
                     </div>
                     <div className="p-4 bg-raised border border-line rounded-lg">
@@ -117,6 +119,42 @@ export default function Overview() {
                             password. There is no setting that turns the encryption off.
                         </p>
                     </div>
+                </div>
+            </div>
+
+            {/* Post-quantum and composite */}
+            <div className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-4">Post-Quantum and Composite ML-DSA</h2>
+                <div className="space-y-3 text-sm text-ink-muted">
+                    <p>
+                        A certificate authority can hold a post-quantum key: ML-DSA, SLH-DSA or, from 0.4.7,
+                        Composite ML-DSA, which is experimental. A composite key is one key made of an ML-DSA half
+                        and a classical half (ECDSA, Ed25519 or RSA in the six the console offers). A signature made
+                        with it verifies only when both halves do.
+                    </p>
+                    <Notice tone="warn">
+                        No browser and no mainstream TLS stack validates a certificate chain signed with ML-DSA,
+                        SLH-DSA or a composite. A client that does not know the composite algorithm cannot check
+                        the certificate at all.
+                    </Notice>
+                    <ul className="list-disc pl-5 space-y-2">
+                        <li>
+                            <Ui>What works under such a CA:</Ui> issuing certificates, revocation lists, OCSP, and
+                            enrollment over ACME, EST and CMP. A client reaches those over the instance&apos;s own
+                            web certificate, which should stay under a CA with a classical chain.
+                        </li>
+                        <li>
+                            <Ui>What does not:</Ui> browser trust; SCEP, which needs a CA whose key is RSA; Windows
+                            autoenrollment with a composite key; and, on Windows as measured (Windows 11, Schannel,
+                            .NET 10), any TLS handshake that presents a certificate signed by an ML-DSA or composite
+                            CA, so mutual TLS, certificate sign-in and EST with a client certificate. Linux is
+                            unmeasured.
+                        </li>
+                    </ul>
+                    <p>
+                        <Link to="/architecture/certificate-issuance" className={proseLinkClass}>Certificate Issuance</Link>{' '}
+                        has the details: the algorithm names, what the profiles list, and the form of a PKCS#12 file.
+                    </p>
                 </div>
             </div>
 

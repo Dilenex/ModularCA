@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { apiGet } from '../api/client';
 import { useToast } from '../context/ToastContext';
 import { Chevron } from '@shared/components/Chevron';
+import { algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -97,7 +98,7 @@ const CaCertificates: React.FC = () => {
                                         <div><span className="text-ink-muted">Issuer:</span> <span className="text-ink">{ca.issuerDN || ca.issuer || '-'}</span></div>
                                         <div><span className="text-ink-muted">Not Before:</span> <span className="text-ink">{formatDate(ca.notBefore)}</span></div>
                                         <div><span className="text-ink-muted">Not After:</span> <span className="text-ink">{formatDate(ca.notAfter)}</span></div>
-                                        <div><span className="text-ink-muted">Algorithm:</span> <span className="text-ink">{[ca.keyAlgorithm, ca.keySize].filter(Boolean).join(' ') || ca.signatureAlgorithm || '-'}</span></div>
+                                        <div><span className="text-ink-muted">Algorithm:</span> <span className="text-ink">{isCompositeMlDsa(ca.keyAlgorithm) ? `${algorithmDisplay(ca.keyAlgorithm)}, experimental` : [ca.keyAlgorithm, ca.keySize].filter(Boolean).join(' ') || ca.signatureAlgorithm || '-'}</span></div>
                                     </div>
                                     <div className="bg-ground border border-line rounded p-3 space-y-1">
                                         <span className="text-xs font-semibold text-ink">SHA-256 fingerprint</span>

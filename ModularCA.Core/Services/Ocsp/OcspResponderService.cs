@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using ModularCA.Core.Helpers;
 using ModularCA.Database;
 using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Config;
@@ -201,7 +202,7 @@ public class OcspResponderService : IOcspService
             bool verified;
             try
             {
-                verified = ocspReq.Verify(signerCert.GetPublicKey());
+                verified = SignatureVerification.VerifyOcspRequest(ocspReq, KeyCodec.PublicKeyOf(signerCert));
             }
             catch (Exception ex)
             {
@@ -271,7 +272,7 @@ public class OcspResponderService : IOcspService
         if (goodTtlMinutes < 1) goodTtlMinutes = 1;
         if (revokedTtlMinutes < 1) revokedTtlMinutes = 1;
 
-        var respGen = new BasicOcspRespGenerator(signerCert2.GetPublicKey());
+        var respGen = new BasicOcspRespGenerator(ResponderIdOf(signerCert2));
         var signingCaCertId = resolved.CaCertificateId;
         var issuerScope = signingCaCertId is Guid scopeRoot
             ? await IssuerChainResolver.SameKeyCaCertificateIdsAsync(_db, scopeRoot, caCert, cancellationToken)
@@ -405,7 +406,7 @@ public class OcspResponderService : IOcspService
 
         try
         {
-            var sigAlgName = KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(signerCert2.GetPublicKey());
+            var sigAlgName = KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(KeyCodec.PublicKeyOf(signerCert2));
             var normalizedSigAlg = CertificateUtil.NormalizeSigAlgName(sigAlgName);
             var sigFactory = new SigningServiceSignatureFactory(_signer, signerKey, SignatureAlgorithm.FromName(normalizedSigAlg), signingContext);
 
@@ -432,6 +433,21 @@ public class OcspResponderService : IOcspService
             _logger.LogError(ex, "OCSP: failed to sign response");
             return BuildStatusResponse(OcspRespStatus.InternalError, result);
         }
+    }
+
+    /// <summary>
+    /// The responder id of a response <paramref name="signerCertificate"/> signs: the SHA-1 hash
+    /// of its public key (RFC 6960 section 4.2.1). BouncyCastle computes it for every key it can
+    /// encode; for a Composite ML-DSA key it is computed here, over the same bytes, the contents
+    /// of the certificate's subjectPublicKey bit string.
+    /// </summary>
+    private static RespID ResponderIdOf(X509Certificate signerCertificate)
+    {
+        var publicKey = KeyCodec.PublicKeyOf(signerCertificate);
+        if (publicKey is not CompositeMlDsaPublicKey)
+            return new RespID(publicKey);
+        var keyHash = System.Security.Cryptography.SHA1.HashData(signerCertificate.CertificateStructure.SubjectPublicKeyInfo.PublicKey.GetBytes());
+        return new RespID(new ResponderID(new DerOctetString(keyHash)));
     }
 
     /// <summary>

@@ -5,6 +5,8 @@ using ModularCA.Keystore.Crypto;
 using ModularCA.Keystore.KeystoreFormat;
 using ModularCA.Keystore.Utils;
 using ModularCA.Shared.Enums;
+using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Digests;
 using Org.BouncyCastle.Crypto.Engines;
@@ -234,7 +236,7 @@ public class KeystoreService : IDisposable
     /// must be authenticated by its MAC (<see cref="LoadVerifiedPinnedSpki"/>); a row without
     /// either is refused.
     /// Every decrypted PKCS#8 DER buffer is zeroed immediately after it is
-    /// handed to <see cref="PrivateKeyFactory.CreateKey"/>, and the derived file key is
+    /// handed to <see cref="KeyCodec.PrivateKey(byte[])"/>, and the derived file key is
     /// zeroed in the outer finally so the raw key material does not linger on the managed
     /// heap past this call. A file or pin that does not verify is recorded as a keystore audit
     /// event, and so is an unlock that fails to decrypt (<see cref="EmitKeystoreUnlockFailed"/>);
@@ -429,7 +431,7 @@ public class KeystoreService : IDisposable
     }
 
     private static List<CertKey> LoadCertKeysInner(string keystorePath, string yamlPath, ModularCADbContext db, string keystoreName)
-        => LoadEntriesInner(keystorePath, yamlPath, db, keystoreName, decrypted => new CertKey(PrivateKeyFactory.CreateKey(decrypted)));
+        => LoadEntriesInner(keystorePath, yamlPath, db, keystoreName, decrypted => new CertKey(KeyCodec.PrivateKey(decrypted)));
 
     /// <summary>
     /// The one verify-and-decrypt path of every keystore load: resolves the secondary
@@ -761,7 +763,7 @@ public class KeystoreService : IDisposable
             var ca = new X509Certificate(cert.RawCertificate);
             try
             {
-                var publicKey = ca.GetPublicKey();
+                var publicKey = KeyCodec.PublicKeyOf(ca);
 
                 // Skip RSA CAs whose key size doesn't match the signature length
                 if (publicKey is RsaKeyParameters rsaKey)
@@ -793,8 +795,8 @@ public class KeystoreService : IDisposable
     /// </summary>
     public static string ComputeSpkiSha256Hex(X509Certificate cert)
     {
-        var spki = Org.BouncyCastle.X509.SubjectPublicKeyInfoFactory
-            .CreateSubjectPublicKeyInfo(cert.GetPublicKey())
+        var spki = KeyCodec
+            .SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(cert))
             .GetDerEncoded();
         var hash = System.Security.Cryptography.SHA256.HashData(spki);
         return Convert.ToHexString(hash).ToLowerInvariant();
@@ -1195,7 +1197,7 @@ public class KeystoreService : IDisposable
 
         foreach (var cert in publicCerts)
         {
-            var certPublicKey = cert.GetPublicKey();
+            var certPublicKey = KeyCodec.PublicKeyOf(cert);
 
             foreach (var key in privateKeys)
             {
@@ -1234,6 +1236,7 @@ public class KeystoreService : IDisposable
             Ed448PrivateKeyParameters ed448 => ed448.GeneratePublicKey(),
             MLDsaPrivateKeyParameters mlDsa => mlDsa.GetPublicKey(),
             SlhDsaPrivateKeyParameters slhDsa => slhDsa.GetPublicKey(),
+            CompositeMlDsaPrivateKey composite => composite.PublicKey,
             _ => throw new NotSupportedException($"Unsupported key type: {privateKey.GetType().Name}")
         };
     }

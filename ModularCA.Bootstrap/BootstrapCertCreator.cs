@@ -24,6 +24,7 @@ using Org.BouncyCastle.X509.Extension;
 using System.Security.Cryptography;
 using System.Text.Json;
 using ModularCA.Auth.Utils;
+using ModularCA.Shared.Signing;
 
 namespace ModularCA.Bootstrap;
 
@@ -68,19 +69,45 @@ public static class BootstrapCertCreator
 
     /// <summary>
     /// Generates a self-signed certificate from the given request model using BouncyCastle.
-    /// Returns the signed certificate, private key, and DER-encoded private key bytes.
+    /// Returns the signed certificate, private key, and DER-encoded private key bytes. A
+    /// Composite ML-DSA key is one PKCS#8 structure holding both halves.
     /// </summary>
     public static (Org.BouncyCastle.X509.X509Certificate caCert, AsymmetricKeyParameter privKey, byte[] privKeyDer) CreateSelfSignedCertificate(CertificateRequestModel certRequest)
     {
         var (certBytes, privKey) = BouncyCastleCertificateAuthority.CreateSelfSignedCACertificate(certRequest);
         var caCert = new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(certBytes);
-        var privateKeyDer = PrivateKeyInfoFactory
-            .CreatePrivateKeyInfo(privKey)
-            .ToAsn1Object()
-            .GetDerEncoded();
+        var privateKeyDer = KeyCodec.PrivateKeyInfoOf(privKey).GetDerEncoded();
         Console.WriteLine($"✓ Self-signed certificate '{caCert.SubjectDN}' created.");
         return (caCert, privKey, privateKeyDer);
     }
+
+    /// <summary>
+    /// The key algorithm and size setup gives the system signing CA: the root's own, as always,
+    /// except under a Composite ML-DSA root (RFC 10073), where it is ML-DSA of the composite's
+    /// own level (<see cref="ModularCA.Core.Services.CaCreationService.CompositeInfrastructureKeyAlgorithm"/>).
+    /// The system key signs the keystore files and the journal's checkpoint key, and neither
+    /// takes a composite key.
+    /// </summary>
+    /// <param name="rootKey">The root's key, public or private, as generated.</param>
+    /// <param name="rootAlgorithm">The root's key algorithm, as requested.</param>
+    /// <param name="rootKeySize">The root's key size, as requested.</param>
+    public static (string Algorithm, int KeySize) SystemSigningKeyFor(AsymmetricKeyParameter rootKey, string rootAlgorithm, int rootKeySize)
+        => ModularCA.Core.Services.CaCreationService.CompositeInfrastructureKeyAlgorithm(rootKey) is { } mlDsa
+            ? (mlDsa, 0)
+            : (rootAlgorithm, rootKeySize);
+
+    /// <summary>
+    /// Generates the key of a certificate setup makes for the root's own use, its timestamp
+    /// signer or its OCSP responder: ECDSA P-256, as always, except under a Composite ML-DSA
+    /// root, where it is ML-DSA of the composite's own level and not a composite key, by the
+    /// rule a CA created at run time follows
+    /// (<see cref="ModularCA.Core.Services.CaCreationService.CompositeInfrastructureKeyAlgorithm"/>).
+    /// </summary>
+    /// <param name="rootKey">The root's key, public or private.</param>
+    public static AsymmetricCipherKeyPair GenerateInfrastructureKeyPair(AsymmetricKeyParameter rootKey)
+        => ModularCA.Core.Services.CaCreationService.CompositeInfrastructureKeyAlgorithm(rootKey) is { } mlDsa
+            ? KeyAlgorithmPolicy.GenerateKeyPair(mlDsa, 0)
+            : KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256");
 
     /// <summary>
     /// Computes SHA-1 and SHA-256 thumbprints for the given certificate
@@ -230,14 +257,21 @@ public static class BootstrapCertCreator
     /// <summary>
     /// Throws <see cref="ModularCA.Shared.Errors.ConfigurationValidationException"/> when the root CA
     /// may not have the key <paramref name="algorithm"/> / <paramref name="keySize"/>: an RSA key
-    /// under 3072 bits (<see cref="CaKeyPolicy.RefusalForNewCa(string, int)"/>). The system signing
-    /// CA gets the same algorithm and size, so this covers it too. Called by the setup wizard and
+    /// under 3072 bits, on its own or as the RSA half of a Composite ML-DSA key, or Ed448
+    /// (<see cref="CaKeyPolicy.RefusalForNewCa(string, int)"/>), or an algorithm and size the key
+    /// policy does not know (<see cref="KeyAlgorithmPolicy.IsAllowed(string, int)"/>), such as a
+    /// composite name that is not one of RFC 10073's. The system signing
+    /// CA gets the same algorithm and size (<see cref="SystemSigningKeyFor"/>; ML-DSA under a
+    /// composite root, which is never refused), so this covers it too. Called by the setup wizard and
     /// the <c>bootstrap.yaml</c> path before any setup work, and again where the key is requested.
     /// </summary>
     public static void EnsureRootKeyAcceptable(string? algorithm, int keySize)
     {
         if (CaKeyPolicy.RefusalForNewCa(algorithm, keySize) is { } refusal)
             throw new ModularCA.Shared.Errors.ConfigurationValidationException("The root CA key: " + refusal);
+        if (!KeyAlgorithmPolicy.IsAllowed(algorithm ?? string.Empty, keySize))
+            throw new ModularCA.Shared.Errors.ConfigurationValidationException(
+                $"The root CA key: '{algorithm}' with size or curve '{keySize}' is not a key a CA can be made with. Allowed: {KeyAlgorithmPolicy.AllowedCaKeysText}.");
     }
 
     /// <summary>
@@ -334,7 +368,8 @@ public static class BootstrapCertCreator
     /// and key can be added to the keystore files before they are written.
     /// Caps <c>notAfter</c> at the parent CA's <c>notAfter</c> so the TSA leaf
     /// never outlives its issuer. Extracts the parent CN via the OID list
-    /// rather than string-parsing SubjectDN.ToString().
+    /// rather than string-parsing SubjectDN.ToString(). A Composite ML-DSA CA key signs
+    /// with both halves (<see cref="PrivateKeySignatureFactory"/>).
     /// </summary>
     public static Org.BouncyCastle.X509.X509Certificate SignTsaCertificate(
         AsymmetricCipherKeyPair tsaKeyPair,
@@ -373,15 +408,15 @@ public static class BootstrapCertCreator
         certGen.SetSubjectDN(subjectDN);
         certGen.SetNotBefore(notBefore);
         certGen.SetNotAfter(notAfter);
-        certGen.SetPublicKey(tsaKeyPair.Public);
+        var leafPubKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(tsaKeyPair.Public);
+        certGen.SetSubjectPublicKeyInfo(leafPubKeyInfo);
 
         certGen.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(false));
 
-        var leafPubKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(tsaKeyPair.Public);
         certGen.AddExtension(X509Extensions.SubjectKeyIdentifier, false,
             X509ExtensionUtilities.CreateSubjectKeyIdentifier(leafPubKeyInfo));
 
-        var caPubKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(caCert.GetPublicKey());
+        var caPubKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(caCert));
         certGen.AddExtension(X509Extensions.AuthorityKeyIdentifier, false,
             X509ExtensionUtilities.CreateAuthorityKeyIdentifier(caPubKeyInfo));
 
@@ -391,9 +426,7 @@ public static class BootstrapCertCreator
         certGen.AddExtension(X509Extensions.ExtendedKeyUsage, true,
             new ExtendedKeyUsage(new[] { KeyPurposeID.id_kp_timeStamping }));
 
-        var sigAlg = CertificateUtil.NormalizeSigAlgName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(caPrivKey));
-        var signer = new Asn1SignatureFactory(sigAlg, caPrivKey, new SecureRandom());
-        return certGen.Generate(signer);
+        return certGen.Generate(PrivateKeySignatureFactory.ForKey(caPrivKey));
     }
 
     /// <summary>
@@ -420,7 +453,8 @@ public static class BootstrapCertCreator
     /// <summary>
     /// Signs a delegated OCSP responder certificate using the given CA key pair.
     /// The cert has id-kp-OCSPSigning EKU, id-pkix-ocsp-nocheck extension, and validity
-    /// capped at the parent CA's notAfter (same pattern as TSA certs).
+    /// capped at the parent CA's notAfter (same pattern as TSA certs). A Composite ML-DSA CA
+    /// key signs with both halves (<see cref="PrivateKeySignatureFactory"/>).
     /// </summary>
     public static Org.BouncyCastle.X509.X509Certificate SignOcspResponderCertificate(
         AsymmetricCipherKeyPair ocspKeyPair,
@@ -456,15 +490,15 @@ public static class BootstrapCertCreator
         certGen.SetSubjectDN(subjectDN);
         certGen.SetNotBefore(notBefore);
         certGen.SetNotAfter(notAfter);
-        certGen.SetPublicKey(ocspKeyPair.Public);
+        var leafPubKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(ocspKeyPair.Public);
+        certGen.SetSubjectPublicKeyInfo(leafPubKeyInfo);
 
         certGen.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(false));
 
-        var leafPubKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(ocspKeyPair.Public);
         certGen.AddExtension(X509Extensions.SubjectKeyIdentifier, false,
             X509ExtensionUtilities.CreateSubjectKeyIdentifier(leafPubKeyInfo));
 
-        var caPubKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(caCert.GetPublicKey());
+        var caPubKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(caCert));
         certGen.AddExtension(X509Extensions.AuthorityKeyIdentifier, false,
             X509ExtensionUtilities.CreateAuthorityKeyIdentifier(caPubKeyInfo));
 
@@ -480,9 +514,7 @@ public static class BootstrapCertCreator
             false,
             Org.BouncyCastle.Asn1.DerNull.Instance);
 
-        var sigAlg = CertificateUtil.NormalizeSigAlgName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(caPrivKey));
-        var signer = new Asn1SignatureFactory(sigAlg, caPrivKey, new SecureRandom());
-        return certGen.Generate(signer);
+        return certGen.Generate(PrivateKeySignatureFactory.ForKey(caPrivKey));
     }
 
     /// <summary>
@@ -558,8 +590,7 @@ public static class BootstrapCertCreator
 
         // Build a PKCS#10 CSR for the audit trail
         var sigAlgName = KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(keyPair.Private);
-        var csr = new Pkcs10CertificationRequest(
-            sigAlgName, cert.SubjectDN, keyPair.Public, null, keyPair.Private);
+        var csr = CertificationRequests.CreateSelfSigned(SignatureAlgorithm.FromName(sigAlgName), cert.SubjectDN, keyPair, null);
         string csrPem;
         using (var sw = new StringWriter())
         {

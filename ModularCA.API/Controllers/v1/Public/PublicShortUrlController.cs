@@ -126,9 +126,8 @@ public class PublicShortUrlController(
     }
 
     /// <summary>POST /ocsp — OCSP responder (auto-detects CA from request).
-    /// Body capped at 8 KB — legitimate DER OCSP requests are
-    /// under 1 KB, anything larger is either malformed or an amplification
-    /// attempt. Per-outcome labelling is routed through
+    /// The body is capped at <see cref="ModularCA.Core.Services.Ocsp.OcspRequestLimits.MaxPostBytes"/>,
+    /// as on the long route. Per-outcome labelling is routed through
     /// <see cref="OcspProcessingResult"/>, <see cref="HttpContext.RequestAborted"/> is threaded
     /// through, and the
     /// <c>Cache-Control</c> header is emitted derived from the responder's nextUpdate.
@@ -136,7 +135,7 @@ public class PublicShortUrlController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact, AnsweredByAction = true)]
     [HttpPost("/ocsp")]
     [HttpPost("/ocsp/ca/{caLabel}")]
-    [RequestSizeLimit(8 * 1024)]
+    [RequestSizeLimit(ModularCA.Core.Services.Ocsp.OcspRequestLimits.MaxPostBytes)]
     public async Task<IActionResult> OcspPost(string? caLabel = null)
     {
         var ocspService = HttpContext.RequestServices.GetRequiredService<IOcspService>();

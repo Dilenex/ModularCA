@@ -78,7 +78,7 @@ export const publicCore: ApiEndpoint[] = [
             { name: 'Content-Type', type: 'string', required: true, description: 'application/ocsp-request' },
         ],
         responseDescription: 'OCSP response (application/ocsp-response). A good answer carries Cache-Control: public, max-age, taken from the response\'s validity.',
-        notes: 'The body is the DER OCSPRequest, at most 8 KB. This is the form a CA\'s own OCSP URL takes, so the request is answered by that CA and not by another one of the instance. An empty body is answered 400. In DR mode the answer is an OCSP tryLater response, not an HTTP error. The short form is POST /ocsp/ca/{caLabel}.',
+        notes: 'The body is the DER OCSPRequest, at most 128 KB (8 KB before 0.4.7; a request signed with a post-quantum certificate is larger than that). This is the form a CA\'s own OCSP URL takes, so the request is answered by that CA and not by another one of the instance. An empty body is answered 400. In DR mode the answer is an OCSP tryLater response, not an HTTP error. The short form is POST /ocsp/ca/{caLabel}.',
     },
     {
         method: 'GET',

@@ -321,7 +321,7 @@ public class CrlService : ICrlService
 
             crlGen.AddExtension(X509Extensions.CrlNumber, false, new DerInteger(BigInteger.ValueOf(newCrlNumber)));
 
-            var caPubKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(caPubKey.GetPublicKey());
+            var caPubKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(caPubKey));
             var aki = X509ExtensionUtilities.CreateAuthorityKeyIdentifier(caPubKeyInfo);
             crlGen.AddExtension(X509Extensions.AuthorityKeyIdentifier, false, aki);
 
@@ -331,7 +331,7 @@ public class CrlService : ICrlService
 
             // Sign with the CA's own public-key algorithm, not the SigAlgName
             // field that reflects how its parent signed this cert.
-            var sigAlg = KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(caPubKey.GetPublicKey());
+            var sigAlg = KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(KeyCodec.PublicKeyOf(caPubKey));
             var signer = new SigningServiceSignatureFactory(_signer, caKey, SignatureAlgorithm.FromName(sigAlg), signingContext);
             var crl = crlGen.Generate(signer);
             encoded = crl.GetEncoded();
@@ -623,14 +623,14 @@ public class CrlService : ICrlService
             crlGen.AddExtension(X509Extensions.CrlNumber, false, new DerInteger(BigInteger.ValueOf(newCrlNumber)));
             crlGen.AddExtension(X509Extensions.DeltaCrlIndicator, true, new DerInteger(BigInteger.ValueOf(baseFullCrl.CrlNumber)));
 
-            var caPubKeyInfo2 = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(caPubKey.GetPublicKey());
+            var caPubKeyInfo2 = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(caPubKey));
             var aki = X509ExtensionUtilities.CreateAuthorityKeyIdentifier(caPubKeyInfo2);
             crlGen.AddExtension(X509Extensions.AuthorityKeyIdentifier, false, aki);
 
             var deltaCdp = (await _caServiceUrls.ResolveForCaAsync(ca.CertificateId)).CdpUrls;
             AddIssuingDistributionPoint(crlGen, ca, lockedCounter, isDelta: true, deltaCdp);
 
-            var sigAlg = KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(caPubKey.GetPublicKey());
+            var sigAlg = KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(KeyCodec.PublicKeyOf(caPubKey));
             var signer = new SigningServiceSignatureFactory(_signer, caKey, SignatureAlgorithm.FromName(sigAlg), signingContext);
             var crl = crlGen.Generate(signer);
             encoded = crl.GetEncoded();

@@ -4,6 +4,7 @@ using ModularCA.Keystore.Services;
 using ModularCA.Keystore.Utils;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Authorization;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 using Npgsql;
 using Org.BouncyCastle.Crypto.Generators;
@@ -555,9 +556,10 @@ public class BootstrapModularCA
         var (signedCaCert, caPrivKey, caPrivateKeyDer) = BootstrapCertCreator.CreateSelfSignedCertificate(caCertRequest);
 
         // === ModularCA System Signing CA ===
+        var (systemAlgorithm, systemKeySize) = BootstrapCertCreator.SystemSigningKeyFor(caPrivKey, bootstrapConfig.CA.Algorithm, bootstrapConfig.CA.KeySize);
         var sysCertRequest = BootstrapCertCreator.CreateCertificateRequest("ModularCA System Signing CA", "ModularCA", string.Empty,
             subject.L ?? string.Empty, subject.ST ?? string.Empty, subject.C ?? string.Empty,
-            bootstrapConfig.CA.Algorithm, bootstrapConfig.CA.KeySize,
+            systemAlgorithm, systemKeySize,
             DateTime.UtcNow, DateTime.UtcNow.AddYears(100), signingProfile.Id, rootCaCertificateStandardOids, rootCaCertificateExtendedOids, dbContext);
         var (signedSysCert, sysPrivKey, sysPrivateKeyDer) = BootstrapCertCreator.CreateSelfSignedCertificate(sysCertRequest);
 
@@ -616,19 +618,13 @@ public class BootstrapModularCA
         Console.WriteLine(" - CA trust keystore written to: " + trustPath);
 
         // === TSA Certificate ===
-        var tsaKeyGenParams = new ECKeyGenerationParameters(
-            Org.BouncyCastle.Asn1.Sec.SecObjectIdentifiers.SecP256r1, new SecureRandom());
-        var tsaKeyGen = new ECKeyPairGenerator();
-        tsaKeyGen.Init(tsaKeyGenParams);
-        var tsaKeyPair = tsaKeyGen.GenerateKeyPair();
-        var tsaPrivateKeyDer = PrivateKeyInfoFactory.CreatePrivateKeyInfo(tsaKeyPair.Private).GetDerEncoded();
+        var tsaKeyPair = BootstrapCertCreator.GenerateInfrastructureKeyPair(caPrivKey);
+        var tsaPrivateKeyDer = KeyCodec.PrivateKeyInfoOf(tsaKeyPair.Private).GetDerEncoded();
         var signedTsaCert = BootstrapCertCreator.SignTsaCertificate(tsaKeyPair, signedCaCert, caPrivKey);
 
-        // OCSP responder key pair + cert (same algorithm as TSA — matches the CA)
-        var ocspKeyGen = new ECKeyPairGenerator();
-        ocspKeyGen.Init(tsaKeyGenParams);
-        var ocspKeyPair = ocspKeyGen.GenerateKeyPair();
-        var ocspPrivateKeyDer = PrivateKeyInfoFactory.CreatePrivateKeyInfo(ocspKeyPair.Private).GetDerEncoded();
+        // OCSP responder key pair + cert (the same kind of key as the TSA's)
+        var ocspKeyPair = BootstrapCertCreator.GenerateInfrastructureKeyPair(caPrivKey);
+        var ocspPrivateKeyDer = KeyCodec.PrivateKeyInfoOf(ocspKeyPair.Private).GetDerEncoded();
         var signedOcspCert = BootstrapCertCreator.SignOcspResponderCertificate(ocspKeyPair, signedCaCert, caPrivKey);
 
         var keystoreEntries = new List<AddKeystoreEntry>

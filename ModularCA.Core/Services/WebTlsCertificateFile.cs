@@ -1,13 +1,13 @@
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModularCA.Database;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Crypto;
-using Org.BouncyCastle.Pkcs;
-using Org.BouncyCastle.Security;
 using BcCertificate = Org.BouncyCastle.X509.X509Certificate;
 
 namespace ModularCA.Core.Services;
@@ -27,7 +27,15 @@ public sealed class WebTlsCertificateFileException(string message, Exception? in
 /// <param name="Pfx">The PKCS#12 file, as it will be written.</param>
 /// <param name="Password">The password the file is protected with.</param>
 /// <param name="Certificate">The certificate with its private key, as loaded from <paramref name="Pfx"/>; this is the object put in service.</param>
-public sealed record WebTlsCertificateReplacement(byte[] Pfx, string Password, X509Certificate2 Certificate);
+public sealed record WebTlsCertificateReplacement(byte[] Pfx, string Password, X509Certificate2 Certificate)
+{
+    /// <summary>
+    /// The context the HTTPS listener presents <see cref="Certificate"/> with, made for a
+    /// certificate of a post-quantum chain (<see cref="WebTlsCertificateFile.ServerContextFor"/>);
+    /// null for every other certificate.
+    /// </summary>
+    public SslStreamCertificateContext? ServerContext { get; init; }
+}
 
 /// <summary>
 /// How the three paths that replace the Web TLS certificate (the reissue endpoint, the scheduled
@@ -143,8 +151,11 @@ public static class WebTlsCertificateFile
     /// in memory (with the issuing CA's certificate, when there is one), loads it from those bytes
     /// and checks that what loaded is usable: it is the certificate that was issued, it has its
     /// private key, an RSA or ECDSA key signs something the certificate's public key verifies, and
-    /// the certificate chains to its issuing CA (the check the scheduled renewal always made).
-    /// Nothing is written.
+    /// the certificate chains to its issuing CA (the check the scheduled renewal always made;
+    /// by the platform's chain engine, or by <see cref="ManagedChainValidator"/> when a
+    /// certificate of the chain is post-quantum), and, for a post-quantum chain, that this
+    /// server's TLS stack can present the certificate (<see cref="ServerContextFor"/>). Nothing is
+    /// written.
     /// </summary>
     /// <param name="certificate">The certificate that was issued.</param>
     /// <param name="privateKey">Its private key.</param>
@@ -158,17 +169,8 @@ public static class WebTlsCertificateFile
         ArgumentNullException.ThrowIfNull(privateKey);
         ArgumentNullException.ThrowIfNull(issuers);
 
-        var store = new Pkcs12StoreBuilder().Build();
-        var entries = issuers.Count > 0
-            ? new[] { new X509CertificateEntry(certificate), new X509CertificateEntry(issuers[0]) }
-            : new[] { new X509CertificateEntry(certificate) };
-        store.SetKeyEntry("api-tls", new AsymmetricKeyEntry(privateKey), entries);
-        byte[] pfx;
-        using (var stream = new MemoryStream())
-        {
-            store.Save(stream, password.ToCharArray(), new SecureRandom());
-            pfx = stream.ToArray();
-        }
+        BcCertificate[] entries = issuers.Count > 0 ? [certificate, issuers[0]] : [certificate];
+        byte[] pfx = Pkcs12Codec.Write("api-tls", privateKey, entries, password);
 
         X509Certificate2 loaded;
         try
@@ -184,17 +186,114 @@ public static class WebTlsCertificateFile
         try
         {
             EnsureUsable(loaded, certificate, issuers);
+            var known = issuers.Select(i => X509CertificateLoader.LoadCertificate(i.GetEncoded())).ToList();
+            SslStreamCertificateContext? serverContext;
+            string? cannotPresent;
+            try
+            {
+                serverContext = ServerContextFor(loaded, known, out cannotPresent);
+            }
+            finally
+            {
+                known.ForEach(c => c.Dispose());
+            }
+            if (cannotPresent != null)
+                throw new WebTlsCertificateFileException(cannotPresent + " Nothing was written and the current certificate stays in use.");
+            return new WebTlsCertificateReplacement(pfx, password, loaded) { ServerContext = serverContext };
         }
         catch
         {
             loaded.Dispose();
             throw;
         }
-        return new WebTlsCertificateReplacement(pfx, password, loaded);
     }
 
-    /// <summary>The checks <see cref="Prepare"/> makes of the certificate as it loaded.</summary>
-    private static void EnsureUsable(X509Certificate2 loaded, BcCertificate issued, IReadOnlyList<BcCertificate> issuers)
+    /// <summary>
+    /// The context the HTTPS listener presents <paramref name="certificate"/> with when it or one
+    /// of <paramref name="issuers"/> is post-quantum (<see cref="PlatformChainBuild.IsPostQuantumChain"/>);
+    /// null, with no failure, for every other certificate, which the listener presents as before.
+    /// <para>
+    /// Left with the certificate alone, <see cref="SslStream"/> asks the platform's chain engine
+    /// about it on every connection, and lets the engine fetch the issuer the certificate names.
+    /// An engine that does not know an algorithm of the chain throws once it holds a certificate
+    /// signed with it, and the handshake fails. The context is therefore made once, offline, with
+    /// no other certificate offered: the engine sees the certificate alone, and the certificate
+    /// alone is sent.
+    /// </para>
+    /// <para>
+    /// Where even that throws (the certificate itself is signed with an algorithm the engine does
+    /// not know, or the platform holds its issuer in a store), this server cannot present the
+    /// certificate at all: the context is null and <paramref name="failure"/> says so.
+    /// </para>
+    /// </summary>
+    /// <param name="certificate">The certificate, with its private key.</param>
+    /// <param name="issuers">The certificates above it that are known; they are read and not kept.</param>
+    /// <param name="failure">Why the certificate cannot be presented here, as a sentence; null when it can.</param>
+    public static SslStreamCertificateContext? ServerContextFor(X509Certificate2 certificate, IReadOnlyCollection<X509Certificate2> issuers, out string? failure)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        ArgumentNullException.ThrowIfNull(issuers);
+        failure = null;
+        try
+        {
+            if (!PlatformChainBuild.IsPostQuantumChain(certificate, issuers))
+                return null;
+            return SslStreamCertificateContext.Create(certificate, additionalCertificates: null, offline: true);
+        }
+        catch (CryptographicException ex)
+        {
+            failure = $"The Web TLS certificate is issued under a post-quantum CA and this server's TLS stack cannot present it ({ex.Message.Trim().TrimEnd('.')}): "
+                + "the operating system does not process an algorithm of its chain.";
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="ServerContextFor"/> for a certificate loaded from a PKCS#12 file at start, with
+    /// the other certificates of that file as its known issuers. A file that cannot be read for
+    /// them gives the certificate alone.
+    /// </summary>
+    /// <param name="certificate">The certificate loaded from the file, with its private key.</param>
+    /// <param name="pfxPath">The file it was loaded from.</param>
+    /// <param name="password">The file's password.</param>
+    /// <param name="failure">Why the certificate cannot be presented here, as a sentence; null when it can.</param>
+    public static SslStreamCertificateContext? ServerContextForFile(X509Certificate2 certificate, string pfxPath, string? password, out string? failure)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        var others = new List<X509Certificate2>();
+        try
+        {
+            foreach (var entry in X509CertificateLoader.LoadPkcs12CollectionFromFile(pfxPath, password, X509KeyStorageFlags.EphemeralKeySet))
+            {
+                if (entry.RawData.AsSpan().SequenceEqual(certificate.RawData))
+                    entry.Dispose();
+                else
+                    others.Add(entry);
+            }
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            // The certificate itself loaded; what else the file holds is not known.
+        }
+        try
+        {
+            return ServerContextFor(certificate, others, out failure);
+        }
+        finally
+        {
+            others.ForEach(c => c.Dispose());
+        }
+    }
+
+    /// <summary>
+    /// The checks <see cref="Prepare"/> makes of the certificate as it loaded: it is the one that
+    /// was issued, its key is its own, and it chains to its issuing CA. A chain with a
+    /// post-quantum certificate in it is checked by <see cref="ManagedChainValidator"/> against
+    /// the topmost of <paramref name="issuers"/>, through the ones between; every other chain by
+    /// the platform's engine, as before.
+    /// </summary>
+    /// <exception cref="WebTlsCertificateFileException">A check failed; the message says which.</exception>
+    internal static void EnsureUsable(X509Certificate2 loaded, BcCertificate issued, IReadOnlyList<BcCertificate> issuers)
     {
         const string Unchanged = "Nothing was written and the current certificate stays in use.";
         if (!loaded.RawData.AsSpan().SequenceEqual(issued.GetEncoded()))
@@ -230,10 +329,20 @@ public static class WebTlsCertificateFile
         // The check the scheduled renewal made before it swapped: the certificate chains to its
         // issuing CA. The topmost stored certificate is the trust anchor and the ones between are
         // supplied, so a certificate issued by an intermediate CA is checked against its root.
+        // A post-quantum chain is checked in managed code: the platform's engine may not know the
+        // CA's algorithm, and then throws for a chain that is good.
         var held = issuers.Select(i => X509CertificateLoader.LoadCertificate(i.GetEncoded())).ToList();
         using var leaf = X509CertificateLoader.LoadCertificate(issued.GetEncoded());
         try
         {
+            if (PlatformChainBuild.IsPostQuantumChain(leaf, held))
+            {
+                var managed = ManagedChainValidator.Validate(issued, issuers[^1], issuers.Take(issuers.Count - 1), DateTime.UtcNow);
+                if (!managed.IsValid)
+                    throw new WebTlsCertificateFileException($"The new certificate does not chain to its issuing CA ({managed.Reason}). " + Unchanged);
+                return;
+            }
+
             using var chain = new X509Chain();
             chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
             chain.ChainPolicy.DisableCertificateDownloads = true;
@@ -241,7 +350,7 @@ public static class WebTlsCertificateFile
             chain.ChainPolicy.CustomTrustStore.Add(held[^1]);
             foreach (var intermediate in held.Take(held.Count - 1))
                 chain.ChainPolicy.ExtraStore.Add(intermediate);
-            if (!chain.Build(leaf))
+            if (!PlatformChainBuild.Build(chain, leaf))
             {
                 var why = string.Join(", ", chain.ChainStatus.Select(s => s.Status.ToString()).Distinct());
                 throw new WebTlsCertificateFileException($"The new certificate does not chain to its issuing CA ({why}). " + Unchanged);
@@ -326,7 +435,7 @@ public static class WebTlsCertificateFile
                     alsoSet?.Invoke(https);
                     saved = SaveConfiguration(writeConfigFile!, configMustBeSaved, configFilePath, logger);
                 }
-                provider.SetCertificate(replacement.Certificate);
+                provider.SetCertificate(replacement.Certificate, replacement.ServerContext);
             }
             catch
             {

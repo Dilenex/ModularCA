@@ -389,13 +389,8 @@ namespace ModularCA.API.Controllers.v1.Admin
                 attributes = new DerSet(attr);
             }
 
-            var csr = new Pkcs10CertificationRequest(
-                signatureAlgorithm,
-                subject,
-                keyPair.Public,
-                attributes,
-                keyPair.Private
-            );
+            var csr = ModularCA.Shared.Signing.CertificationRequests.CreateSelfSigned(
+                ModularCA.Shared.Signing.SignatureAlgorithm.FromName(signatureAlgorithm), subject, keyPair, attributes);
 
             // PEM encode the CSR
             string csrPem;

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using ModularCA.Shared.Signing.Composite;
 using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
@@ -12,6 +13,16 @@ using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
 
 namespace ModularCA.Shared.Utils;
+
+/// <summary>Which engine decides a certificate chain.</summary>
+internal enum ChainEngine
+{
+    /// <summary>The operating system's, through <see cref="X509Chain"/>.</summary>
+    Platform,
+
+    /// <summary><see cref="ModularCA.Shared.Signing.ManagedChainValidator"/>.</summary>
+    Managed,
+}
 
 /// <summary>
 /// <see cref="X509Chain.Build(X509Certificate2)"/> for a validator that must answer yes or no.
@@ -50,13 +61,100 @@ public static class PlatformChainBuild
         engineFailure = null;
         try
         {
-            return chain.Build(certificate);
+            return Build(chain, certificate);
         }
         catch (CryptographicException ex)
         {
             engineFailure = Describe(ex, chain, certificate);
             return false;
         }
+    }
+
+    /// <summary>
+    /// <see cref="X509Chain.Build(X509Certificate2)"/> as it is, exceptions included, for a caller
+    /// that words the engine's failure itself. A chain for which <see cref="IsPostQuantumChain"/>
+    /// is true is not brought here.
+    /// </summary>
+    /// <param name="chain">The chain, with its policy set.</param>
+    /// <param name="certificate">The certificate to build the chain for.</param>
+    public static bool Build(X509Chain chain, X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(chain);
+        ArgumentNullException.ThrowIfNull(certificate);
+        Observe(ChainEngine.Platform);
+        return chain.Build(certificate);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="certificate"/> is signed with, or certifies a key of, a
+    /// post-quantum algorithm: pure ML-DSA or SLH-DSA (<see cref="KeyAlgorithmPolicy.PostQuantumOids"/>)
+    /// or Composite ML-DSA (<see cref="CompositeMlDsaAlgorithm.FindByOid"/>), by the object
+    /// identifier of its signature algorithm or of its SubjectPublicKeyInfo.
+    /// </summary>
+    public static bool IsPostQuantum(X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        return IsPostQuantumOid(certificate.SignatureAlgorithm.Value) || IsPostQuantumOid(certificate.PublicKey.Oid.Value);
+    }
+
+    /// <summary>
+    /// The routing decision of every place that validates a certificate chain: true when the
+    /// leaf, a trust anchor or a supplied intermediate is post-quantum
+    /// (<see cref="IsPostQuantum"/>). Such a chain is decided by
+    /// <see cref="ModularCA.Shared.Signing.ManagedChainValidator"/> on every platform and the
+    /// operating system's engine is not asked, since whether it knows the algorithm differs by
+    /// host and, where it does not, it throws. Every other chain is the engine's, as before.
+    /// </summary>
+    /// <param name="leaf">The certificate to validate.</param>
+    /// <param name="anchors">The trust anchors it is validated against.</param>
+    /// <param name="intermediates">The other certificates supplied for the build; null for none.</param>
+    public static bool IsPostQuantumChain(
+        X509Certificate2 leaf, IEnumerable<X509Certificate2>? anchors, IEnumerable<X509Certificate2>? intermediates = null)
+    {
+        ArgumentNullException.ThrowIfNull(leaf);
+        if (IsPostQuantum(leaf))
+            return true;
+        foreach (var certificate in (anchors ?? []).Concat(intermediates ?? []))
+        {
+            if (certificate != null && IsPostQuantum(certificate))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="certificate"/> is signed with a post-quantum algorithm or carries
+    /// a post-quantum key, as <see cref="IsPostQuantum(X509Certificate2)"/> reads it.
+    /// </summary>
+    public static bool IsPostQuantum(Org.BouncyCastle.X509.X509Certificate certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        return IsPostQuantumOid(certificate.SigAlgOid)
+            || IsPostQuantumOid(certificate.CertificateStructure.SubjectPublicKeyInfo.Algorithm.Algorithm.Id);
+    }
+
+    private static bool IsPostQuantumOid(string? oid)
+        => oid != null && (KeyAlgorithmPolicy.PostQuantumOids.Contains(oid) || CompositeMlDsaAlgorithm.FindByOid(oid) != null);
+
+    private static readonly AsyncLocal<Action<ChainEngine>?> EngineObserver = new();
+
+    /// <summary>
+    /// For tests: calls <paramref name="observer"/> with each engine a chain validation uses in
+    /// this asynchronous flow, until the returned scope is disposed.
+    /// </summary>
+    internal static IDisposable ObserveEngines(Action<ChainEngine> observer)
+    {
+        var previous = EngineObserver.Value;
+        EngineObserver.Value = observer;
+        return new ObserverScope(previous);
+    }
+
+    /// <summary>Tells the observer of this flow, when there is one, that <paramref name="engine"/> is deciding a chain.</summary>
+    internal static void Observe(ChainEngine engine) => EngineObserver.Value?.Invoke(engine);
+
+    private sealed class ObserverScope(Action<ChainEngine>? previous) : IDisposable
+    {
+        public void Dispose() => EngineObserver.Value = previous;
     }
 
     /// <summary>

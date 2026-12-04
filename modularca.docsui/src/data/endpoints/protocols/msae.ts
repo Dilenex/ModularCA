@@ -16,5 +16,6 @@ export const msae: ApiEndpoint[] = [
         auth: 'WS-Security UsernameToken or HTTP Basic',
         category: 'MSAE',
         responseDescription: 'SOAP RequestSecurityTokenResponseCollection carrying the issued certificate and chain as a certs-only PKCS#7; refusals are SOAP faults.',
+        notes: 'Windows autoenrollment has no path for a Composite ML-DSA key. The autoenrollment engine sends a CMC request, which is a CMS signature made by the new key, and no standard defines a composite signature in CMS: from 0.4.7 a CMC request that asks to certify a composite key is refused with a fault that names the algorithm. Enroll a composite key over EST, ACME or CMP.',
     },
 ];

@@ -174,13 +174,15 @@ export default function SetupUiGuide() {
                     <li><strong>Ed25519:</strong> Fixed key size (no size selection)</li>
                     <li><strong>ML-DSA (FIPS 204):</strong> ML-DSA-44, ML-DSA-65, ML-DSA-87 (post-quantum lattice-based, formerly CRYSTALS-Dilithium)</li>
                     <li><strong>SLH-DSA (FIPS 205):</strong> 128f, 128s, 192f, 192s, 256f, 256s (post-quantum hash-based, formerly SPHINCS+). The three s sets are marked high compute: a key, and every signature made with it, takes seconds</li>
+                    <li><strong>Composite ML-DSA (RFC 10073), experimental:</strong> ML-DSA-65 with ECDSA P-256, ML-DSA-65 with ECDSA P-384, ML-DSA-87 with ECDSA P-384, ML-DSA-65 with Ed25519, ML-DSA-65 with RSA 3072 PSS and ML-DSA-65 with RSA 4096 PSS. One key and one signature made of an ML-DSA half and a classical half; both halves must verify. A composite has no key size: in place of Key Size the step shows Algorithm, with ML-DSA-65 with ECDSA P-384 selected first, and marks the two with an RSA half as high compute</li>
                 </ul>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Validity Period (years):</strong> Root CA certificate lifetime (default: 25 years)</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The step warns beside Ed25519, ML-DSA and SLH-DSA that browsers do not accept such a
-                    root. Where this server&apos;s platform cannot check a certificate chain signed with
+                    root, and beside Composite ML-DSA that it is experimental and that no browser or mainstream TLS
+                    stack validates it. Where this server&apos;s platform cannot check a certificate chain signed with
                     the chosen algorithm, it also says that certificate sign-in and mTLS will refuse every
                     certificate issued under that root. On Windows that is the case for Ed25519. Neither
                     warning stops the wizard.
@@ -193,11 +195,32 @@ export default function SetupUiGuide() {
                         key size so the key size field is hidden when selected.
                     </p>
                 </div>
-                <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r">
+                <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
                     <p className="text-ink text-sm">
                         <span className="font-semibold">Warning:</span> The root CA key algorithm and size cannot
                         be changed after creation. ECDSA P-384 is recommended for new deployments as it provides
                         strong security with efficient performance.
+                    </p>
+                </div>
+                <h3 className="text-lg font-semibold text-ink mb-2">A post-quantum or composite root</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    Composite ML-DSA is new in 0.4.7 and experimental. The setup API takes a composite root
+                    in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">rootCa.keyAlgorithm</code>, by its name
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MLDSA65-ECDSA-P384-SHA512</code>), with no key
+                    size; a size that is sent is ignored. A name that is no algorithm, or a composite whose RSA half is
+                    under 3072 bits, is refused before any setup work.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>Under a composite root the system signing CA, the root&apos;s OCSP responder and its timestamp signer get ML-DSA keys of the composite&apos;s level (ML-DSA-65 under MLDSA65), not composite keys</li>
+                    <li>Under any root whose key is not RSA, a composite with an RSA half included, the root CA starts with SCEP off. SCEP has no post-quantum path; use EST or CMP</li>
+                    <li>The instance&apos;s own web certificate is issued by this root at the first start (see Step 7), so the choice made here decides whether browsers accept the console&apos;s certificate</li>
+                </ul>
+                <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r">
+                    <p className="text-ink text-sm">
+                        <span className="font-semibold">Warning:</span> No browser and no mainstream TLS stack
+                        validates a certificate chain under an ML-DSA, SLH-DSA or composite root, and a client that
+                        does not know the composite algorithm cannot check the certificate at all. Choose such a
+                        root only for a test instance or for clients you have tested.
                     </p>
                 </div>
             </section>
@@ -354,6 +377,21 @@ export default function SetupUiGuide() {
                     hosts cannot load an Ed25519 or SLH-DSA key, so the console may be unreachable. The wizard
                     warns when one is chosen. After setup, a reissue or renewal of this certificate uses
                     ECDSA or RSA only.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    The step looks only at this certificate&apos;s own key. It does not look at the root CA&apos;s
+                    algorithm and gives no warning about it. The certificate is issued by the root CA at the first
+                    start, so under an ML-DSA, SLH-DSA or Composite ML-DSA root its chain is post-quantum whatever
+                    key is chosen here, and browsers will not accept it. Until it is issued the instance serves a
+                    temporary self-signed certificate. For a post-quantum chain the instance also tests whether this
+                    server&apos;s TLS stack can present the certificate; where it cannot, the certificate is not put in
+                    service, the temporary one stays, and the server log says why.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    On Windows, as measured on Windows 11 (Schannel, .NET 10), a TLS handshake fails inside the
+                    operating system&apos;s TLS stack when the peer&apos;s certificate is signed by an ML-DSA or
+                    composite CA. Linux is unmeasured. For a console that browsers accept, choose an RSA or ECDSA
+                    root in Step 3; a composite root can be created afterwards in the admin console.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Validity</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">

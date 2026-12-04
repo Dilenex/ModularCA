@@ -159,7 +159,7 @@ public sealed partial class InProcessSigningService
         var pending = new PendingSshKey(
             new KeyRef(Guid.NewGuid(), KeyRef.SshKeystore),
             new SoftwarePrivateKeyHandle(keyPair.Private),
-            SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(keyPair.Public).GetDerEncoded(),
+            KeyCodec.SubjectPublicKeyInfoOf(keyPair.Public).GetDerEncoded(),
             publicKey!,
             context.CaId);
         await RecordAsync("GenerateKey", context, pending.Ref, null, allowed: true, reason: null, SHA256.HashData(pending.PublicKeyDer), cancellationToken);
@@ -243,10 +243,10 @@ public sealed partial class InProcessSigningService
         {
             try
             {
-                privateKey = PrivateKeyFactory.CreateKey(material.Wrapped);
+                privateKey = KeyCodec.PrivateKey(material.Wrapped);
                 (publicKey, refusal) = JudgeSshKey(KeystoreService.GetPublicFromPrivate(privateKey));
                 if (publicKey != null)
-                    publicKeyDer = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(publicKey.KeyParameter).GetDerEncoded();
+                    publicKeyDer = KeyCodec.SubjectPublicKeyInfoOf(publicKey.KeyParameter).GetDerEncoded();
             }
             catch (Exception ex)
             {
@@ -354,7 +354,7 @@ public sealed partial class InProcessSigningService
                 continue;
             keys.Add(new KeyInfo(
                 new KeyRef(row.Id, KeyRef.SshKeystore),
-                SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(binding.PublicKey.KeyParameter).GetDerEncoded(),
+                KeyCodec.SubjectPublicKeyInfoOf(binding.PublicKey.KeyParameter).GetDerEncoded(),
                 KeyKind.SshCa, row.CertificateAuthorityId, spaces.GetValueOrDefault(row.CertificateAuthorityId),
                 binding.Handle is Pkcs11PrivateKeyHandle ? SignerHealth.Pkcs11Backend : SignerHealth.SoftwareBackend));
         }
@@ -450,7 +450,7 @@ public sealed partial class InProcessSigningService
     {
         if (append)
         {
-            var privateKeyDer = PrivateKeyInfoFactory.CreatePrivateKeyInfo(((SoftwarePrivateKeyHandle)binding.Handle).PrivateKey).GetDerEncoded();
+            var privateKeyDer = KeyCodec.PrivateKeyInfoOf(((SoftwarePrivateKeyHandle)binding.Handle).PrivateKey).GetDerEncoded();
             try
             {
                 _persistence.AppendSshKey(privateKeyDer);

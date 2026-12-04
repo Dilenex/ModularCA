@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using ModularCA.Core.Models;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
+using ModularCA.Shared.Signing.Composite;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1.X509;
 using System.Text.Json;
@@ -34,12 +35,17 @@ namespace ModularCA.Core.Services
         /// <summary>
         /// Validates the key algorithm, key size, and signature algorithm against the soft constraints
         /// defined in the effective certificate profile (AllowedKeyAlgorithms, AllowedKeySizes, AllowedSignatureAlgorithms).
-        /// Throws if any constraint is violated.
+        /// Throws <see cref="ProfileValidationException"/> if any constraint is violated, so a
+        /// protocol answers its own refusal and the API a 400. A Composite ML-DSA key is one
+        /// algorithm name with no size of its own; the smallest RSA size the profile names still
+        /// holds for its RSA half (<see cref="EnsureCompositeRsaHalfMeetsMinimum"/>). A composite
+        /// key the profile does not list is refused with the list to add it to as the remediation.
         /// </summary>
         /// <param name="algorithm">The key algorithm from the CSR (e.g. RSA, ECDSA).</param>
         /// <param name="keySize">The key size or curve name from the CSR.</param>
         /// <param name="signatureAlgorithm">The signature algorithm from the CSR.</param>
         /// <param name="certProfile">The resolved effective certificate profile containing allowed values.</param>
+        /// <exception cref="ProfileValidationException">The profile does not permit the key or the signature algorithm.</exception>
         public void ValidateAgainstCertProfile(string algorithm, string keySize, string signatureAlgorithm, EffectiveCertProfile certProfile)
         {
             var validAlgorithms = JsonSerializer.Deserialize<List<string>>(certProfile.AllowedKeyAlgorithms ?? "[]", SafeJsonOptions.Default);
@@ -47,29 +53,54 @@ namespace ModularCA.Core.Services
             var validSigAlgs = JsonSerializer.Deserialize<List<string>>(certProfile.AllowedSignatureAlgorithms ?? "[]", SafeJsonOptions.Default);
 
             if (validAlgorithms?.Count > 0 && !validAlgorithms.Contains(algorithm, StringComparer.OrdinalIgnoreCase))
-                throw new Exception($"Key algorithm \"{algorithm}\" not allowed by certificate profile.");
+                throw new ProfileValidationException("Key algorithm", algorithm, validAlgorithms, "certificate profile",
+                    CompositeMlDsaAlgorithm.FindByName(algorithm) is null
+                        ? null
+                        : $"A Composite ML-DSA key is allowed only where the certificate profile lists it by name. To allow it, add {algorithm} to the key "
+                          + $"algorithms and to the signature algorithms of the certificate profile \"{certProfile.Name}\".");
             if (!IsKeySizeIgnored(algorithm) && validKeySizes?.Count > 0 && !validKeySizes.Contains(keySize))
-                throw new Exception($"Key size \"{keySize}\" not allowed by certificate profile.");
+                throw new ProfileValidationException("Key size", keySize, validKeySizes, "certificate profile");
+            EnsureCompositeRsaHalfMeetsMinimum(algorithm, validKeySizes);
             if (validSigAlgs?.Count > 0 && !validSigAlgs.Contains(signatureAlgorithm, StringComparer.OrdinalIgnoreCase))
-                throw new Exception($"Signature algorithm \"{signatureAlgorithm}\" not allowed by certificate profile.");
+                throw new ProfileValidationException("Signature algorithm", signatureAlgorithm, validSigAlgs, "certificate profile");
+        }
+
+        /// <summary>
+        /// Refuses a Composite ML-DSA key whose RSA half is smaller than the smallest RSA size a
+        /// certificate profile's key sizes name. A list that names no RSA size sets no minimum,
+        /// and a key that is not a composite with an RSA half is not looked at.
+        /// </summary>
+        /// <param name="algorithm">The key algorithm, a composite by its product name.</param>
+        /// <param name="allowedKeySizes">The certificate profile's key sizes.</param>
+        /// <exception cref="ProfileValidationException">The RSA half is under the profile's RSA minimum.</exception>
+        public static void EnsureCompositeRsaHalfMeetsMinimum(string algorithm, IEnumerable<string>? allowedKeySizes)
+        {
+            if (KeyAlgorithmPolicy.CompositeRsaHalfBits(algorithm) is not int rsaHalf
+                || KeyAlgorithmPolicy.RsaMinimumOf(allowedKeySizes) is not int minimum
+                || rsaHalf >= minimum)
+                return;
+            throw new ProfileValidationException(
+                $"Key size of the RSA half of {algorithm}", rsaHalf.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [$"RSA {minimum} or larger"], "certificate profile");
         }
 
         /// <summary>
         /// Validates the key algorithm against the hard constraints defined in the signing profile
         /// (AllowedAlgorithms) and verifies signature algorithm compatibility.
-        /// Throws if any constraint is violated.
+        /// Throws <see cref="ProfileValidationException"/> if any constraint is violated.
         /// </summary>
         /// <param name="algorithm">The key algorithm from the CSR.</param>
         /// <param name="signatureAlgorithm">The signature algorithm from the CSR.</param>
         /// <param name="signingProfile">The signing profile containing hard constraints.</param>
+        /// <exception cref="ProfileValidationException">The signing profile does not permit the key algorithm, or the signature algorithm is not the key's.</exception>
         public void ValidateAgainstSigningProfile(string algorithm, string signatureAlgorithm, SigningProfileEntity signingProfile)
         {
             var allowedAlgorithms = JsonSerializer.Deserialize<List<string>>(signingProfile.AllowedAlgorithms ?? "[]", SafeJsonOptions.Default);
             if (allowedAlgorithms?.Count > 0 && !allowedAlgorithms.Contains(algorithm, StringComparer.OrdinalIgnoreCase))
-                throw new Exception($"Key algorithm \"{algorithm}\" not allowed by signing profile \"{signingProfile.Name}\".");
+                throw new ProfileValidationException("Key algorithm", algorithm, allowedAlgorithms, $"signing profile \"{signingProfile.Name}\"");
 
             if (!IsSignatureAlgorithmCompatible(algorithm, signatureAlgorithm))
-                throw new Exception($"Signature algorithm \"{signatureAlgorithm}\" not compatible with key algorithm \"{algorithm}\".");
+                throw new ProfileValidationException("Signature algorithm", signatureAlgorithm, [algorithm], "key algorithm it must match");
         }
 
         /// <summary>
@@ -141,7 +172,7 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// Returns <c>true</c> when the key algorithm uses a fixed key size that should not be validated
-        /// (e.g. Ed25519, ML-DSA, SLH-DSA).
+        /// (e.g. Ed25519, ML-DSA, SLH-DSA, and every Composite ML-DSA algorithm).
         /// </summary>
         /// <param name="algorithm">The key algorithm name.</param>
         /// <returns><c>true</c> if key size validation should be skipped.</returns>
@@ -152,6 +183,7 @@ namespace ModularCA.Core.Services
                 "ML-DSA" or "ML-DSA-44" or "ML-DSA-65" or "ML-DSA-87" or "DILITHIUM" => true,
                 "SLH-DSA" or "SPHINCSPLUS" => true,
                 var a when a.StartsWith("SLH-DSA-") => true,
+                var c when CompositeMlDsaAlgorithm.FindByName(c) is not null => true,
                 _ => false
             };
 
@@ -169,7 +201,8 @@ namespace ModularCA.Core.Services
             };
 
         /// <summary>
-        /// Checks whether the key algorithm and size/curve combination is valid.
+        /// Checks whether the key algorithm and size/curve combination is valid. A Composite
+        /// ML-DSA algorithm has no size or curve of its own, so any value is valid with it.
         /// </summary>
         /// <param name="algorithm">The key algorithm.</param>
         /// <param name="keySizeOrCurve">The key size (for RSA) or curve name (for ECDSA).</param>
@@ -188,6 +221,7 @@ namespace ModularCA.Core.Services
                 case "ML-DSA" or "ML-DSA-44" or "ML-DSA-65" or "ML-DSA-87" or "DILITHIUM":
                 case "SLH-DSA" or "SPHINCSPLUS":
                 case var a when a.StartsWith("SLH-DSA-"):
+                case var c when CompositeMlDsaAlgorithm.FindByName(c) is not null:
                     return true;
                 default:
                     return false;

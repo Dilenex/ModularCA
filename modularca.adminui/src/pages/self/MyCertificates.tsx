@@ -9,6 +9,7 @@ import { useStepUp } from '../../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { algorithmDisplay, compositeDescription } from '@shared/compositeMlDsa';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
 import { StepUpOps } from '@shared/generated';
 import { inputClassNarrow as inputClass } from '@shared/components/forms';
@@ -259,7 +260,7 @@ const MyX509Certificates: React.FC = () => {
         {
             key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 150,
             exportValue: (c) => `${c.keyAlgorithm || ''} ${c.keySize || ''}`.trim(),
-            render: (c) => <span className="text-xs text-ink-muted">{c.keyAlgorithm || '-'} {c.keySize || ''}</span>,
+            render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '') || '-'} {c.keySize || ''}</span>,
         },
         {
             key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 210, minWidth: 120, truncate: false,
@@ -298,7 +299,7 @@ const MyX509Certificates: React.FC = () => {
                     <DetailField label="Issuer" value={cert.issuer} />
                     <DetailField label="Not Before" value={formatDate(cert.notBefore)} />
                     <DetailField label="Not After" value={formatDate(cert.notAfter)} />
-                    <DetailField label="Algorithm" value={`${cert.keyAlgorithm || '-'} ${cert.keySize || ''}`} />
+                    <DetailField label="Algorithm" value={algorithmDisplay(cert.keyAlgorithm, cert.keySize) || '-'} />
                     <DetailField label="Signature" value={cert.signatureAlgorithm || '-'} />
                 </div>
 

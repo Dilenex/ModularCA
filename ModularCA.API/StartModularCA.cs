@@ -2460,9 +2460,17 @@ else
     else if (pfxPath != null && File.Exists(pfxPath))
     {
         // Load initial cert into the provider
-        apiCertProvider.SetCertificate(System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(
+        var webTlsCertificate = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(
             pfxPath, config.Https.CertificatePassword,
-            System.Security.Cryptography.X509Certificates.X509KeyStorageFlags.MachineKeySet));
+            System.Security.Cryptography.X509Certificates.X509KeyStorageFlags.MachineKeySet);
+        var webTlsContext = ModularCA.Core.Services.WebTlsCertificateFile.ServerContextForFile(
+            webTlsCertificate, pfxPath, config.Https.CertificatePassword, out var webTlsContextFailure);
+        if (webTlsContextFailure != null)
+        {
+            Console.WriteLine($"[WARNING] {webTlsContextFailure} HTTPS connections to this instance will fail until the Web TLS certificate is replaced.");
+            Log.Error("[SECURITY] {Reason} HTTPS connections to this instance will fail until the Web TLS certificate is replaced.", webTlsContextFailure);
+        }
+        apiCertProvider.SetCertificate(webTlsCertificate, webTlsContext);
     }
     else if (!pendingTlsProvisioning)
     {
@@ -2723,6 +2731,10 @@ else
                             // Every name, and a client that sends no SNI, gets the instance's web
                             // TLS certificate, whichever mode supplied it.
                             ServerCertificate = ModularCA.Core.Services.Hostnames.TlsServerCertificateSelector.Select(sni, apiCertProvider),
+                            // Not null for a certificate of a post-quantum chain, and then what
+                            // is presented: SslStream would otherwise ask the platform's chain
+                            // engine about the certificate on every connection.
+                            ServerCertificateContext = ModularCA.Core.Services.Hostnames.TlsServerCertificateSelector.SelectContext(sni, apiCertProvider),
                             EnabledSslProtocols = sslProtocols,
 
                             // True on the EST subdomain as well, but it means something different
@@ -2763,7 +2775,8 @@ else
 
                                 // The chain engine could not build the chain at all: on Windows,
                                 // every certificate of an Ed25519 or Ed448 CA. Said once here,
-                                // with the cause, beside the line every refusal gets.
+                                // with the cause, beside the line every refusal gets. A refusal
+                                // of a post-quantum chain comes with its reason the same way.
                                 if (engineFailure != null)
                                     Log.Warning("[EST] {Reason}", engineFailure);
 
@@ -2794,63 +2807,18 @@ else
                                 if (cert is not System.Security.Cryptography.X509Certificates.X509Certificate2 x509)
                                     return false;
 
-                                // Fail CLOSED on an empty trust store. Nothing presented here
-                                // can have been validated against zero anchors, so returning
-                                // true would mean "any self-signed certificate completes the
-                                // mTLS handshake" — the transport gate would be decorative and
-                                // the whole burden would silently fall on the login controllers.
-                                // Startup already refuses to come up in this state (see the
-                                // fail-fast above); this is the belt to that suspenders, for the
-                                // case where the anchor list is somehow emptied at runtime.
-                                if (mtlsTrustedCas.Count == 0)
-                                    return false;
-
-                                using var buildChain = new System.Security.Cryptography.X509Certificates.X509Chain();
-                                buildChain.ChainPolicy.TrustMode = System.Security.Cryptography.X509Certificates.X509ChainTrustMode.CustomRootTrust;
-                                foreach (var ca in mtlsTrustedCas)
-                                    buildChain.ChainPolicy.CustomTrustStore.Add(ca);
-
-                                // Only certificates usable for client authentication. The login
-                                // CAs may also issue other kinds; a TLS server certificate must
-                                // not double as a login credential. Absence of the EKU extension
-                                // still passes (RFC 5280 section 4.2.1.12: absent means
-                                // unrestricted), so existing login certificates are unaffected.
-                                buildChain.ChainPolicy.ApplicationPolicy.Add(
-                                    new System.Security.Cryptography.Oid(
-                                        ModularCA.Core.Services.Est.EstClientCertValidator.ClientAuthEkuOid));
-
-                                // Revocation: Offline, matching MtlsMiddleware's chain policy.
-                                // A revoked client certificate must not survive the handshake
-                                // just because the authoritative revocation decision happens a
-                                // layer up (MtlsController.Verify → MtlsChainValidator, which
-                                // does an Online check when SecurityPolicy.RequireMtlsOcspCheck
-                                // is set). Offline consults the locally cached/published CRL
-                                // only — no OCSP or CDP fetch on the connection path — so this
-                                // costs no network round trip inside the 10s handshake budget.
-                                //
-                                // The Ignore*RevocationUnknown flags are deliberate: with a cold
-                                // CRL cache Offline mode reports RevocationStatusUnknown and
-                                // Build() would fail every handshake, taking mTLS login down for
-                                // a reason that has nothing to do with the client's standing. So
-                                // an explicit Revoked status is fatal here, while "can't tell"
-                                // defers to the application layer, which is the tier that can
-                                // fetch OCSP and is policy-configurable about failing closed.
-                                buildChain.ChainPolicy.RevocationMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.Offline;
-                                buildChain.ChainPolicy.RevocationFlag = System.Security.Cryptography.X509Certificates.X509RevocationFlag.ExcludeRoot;
-                                buildChain.ChainPolicy.VerificationFlags =
-                                    System.Security.Cryptography.X509Certificates.X509VerificationFlags.IgnoreEndRevocationUnknown
-                                    | System.Security.Cryptography.X509Certificates.X509VerificationFlags.IgnoreCertificateAuthorityRevocationUnknown
-                                    | System.Security.Cryptography.X509Certificates.X509VerificationFlags.IgnoreRootRevocationUnknown;
-
-                                // A chain the engine cannot build at all (Windows, for a
-                                // certificate of an Ed25519 or Ed448 CA) is a refused handshake
-                                // with the cause in the log, not an exception inside it.
-                                var built = ModularCA.Shared.Utils.PlatformChainBuild.TryBuild(buildChain, x509, out var engineFailure);
-                                if (engineFailure != null)
+                                // The decision is MtlsHandshakeValidator's: fail closed on an
+                                // empty trust store, client authentication only, cached CRLs
+                                // only, and a post-quantum chain decided in managed code. A
+                                // refusal that comes with a reason is logged with it, since the
+                                // client sees only a TLS alert.
+                                var trusted = ModularCA.Core.Services.MtlsHandshakeValidator.IsTrusted(
+                                    x509, mtlsTrustedCas, chain?.ChainPolicy.ExtraStore, out var refusal);
+                                if (refusal != null)
                                     Log.Warning(
                                         "[mTLS] Client certificate rejected at handshake on {Sni}: subject {Subject}, issuer {Issuer}. {Reason}",
-                                        sni, x509.Subject, x509.Issuer, engineFailure);
-                                return built;
+                                        sni, x509.Subject, x509.Issuer, refusal);
+                                return trusted;
                             };
                         }
 

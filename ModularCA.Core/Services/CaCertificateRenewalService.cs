@@ -165,7 +165,7 @@ public sealed class CaCertificateRenewalService(
         generator.SetSubjectDN(plan.Current.SubjectDN);
         generator.SetNotBefore(notBefore);
         generator.SetNotAfter(plan.NotAfter);
-        generator.SetPublicKey(plan.Current.GetPublicKey());
+        generator.SetSubjectPublicKeyInfo(KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(plan.Current)));
 
         // Where the issuer is found may have moved since the certificate was issued; for an
         // intermediate those two extensions are written from the parent's URLs as they are now.
@@ -185,7 +185,7 @@ public sealed class CaCertificateRenewalService(
         if (rewriteLocators)
             CaCreationService.AddCdpAndAiaFromResolved(generator, parentUrls!);
 
-        var caKey = SHA256.HashData(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(signingCertificate.GetPublicKey()).GetDerEncoded());
+        var caKey = SHA256.HashData(KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(signingCertificate)).GetDerEncoded());
         var context = SigningContext.ForCa(SignerCaller, SigningPurpose.CaCertificateRenewal, signingCa.Id, signingCa.SpaceId) with
         {
             CeremonyId = ceremonyId,
@@ -195,9 +195,9 @@ public sealed class CaCertificateRenewalService(
                 Belongs: ca.SpaceId is Guid space ? new IssuanceBelongs(Space: space.ToString("D")) : null,
                 Protocol: "CaRenewal"),
         };
-        var algorithm = SignatureAlgorithm.FromName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(signingCertificate.GetPublicKey()));
+        var algorithm = SignatureAlgorithm.FromName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(KeyCodec.PublicKeyOf(signingCertificate)));
         var renewed = generator.Generate(new SigningServiceSignatureFactory(signer, new KeyRef(signingRow.CertificateId), algorithm, context));
-        renewed.Verify(signingCertificate.GetPublicKey());
+        SignatureVerification.VerifyCertificate(renewed, KeyCodec.PublicKeyOf(signingCertificate));
 
         // Signed. From here the database is brought to it in one transaction.
         var previous = plan.CurrentRow;
@@ -234,7 +234,7 @@ public sealed class CaCertificateRenewalService(
             earlier.ExpiryWarningDismissedAt ??= now;
             earlier.ExpiryWarningDismissedBy ??= "CA certificate renewed";
 
-            var keyId = Convert.ToHexStringLower(SHA256.HashData(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(renewed.GetPublicKey()).GetDerEncoded()));
+            var keyId = Convert.ToHexStringLower(SHA256.HashData(KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(renewed)).GetDerEncoded()));
             var history = await db.CaCertificates.FirstOrDefaultAsync(h => h.CertificateId == previous.CertificateId, ct);
             if (history == null)
             {

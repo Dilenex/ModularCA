@@ -8,6 +8,7 @@ using ModularCA.Shared.Errors;
 using ModularCA.Shared.Utils;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Core.Helpers;
+using ModularCA.Shared.Signing;
 
 namespace ModularCA.Core.Services
 {
@@ -491,7 +492,7 @@ namespace ModularCA.Core.Services
                 try
                 {
                     var issuer = ModularCA.Shared.Utils.CertificateUtil.ParseFromPem(pem);
-                    leaf.Verify(issuer.GetPublicKey());
+                    SignatureVerification.VerifyCertificate(leaf, KeyCodec.PublicKeyOf(issuer));
                     signers.Add((id, issuer.NotBefore));
                 }
                 catch

@@ -9,6 +9,7 @@ import { useLatestRequest } from '@shared/hooks/useLatestRequest';
 import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { algorithmDisplay, compositeDescription } from '@shared/compositeMlDsa';
 import { DataTable, DataTableColumn } from '@shared/components/DataTable';
 import { StepUpOps } from '@shared/generated';
 import { runWithOneStepUp } from '@shared-auth/api/stepUpBatch';
@@ -230,7 +231,7 @@ const CertificateRequests: React.FC = () => {
         columns: [
             { key: 'status', header: 'Status', card: 'status', defaultWidth: 180, minWidth: 120, truncate: false, exportValue: (c) => csrStatusLabel(c), render: (c) => <StatusBadge status={csrStatus(c)} label={csrStatusLabel(c)} /> },
             { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectName || c.subject || '', render: (c) => <span className="text-sm text-ink truncate">{c.subjectName || c.subject}</span> },
-            { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 110, sortable: true, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted">{c.keyAlgorithm}</span> },
+            { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 110, sortable: true, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '')}</span> },
             { key: 'size', header: 'Size', defaultWidth: 80, exportValue: (c) => (c.keySize ?? ''), render: (c) => <span className="text-xs text-ink-muted">{c.keySize}</span> },
             { key: 'submitted', header: 'Submitted', card: 'fact', defaultWidth: 160, sortable: true, sortValue: (c) => c.submittedAt ? new Date(c.submittedAt) : null, exportValue: (c) => formatDate(c.submittedAt), render: (c) => <span className="text-xs text-ink-muted">{formatDate(c.submittedAt)}</span> },
         ],
@@ -241,7 +242,7 @@ const CertificateRequests: React.FC = () => {
                 { label: 'Submitted', value: (c) => formatDate(c.submittedAt) },
             ] },
             { title: 'Key', fields: [
-                { label: 'Key Algorithm', value: (c) => c.keyAlgorithm },
+                { label: 'Key Algorithm', value: (c) => algorithmDisplay(c.keyAlgorithm) },
                 { label: 'Key Size', value: (c) => c.keySize },
                 { label: 'Signature Algorithm', value: (c) => c.signatureAlgorithm },
             ] },

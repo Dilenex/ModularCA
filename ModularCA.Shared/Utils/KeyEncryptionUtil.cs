@@ -8,6 +8,7 @@ using Org.BouncyCastle.Pkcs;
 using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
 using System.Security.Cryptography;
+using ModularCA.Shared.Signing;
 
 namespace ModularCA.Shared.Utils
 {
@@ -31,7 +32,7 @@ namespace ModularCA.Shared.Utils
         AsymmetricKeyParameter privateKey,
         byte[]? passphrase = null)
         {
-            var privateKeyDer = PrivateKeyInfoFactory.CreatePrivateKeyInfo(privateKey).GetDerEncoded();
+            var privateKeyDer = KeyCodec.PrivateKeyInfoOf(privateKey).GetDerEncoded();
 
             // Generate 256-bit AES key
             var aesKey = new byte[32];
@@ -69,7 +70,7 @@ namespace ModularCA.Shared.Utils
                 if (passphrase == null || passphrase.Length == 0)
                     throw new ArgumentException("Passphrase is required for non-RSA key wrapping.", nameof(passphrase));
 
-                var pubKeyDer = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(publicKey).GetDerEncoded();
+                var pubKeyDer = KeyCodec.SubjectPublicKeyInfoOf(publicKey).GetDerEncoded();
 
                 // Generate random 32-byte salt for HKDF
                 var hkdfSalt = new byte[32];
@@ -151,7 +152,7 @@ namespace ModularCA.Shared.Utils
                     throw new ArgumentException("Passphrase is required for non-RSA key unwrapping.", nameof(passphrase));
 
                 var pubKey = publicKey ?? KeyEncryptionHelper.GetPublicFromPrivate(decryptionKey);
-                var pubKeyDer = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(pubKey).GetDerEncoded();
+                var pubKeyDer = KeyCodec.SubjectPublicKeyInfoOf(pubKey).GetDerEncoded();
 
                 // Extract the 32-byte HKDF salt prepended during encryption
                 // Format: [32-byte HKDF salt][12-byte wrap IV][AES-GCM ciphertext+tag]
@@ -188,7 +189,7 @@ namespace ModularCA.Shared.Utils
             var len = gcm.ProcessBytes(encryptedPrivateKey, 0, encryptedPrivateKey.Length, output, 0);
             gcm.DoFinal(output, len);
 
-            return PrivateKeyFactory.CreateKey(output);
+            return KeyCodec.PrivateKey(output);
         }
 
     }

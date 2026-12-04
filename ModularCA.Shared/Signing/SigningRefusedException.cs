@@ -98,7 +98,9 @@ public enum SigningRefusalReason
 
     /// <summary>
     /// The structure names a signature algorithm other than the one the request asks the key to
-    /// sign with, so the signature would not verify as the structure claims.
+    /// sign with, so the signature would not verify as the structure claims. Also a Composite
+    /// ML-DSA mismatch between the key and the algorithm the request names: a composite key
+    /// asked to sign under any name but its own, or a composite name asked of another key.
     /// </summary>
     AlgorithmMismatch,
 

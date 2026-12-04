@@ -35,6 +35,8 @@ export default defineConfig({
             // through this alias would drag React into a test project that deliberately has none.
             { find: /^@adminui\//, replacement: fromHere('../../modularca.adminui/src/') },
             { find: /^@docsui\//, replacement: fromHere('../../modularca.docsui/src/') },
+            // setupui, likewise only for its modules without JSX (pages/rootKey.ts).
+            { find: /^@setupui\//, replacement: fromHere('../../modularca.setupui/src/') },
         ],
     },
     test: {

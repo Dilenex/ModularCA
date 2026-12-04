@@ -54,9 +54,21 @@ public static class EstClientCertValidator
     /// <param name="intermediates">Additional certificates needed to complete a chain.</param>
     /// <param name="engineFailure">
     /// Why the chain engine could not answer (<see cref="ModularCA.Shared.Utils.PlatformChainBuild.TryBuild"/>),
-    /// for the caller's log; null when the engine answered, whatever the answer.
+    /// for the caller's log; null when the engine answered, whatever the answer. For a
+    /// post-quantum chain, which the managed validator decides, it is that validator's reason
+    /// for a refusal.
     /// </param>
     /// <returns><c>true</c> when the certificate chains to an EST-enabled CA.</returns>
+    /// <remarks>
+    /// A chain in which the certificate, an EST CA certificate or one of
+    /// <paramref name="intermediates"/> is post-quantum
+    /// (<see cref="ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantumChain"/>) is decided by
+    /// <see cref="ModularCA.Shared.Signing.ManagedChainValidator"/> on every platform, to the
+    /// same rule: an EST-enabled CA is the certificate's direct issuer (or the certificate
+    /// itself), and the certificate is usable for client authentication. Nothing above the EST CA
+    /// is consulted there, and no cached CRL is read: <c>EstService</c> reads the certificate's
+    /// revocation from this instance's records before it enrolls anything.
+    /// </remarks>
     public static bool IsIssuedByEstCa(
         X509Certificate2? clientCert,
         IReadOnlyList<X509Certificate2> estCaCerts,
@@ -73,6 +85,14 @@ public static class EstClientCertValidator
         // validating the certificate against its own forged contents.
         if (estCaCerts.Count == 0)
             return false;
+
+        if (ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantumChain(clientCert, estCaCerts))
+        {
+            var managed = ModularCA.Shared.Signing.ManagedChainValidator.Validate(
+                clientCert, estCaCerts, intermediates: null, DateTime.UtcNow, ClientAuthEkuOid, leafWithoutEkuIsUnrestricted: true);
+            engineFailure = managed.Reason;
+            return managed.IsValid;
+        }
 
         using var chain = new X509Chain();
         chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;

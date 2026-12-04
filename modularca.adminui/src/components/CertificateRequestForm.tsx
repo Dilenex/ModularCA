@@ -11,7 +11,8 @@ import { inputClass, labelClass, FieldHint, InfoButton, InfoField, InfoPanel } f
 import { REQUEST_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import type { ServerKeyOptions, ValidityCeilingPreflight } from '@shared/generated';
 import { describeCeiling, exceedsCeiling, toDatetimeLocalValue } from '../pages/validityCeiling';
-import { chooseAlgorithm, findOption, groupRefusals, offeredAlgorithms, offeredSizes, requestKeySize, settleKeyChoice, type KeyChoice } from '../pages/keyOptions';
+import { algorithmOptionLabel, chooseAlgorithm, findOption, groupRefusals, keyChoiceHints, offeredAlgorithms, offeredSizes, requestKeySize, settleKeyChoice, type KeyChoice } from '../pages/keyOptions';
+import { compositeDescription } from '@shared/compositeMlDsa';
 import { designatedCertProfileIds, offeredCertProfiles, settleCertProfile } from '../pages/requestCertProfiles';
 import { casInScope, certProfilesOf, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf } from '../pages/requestCaPicker';
 import { useScope } from '../context/ScopeContext';
@@ -1222,9 +1223,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                                 className={inputClass}
                                             >
                                                 {offeredAlgorithms(offeredKeys).map(a => (
-                                                    <option key={a} value={a}>{a}</option>
+                                                    <option key={a} value={a}>{algorithmOptionLabel(a)}</option>
                                                 ))}
                                             </select>
+                                            {keyChoiceHints(keyChoice).map((hint) => <FieldHint key={hint.text} tone={hint.tone}>{hint.text}</FieldHint>)}
                                         </div>
                                         {chosenKeySizes.length > 0 && (
                                             <div>
@@ -1281,10 +1283,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     {parsedCsr && (
                         <div className="flex flex-wrap gap-2">
                             <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-info-soft text-info border border-info/40">
-                                {parsedCsr.keyAlgorithm} {parsedCsr.keySize && `(${parsedCsr.keySize})`}
+                                {compositeDescription(parsedCsr.keyAlgorithm)} {parsedCsr.keySize && `(${parsedCsr.keySize})`}
                             </span>
                             <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-accent-soft text-accent-ink border border-accent/40">
-                                {parsedCsr.signatureAlgorithm}
+                                {compositeDescription(parsedCsr.signatureAlgorithm)}
                             </span>
                             {parsedCsr.valid ? (
                                 <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-ok-soft text-ok border border-ok/40">

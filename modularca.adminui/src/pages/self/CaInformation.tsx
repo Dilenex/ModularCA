@@ -6,6 +6,7 @@ import { apiBlob, apiGetAllPages } from '../../api/client';
 import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { algorithmDisplay } from '@shared/compositeMlDsa';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
 
 function formatDate(d: string | null) {
@@ -223,7 +224,7 @@ const CaInformation: React.FC = () => {
                     <DetailField label="Serial Number" value={displaySerial(cert.serialNumber)} mono />
                     <DetailField label="Not Before" value={formatDate(cert.notBefore)} />
                     <DetailField label="Not After" value={formatDate(cert.notAfter)} />
-                    <DetailField label="Algorithm" value={`${cert.keyAlgorithm || '-'} ${cert.keySize || ''}`} />
+                    <DetailField label="Algorithm" value={algorithmDisplay(cert.keyAlgorithm, cert.keySize) || '-'} />
                     <DetailField label="Signature" value={cert.signatureAlgorithm || '-'} />
                     <DetailField label="Type" value={type} />
                 </div>

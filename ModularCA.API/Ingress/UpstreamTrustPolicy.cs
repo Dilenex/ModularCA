@@ -100,7 +100,7 @@ public sealed class UpstreamTrustPolicy
         var mode = ModeFor(metadata);
         return mode == UpstreamTrustMode.System
             ? null
-            : (_, certificate, _, errors) => Accept(mode, certificate as X509Certificate2, errors, pin);
+            : (_, certificate, chain, errors) => Accept(mode, certificate as X509Certificate2, errors, pin, chain?.ChainPolicy.ExtraStore);
     }
 
     /// <summary>
@@ -113,6 +113,21 @@ public sealed class UpstreamTrustPolicy
     /// issued by an Ed25519 or Ed448 CA.
     /// </summary>
     public bool Accept(UpstreamTrustMode mode, X509Certificate2? certificate, SslPolicyErrors errors, string? pinnedSpki)
+        => Accept(mode, certificate, errors, pinnedSpki, sentByUpstream: null);
+
+    /// <summary>
+    /// <see cref="Accept(UpstreamTrustMode, X509Certificate2?, SslPolicyErrors, string?)"/> with
+    /// the certificates the upstream sent in the handshake. They are used for a post-quantum
+    /// chain alone (<see cref="ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantumChain"/>),
+    /// which <see cref="ModularCA.Shared.Signing.ManagedChainValidator"/> decides on every
+    /// platform: each certificate of the shared CA file is a trust anchor, and what the upstream
+    /// sent is where intermediates are looked for. A refusal there is logged with its reason.
+    /// The upstream's own certificate and the shared CA file choose the engine; what else the
+    /// upstream sent counts only when the path that validates runs through a post-quantum
+    /// certificate, and every other path is the platform engine's to judge.
+    /// </summary>
+    public bool Accept(UpstreamTrustMode mode, X509Certificate2? certificate, SslPolicyErrors errors, string? pinnedSpki,
+        X509Certificate2Collection? sentByUpstream)
     {
         switch (mode)
         {
@@ -120,6 +135,23 @@ public sealed class UpstreamTrustPolicy
                 return SpkiPin.Matches(certificate, pinnedSpki);
             case UpstreamTrustMode.SharedCa:
                 if (certificate == null || _sharedCa == null) return false;
+                if (ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantumChain(certificate, _sharedCa))
+                {
+                    var managed = ModularCA.Shared.Signing.ManagedChainValidator.Validate(certificate, _sharedCa, sentByUpstream, DateTime.UtcNow);
+                    if (!managed.IsValid)
+                        Serilog.Log.Warning(
+                            "Ingress: the upstream certificate {Subject} issued by {Issuer} was refused. {Reason}",
+                            certificate.Subject, certificate.Issuer, managed.Reason);
+                    return managed.IsValid;
+                }
+                // What the upstream sent does not choose the engine: it counts only when the
+                // path that validates runs through a post-quantum certificate.
+                if (ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantumChain(certificate, null, sentByUpstream))
+                {
+                    var managed = ModularCA.Shared.Signing.ManagedChainValidator.Validate(certificate, _sharedCa, sentByUpstream, DateTime.UtcNow);
+                    if (managed.IsValid && managed.Path.Any(ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantum))
+                        return true;
+                }
                 using (var chain = new X509Chain())
                 {
                     chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;

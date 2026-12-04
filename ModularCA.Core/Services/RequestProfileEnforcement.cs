@@ -161,8 +161,10 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
                 CertificateBuilderService.SubjectOf(csr, asStored),
                 subjectOverrides is { Count: > 0 } ? JsonSerializer.Serialize(subjectOverrides) : null);
         }
-        catch (Exception e) when (e is IOException or FormatException or ArgumentException or InvalidOperationException)
+        catch (Exception e) when (e is IOException or FormatException or ArgumentException or InvalidOperationException
+            or Org.BouncyCastle.Security.GeneralSecurityException or Org.BouncyCastle.Security.SecurityUtilityException)
         {
+            // A key that does not decode (InvalidKeyException for a Composite ML-DSA key) is a CSR that cannot be read.
             return subjectOverrides;
         }
 

@@ -48,8 +48,11 @@ namespace ModularCA.Shared.Utils
             + @"(?:T(?!$)(?:(?<h>\d+)H)?(?:(?<mi>\d+)M)?(?:(?<s>\d+)S)?)?$",
             // Named groups throughout: ExplicitCapture (used here originally) makes UNNAMED
             // groups non-capturing, so numbered lookups silently returned nothing.
-            RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture | RegexOptions.Compiled,
-            TimeSpan.FromMilliseconds(100));
+            RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture | RegexOptions.Compiled);
+
+        // The length cap bounds the work. A wall-clock match timeout is not used: on a busy host it
+        // fired on valid input such as P1Y and refused issuance.
+        private const int MaxLength = 64;
 
         // Guards AddYears/AddMonths/AddDays, which throw once the result leaves DateTime's range.
         private const int MaxYears = 1000;
@@ -66,7 +69,7 @@ namespace ModularCA.Shared.Utils
         /// </summary>
         /// <exception cref="FormatException">
         /// Thrown when the duration is malformed, uses a component this parser cannot represent,
-        /// or specifies a magnitude outside the supported range. Callers treat this as a
+        /// is longer than 64 characters, or specifies a magnitude outside the supported range. Callers treat this as a
         /// configuration error; it must never be silently coerced to zero.
         /// </exception>
         public static TimeSpan ParseIso8601(string duration)
@@ -74,15 +77,11 @@ namespace ModularCA.Shared.Utils
             if (string.IsNullOrWhiteSpace(duration))
                 throw new FormatException("Duration is empty.");
 
-            Match match;
-            try
-            {
-                match = DurationPattern.Match(duration.Trim());
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                throw new FormatException($"Duration '{duration}' could not be parsed in time.");
-            }
+            var text = duration.Trim();
+            if (text.Length > MaxLength)
+                throw new FormatException($"Duration is longer than {MaxLength} characters.");
+
+            var match = DurationPattern.Match(text);
 
             if (!match.Success)
             {

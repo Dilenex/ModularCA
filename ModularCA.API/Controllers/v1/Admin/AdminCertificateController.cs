@@ -22,6 +22,7 @@ using Org.BouncyCastle.X509;
 using System.Text.Json;
 using ModularCA.Core.Helpers;
 using ModularCA.API.Startup;
+using ModularCA.Shared.Signing;
 
 namespace ModularCA.API.Controllers.v1.Admin;
 /// <summary>
@@ -73,7 +74,8 @@ public class AdminCertificateController(
     /// <param name="replaced">"yes" or "no": certificates that have, or have not, been replaced (<see cref="CertificateLifecycle"/>);
     /// "no" leaves out retired certificates and those whose expiry warning was dismissed, as the lifecycle summary does.
     /// Only certificates still valid or expired within <see cref="CertificateLifecycle.ReplacementWindowDays"/> days match either value.</param>
-    /// <param name="keyAlgorithm">Filter on key algorithm by searching the KeyUsagesJson column (e.g. "RSA", "ECDSA", "Ed25519").</param>
+    /// <param name="keyAlgorithm">Filter on the key algorithm read from each certificate: an exact name ("RSA", "ECDSA", "Ed25519", "ML-DSA-65",
+    /// "MLDSA65-ECDSA-P384-SHA512") or a family ("ML-DSA", "SLH-DSA", "Composite ML-DSA").</param>
     /// <param name="san">Partial match filter on subject alternative names JSON.</param>
     /// <param name="notAfterFrom">Minimum value for the NotAfter (expiry) date.</param>
     /// <param name="notAfterTo">Maximum value for the NotAfter (expiry) date.</param>
@@ -310,11 +312,16 @@ public class AdminCertificateController(
     /// </summary>
     /// <summary>
     /// Whether a certificate's key algorithm is the one filtered for: the exact name, or its
-    /// family, so <c>ML-DSA</c> finds <c>ML-DSA-65</c>.
+    /// family, so <c>ML-DSA</c> finds <c>ML-DSA-65</c>. A Composite ML-DSA name starts with its
+    /// ML-DSA level (<c>MLDSA65-ECDSA-P384-SHA512</c>), so no prefix stands for that family: the
+    /// filter <see cref="KeyAlgorithmPolicy.CompositeFamilyName"/> finds every composite key, and
+    /// <c>ML-DSA</c> finds none of them.
     /// </summary>
     internal static bool KeyAlgorithmMatches(string algorithm, string filter) =>
         string.Equals(algorithm, filter, StringComparison.OrdinalIgnoreCase)
-        || algorithm.StartsWith(filter + "-", StringComparison.OrdinalIgnoreCase);
+        || algorithm.StartsWith(filter + "-", StringComparison.OrdinalIgnoreCase)
+        || (string.Equals(filter.Trim(), KeyAlgorithmPolicy.CompositeFamilyName, StringComparison.OrdinalIgnoreCase)
+            && ModularCA.Shared.Signing.Composite.CompositeMlDsaAlgorithm.FindByName(algorithm) is not null);
 
     private static (string Algorithm, string KeySize, string SignatureAlgorithm) ParseKeyInfo(byte[]? raw)
     {
@@ -323,7 +330,7 @@ public class AdminCertificateController(
         try
         {
             var bcCert = new X509CertificateParser().ReadCertificate(raw);
-            var pubKey = bcCert.GetPublicKey();
+            var pubKey = KeyCodec.PublicKeyOf(bcCert);
             string algo = string.Empty, size = string.Empty;
             if (pubKey is RsaKeyParameters rsa) { algo = "RSA"; size = rsa.Modulus.BitLength.ToString(); }
             else if (pubKey is ECPublicKeyParameters ec) { algo = "ECDSA"; size = ec.Parameters.Curve.FieldSize.ToString(); }
@@ -332,7 +339,8 @@ public class AdminCertificateController(
             else if (pubKey is DsaPublicKeyParameters dsa) { algo = "DSA"; size = dsa.Parameters?.P?.BitLength.ToString() ?? string.Empty; }
             else if (pubKey is MLDsaPublicKeyParameters mlDsa) { algo = mlDsa.Parameters.Name; }
             else if (pubKey is SlhDsaPublicKeyParameters slhDsa) { algo = slhDsa.Parameters.Name; }
-            return (algo, size, bcCert.SigAlgName ?? string.Empty);
+            else if (pubKey is ModularCA.Shared.Signing.Composite.CompositeMlDsaPublicKey composite) { algo = composite.Algorithm.ProductName; }
+            return (algo, size, CertificateUtil.SignatureAlgorithmNameOf(bcCert) ?? string.Empty);
         }
         catch
         {

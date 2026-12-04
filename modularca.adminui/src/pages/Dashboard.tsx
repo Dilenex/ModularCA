@@ -13,6 +13,7 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import DataCard from '../components/cards/DataCard';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { algorithmDisplay, compositeDescription } from '@shared/compositeMlDsa';
 import { actionButton } from '@shared/components/actionButtons';
 import { StructuredValue } from '@shared/components/StructuredValue';
 import CertificateReissueModal from '../components/CertificateReissueModal';
@@ -794,13 +795,13 @@ const Dashboard: React.FC = () => {
                                 <StatusBadge status="pending" />
                                 {csr.renewalOfCertificateId && <Tag label="Renewal" />}
                                 <span className="truncate">{csr.subjectName}</span>
-                                <span className="text-xs text-ink-muted">{csr.keyAlgorithm} {csr.keySize}</span>
+                                <span className="text-xs text-ink-muted" title={csr.keyAlgorithm || undefined}>{compositeDescription(csr.keyAlgorithm || '')} {csr.keySize}</span>
                             </div>
                         )}
                         renderDetail={(csr: any) => (
                             <div className="space-y-1">
                                 <DetailField label="Subject" value={csr.subjectName} />
-                                <DetailField label="Key Algorithm" value={csr.keyAlgorithm} />
+                                <DetailField label="Key Algorithm" value={algorithmDisplay(csr.keyAlgorithm)} />
                                 <DetailField label="Key Size" value={csr.keySize} />
                                 <DetailField label="Signature" value={csr.signatureAlgorithm} />
                                 <DetailField label="SANs" value={Array.isArray(csr.subjectAlternativeNames) ? csr.subjectAlternativeNames.join(', ') : csr.subjectAlternativeNames} />

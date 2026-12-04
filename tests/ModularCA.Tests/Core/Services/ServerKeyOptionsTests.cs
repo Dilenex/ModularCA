@@ -109,6 +109,96 @@ public class ServerKeyOptionsTests
         Assert.Equal(ServerKeyOptionsResolver.Catalog.Count, answer.Refused.Count);
     }
 
+    // ── Composite ML-DSA: offered exactly when the certificate profile lists it ─────────────────
+
+    private static readonly string SeededEndEntity = System.Text.Json.JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms);
+    private static readonly string SeededCaKeys = System.Text.Json.JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeyAlgorithms);
+    private static readonly string SeededSizes = System.Text.Json.JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeySizes);
+    private static readonly string SeededSignatures = System.Text.Json.JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededSignatureAlgorithms);
+
+    private static bool IsComposite(string algorithm) => ModularCA.Shared.Signing.Composite.CompositeMlDsaAlgorithm.FindByName(algorithm) is not null;
+
+    [Fact]
+    public void The_catalog_itself_names_no_composite()
+    {
+        Assert.DoesNotContain(ServerKeyOptionsResolver.Catalog, key => IsComposite(key.Algorithm));
+    }
+
+    /// <summary>
+    /// Under the seeded lists a new CA's signing profile names the console's six composites and
+    /// an end-entity profile names none: no composite is offered, and none is listed as refused.
+    /// </summary>
+    [Fact]
+    public void A_seeded_end_entity_profile_offers_no_composite_key_and_reports_none_as_refused()
+    {
+        var answer = Resolve(Signing(SeededCaKeys), Cert(SeededEndEntity, SeededSizes, SeededSignatures));
+
+        Assert.NotEmpty(answer.Options);
+        Assert.DoesNotContain(answer.Options, o => IsComposite(o.Algorithm));
+        Assert.DoesNotContain(answer.Refused, r => IsComposite(r.Algorithm));
+    }
+
+    [Fact]
+    public void Profiles_that_restrict_nothing_offer_no_composite_key()
+    {
+        var answer = Resolve(Signing(), Cert());
+
+        Assert.DoesNotContain(answer.Options, o => IsComposite(o.Algorithm));
+        Assert.DoesNotContain(answer.Refused, r => IsComposite(r.Algorithm));
+    }
+
+    /// <summary>
+    /// A composite the certificate profile lists is offered after the catalog's keys, as one
+    /// algorithm with no size that signs its request under its own name; one it does not list is
+    /// not, though the signing profile allows it.
+    /// </summary>
+    [Fact]
+    public void A_composite_the_certificate_profile_lists_is_offered_with_no_size()
+    {
+        string[] listed = ["MLDSA65-ECDSA-P384-SHA512", "mldsa87-ed448-shake256"];
+        var keys = System.Text.Json.JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms.Concat(listed));
+        var signatures = System.Text.Json.JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededSignatureAlgorithms.Append("MLDSA87-Ed448-SHAKE256"));
+        var signing = System.Text.Json.JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeyAlgorithms.Append("MLDSA87-Ed448-SHAKE256"));
+
+        var answer = Resolve(Signing(signing), Cert(keys, SeededSizes, signatures));
+
+        var composites = answer.Options.Where(o => IsComposite(o.Algorithm)).ToList();
+        // The library's order, by product name, whatever spelling the profile holds.
+        Assert.Equal(["MLDSA65-ECDSA-P384-SHA512", "MLDSA87-Ed448-SHAKE256"], composites.Select(o => o.Algorithm));
+        Assert.All(composites, o => Assert.Null(o.KeySize));
+        Assert.All(composites, o => Assert.Equal(o.Algorithm, o.SignatureAlgorithm));
+        Assert.Equal(answer.Options.Count - 2, answer.Options.FindIndex(o => IsComposite(o.Algorithm)));
+        Assert.DoesNotContain(answer.Refused, r => IsComposite(r.Algorithm));
+        Assert.DoesNotContain(answer.Options, o => o.Algorithm == "MLDSA65-Ed25519-SHA512");
+    }
+
+    /// <summary>A listed composite that another check refuses is reported with the reason, like any other key.</summary>
+    [Fact]
+    public void A_listed_composite_that_another_list_refuses_is_reported_with_the_reason()
+    {
+        var keys = System.Text.Json.JsonSerializer.Serialize(new[] { "ECDSA", "MLDSA65-ECDSA-P384-SHA512", "MLDSA65-RSA3072-PSS-SHA512", "MLDSA87-Ed448-SHAKE256" });
+        // The signing profile is the seeded one (no Ed448 composite), the signature list lacks the
+        // ECDSA composite, and the profile's smallest RSA size is above the RSA half.
+        var answer = Resolve(Signing(SeededCaKeys), Cert(keys, "[\"4096\",\"P-256\"]",
+            System.Text.Json.JsonSerializer.Serialize(new[] { "SHA256withECDSA", "MLDSA65-RSA3072-PSS-SHA512", "MLDSA87-Ed448-SHAKE256" })));
+
+        Assert.Equal(["ECDSA P-256"], Keys(answer));
+        Assert.Contains(answer.Refused, r => r.Algorithm == "MLDSA87-Ed448-SHAKE256" && r.KeySize == null && r.Reason.Contains("signing profile"));
+        Assert.Contains(answer.Refused, r => r.Algorithm == "MLDSA65-ECDSA-P384-SHA512" && r.Reason.Contains("Signature algorithm"));
+        Assert.Contains(answer.Refused, r => r.Algorithm == "MLDSA65-RSA3072-PSS-SHA512" && r.Reason.Contains("RSA half") && r.Reason.Contains("RSA 4096 or larger"));
+    }
+
+    /// <summary>An inherited list counts: issuance checks the effective profile, and so does the offer.</summary>
+    [Fact]
+    public void A_composite_listed_by_the_inherited_profile_is_offered()
+    {
+        var inherited = Effective(Cert(algorithms: "[\"MLDSA65-Ed25519-SHA512\"]"));
+
+        var answer = Resolve(Signing(), Cert(), inherited);
+
+        Assert.Equal(["MLDSA65-Ed25519-SHA512"], Keys(answer));
+    }
+
     public static TheoryData<string, string?> GeneratedKeys()
     {
         var data = new TheoryData<string, string?>();

@@ -5,6 +5,7 @@ using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.X509;
@@ -199,7 +200,7 @@ public static partial class InstanceContinuity
                     item.Publisher, crl.IssuerDN, caCert.SubjectDN);
                 return null;
             }
-            crl.Verify(caCert.GetPublicKey());
+            SignatureVerification.VerifyCrl(crl, KeyCodec.PublicKeyOf(caCert));
             var extension = crl.GetExtensionValue(X509Extensions.CrlNumber);
             if (extension == null)
                 return null;

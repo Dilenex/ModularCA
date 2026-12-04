@@ -1,3 +1,5 @@
+using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using Net.Pkcs11Interop.Common;
 using Net.Pkcs11Interop.HighLevelAPI;
 using Org.BouncyCastle.Asn1;
@@ -73,7 +75,7 @@ public static class Pkcs11KeyBinder
             return Refused($"the public key of the private key labelled '{label}' could not be read from the token: {ex.Message}");
         }
 
-        var mismatch = Compare(material, certificate.GetPublicKey());
+        var mismatch = Compare(material, KeyCodec.PublicKeyOf(certificate));
         return mismatch == null
             ? new Pkcs11KeyBinding(key, null)
             : Refused($"the key labelled '{label}' is not the certificate's key: {mismatch}.");
@@ -84,6 +86,8 @@ public static class Pkcs11KeyBinder
     /// the RSA modulus and exponent as integers; the EC curve and the point decoded on the
     /// certificate's curve, so a wrapped, raw or compressed point compares by what it is; the
     /// EdDSA curve and raw key. Returns null when they are the same key, otherwise what differs.
+    /// A Composite ML-DSA certificate key is never the same as a token key: a composite key is
+    /// not supported on a PKCS#11 token.
     /// </summary>
     /// <param name="tokenKey">What the token reports.</param>
     /// <param name="certificateKey">The certificate's public key.</param>
@@ -98,6 +102,7 @@ public static class Pkcs11KeyBinder
             ECPublicKeyParameters ec => CompareEc(tokenKey, ec),
             Ed25519PublicKeyParameters ed => CompareEdwards(tokenKey, ed.GetEncoded(), EdECObjectIdentifiers.id_Ed25519, "edwards25519", "Ed25519"),
             Ed448PublicKeyParameters ed => CompareEdwards(tokenKey, ed.GetEncoded(), EdECObjectIdentifiers.id_Ed448, "edwards448", "Ed448"),
+            CompositeMlDsaPublicKey composite => $"the certificate holds a {composite.Algorithm.ProductName} key, and a Composite ML-DSA key is not supported on a PKCS#11 token; keep it in the software keystore",
             _ => $"a {certificateKey.GetType().Name} certificate key cannot be compared with a PKCS#11 key",
         };
     }

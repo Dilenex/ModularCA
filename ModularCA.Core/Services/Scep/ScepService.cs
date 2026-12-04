@@ -1273,7 +1273,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
         var caKeys = await _signer.ListKeysAsync(new SigningContext(SignerCaller, SigningPurpose.Scep, null, null));
         foreach (var signer in _keystore.GetSigners())
         {
-            var spki = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(signer.PublicCertificate.GetPublicKey()).GetDerEncoded();
+            var spki = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(signer.PublicCertificate)).GetDerEncoded();
             var info = caKeys.FirstOrDefault(k => k.Kind == KeyKind.Ca && k.CaId != null && k.PublicKeyDer.AsSpan().SequenceEqual(spki));
             if (info != null)
                 return (signer.PublicCertificate, new ScepSignerKey(info.Key, SigningContext.ForCa(SignerCaller, SigningPurpose.Scep, info.CaId!.Value, info.SpaceId)));
@@ -1421,8 +1421,8 @@ public class ScepService : IScepService, IEnrollmentProtocol
         var content = encapsulatedContent ?? [];
         var cmsContentInfo = new Org.BouncyCastle.Asn1.Cms.ContentInfo(PkcsOids.Data, new DerOctetString(content));
 
-        var resolvedSigAlg = CertificateUtil.NormalizeSigAlgName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(caCert.GetPublicKey()));
-        var signatureAlgorithm = DefaultSignatureAlgorithmFinder.Instance.Find(resolvedSigAlg);
+        var resolvedSigAlg = CertificateUtil.NormalizeSigAlgName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(KeyCodec.PublicKeyOf(caCert)));
+        var signatureAlgorithm = SignatureAlgorithm.FromName(resolvedSigAlg).ToAlgorithmIdentifier();
         var digestAlgOid = GetDigestAlgOid(resolvedSigAlg);
 
         // Compute digest of the content

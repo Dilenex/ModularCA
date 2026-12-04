@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.Cmp;
 using Org.BouncyCastle.Asn1.Ocsp;
@@ -88,7 +89,7 @@ internal static class SignedDataTypes
             return null;
         try
         {
-            return new Org.BouncyCastle.Pkcs.Pkcs10CertificationRequest(data).Verify() ? request : null;
+            return SignatureVerification.VerifyRequest(new Org.BouncyCastle.Pkcs.Pkcs10CertificationRequest(data)) ? request : null;
         }
         catch (Exception)
         {
@@ -98,7 +99,7 @@ internal static class SignedDataTypes
 
     /// <summary>The RSASSA-PSS identifiers <see cref="CertificationRequest"/> accepts, DER-encoded as the signer writes them.</summary>
     private static readonly byte[][] KnownPss = new[] { "SHA256withRSAandMGF1", "SHA384withRSAandMGF1", "SHA512withRSAandMGF1" }
-        .Select(name => DefaultSignatureAlgorithmFinder.Instance.Find(name).GetEncoded(Asn1Encodable.Der))
+        .Select(name => SignatureAlgorithm.FromName(name).ToAlgorithmIdentifier().GetEncoded(Asn1Encodable.Der))
         .ToArray();
 
     /// <summary>Whether <paramref name="algorithm"/> has absent or NULL parameters, or is one of <see cref="KnownPss"/>.</summary>
@@ -156,7 +157,8 @@ internal static class SignedDataTypes
     /// <summary>
     /// Whether <paramref name="named"/>, the algorithm a structure says it is signed with, is the
     /// algorithm <paramref name="requested"/> signs with: the same OID, and the same parameters,
-    /// an absent and a NULL parameter counting as the same.
+    /// an absent and a NULL parameter counting as the same. A Composite ML-DSA algorithm is the
+    /// exception: its parameters must be absent (RFC 10073 §5), so a NULL is not the same.
     /// </summary>
     public static bool SameAlgorithm(AlgorithmIdentifier? named, SignatureAlgorithm requested)
     {
@@ -165,7 +167,7 @@ internal static class SignedDataTypes
         AlgorithmIdentifier expected;
         try
         {
-            expected = DefaultSignatureAlgorithmFinder.Instance.Find(requested.Name);
+            expected = requested.ToAlgorithmIdentifier();
         }
         catch (Exception)
         {
@@ -173,6 +175,8 @@ internal static class SignedDataTypes
         }
         if (!expected.Algorithm.Equals(named.Algorithm))
             return false;
+        if (CompositeMlDsaAlgorithm.FindByName(requested.Name) is not null)
+            return named.Parameters == null;
         var a = expected.Parameters;
         var b = named.Parameters;
         var aEmpty = a == null || a is Asn1Null;

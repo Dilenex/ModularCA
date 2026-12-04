@@ -11,6 +11,7 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { COMPOSITE_EXPERIMENTAL_LABEL, algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import { DetailPage, DetailSection } from '../components/DetailPage';
 import { ocspStatus } from './ocspReadiness';
 import { advisoriesOf, openEnrollmentNotice } from './protocolAdvisories';
@@ -162,6 +163,14 @@ const CaDetail: React.FC = () => {
                         <DetailField label="Label" value={ca.label} mono />
                         {ca.spaceName && <DetailField label="Space" value={ca.spaceName} />}
                         <DetailField label="Default" value={ca.isDefault ? 'Yes' : 'No'} />
+                        {ca.keyAlgorithm && (
+                            <DetailField label="Key Algorithm" value={
+                                <span className="inline-flex flex-wrap items-center gap-2">
+                                    {algorithmDisplay(ca.keyAlgorithm)}
+                                    {isCompositeMlDsa(ca.keyAlgorithm) && <Tag label={COMPOSITE_EXPERIMENTAL_LABEL} />}
+                                </span>
+                            } />
+                        )}
                         {parent && (
                             <DetailField label="Parent CA" value={
                                 parent.kind === 'link' ? (

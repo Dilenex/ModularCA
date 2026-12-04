@@ -10,6 +10,7 @@ using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models;
 using ModularCA.Shared.Models.Config;
 using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
@@ -245,6 +246,7 @@ public class CaCreationService(
         string? nameConstraintsExcludedJson = null,
         Guid? ceremonyId = null)
     {
+        keyAlgorithm = ProductNameOf(keyAlgorithm);
         await EnsureNamingAsync(subjectCN, label);
 
         // The key is generated inside the signer and held pending under this ceremony context:
@@ -291,7 +293,7 @@ public class CaCreationService(
         string keyAlgorithm, int keySize, int validityYears,
         string? nameConstraintsPermittedJson, string? nameConstraintsExcludedJson)
     {
-        var publicKey = PublicKeyFactory.CreateKey(generated.PublicKeyDer);
+        var publicKey = KeyCodec.PublicKey(generated.PublicKeyDer);
         var subjectDN = BuildSubjectDN(subjectCN, subjectO, subjectOU, subjectL, subjectST, subjectC);
 
         // 17 bytes with a forced 0x00 high byte guarantees a positive
@@ -309,7 +311,7 @@ public class CaCreationService(
         certGen.SetSubjectDN(subjectDN);
         certGen.SetNotBefore(notBefore);
         certGen.SetNotAfter(notAfter);
-        certGen.SetPublicKey(publicKey);
+        certGen.SetSubjectPublicKeyInfo(KeyCodec.SubjectPublicKeyInfoOf(publicKey));
 
         certGen.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(true));
 
@@ -392,7 +394,10 @@ public class CaCreationService(
     /// as is an invalid or reserved label, or a label or name another CA of the instance has, and
     /// an RSA key under 3072 bits (<see cref="CaKeyPolicy.RefusalForNewCa(string, int)"/>). A
     /// <paramref name="certProfileId"/> that <see cref="CertProfileScope"/> does not admit for the
-    /// parent and the new CA's space is reported as not found, like a missing one.
+    /// parent and the new CA's space is reported as not found, like a missing one. A key the
+    /// parent's signing profile or the CA certificate profile does not list is refused before any
+    /// key is generated too, naming the profile and the list (<see cref="EnsureProfilesAdmitCaKey"/>).
+    /// A Composite ML-DSA key is taken by either of its names and kept by its product name.
     /// </summary>
     public async Task<CertificateAuthorityEntity> CreateIntermediateAsync(
         CertificateAuthorityEntity parentCa, CertificateEntity parentCert,
@@ -407,6 +412,7 @@ public class CaCreationService(
         Guid? ceremonyId = null)
     {
         EnsureNewCaKeyAllowed(keyAlgorithm, keySize);
+        keyAlgorithm = ProductNameOf(keyAlgorithm);
         await EnsureNamingAsync(subjectCN, label);
 
         var parentBcCert = CertificateUtil.ParseFromPem(parentCert.Pem);
@@ -436,6 +442,8 @@ public class CaCreationService(
             caCertProfile = await db.CertProfiles.FirstOrDefaultAsync(cp => cp.IsCaProfile && cp.Name == SystemCertProfiles.MainCa)
                 ?? throw new InvalidOperationException("Default CA Certificate Profile not found. Run bootstrap to seed profiles.");
         }
+
+        EnsureProfilesAdmitCaKey(keyAlgorithm, keySize, parentCa.Name, parentSigningProfile, caCertProfile);
 
         // The issuance pipeline reads the signing profile from the database by id, so the only
         // way to hand it the intermediate's name constraints and pathLen is to stamp them onto
@@ -494,7 +502,7 @@ public class CaCreationService(
                 SignatureAlgorithm.FromName(KeyAlgorithmPolicy.ResolveSignatureAlgorithm(keyAlgorithm, keySize)), ceremony);
             csrId = await csrService.GenerateInfrastructureCsrAsync(
                 subjectDnStr, keyAlgorithm, keySize, caCertProfile.Id, parentSigningProfile.Id,
-                PublicKeyFactory.CreateKey(generated.PublicKeyDer), csrSigner);
+                KeyCodec.PublicKey(generated.PublicKeyDer), csrSigner);
 
             var notBefore = CertificateValidityUtil.DefaultNotBefore();
             var notAfter = notBefore.AddYears(validityYears);
@@ -1489,6 +1497,83 @@ public class CaCreationService(
                 "Certificate profile", $"CA Certificate Profile '{id}' not found or is not a CA profile.", id.ToString());
     }
 
+    /// <summary>
+    /// A Composite ML-DSA algorithm by its product name, whichever of its names was given
+    /// (<c>id-MLDSA65-ECDSA-P384-SHA512</c> becomes <c>MLDSA65-ECDSA-P384-SHA512</c>): profile
+    /// lists and stored rows hold the product name. Any other algorithm is returned as given.
+    /// </summary>
+    private static string ProductNameOf(string keyAlgorithm)
+        => string.IsNullOrWhiteSpace(keyAlgorithm) ? keyAlgorithm : CompositeMlDsaAlgorithm.FindByName(keyAlgorithm.Trim())?.ProductName ?? keyAlgorithm;
+
+    /// <summary>
+    /// Refuses, before any key is generated, an intermediate CA whose key the profiles its
+    /// certificate is issued under do not list: the parent CA's signing profile
+    /// (<c>AllowedAlgorithms</c>) and the CA certificate profile (<c>AllowedKeyAlgorithms</c>, and
+    /// <c>AllowedSignatureAlgorithms</c> for the signature the new key puts on its own request).
+    /// An empty list restricts nothing and is not looked at; issuance checks the effective
+    /// profile again. The refusal names the profile and its
+    /// <see cref="RequestValidationException.Remediation"/> the list to change, which is what an
+    /// install whose profiles predate an algorithm needs to be told.
+    /// </summary>
+    /// <param name="keyAlgorithm">The new CA's key algorithm.</param>
+    /// <param name="keySize">Its RSA size or ECDSA curve size; ignored for every other algorithm.</param>
+    /// <param name="parentName">The parent CA's name, for the refusal.</param>
+    /// <param name="parentSigningProfile">The parent CA's signing profile.</param>
+    /// <param name="caCertProfile">The CA certificate profile the new CA's certificate is issued under.</param>
+    /// <exception cref="ProfileValidationException">A list does not name the key or its signature.</exception>
+    internal static void EnsureProfilesAdmitCaKey(
+        string keyAlgorithm, int keySize, string? parentName, SigningProfileEntity parentSigningProfile, CertProfileEntity caCertProfile)
+    {
+        keyAlgorithm = ProductNameOf(keyAlgorithm);
+        if (!KeyAlgorithmPolicy.IsAllowed(keyAlgorithm, keySize))
+            return;
+        static bool Lists(List<string> list, string value) => list.Count == 0 || list.Contains(value, StringComparer.OrdinalIgnoreCase);
+
+        var signed = ProfileConstraintReader.ReadList(parentSigningProfile.AllowedAlgorithms);
+        if (!Lists(signed, keyAlgorithm))
+            throw new ProfileValidationException("Key algorithm", keyAlgorithm, signed, $"signing profile \"{parentSigningProfile.Name}\"",
+                $"That signing profile belongs to the parent CA \"{parentName}\". In Profiles, open it and add {keyAlgorithm} to its allowed algorithms "
+                + "(AllowedAlgorithms), then create this CA again.");
+
+        var signature = KeyAlgorithmPolicy.ResolveSignatureAlgorithm(keyAlgorithm, keySize);
+        var keys = ProfileConstraintReader.ReadList(caCertProfile.AllowedKeyAlgorithms);
+        var signatures = ProfileConstraintReader.ReadList(caCertProfile.AllowedSignatureAlgorithms);
+        if (!Lists(keys, keyAlgorithm))
+            throw new ProfileValidationException("Key algorithm", keyAlgorithm, keys, $"CA certificate profile \"{caCertProfile.Name}\"",
+                $"In Profiles, open the certificate profile \"{caCertProfile.Name}\" and add {keyAlgorithm} under Keys and signatures: to its key algorithms "
+                + $"(AllowedKeyAlgorithms){(Lists(signatures, signature) ? string.Empty : $" and {signature} to its signature algorithms (AllowedSignatureAlgorithms)")}, "
+                + "then create this CA again.");
+        if (!Lists(signatures, signature))
+            throw new ProfileValidationException("Signature algorithm", signature, signatures, $"CA certificate profile \"{caCertProfile.Name}\"",
+                $"In Profiles, open the certificate profile \"{caCertProfile.Name}\" and add {signature} under Keys and signatures, to its signature algorithms "
+                + "(AllowedSignatureAlgorithms), then create this CA again.");
+    }
+
+    /// <summary>
+    /// <see cref="EnsureProfilesAdmitCaKey"/> for a creation that has not started: the parent CA
+    /// <paramref name="parentCaId"/>'s signing profile and the CA certificate profile
+    /// <paramref name="certProfileId"/> (the default one when null) are read and asked. A parent
+    /// or a profile that is not found is left to the creation itself to refuse. Ceremony
+    /// initiation calls it so nobody approves a CA whose key the profiles would refuse.
+    /// </summary>
+    /// <exception cref="ProfileValidationException">A list does not name the key or its signature.</exception>
+    public async Task EnsureProfilesAdmitCaKeyAsync(Guid parentCaId, Guid? certProfileId, string keyAlgorithm, int keySize)
+    {
+        var parent = await db.CertificateAuthorities.AsNoTracking()
+            .Where(ca => ca.Id == parentCaId)
+            .Select(ca => new { ca.Name, ca.CertificateId })
+            .FirstOrDefaultAsync();
+        if (parent == null)
+            return;
+        var signingProfile = await db.SigningProfiles.AsNoTracking().FirstOrDefaultAsync(sp => sp.IssuerId == parent.CertificateId);
+        var caCertProfile = certProfileId is Guid id
+            ? await db.CertProfiles.AsNoTracking().FirstOrDefaultAsync(cp => cp.Id == id && cp.IsCaProfile)
+            : await db.CertProfiles.AsNoTracking().FirstOrDefaultAsync(cp => cp.IsCaProfile && cp.Name == SystemCertProfiles.MainCa);
+        if (signingProfile == null || caCertProfile == null)
+            return;
+        EnsureProfilesAdmitCaKey(keyAlgorithm, keySize, parent.Name, signingProfile, caCertProfile);
+    }
+
     private static string ToSafeLabel(string name)
     {
         // Replace spaces with hyphens, lowercase, strip anything outside the allowed set,
@@ -1680,7 +1765,7 @@ public class CaCreationService(
     {
         var certType = role.CertType;
         // Resolve key algorithm to match the parent CA
-        var (alg, sizeOrCurve) = ResolveTsaKeyAlgorithmForParent(caCert.GetPublicKey());
+        var (alg, sizeOrCurve) = ResolveTsaKeyAlgorithmForParent(KeyCodec.PublicKeyOf(caCert));
 
         // Extract parent CN for the subject
         var parentCn = certType;
@@ -1711,7 +1796,7 @@ public class CaCreationService(
                 SignatureAlgorithm.FromName(KeyAlgorithmPolicy.ResolveSignatureAlgorithm(alg, sizeOrCurve)), keyContext);
             var csrId = await csrService.GenerateInfrastructureCsrAsync(
                 subjectDn, alg, sizeOrCurve, certProfile.Id, signingProfile.Id,
-                PublicKeyFactory.CreateKey(generated.PublicKeyDer), csrSigner);
+                KeyCodec.PublicKey(generated.PublicKeyDer), csrSigner);
 
             // Issue through the standard pipeline with the CA named explicitly
             var notBefore = CertificateValidityUtil.DefaultNotBefore();
@@ -1830,24 +1915,44 @@ public class CaCreationService(
     /// <summary>
     /// The key a CA's own certificates are given, as words: the same family as the CA's key
     /// (<c>RSA 3072</c>, <c>ECDSA P-256</c>, <c>Ed25519</c>, <c>ML-DSA-65</c> and so on). It
-    /// follows the CA and not the certificate profile.
+    /// follows the CA and not the certificate profile. Under a Composite ML-DSA CA it is ML-DSA
+    /// of the composite's own level, not a composite key.
     /// </summary>
     public static string InfrastructureKeyFor(X509Certificate caCert)
     {
-        var (algorithm, sizeOrCurve) = ResolveTsaKeyAlgorithmForParent(caCert.GetPublicKey());
+        var (algorithm, sizeOrCurve) = ResolveTsaKeyAlgorithmForParent(KeyCodec.PublicKeyOf(caCert));
         return sizeOrCurve == 0 ? algorithm : $"{algorithm} {KeyAlgorithmPolicy.FormatKeySizeForProfile(algorithm, sizeOrCurve)}";
     }
+
+    /// <summary>
+    /// The key algorithm a Composite ML-DSA CA's own certificates are given, to generate the
+    /// key with: ML-DSA of the composite's own level, by the rule of
+    /// <see cref="InfrastructureKeyFor"/>. Null when <paramref name="caKey"/> is not a composite
+    /// key. Setup asks this for the helper keys it makes itself under a composite root.
+    /// </summary>
+    /// <param name="caKey">The CA's key, public or private.</param>
+    public static string? CompositeInfrastructureKeyAlgorithm(AsymmetricKeyParameter caKey)
+        => caKey is CompositeMlDsaPublicKey or CompositeMlDsaPrivateKey ? ResolveTsaKeyAlgorithmForParent(caKey).alg : null;
 
     /// <summary>
     /// Choose an infrastructure key algorithm compatible with the parent CA, from the parent
     /// certificate's public key (the private key stays with the signer). For classical CAs
     /// (RSA, ECDSA, Ed25519, Ed448) the TSA gets the same family. For PQC CAs (ML-DSA, SLH-DSA)
     /// the TSA also uses a PQC key so the time-stamp chain remains PQ-secure end-to-end.
+    /// <para>
+    /// A Composite ML-DSA CA (RFC 10073) gives its OCSP responder and its timestamp signer an
+    /// ML-DSA key of the composite's own level (ML-DSA-65 under <c>MLDSA65-*</c>, and so on),
+    /// not a composite key: a timestamp token is a CMS signature and there is no published
+    /// standard yet for a composite signature in CMS, and the OCSP responder does not sign with
+    /// a composite key yet. The CA still signs these certificates with its composite key.
+    /// </para>
     /// </summary>
     private static (string alg, int sizeOrCurve) ResolveTsaKeyAlgorithmForParent(AsymmetricKeyParameter parentKey)
     {
         return parentKey switch
         {
+            CompositeMlDsaPublicKey composite => (MlDsaOfLevel(composite.Algorithm.MlDsaParameterSet), 0),
+            CompositeMlDsaPrivateKey composite => (MlDsaOfLevel(composite.Algorithm.MlDsaParameterSet), 0),
             RsaKeyParameters => ("RSA", 3072),
             ECPublicKeyParameters or ECPrivateKeyParameters => ("ECDSA", 256), // P-256
             Ed25519PublicKeyParameters or Ed25519PrivateKeyParameters => ("Ed25519", 0),
@@ -1858,6 +1963,15 @@ public class CaCreationService(
             _ => ("ECDSA", 256)
         };
     }
+
+    /// <summary>The ML-DSA key algorithm name of a composite algorithm's ML-DSA parameter set.</summary>
+    private static string MlDsaOfLevel(CompositeMlDsaParameterSet parameterSet) => parameterSet switch
+    {
+        CompositeMlDsaParameterSet.MlDsa44 => "ML-DSA-44",
+        CompositeMlDsaParameterSet.MlDsa65 => "ML-DSA-65",
+        CompositeMlDsaParameterSet.MlDsa87 => "ML-DSA-87",
+        _ => throw new InvalidOperationException("Unknown ML-DSA parameter set."),
+    };
 
     private static X509Name BuildSubjectDN(string cn, string? o, string? ou, string? l, string? st, string? c)
     {

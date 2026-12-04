@@ -35,7 +35,7 @@ internal static class TypedSigningData
     private sealed class Capture : ISignatureFactory
     {
         private readonly MemoryStream _buffer = new();
-        public Capture(SignatureAlgorithm algorithm) => AlgorithmDetails = DefaultSignatureAlgorithmFinder.Instance.Find(algorithm.Name);
+        public Capture(SignatureAlgorithm algorithm) => AlgorithmDetails = algorithm.ToAlgorithmIdentifier();
         public object AlgorithmDetails { get; }
         public byte[] Bytes => _buffer.ToArray();
         public IStreamCalculator<IBlockResult> CreateCalculator() => new Calculator(_buffer);

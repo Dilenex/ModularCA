@@ -7,6 +7,7 @@ import { apiGet, apiPost, apiPostWithMfa } from '../api/client';
 import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { algorithmDisplay } from '@shared/compositeMlDsa';
 import { DetailPage, DetailSection } from '../components/DetailPage';
 import ConfirmModal from '../components/ConfirmModal';
 import { HeldKeyDownload } from '../components/HeldKeyDownload';
@@ -315,7 +316,7 @@ const CertificateRequestDetail: React.FC = () => {
                 <DetailSection title="Request">
                     <DetailField label="Subject" value={csr.subjectName || csr.subject} />
                     <DetailField label="Status" value={csrStatusLabel(csr)} />
-                    <DetailField label="Key Algorithm" value={csr.keyAlgorithm} />
+                    <DetailField label="Key Algorithm" value={algorithmDisplay(csr.keyAlgorithm)} />
                     <DetailField label="Key Size" value={csr.keySize} />
                     <DetailField label="Signature Algorithm" value={csr.signatureAlgorithm} />
                     <DetailField label="SANs" value={parseJsonSafe(csr.subjectAlternativeNames)} />
@@ -397,7 +398,7 @@ const CertificateRequestDetail: React.FC = () => {
                             <div className="text-xs space-y-0.5">
                                 <div className="break-all"><span className="font-semibold text-ink">Subject:</span> {csr.subjectName || csr.subject}</div>
                                 {parseJsonSafe(csr.subjectAlternativeNames) && <div className="break-all"><span className="font-semibold text-ink">SANs:</span> {parseJsonSafe(csr.subjectAlternativeNames)}</div>}
-                                {csr.keyAlgorithm && <div><span className="font-semibold text-ink">Key:</span> {csr.keyAlgorithm}{csr.keySize ? ` ${csr.keySize}` : ''}</div>}
+                                {csr.keyAlgorithm && <div><span className="font-semibold text-ink">Key:</span> {algorithmDisplay(csr.keyAlgorithm, csr.keySize)}</div>}
                                 {certProfile && <div><span className="font-semibold text-ink">Profile:</span> {certProfile.name}{certProfile.validityPeriodMax ? ` (max validity ${certProfile.validityPeriodMax})` : ''}</div>}
                             </div>
                             <div>

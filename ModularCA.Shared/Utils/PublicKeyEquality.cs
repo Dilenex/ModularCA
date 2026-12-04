@@ -1,6 +1,6 @@
+using ModularCA.Shared.Signing;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Parameters;
-using Org.BouncyCastle.X509;
 
 namespace ModularCA.Shared.Utils;
 
@@ -38,8 +38,8 @@ public static class PublicKeyEquality
             return false;
         try
         {
-            var left = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(a).GetDerEncoded();
-            var right = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(b).GetDerEncoded();
+            var left = KeyCodec.SubjectPublicKeyInfoOf(a).GetDerEncoded();
+            var right = KeyCodec.SubjectPublicKeyInfoOf(b).GetDerEncoded();
             return left.AsSpan().SequenceEqual(right);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException or IOException)

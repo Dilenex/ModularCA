@@ -21,9 +21,9 @@ export const userCertificateRequests: ApiEndpoint[] = [
         requestBody: [
             { name: 'subjectName', type: 'string', required: true, description: 'Subject distinguished name, for example CN=example.com,O=Example' },
             { name: 'subjectAlternativeNames', type: 'string[]', required: false, description: 'Subject alternative names' },
-            { name: 'keyAlgorithm', type: 'string', required: true, description: 'Key algorithm, one the signing and certificate profiles allow' },
+            { name: 'keyAlgorithm', type: 'string', required: true, description: 'Key algorithm, one the signing and certificate profiles allow. From 0.4.7 it may be a Composite ML-DSA algorithm by its name, e.g. MLDSA65-ECDSA-P384-SHA512' },
             { name: 'keySize', type: 'string', required: true, description: 'RSA size or ECDSA curve; ignored for the other algorithms' },
-            { name: 'signatureAlgorithm', type: 'string', required: true, description: 'Signature algorithm of the request' },
+            { name: 'signatureAlgorithm', type: 'string', required: true, description: 'Signature algorithm of the request. A Composite ML-DSA key signs under its own name: send the same value as keyAlgorithm' },
             { name: 'certificateProfileId', type: 'guid', required: true, description: 'Certificate profile to use' },
             { name: 'signingProfileId', type: 'guid', required: true, description: 'Signing profile to use' },
             { name: 'requestProfileId', type: 'guid', required: true, description: 'The request profile the request is made under; 400 without one' },
@@ -52,7 +52,7 @@ export const userCertificateRequests: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: '200 with no body.',
-        notes: 'The CSR\'s names, with the overrides applied, are held to the request profile. Refused with 503 in maintenance and DR mode.',
+        notes: 'The CSR\'s names, with the overrides applied, are held to the request profile. Refused with 503 in maintenance and DR mode. The CSR must be signed by the key it asks to have certified: one that cannot be read (not a PKCS#10, or a public key that does not decode) is refused with 400 and code MCA-REQ-005, one whose signature does not verify with 400 and code MCA-REQ-001, and nothing is stored. From 0.4.7 the key may be a Composite ML-DSA key (RFC 10073): both halves of its signature must verify, and the signing profile and the certificate profile must list the algorithm by name (400, code MCA-PRF-000, otherwise). The certificate profiles a new install starts with for servers, users and devices list none.',
     },
     {
         method: 'POST',
@@ -63,8 +63,8 @@ export const userCertificateRequests: ApiEndpoint[] = [
         requestBody: [
             { name: 'subject', type: 'object', required: true, description: 'Subject fields by name, e.g. { "CN": "host.example.com", "O": "Example" }. At least one.' },
             { name: 'sans', type: 'array', required: false, description: 'Subject alternative names, each { type, value }' },
-            { name: 'keyAlgorithm', type: 'string', required: true, description: 'Key algorithm, e.g. RSA, ECDSA, or Ed25519 (default RSA). GET /api/v1/user/requests/key-options lists what the profiles accept.' },
-            { name: 'keySize', type: 'string', required: true, description: 'RSA size or ECDSA curve, e.g. "3072" or "P-256" (default "2048"). Ignored for Ed25519.' },
+            { name: 'keyAlgorithm', type: 'string', required: true, description: 'Key algorithm, e.g. RSA, ECDSA, or Ed25519 (default RSA). GET /api/v1/user/requests/key-options lists what the profiles accept. From 0.4.7 that can include a Composite ML-DSA algorithm by its name, e.g. MLDSA65-ECDSA-P384-SHA512.' },
+            { name: 'keySize', type: 'string', required: true, description: 'RSA size or ECDSA curve, e.g. "3072" or "P-256" (default "2048"). Ignored for Ed25519. A Composite ML-DSA algorithm has no size and the value is ignored for it, but the field may not be empty: the console sends the algorithm\'s own name.' },
             { name: 'certProfileId', type: 'guid', required: true, description: 'Certificate profile to use' },
             { name: 'signingProfileId', type: 'guid', required: true, description: 'Signing profile to use' },
             { name: 'requestProfileId', type: 'guid', required: true, description: 'The request profile the request is made under. The subject and SANs must satisfy its rules, and it supplies the fields it fixes or gives a default for.' },
@@ -89,7 +89,7 @@ export const userCertificateRequests: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for export-cert, issued for the request id' },
         ],
         responseDescription: 'The PKCS#12 file (application/x-pkcs12).',
-        notes: 'For a request whose key pair the server generated. The key can be downloaded once. Returns 404 if the request does not exist or is not the caller\'s; 400 for a password the server refuses; 409 { error, outcome } when the certificate is not issued yet, the key was already delivered, or no key was ever held. Refused with 503 in DR mode.',
+        notes: 'For a request whose key pair the server generated. The key can be downloaded once. Returns 404 if the request does not exist or is not the caller\'s; 400 for a password the server refuses; 409 { error, outcome } when the certificate is not issued yet, the key was already delivered, or no key was ever held. Refused with 503 in DR mode. From 0.4.7 the form of the file follows the key. An ML-DSA, SLH-DSA or Composite ML-DSA key is written with PBES2 (PBKDF2 with HMAC-SHA-256, AES-256-CBC) for the key and the certificates and an HMAC-SHA-256 MAC, each with 200,000 iterations. Any other key is written as before, for readers that take nothing newer: 3DES for the key, 40-bit RC2 for the certificates and a SHA-1 MAC.',
     },
     {
         method: 'GET',
@@ -105,7 +105,7 @@ export const userCertificateRequests: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: '{ signingProfileName, certProfileName, options, refused, constraints }. options lists the accepted keys as { algorithm, keySize, signatureAlgorithm }; refused lists { algorithm, keySize, reason }. constraints, when resolved, gives issuingCaName, nameConstraintsPermitted, nameConstraintsExcluded, keyUsages, extendedKeyUsages (value, name), validityPeriodMin, validityPeriodMax, and allowWildcard.',
-        notes: 'Read-only. Returns 404 if either profile does not exist or the signing profile\'s CA belongs to a space the caller cannot access.',
+        notes: 'Read-only. Returns 404 if either profile does not exist or the signing profile\'s CA belongs to a space the caller cannot access. From 0.4.7 the answer covers a Composite ML-DSA algorithm exactly when the certificate profile\'s key algorithms name it: under options with keySize null and its own name as signatureAlgorithm, or under refused with the reason. A certificate profile that lists no key algorithms offers no composite.',
     },
     {
         method: 'POST',
@@ -120,7 +120,7 @@ export const userCertificateRequests: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'The parsed CSR.',
-        notes: 'Returns 400 for an empty or malformed CSR; when the CSR parses but is not valid, the answer is 400 with error and details. Allowed in every instance mode, because it changes nothing.',
+        notes: 'Returns 400 for an empty or malformed CSR; when the CSR parses but is not valid, the answer is 400 with error and details. Allowed in every instance mode, because it changes nothing. From 0.4.7 a request over a Composite ML-DSA key is read: keyAlgorithm and signatureAlgorithm are both the composite\'s name, keySize is empty, and the request is valid only when both halves of its signature verify.',
     },
     {
         method: 'POST',

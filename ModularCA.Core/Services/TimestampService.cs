@@ -119,7 +119,7 @@ public class TimestampService : ITimestampService
             return BuildRejection("No TSA signer available");
         }
 
-        if (tsaCert.GetPublicKey() is Ed448PublicKeyParameters)
+        if (KeyCodec.PublicKeyOf(tsaCert) is Ed448PublicKeyParameters)
         {
             // Asked before the signer is, so nothing is signed and the cause is named once here
             // instead of surfacing as "Digest OID not recognised" from inside the token generator.
@@ -146,6 +146,10 @@ public class TimestampService : ITimestampService
                 Asn1DigestFactory.Get(OiwObjectIdentifiers.IdSha1),
                 new DerObjectIdentifier(policyOid),
                 isIssuerSerialIncluded: false);
+            // RFC 3161 §2.4.1: a request with certReq set is answered with the TSA certificate in
+            // the token, and one without it gets none. The generator puts these in only for the
+            // first kind.
+            tokenGen.SetCertificates(Org.BouncyCastle.Utilities.Collections.CollectionUtilities.CreateStore(new[] { tsaCert }));
 
             var respGen = new TimeStampResponseGenerator(tokenGen, TspAlgorithms.Allowed);
             var tsResponse = respGen.Generate(tsRequest, serialNumber, DateTime.UtcNow);
@@ -169,7 +173,7 @@ public class TimestampService : ITimestampService
     /// </summary>
     private static string ResolveTokenSignatureAlgorithm(X509Certificate tsaCert)
     {
-        var publicKey = tsaCert.GetPublicKey();
+        var publicKey = KeyCodec.PublicKeyOf(tsaCert);
         var digest = CertificateUtil.GetDigestOidFromSigAlg(tsaCert.SigAlgName) switch
         {
             "2.16.840.1.101.3.4.2.3" => "SHA512",

@@ -187,7 +187,7 @@ public class SshCaService : ISshCaService
         SshPublicKey publicKey;
         try
         {
-            publicKey = SshPublicKey.FromKeyParameter(PublicKeyFactory.CreateKey(generated.PublicKeyDer));
+            publicKey = SshPublicKey.FromKeyParameter(KeyCodec.PublicKey(generated.PublicKeyDer));
             if (publicKey.KeyType != algorithm.SshKeyType)
                 throw new InvalidOperationException(
                     $"The signer was asked for an {algorithm.SshKeyType} SSH CA key and returned a {publicKey.KeyType} key.");

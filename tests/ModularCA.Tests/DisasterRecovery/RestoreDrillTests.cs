@@ -587,6 +587,12 @@ internal static class RestoreDrillCollection
 
     /// <summary>The collection of <see cref="UnattendedRestoreDrillTests"/>.</summary>
     public const string Unattended = Prefix + "with nobody at the instance";
+
+    /// <summary>
+    /// The collection of <c>PostgresCompositeSetupTests</c>, which restores nothing: it installs
+    /// and starts a whole node as the drills do, on their host and server, so it runs with them.
+    /// </summary>
+    public const string CompositeSetup = Prefix + "host set up with a composite root";
 }
 
 /// <summary>One finished run of the node: its exit status and what it wrote, line by line.</summary>
@@ -829,8 +835,11 @@ internal sealed class DrillHost
         return host;
     }
 
-    /// <summary>The two files an unattended install reads.</summary>
-    public void WriteInstallFiles(DrillLayout layout, int httpsPort, int httpPort)
+    /// <summary>
+    /// The two files an unattended install reads. The root is ECDSA P-384 unless
+    /// <paramref name="rootAlgorithm"/> and <paramref name="rootKeySize"/> name another key.
+    /// </summary>
+    public void WriteInstallFiles(DrillLayout layout, int httpsPort, int httpPort, string rootAlgorithm = "ECDSA", int rootKeySize = 384)
     {
         File.WriteAllText(Path.Combine(ConfigDirectory, "bootstrap.yaml"), $"""
             CA:
@@ -838,8 +847,8 @@ internal sealed class DrillHost
                 CN: "Drill Root"
                 O: "ModularCA Drill"
                 C: "US"
-              Algorithm: ECDSA
-              KeySize: 384
+              Algorithm: {rootAlgorithm}
+              KeySize: {rootKeySize}
               ValidityYears: 10
             SigningProfile:
               Name: "default"

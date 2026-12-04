@@ -85,9 +85,25 @@ export default function UserUiGuide() {
                         <li><strong>ECDSA</strong> P-256, P-384 and P-521</li>
                         <li><strong>Ed25519</strong> and <strong>Ed448</strong></li>
                         <li><strong>ML-DSA-44, ML-DSA-65, ML-DSA-87</strong> (FIPS 204) and <strong>SLH-DSA-SHA2-128F</strong> (FIPS 205), the post-quantum signature algorithms</li>
+                        <li>A <strong>Composite ML-DSA</strong> algorithm (RFC 10073, experimental), only where the certificate profile lists it by name. The profiles a new install starts with for servers, users and devices list none</li>
                     </ul>
-                    <p className="text-ink leading-relaxed">
+                    <p className="text-ink leading-relaxed mb-2">
                         An algorithm that has one size only, such as Ed25519 or ML-DSA-65, shows no size field.
+                    </p>
+                    <p className="text-ink leading-relaxed mb-2">
+                        A Composite ML-DSA key is one key and one signature made of an ML-DSA half and a classical
+                        half, and a signature made with it verifies only when both halves do. It has no size. A CSR you
+                        upload may carry one where the two profiles allow the algorithm; a CSR that cannot be read is
+                        refused with code MCA-REQ-005, and one whose signature does not verify, in either half, with
+                        MCA-REQ-001.
+                    </p>
+                    <p className="text-ink leading-relaxed">
+                        A certificate with a post-quantum or composite key, or one issued by a CA with such a key, is
+                        checked only by software that knows the algorithm, and no browser or mainstream TLS stack does.
+                        Windows autoenrollment refuses a request for a composite key, and SCEP is served only by a
+                        CA whose key is RSA. Ask for a composite key only for software you have tested. A post-quantum or composite key the server generated arrives in a
+                        PKCS#12 file written with PBES2, AES-256 and an HMAC-SHA-256 MAC, not the older 3DES form, so
+                        the program that imports it must read that form.
                     </p>
                 </div>
                 <div className="bg-sunken rounded p-4 data-mono">

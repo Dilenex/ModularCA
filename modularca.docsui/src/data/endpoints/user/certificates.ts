@@ -49,6 +49,7 @@ export const userCertificates: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: false, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup. Required for this operation.' },
         ],
         responseDescription: 'PKCS#12 file download.',
+        notes: 'From 0.4.7 the form of the file follows the key. An ML-DSA, SLH-DSA or Composite ML-DSA key is written with PBES2 (PBKDF2 with HMAC-SHA-256, AES-256-CBC) for the key and the certificates and an HMAC-SHA-256 MAC, each with 200,000 iterations. Any other key is written as before, for readers that take nothing newer: 3DES for the key, 40-bit RC2 for the certificates and a SHA-1 MAC.',
     },
     {
         method: 'GET',

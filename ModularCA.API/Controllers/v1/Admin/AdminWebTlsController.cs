@@ -185,7 +185,7 @@ public class AdminWebTlsController(
     /// certificate chains to its issuing CA) before anything is written
     /// (<see cref="WebTlsCertificateFile.Prepare"/>). Only then is it written to a temporary file
     /// beside <c>api-tls.pfx</c> and renamed over it, and passed to
-    /// <see cref="ApiCertificateProvider.SetCertificate"/>, which the HTTPS listener reads for each
+    /// <see cref="ApiCertificateProvider.SetCertificate(System.Security.Cryptography.X509Certificates.X509Certificate2, System.Net.Security.SslStreamCertificateContext?)"/>, which the HTTPS listener reads for each
     /// new connection; the response says <c>restartRequired = false</c>
     /// (<see cref="WebTlsCertificateFile.ReplaceAsync"/>, which the scheduled renewal and the
     /// provisioning at start share). The file keeps its password when the one in place opens with

@@ -207,6 +207,57 @@ public sealed class CaKeyPolicyTests
         }
     }
 
+    /// <summary>The paths that ask for an X.509 CA key; an SSH CA key is never composite.</summary>
+    public static TheoryData<string> X509PathNames() => new(Paths.Keys.Where(k => !k.StartsWith("ssh", StringComparison.Ordinal)));
+
+    /// <summary>
+    /// A Composite ML-DSA key (RFC 10073) is accepted for a new CA on every path of the admin API,
+    /// by its product name with no size and whatever size rides beside it; each of the six the
+    /// console offers opens a ceremony.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(X509PathNames))]
+    public async Task A_composite_ca_is_accepted_on_every_api_path(string path)
+    {
+        foreach (var algorithm in KeyAlgorithmPolicy.ConsoleCompositeAlgorithms)
+        {
+            foreach (var size in new[] { 0, 384 })
+            {
+                var w = new SingleAdminWorld();
+                w.User("second", w.SystemAdminGroup);
+
+                var answer = await Paths[path](w, algorithm, size);
+
+                Assert.True(answer is OkObjectResult, $"{path} with {algorithm}: {JsonSerializer.Serialize((answer as ObjectResult)?.Value)}");
+                var ceremony = await w.Db.KeyCeremonies.AsNoTracking().SingleAsync();
+                Assert.Equal("Pending", ceremony.Status);
+                Assert.Contains(algorithm, ceremony.ParametersJson);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The one composite rule for a new CA: an RSA half under 3072 bits is refused on every path
+    /// before any ceremony opens, and so is a name that is no Composite ML-DSA algorithm.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(X509PathNames))]
+    public async Task A_composite_with_an_rsa_2048_half_and_an_unknown_composite_name_are_refused_on_every_api_path(string path)
+    {
+        var w = new SingleAdminWorld();
+        w.User("second", w.SystemAdminGroup);
+
+        var rsaHalf = Assert.IsType<BadRequestObjectResult>(await Paths[path](w, "MLDSA44-RSA2048-PSS-SHA256", 0));
+        Assert.Contains("RSA half is 2048 bits", JsonSerializer.Serialize(rsaHalf.Value));
+
+        var unknown = Assert.IsType<BadRequestObjectResult>(await Paths[path](w, "MLDSA65-ECDSA-P384", 0));
+        var message = JsonSerializer.Serialize(unknown.Value);
+        Assert.Contains("is not permitted", message);
+        Assert.Contains("Composite ML-DSA by name", message);
+        Assert.Empty(w.Db.KeyCeremonies);
+        Assert.Single(w.Db.CertificateAuthorities);
+    }
+
     [Fact]
     public async Task An_ssh_ca_key_defaults_to_rsa_3072_when_no_size_is_given()
     {

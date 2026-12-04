@@ -5,6 +5,7 @@ using ModularCA.Keystore.Crypto;
 using ModularCA.Keystore.KeystoreFormat;
 using ModularCA.Keystore.Services;
 using ModularCA.Shared.Models;
+using ModularCA.Shared.Signing;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Security;
 
@@ -338,7 +339,7 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
             ?? throw new InvalidOperationException("System signer private key DER export returned null");
         try
         {
-            return (PrivateKeyFactory.CreateKey(der), der, KeystoreService.ComputeSpkiSha256Hex(matched.PublicCertificate));
+            return (KeyCodec.PrivateKey(der), der, KeystoreService.ComputeSpkiSha256Hex(matched.PublicCertificate));
         }
         catch
         {

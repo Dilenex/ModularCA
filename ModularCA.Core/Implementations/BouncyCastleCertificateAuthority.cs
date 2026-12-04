@@ -1,11 +1,10 @@
 ﻿using ModularCA.Shared.Models;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
-using Org.BouncyCastle.Crypto.Operators;
 using Org.BouncyCastle.Math;
-using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
 using Org.BouncyCastle.X509.Extension;
 using System.Security.Cryptography;
@@ -23,6 +22,8 @@ namespace ModularCA.Core.Implementations
         /// <summary>
         /// Create a self-signed CA certificate and return the DER bytes and generated private key.
         /// This is a convenience factory so callers don't need a separate SelfSign implementation.
+        /// A Composite ML-DSA key (RFC 10073) is certified and signs like any other: the key and
+        /// the signature go through <see cref="KeyCodec"/> and <see cref="PrivateKeySignatureFactory"/>.
         /// </summary>
         public static (byte[] Certificate, AsymmetricKeyParameter PrivateKey) CreateSelfSignedCACertificate(CertificateRequestModel request)
         {
@@ -47,13 +48,13 @@ namespace ModularCA.Core.Implementations
             certGen.SetNotBefore(CertificateValidityUtil.AsUtc(notBefore));
             certGen.SetNotAfter(CertificateValidityUtil.AsUtc(notAfter));
             certGen.SetSubjectDN(subjectDN);
-            certGen.SetPublicKey(subjectKeyPair.Public);
+            var subjectPublicKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(subjectKeyPair.Public);
+            certGen.SetSubjectPublicKeyInfo(subjectPublicKeyInfo);
 
             // Basic Constraints (CA flag)
             certGen.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(request.IsCA));
 
             // Subject Key Identifier — required so issued certs can reference this CA via AKI
-            var subjectPublicKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(subjectKeyPair.Public);
             certGen.AddExtension(X509Extensions.SubjectKeyIdentifier, false,
                 X509ExtensionUtilities.CreateSubjectKeyIdentifier(subjectPublicKeyInfo));
 
@@ -131,10 +132,9 @@ namespace ModularCA.Core.Implementations
             }
 
             // Sign certificate with generated private key
-            var signer = new Asn1SignatureFactory(
-                KeyAlgorithmPolicy.ResolveSignatureAlgorithm(request.KeyAlgorithm, request.KeySize),
-                subjectKeyPair.Private,
-                new SecureRandom());
+            var signer = new PrivateKeySignatureFactory(
+                SignatureAlgorithm.FromName(KeyAlgorithmPolicy.ResolveSignatureAlgorithm(request.KeyAlgorithm, request.KeySize)),
+                subjectKeyPair.Private);
             var cert = certGen.Generate(signer);
 
             return (cert.GetEncoded(), subjectKeyPair.Private);

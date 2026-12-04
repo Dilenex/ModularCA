@@ -149,7 +149,7 @@ namespace ModularCA.Core.Services
             IReadOnlyList<RequestedExtension>? additionalExtensions = null)
         {
             ArgumentNullException.ThrowIfNull(signerFor);
-            var issuerPublicKey = issuerCert.GetPublicKey();
+            var issuerPublicKey = KeyCodec.PublicKeyOf(issuerCert);
 
             var certGen = new X509V3CertificateGenerator();
             certGen.SetSerialNumber(serialNumber);
@@ -163,7 +163,8 @@ namespace ModularCA.Core.Services
             // affected host, rejected by every relying party until then.
             certGen.SetNotBefore(CertificateValidityUtil.AsUtc(validFrom));
             certGen.SetNotAfter(CertificateValidityUtil.AsUtc(validTo));
-            certGen.SetPublicKey(subjectPublicKey);
+            var leafPublicKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(subjectPublicKey);
+            certGen.SetSubjectPublicKeyInfo(leafPublicKeyInfo);
 
             // === Extensions ===
 
@@ -186,12 +187,11 @@ namespace ModularCA.Core.Services
             }
 
             // Subject Key Identifier (hash of the leaf cert's public key)
-            var leafPublicKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(subjectPublicKey);
             certGen.AddExtension(X509Extensions.SubjectKeyIdentifier, false,
                 X509ExtensionUtilities.CreateSubjectKeyIdentifier(leafPublicKeyInfo));
 
             // Authority Key Identifier (hash of the CA's public key — links leaf to CA)
-            var caPublicKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(issuerPublicKey);
+            var caPublicKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(issuerPublicKey);
             certGen.AddExtension(X509Extensions.AuthorityKeyIdentifier, false,
                 X509ExtensionUtilities.CreateAuthorityKeyIdentifier(caPublicKeyInfo));
 
@@ -354,7 +354,7 @@ namespace ModularCA.Core.Services
             AddRequestedExtensions(certGen, additionalExtensions);
 
             // === Sign through the signer, with the algorithm the issuer key type requires ===
-            var signer = signerFor(SignatureAlgorithm.ForPublicKey(issuerCert.GetPublicKey()));
+            var signer = signerFor(SignatureAlgorithm.ForPublicKey(issuerPublicKey));
             return certGen.Generate(signer);
         }
 

@@ -206,8 +206,11 @@ public sealed class SlhDsaSetListTests
     {
         var endEntity = KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms;
         Assert.Equal(["SLH-DSA-SHA2-128F"], endEntity.Where(a => a.StartsWith("SLH-DSA", StringComparison.Ordinal)).ToList());
+        // Beside the SLH-DSA sets, the end-entity list is the CA list without the Composite ML-DSA
+        // algorithms, which are for the keys a CA holds too (CompositeConsoleListTests).
         Assert.Equal(
-            KeyAlgorithmPolicy.SeededKeyAlgorithms.Where(a => !a.StartsWith("SLH-DSA", StringComparison.Ordinal)).ToList(),
+            KeyAlgorithmPolicy.SeededKeyAlgorithms
+                .Where(a => !a.StartsWith("SLH-DSA", StringComparison.Ordinal) && !KeyAlgorithmPolicy.ConsoleCompositeAlgorithms.Contains(a)).ToList(),
             endEntity.Where(a => !a.StartsWith("SLH-DSA", StringComparison.Ordinal)).ToList());
         foreach (var set in KeyAlgorithmPolicy.SeededSlhDsaSets)
             Assert.Contains(set, KeyAlgorithmPolicy.SeededSignatureAlgorithms);

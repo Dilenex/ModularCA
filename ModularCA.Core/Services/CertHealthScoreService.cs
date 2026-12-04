@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using ModularCA.Shared.Models.Config;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
+using ModularCA.Shared.Signing;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Security;
@@ -135,7 +136,7 @@ public class CertHealthScoreService : ICertHealthScoreService
             }
 
             if (x509 != null)
-                pubKey = x509.GetPublicKey();
+                pubKey = KeyCodec.PublicKeyOf(x509);
         }
         catch (Exception ex)
         {
@@ -169,7 +170,8 @@ public class CertHealthScoreService : ICertHealthScoreService
         }
 
         // --- Post-quantum key checks ---
-        if (pubKey is MLDsaPublicKeyParameters || pubKey is SlhDsaPublicKeyParameters)
+        if (pubKey is MLDsaPublicKeyParameters || pubKey is SlhDsaPublicKeyParameters
+            || pubKey is ModularCA.Shared.Signing.Composite.CompositeMlDsaPublicKey)
         {
             factors.Add(new CertHealthFactor
             {

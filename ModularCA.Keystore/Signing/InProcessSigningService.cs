@@ -11,6 +11,7 @@ using ModularCA.Shared.Entities;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models;
 using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Cms;
@@ -176,6 +177,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         else
             resolved = await ResolveAsync(key, context, JudgeSign, JudgePending, cancellationToken);
         var refusal = resolved.Refusal ?? JudgeData(resolved, key, algorithm, data, context);
+        refusal ??= JudgeCompositeAlgorithm(resolved.Handle, key, algorithm);
         if (refusal == null && context.Purpose == SigningPurpose.CaCertificateRenewal)
             refusal = await JudgeCaCertificateRenewalAsync(resolved.Owner!, algorithm, data, context, cancellationToken);
         Func<byte[], Task>? journalRecord = null;
@@ -259,7 +261,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             if (certificate != null)
             {
                 journal.EnsureAvailable();
-                var signerKey = pending?.PublicKeyDer ?? SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(owner!.Certificate.GetPublicKey()).GetDerEncoded();
+                var signerKey = pending?.PublicKeyDer ?? KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(owner!.Certificate)).GetDerEncoded();
                 var caId = owner?.CaId ?? context.CaId;
                 var caCertificate = owner?.Certificate.GetEncoded();
                 return (signature => journal.RecordCertificateAsync(caId, signerKey, caCertificate, certificate, data, signature, context), null);
@@ -267,7 +269,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
             if (owner is { Kind: KeyKind.Ca } && context.Purpose == SigningPurpose.Crl && SignedDataTypes.TbsCertList(data) is { } crl)
             {
-                var caKey = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(owner.Certificate.GetPublicKey()).GetDerEncoded();
+                var caKey = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(owner.Certificate)).GetDerEncoded();
                 var judgement = await journal.JudgeCrlAsync(caKey, crl);
                 var problem = judgement.Refusal;
                 if (problem == null && judgement.Dropped.Count > 0)
@@ -298,7 +300,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
                 && SignedDataTypes.OcspResponseData(data) is { } response)
             {
                 var caKey = owner.Kind == KeyKind.Ca
-                    ? SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(owner.Certificate.GetPublicKey()).GetDerEncoded()
+                    ? KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(owner.Certificate)).GetDerEncoded()
                     : await CaPublicKeyAsync(owner.CaId, cancellationToken);
                 var problem = caKey == null ? null : await journal.JudgeOcspAsync(caKey, response);
                 if (problem != null)
@@ -339,7 +341,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         var parsed = row == null ? null : TryParse(row);
         if (parsed == null)
             return null;
-        var spki = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(parsed.GetPublicKey()).GetDerEncoded();
+        var spki = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(parsed)).GetDerEncoded();
         _caKeys[id] = (spki, DateTime.UtcNow + ClassificationTtl);
         return spki;
     }
@@ -363,7 +365,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         var unproven = new List<string>();
         using var scope = _scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
-        var caPublicKey = owner.Certificate.GetPublicKey();
+        var caPublicKey = KeyCodec.PublicKeyOf(owner.Certificate);
         foreach (var serial in serials)
         {
             var stored = CertificateUtil.NormalizeSerialForLookup(serial);
@@ -379,7 +381,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
                     continue;
                 try
                 {
-                    certificate.Verify(caPublicKey);
+                    SignatureVerification.VerifyCertificate(certificate, caPublicKey);
                 }
                 catch (Exception ex) when (ex is Org.BouncyCastle.Security.GeneralSecurityException or InvalidOperationException or ArgumentException)
                 {
@@ -454,7 +456,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             return null;
         try
         {
-            return await _journal.JournaledRevocationsAsync(caId, spki, Org.BouncyCastle.Security.PublicKeyFactory.CreateKey(spki), skip, take);
+            return await _journal.JournaledRevocationsAsync(caId, spki, KeyCodec.PublicKey(spki), skip, take);
         }
         catch (ModularCA.Journal.JournalUnavailableException ex)
         {
@@ -631,7 +633,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         {
             try
             {
-                privateKey = PrivateKeyFactory.CreateKey(material.Wrapped);
+                privateKey = KeyCodec.PrivateKey(material.Wrapped);
             }
             catch (Exception ex)
             {
@@ -646,7 +648,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         X509Certificate? certificate = null;
         if (refusal == null)
         {
-            var publicKeyDer = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(KeystoreService.GetPublicFromPrivate(privateKey!)).GetDerEncoded();
+            var publicKeyDer = KeyCodec.SubjectPublicKeyInfoOf(KeystoreService.GetPublicFromPrivate(privateKey!)).GetDerEncoded();
             (certificate, refusal) = await MatchCertificateAsync(key, material.CertificateId, publicKeyDer, cancellationToken);
             if (refusal == null && _keystore.GetPrivateKeyFor(certificate!) != null)
                 refusal = new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
@@ -660,9 +662,9 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         }
 
         var handle = new SoftwarePrivateKeyHandle(privateKey!);
-        var publicHash = SHA256.HashData(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(certificate!.GetPublicKey()).GetDerEncoded());
+        var publicHash = SHA256.HashData(KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(certificate!)).GetDerEncoded());
         await RecordAsync("ImportKey", context, key, null, allowed: true, reason: null, publicHash, cancellationToken);
-        Persist(handle, certificate, key);
+        Persist(handle, certificate!, key);
         return key;
     }
 
@@ -993,7 +995,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             var owner = owners[row.CertificateId];
             keys.Add(new KeyInfo(
                 new KeyRef(row.CertificateId),
-                SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(cert.GetPublicKey()).GetDerEncoded(),
+                KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(cert)).GetDerEncoded(),
                 owner.Kind, owner.CaId, owner.SpaceId,
                 handle is Pkcs11PrivateKeyHandle ? SignerHealth.Pkcs11Backend : SignerHealth.SoftwareBackend));
         }
@@ -1183,6 +1185,31 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         };
     }
 
+    /// <summary>
+    /// A Composite ML-DSA key (RFC 10073) signs under its own algorithm name and no other, and a
+    /// composite algorithm name is signed by a software key of that algorithm and no other: a
+    /// classical or ML-DSA key never makes half of a composite signature, and a composite key
+    /// never signs as one of its halves. The key handle holds the same rule; judging it here
+    /// makes the refusal a recorded <see cref="SigningRefusalReason.AlgorithmMismatch"/>.
+    /// </summary>
+    private static SigningRefusedException? JudgeCompositeAlgorithm(IPrivateKeyHandle? handle, KeyRef key, SignatureAlgorithm algorithm)
+    {
+        CompositeMlDsaAlgorithm? named = CompositeMlDsaAlgorithm.FindByName(algorithm.Name);
+        CompositeMlDsaAlgorithm? held = handle is SoftwarePrivateKeyHandle { PrivateKey: CompositeMlDsaPrivateKey compositeKey }
+            ? compositeKey.Algorithm
+            : null;
+        if (ReferenceEquals(named, held))
+            return null;
+        if (held is not null)
+            return new SigningRefusedException(SigningRefusalReason.AlgorithmMismatch,
+                $"The key {key} is a {held.ProductName} key; it signs with that algorithm only, not {algorithm}.");
+        if (handle is Pkcs11PrivateKeyHandle)
+            return new SigningRefusedException(SigningRefusalReason.AlgorithmMismatch,
+                $"The key {key} is held on a PKCS#11 token, and a Composite ML-DSA key is not supported there; it does not sign {named!.ProductName}.");
+        return new SigningRefusedException(SigningRefusalReason.AlgorithmMismatch,
+            $"The key {key} is not a {named!.ProductName} key; that algorithm is signed only by a key of it.");
+    }
+
     /// <summary>The refusal for bytes that are not the structure <paramref name="purpose"/> signs.</summary>
     private static SigningRefusedException Untyped(SigningPurpose purpose, string expected)
         => new(SigningRefusalReason.UntypedData, $"Under {purpose} the signer signs {expected}; the bytes offered are not that.");
@@ -1306,7 +1333,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             matches = name.Equivalent(owner.Certificate.SubjectDN, true);
         else
             matches = responder.GetKeyHash() is byte[] hash
-                && hash.AsSpan().SequenceEqual(SignedDataTypes.ResponderKeyHash(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(owner.Certificate.GetPublicKey())));
+                && hash.AsSpan().SequenceEqual(SignedDataTypes.ResponderKeyHash(KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(owner.Certificate))));
         return matches
             ? null
             : new SigningRefusedException(SigningRefusalReason.IssuerMismatch,
@@ -1690,7 +1717,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             return (keyId, null, new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
                 "The designated wrapping key is held on a PKCS#11 token, which does not hand out the material a derived wrapping key needs."));
 
-        return (keyId, PrivateKeyInfoFactory.CreatePrivateKeyInfo(software.PrivateKey).GetDerEncoded(), null);
+        return (keyId, KeyCodec.PrivateKeyInfoOf(software.PrivateKey).GetDerEncoded(), null);
     }
 
     /// <summary>SHA-256 over the DER-encoded SubjectPublicKeyInfo of a certificate, or null when it cannot be encoded.</summary>
@@ -1698,7 +1725,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     {
         try
         {
-            return SHA256.HashData(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(certificate.GetPublicKey()).GetDerEncoded());
+            return SHA256.HashData(KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(certificate)).GetDerEncoded());
         }
         catch
         {
@@ -2015,7 +2042,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         {
             var unwrapped = KeyEncryptionUtil.DecryptPrivateKey(
                 row.EncryptedAesForPrivateKey, row.AesKeyEncryptionIv, row.EncryptedPrivateKey,
-                software.PrivateKey, wrapper!.GetPublicKey(), _keyWrapping?.GetPassphrase());
+                software.PrivateKey, KeyCodec.PublicKeyOf(wrapper!), _keyWrapping?.GetPassphrase());
             return (unwrapped, null);
         }
         catch (Exception ex)
@@ -2044,19 +2071,16 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// <summary>
     /// Places the key and its certificate, followed by the chain the wrap carries, in a
     /// PKCS#12 under the wrap's password. The alias is the one the export service has always
-    /// written, so the file opens in the same tools as before.
+    /// written, so the file opens in the same tools as before. A post-quantum key is written
+    /// in the modern form <see cref="Pkcs12Codec"/> describes.
     /// </summary>
     private static byte[] WrapAsPkcs12(AsymmetricKeyParameter privateKey, X509Certificate certificate, ExportWrap wrap)
     {
-        var entries = new List<X509CertificateEntry> { new(certificate) };
+        var entries = new List<X509Certificate> { certificate };
         foreach (var der in wrap.Chain ?? Array.Empty<byte[]>())
-            entries.Add(new X509CertificateEntry(new X509Certificate(der)));
+            entries.Add(new X509Certificate(der));
 
-        var store = new Pkcs12StoreBuilder().Build();
-        store.SetKeyEntry("certificate", new AsymmetricKeyEntry(privateKey), entries.ToArray());
-        using var ms = new MemoryStream();
-        store.Save(ms, wrap.Password.ToCharArray(), new SecureRandom());
-        return ms.ToArray();
+        return Pkcs12Codec.Write("certificate", privateKey, entries, wrap.Password);
     }
 
     /// <summary>
@@ -2154,7 +2178,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             return (null, new SigningRefusedException(SigningRefusalReason.CertificateMismatch,
                 $"No certificate row {certificateId} exists to bind the key {key} to."));
 
-        var certPublicKeyDer = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(cert.GetPublicKey()).GetDerEncoded();
+        var certPublicKeyDer = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(cert)).GetDerEncoded();
         if (!certPublicKeyDer.AsSpan().SequenceEqual(publicKeyDer))
             return (null, new SigningRefusedException(SigningRefusalReason.CertificateMismatch,
                 $"Certificate {certificateId} does not carry the public key of {key}; the key is not bound to it."));
@@ -2164,11 +2188,11 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// <summary>
     /// Writes a key and its certificate through the persistence, then registers the identity so
     /// the key resolves at once, and forgets any classification of the certificate made before
-    /// the key existed.
+    /// the key existed. A Composite ML-DSA key is written as one PKCS#8 entry holding both halves.
     /// </summary>
     private void Persist(SoftwarePrivateKeyHandle handle, X509Certificate certificate, KeyRef key)
     {
-        var privateKeyDer = PrivateKeyInfoFactory.CreatePrivateKeyInfo(handle.PrivateKey).GetDerEncoded();
+        var privateKeyDer = KeyCodec.PrivateKeyInfoOf(handle.PrivateKey).GetDerEncoded();
         try
         {
             _persistence.Append(privateKeyDer, certificate.GetEncoded());
@@ -2321,7 +2345,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         public static PendingKey From(AsymmetricCipherKeyPair keyPair, SigningContext context) => new(
             new KeyRef(Guid.NewGuid()),
             new SoftwarePrivateKeyHandle(keyPair.Private),
-            SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(keyPair.Public).GetDerEncoded(),
+            KeyCodec.SubjectPublicKeyInfoOf(keyPair.Public).GetDerEncoded(),
             context.Purpose, context.SpaceId, context.CaId, context.InstanceScope, context.CeremonyId);
     }
 }

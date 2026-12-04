@@ -1,6 +1,7 @@
 import { TourHeading } from '../components/tour/WalkthroughButton';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { displaySerial } from '@shared/serial';
+import { COMPOSITE_FAMILY, algorithmDisplay, compositeDescription } from '@shared/compositeMlDsa';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { apiGet, apiPostWithMfa } from '../api/client';
@@ -84,7 +85,7 @@ function ExpiryCell({ cert }: { cert: any }) {
 
 // Cross-page CSV: a fixed, complete field set (independent of which columns are visible/hidden).
 /** Key algorithm families the list can be narrowed to; the server matches a family or an exact name. */
-const KEY_ALGORITHM_FILTERS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA', 'SLH-DSA'];
+const KEY_ALGORITHM_FILTERS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA', 'SLH-DSA', COMPOSITE_FAMILY];
 
 /** The "Expiring" choices, in days. */
 const EXPIRING_DAYS = [7, 30, 60, 90];
@@ -341,7 +342,7 @@ const X509Certificates: React.FC = () => {
             { key: 'status', header: 'Status', card: 'status', defaultWidth: 100, truncate: false, exportValue: (c) => certStatus(c), render: (c) => <StatusChip cert={c} /> },
             { key: 'serial', header: 'Serial', defaultWidth: 180, sortable: true, card: 'fact', exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate">{displaySerial(c.serialNumber)}</span> },
             { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectDN, render: (c) => <span className="text-sm text-ink truncate">{c.subjectDN}</span> },
-            { key: 'keyAlg', header: 'Key Alg', defaultWidth: 110, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted">{c.keyAlgorithm || '-'}</span> },
+            { key: 'keyAlg', header: 'Key Alg', defaultWidth: 110, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '') || '-'}</span> },
             { key: 'notAfter', header: 'Expires', card: 'fact', defaultWidth: 240, minWidth: 140, sortable: true, truncate: false, exportValue: (c) => formatDate(c.notAfter), render: (c) => <ExpiryCell cert={c} /> },
         ],
         sections: [
@@ -349,7 +350,7 @@ const X509Certificates: React.FC = () => {
                 { label: 'Serial', value: (c) => c.serialNumber, mono: true, copyable: true },
                 { label: 'Subject', value: (c) => c.subjectDN },
                 { label: 'Issuer', value: (c) => c.issuer },
-                { label: 'Key Algorithm', value: (c) => c.keyAlgorithm },
+                { label: 'Key Algorithm', value: (c) => algorithmDisplay(c.keyAlgorithm) },
             ] },
             { title: 'Validity', fields: [
                 { label: 'Not Before', value: (c) => formatDate(c.notBefore) },

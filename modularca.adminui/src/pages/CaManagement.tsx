@@ -26,7 +26,9 @@ import { FieldHint, InfoButton, InfoField, InfoPanel, inputClass, labelClass } f
 import { NEW_CA_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import { CEREMONY_UNKNOWN_HINT, INSTANCE_SCOPE, ceremonyRequiredFor, createCaButtonLabel } from './caCreation';
 import { CA_RSA_FLOOR_HINT, CA_RSA_KEY_SIZES } from './tighterDefaults';
-import { SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SHA2_SETS, isHighComputeSlhDsa, slhDsaSetLabel } from '@shared/slhDsa';
+import { SLH_DSA_SHA2_SETS, slhDsaSetLabel } from '@shared/slhDsa';
+import { COMPOSITE_FAMILY_LABEL, CONSOLE_COMPOSITE_ALGORITHMS, algorithmDisplay, compositeOptionLabel, isCompositeMlDsa } from '@shared/compositeMlDsa';
+import { hasKeySize, keyAlgorithmHints, requestedKeySize } from './caKeyChoice';
 import { validityNotes } from './caRenewal';
 import { type CeremonyRefusal, readCeremonyRefusal } from './ceremonyRefusal';
 import { candidateSetKey, reconcileParent } from './caParent';
@@ -37,9 +39,6 @@ import { ocspStatus } from './ocspReadiness';
 
 /** The CA list's space column was keyed 'tenant' before 0.4.0; a stored layout carries over. Remove in 0.5. */
 const RENAMED_CA_COLUMNS = { tenant: 'space' };
-
-/** ML-DSA and SLH-DSA: the FIPS 204 / FIPS 205 post-quantum signature schemes. */
-const isPostQuantum = (alg: string) => alg.startsWith('ML-DSA') || alg.startsWith('SLH-DSA');
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -75,6 +74,7 @@ const CaDrawer: React.FC<{ ca: any }> = ({ ca }) => {
             <DetailField label="Status" value={ca.isEnabled ? 'Enabled' : 'Disabled'} />
             {ca.spaceName && <DetailField label="Space" value={ca.spaceName} />}
             <DetailField label="Default" value={ca.isDefault ? 'Yes' : 'No'} />
+            {ca.keyAlgorithm && <DetailField label="Key Algorithm" value={isCompositeMlDsa(ca.keyAlgorithm) ? `${algorithmDisplay(ca.keyAlgorithm)}, experimental` : algorithmDisplay(ca.keyAlgorithm)} />}
             {cert && <DetailField label="Serial" value={displaySerial(cert.serialNumber)} mono />}
             {cert && <DetailField label="Not After" value={formatDate(cert.notAfter)} />}
             <p className="text-[11px] text-ink-muted pt-3">Open the full page for certificate, protocol and service details.</p>
@@ -305,7 +305,7 @@ const X509Authorities: React.FC = () => {
                 subjectST: formST || undefined,
                 subjectC: formC || undefined,
                 keyAlgorithm: formKeyAlg,
-                keySize: parseInt(formKeySize, 10),
+                keySize: requestedKeySize(formKeyAlg, formKeySize),
                 validityYears: parseInt(formValidityYears, 10),
                 label: formLabel || undefined,
                 certProfileId: formCertProfile || undefined,
@@ -448,15 +448,13 @@ const X509Authorities: React.FC = () => {
                                     <option value="ML-DSA-65">ML-DSA-65</option>
                                     <option value="ML-DSA-87">ML-DSA-87</option>
                                     {SLH_DSA_SHA2_SETS.map((set) => <option key={set} value={set}>{slhDsaSetLabel(set)}</option>)}
+                                    <optgroup label={COMPOSITE_FAMILY_LABEL}>
+                                        {CONSOLE_COMPOSITE_ALGORITHMS.map((name) => <option key={name} value={name}>{compositeOptionLabel(name)}</option>)}
+                                    </optgroup>
                                 </select>
-                                <FieldHint tone={isPostQuantum(formKeyAlg) ? 'warn' : 'muted'}>
-                                    {isPostQuantum(formKeyAlg)
-                                        ? 'ML-DSA and SLH-DSA are post-quantum signature schemes. Almost nothing validates them yet: browsers, operating-system trust stores, TLS stacks and most PKI tooling will reject or fail to parse certificates this CA signs. Use them for a lab or a dedicated PQ hierarchy, not for a CA anything in production has to trust.'
-                                        : 'RSA and ECDSA are validated everywhere; Ed25519 by most current software. ML-DSA and SLH-DSA are post-quantum and almost nothing validates them yet.'}
-                                </FieldHint>
-                                {isHighComputeSlhDsa(formKeyAlg) && <FieldHint tone="warn">{SLH_DSA_HIGH_COMPUTE_NOTICE}</FieldHint>}
+                                {keyAlgorithmHints(formKeyAlg).map((hint) => <FieldHint key={hint.text} tone={hint.tone}>{hint.text}</FieldHint>)}
                             </InfoField>
-                            {formKeyAlg !== 'Ed25519' && formKeyAlg !== 'Ed448' && !formKeyAlg.startsWith('ML-DSA') && !formKeyAlg.startsWith('SLH-DSA') && (
+                            {hasKeySize(formKeyAlg) && (
                             <InfoField label="Key Size" htmlFor="new-ca-key-size" info={NEW_CA_FIELD_EXPLANATIONS.keySize.text}>
                                 <select id="new-ca-key-size" value={formKeySize} onChange={(e) => setFormKeySize(e.target.value)} className={inputClass}>
                                     {formKeyAlg === 'RSA' ? (

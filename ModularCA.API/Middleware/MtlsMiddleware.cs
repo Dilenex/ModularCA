@@ -61,7 +61,9 @@ public class MtlsMiddleware
     /// the request path matches a required path as configured now, a valid client certificate
     /// must be presented. Returns 403 if no certificate is provided, if the certificate
     /// is not trusted (or its chain cannot be built on this host at all, which is logged with
-    /// the reason: <see cref="ModularCA.Shared.Utils.PlatformChainBuild"/>), or if it was issued
+    /// the reason: <see cref="ModularCA.Shared.Utils.PlatformChainBuild"/>; a post-quantum chain is
+    /// decided by <see cref="ModularCA.Shared.Signing.ManagedChainValidator"/> instead, and its
+    /// refusal is logged with the reason too), or if it was issued
     /// by one of this instance's CAs and is revoked, on hold, not on record, or under a CA that is revoked, on hold, disabled or deleted. Returns 403
     /// too when no database is available to check that against, rather than letting the
     /// certificate through unchecked.
@@ -91,6 +93,25 @@ public class MtlsMiddleware
             context.Response.StatusCode = 403;
             context.Response.ContentType = "text/plain";
             await context.Response.WriteAsync("Client certificate required for admin API access");
+            return;
+        }
+
+        // A post-quantum chain is decided in managed code on every platform; the certificate's
+        // issuer in the validated path then goes to the same record check as below.
+        if (ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantumChain(clientCert, _trustedCas))
+        {
+            var managed = ModularCA.Shared.Signing.ManagedChainValidator.Validate(clientCert, _trustedCas, intermediates: null, DateTime.UtcNow);
+            if (!managed.IsValid)
+            {
+                context.RequestServices?.GetService<ILogger<MtlsMiddleware>>()?.LogWarning(
+                    "mTLS: client certificate {Subject} issued by {Issuer} was refused. {Reason}",
+                    clientCert.Subject, clientCert.Issuer, managed.Reason);
+                context.Response.StatusCode = 403;
+                context.Response.ContentType = "text/plain";
+                await context.Response.WriteAsync("Client certificate not trusted");
+                return;
+            }
+            await ContinueWithRecordCheckAsync(context, clientCert, managed.Path.Count > 1 ? managed.Anchor : null);
             return;
         }
 
@@ -135,11 +156,23 @@ public class MtlsMiddleware
             return;
         }
 
-        // The offline chain check above sees only the local CRL cache, which holds nothing this
+        await ContinueWithRecordCheckAsync(context, clientCert, chain.ChainElements.Count > 1 ? chain.ChainElements[1].Certificate : null);
+    }
+
+    /// <summary>
+    /// The second half of the gate, for a certificate whose chain is good: refuses with 403 a
+    /// certificate of one of this instance's CAs that the records show revoked, on hold, not on
+    /// record or under a CA not in good standing, and otherwise calls the next middleware.
+    /// </summary>
+    /// <param name="context">The HTTP context for the current request.</param>
+    /// <param name="clientCert">The client certificate, already chained to a trust anchor.</param>
+    /// <param name="issuer">The certificate that issued it in the validated chain, or null when the chain has only the certificate.</param>
+    private async Task ContinueWithRecordCheckAsync(HttpContext context, X509Certificate2 clientCert, X509Certificate2? issuer)
+    {
+        // The chain check sees at most the local CRL cache, which holds nothing this
         // instance revoked, so revocation and holds are read from the certificate records, the
         // source of truth sign-in uses.
         var db = context.RequestServices?.GetService<ModularCADbContext>();
-        var issuer = chain.ChainElements.Count > 1 ? chain.ChainElements[1].Certificate : null;
         var refusal = db == null
             ? MtlsCredentialRefusal.CertificateRecordMissing
             : await MtlsCredentialStatus.PresentedCertificateRefusalAsync(db, clientCert, issuer, context.RequestAborted);

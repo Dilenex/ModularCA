@@ -46,7 +46,7 @@ internal sealed class TestKeystore : ISignerKeyRegistry
 
     private static byte[]? Spki(X509Certificate cert)
     {
-        try { return SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(cert.GetPublicKey()).GetDerEncoded(); }
+        try { return ModularCA.Shared.Signing.KeyCodec.SubjectPublicKeyInfoOf(ModularCA.Shared.Signing.KeyCodec.PublicKeyOf(cert)).GetDerEncoded(); }
         catch { return null; }
     }
 

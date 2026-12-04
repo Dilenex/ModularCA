@@ -394,7 +394,7 @@ public class PublicEnrollmentController(
         var description = "none";
         if (parsedCsr.PublicKeyDer != null
             && KeyAlgorithmPolicy.IsAllowedPublicKey(
-                Org.BouncyCastle.Security.PublicKeyFactory.CreateKey(parsedCsr.PublicKeyDer), out description))
+                ModularCA.Shared.Signing.KeyCodec.PublicKey(parsedCsr.PublicKeyDer), out description))
             return null;
         return $"the key ({description}) is not permitted by the system key policy. " +
                $"Allowed: {KeyAlgorithmPolicy.AllowedPublicKeysText}.";

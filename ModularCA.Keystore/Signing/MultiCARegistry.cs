@@ -1,4 +1,5 @@
 using ModularCA.Shared.Models;
+using ModularCA.Shared.Signing;
 using Org.BouncyCastle.X509;
 
 namespace ModularCA.Keystore.Signing;
@@ -173,7 +174,7 @@ public sealed class MultiCARegistry : ISignerKeyRegistry
     {
         try
         {
-            var spki = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(cert.GetPublicKey()).GetDerEncoded();
+            var spki = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(cert)).GetDerEncoded();
             return System.Security.Cryptography.SHA256.HashData(spki);
         }
         catch

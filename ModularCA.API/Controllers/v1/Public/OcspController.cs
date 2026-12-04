@@ -29,13 +29,14 @@ public class OcspController(IOcspService ocspService) : ControllerBase
     /// <summary>
     /// OCSP POST endpoint (RFC 6960 §A.1).
     /// Accepts a DER-encoded OCSPRequest body.
-    /// Body capped at 8 KB — legitimate DER OCSP requests
-    /// are under 1 KB, anything larger is an amplification attempt.
+    /// The body is capped at <see cref="ModularCA.Core.Services.Ocsp.OcspRequestLimits.MaxPostBytes"/>:
+    /// an unsigned request is under 1 kB, and one signed with a post-quantum certificate runs
+    /// to tens of kilobytes.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact, AnsweredByAction = true)]
     [HttpPost]
     [Consumes(OcspRequestContentType)]
-    [RequestSizeLimit(8 * 1024)]
+    [RequestSizeLimit(ModularCA.Core.Services.Ocsp.OcspRequestLimits.MaxPostBytes)]
     public async Task<IActionResult> Post(string? caLabel = null)
     {
         var ct = HttpContext.RequestAborted;

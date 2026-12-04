@@ -3,6 +3,8 @@ using Org.BouncyCastle.Asn1.Pkcs;
 using Org.BouncyCastle.Cms;
 using Org.BouncyCastle.Pkcs;
 using Org.BouncyCastle.X509;
+using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 
 namespace ModularCA.Core.Services.Msae;
 
@@ -138,9 +140,9 @@ public static class CmcRequests
             if (id.Issuer != null && !id.Issuer.Equivalent(old.IssuerDN)) continue;
             try
             {
-                if (signer.Verify(old.GetPublicKey())) { signedByOld = true; break; }
+                if (signer.Verify(KeyCodec.PublicKeyOf(old))) { signedByOld = true; break; }
             }
-            catch (CmsException)
+            catch (Exception ex) when (IsUnverifiable(ex))
             {
                 // Not this signer; the request is still reported as a renewal, unsigned by the old key.
             }
@@ -193,19 +195,28 @@ public static class CmcRequests
     /// The CMC wrapper must be signed by the key inside the PKCS#10. A signer certificate, when
     /// one is present, is not consulted: the proof that matters is possession of the key being
     /// certified, and a wrapper signed by anything else is either a renewal (not supported here)
-    /// or tampering.
+    /// or tampering. A PKCS#10 whose key does not decode, and one over a Composite ML-DSA key,
+    /// which no CMS signature can be made with, are refused as the request they are.
     /// </summary>
     private static void VerifyProofOfPossession(CmsSignedData signed, byte[] pkcs10Der)
     {
         Org.BouncyCastle.Crypto.AsymmetricKeyParameter publicKey;
         try
         {
-            publicKey = new Pkcs10CertificationRequest(pkcs10Der).GetPublicKey();
+            publicKey = KeyCodec.PublicKeyOf(new Pkcs10CertificationRequest(pkcs10Der));
         }
-        catch (Exception ex) when (ex is IOException or ArgumentException or InvalidCastException)
+        catch (Exception ex) when (ex is IOException or ArgumentException or InvalidCastException
+            or Org.BouncyCastle.Security.GeneralSecurityException or Org.BouncyCastle.Security.SecurityUtilityException)
         {
             throw new WstepMessages.WstepParseException($"The PKCS#10 inside the CMC request is not readable: {ex.Message}");
         }
+
+        // No standard defines a composite signature in CMS, so there is nothing a composite key
+        // could have signed the wrapper with: refused here, not handed to BouncyCastle.
+        if (publicKey is CompositeMlDsaPublicKey composite)
+            throw new WstepMessages.WstepParseException(
+                $"The CMC request asks to certify a {composite.Algorithm.ProductName} key. A Composite ML-DSA key cannot sign a CMC request: "
+                + "no standard defines a composite signature in CMS. Enroll a composite key with a PKCS#10 over EST, CMP or ACME.");
 
         var signers = signed.GetSignerInfos().GetSigners().Cast<SignerInformation>().ToList();
         if (signers.Count == 0)
@@ -217,7 +228,7 @@ public static class CmcRequests
             {
                 if (signer.Verify(publicKey)) return;
             }
-            catch (CmsException)
+            catch (Exception ex) when (IsUnverifiable(ex))
             {
                 // Fall through: this signer does not verify with the request key.
             }
@@ -225,4 +236,13 @@ public static class CmcRequests
         throw new WstepMessages.WstepParseException(
             "The CMC request is not signed by the key it asks to certify (proof of possession failed).");
     }
+
+    /// <summary>
+    /// Whether <paramref name="ex"/> is what BouncyCastle throws when a CMS signer cannot be
+    /// verified under a key: a signature that is not one, a key of another type than the signer's
+    /// algorithm (a Composite ML-DSA key among them), or an algorithm it does not know.
+    /// </summary>
+    private static bool IsUnverifiable(Exception ex)
+        => ex is CmsException or Org.BouncyCastle.Security.GeneralSecurityException or Org.BouncyCastle.Security.SecurityUtilityException
+            or ArgumentException or InvalidCastException;
 }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { displaySerial } from '@shared/serial';
+import { compositeDescription, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
@@ -100,6 +101,8 @@ function getAlgorithmInfo(cert: CertItem): { algorithm: string; keySize: string 
     }
     if (algo === 'Ed25519') return { algorithm: 'Ed25519', keySize: 'Ed25519' };
     if (algo === 'Ed448') return { algorithm: 'Ed448', keySize: 'Ed448' };
+    // A Composite ML-DSA key is counted under what it is made of; it has no size of its own.
+    if (isCompositeMlDsa(algo)) return { algorithm: compositeDescription(algo), keySize: size || 'Unknown' };
 
     return { algorithm: algo, keySize: size || 'Unknown' };
 }

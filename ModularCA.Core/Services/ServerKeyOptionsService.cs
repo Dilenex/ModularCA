@@ -4,6 +4,7 @@ using ModularCA.Core.Models;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Models.Issuance;
+using ModularCA.Shared.Signing.Composite;
 using ModularCA.Shared.Utils;
 
 namespace ModularCA.Core.Services;
@@ -142,7 +143,25 @@ public static class ServerKeyOptionsResolver
     ];
 
     /// <summary>
-    /// Sorts <see cref="Catalog"/> into the keys the pair accepts and the keys it refuses.
+    /// The Composite ML-DSA algorithms (RFC 10073) a certificate profile's key algorithms name,
+    /// by product name in the library's order, each with no size: a composite is one algorithm.
+    /// They join <see cref="Catalog"/> for that profile only, so a form offers a composite key
+    /// exactly when the profile lists it; a profile that lists no key algorithms (unrestricted)
+    /// offers none.
+    /// </summary>
+    /// <param name="effective">The certificate profile after inheritance.</param>
+    public static IReadOnlyList<(string Algorithm, string? KeySize)> CompositesListedBy(EffectiveCertProfile effective)
+    {
+        var listed = ProfileConstraintReader.ReadList(effective.AllowedKeyAlgorithms);
+        return CompositeMlDsaAlgorithm.All
+            .Where(c => c.IsSupported && listed.Any(name => CompositeMlDsaAlgorithm.FindByName(name.Trim()) == c))
+            .Select(c => (c.ProductName, (string?)null))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Sorts <see cref="Catalog"/>, and the composites the certificate profile lists
+    /// (<see cref="CompositesListedBy"/>), into the keys the pair accepts and the keys it refuses.
     /// </summary>
     /// <param name="signingProfile">The signing profile as stored.</param>
     /// <param name="certProfile">The certificate profile as stored; submission checks this row.</param>
@@ -156,7 +175,7 @@ public static class ServerKeyOptionsResolver
     {
         var options = new List<ServerKeyOption>();
         var refused = new List<ServerKeyRefusal>();
-        foreach (var (algorithm, keySize) in Catalog)
+        foreach (var (algorithm, keySize) in Catalog.Concat(CompositesListedBy(effective)))
         {
             var reason = Refusal(algorithm, keySize, signingProfile, certProfile, effective, validation, out var signature);
             if (reason == null)

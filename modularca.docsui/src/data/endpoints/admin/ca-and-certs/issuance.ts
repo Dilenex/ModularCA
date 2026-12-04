@@ -15,13 +15,14 @@ export const adminIssuance: ApiEndpoint[] = [
     {
         method: 'POST',
         path: '/api/v1/admin/certificates/issue-with-key',
-        summary: 'Issue a certificate with server-side key generation. Returns cert + encrypted private key.',
+        summary: 'Make a certificate request with a key pair the server generates. No certificate is issued by this call; the private key is held with the request until the certificate is issued and downloaded.',
         auth: 'Authorize (CaOperator)',
         category: 'Admin Issuance',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Issued certificate with encrypted private key.',
+        responseDescription: '{ requestId, keyHeld (true), certificateIssued (false), csr, message }. csr is the PKCS#10 request the server built, in PEM. The private key is not in the response.',
+        notes: 'The body is the one POST /api/v1/user/requests/request-with-key takes. The request is approved and issued from Pending Requests; POST /api/v1/admin/requests/{id}/pkcs12 then delivers the certificate and the key together, once. keyAlgorithm and keySize name a key GET /api/v1/admin/certificates/key-options lists for the two profiles. From 0.4.7 keyAlgorithm may be a Composite ML-DSA algorithm by its name (e.g. MLDSA65-ECDSA-P384-SHA512) that the two profiles allow: the server generates both halves as one key and signs the request with both. A composite has no size and the value of keySize is ignored for it, but keySize may not be empty; the console sends the algorithm\'s own name there, as it does for every algorithm with no size.',
     },
     {
         method: 'POST',
@@ -90,6 +91,6 @@ export const adminIssuance: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: '{ signingProfileName, certProfileName, options, refused, constraints }. options lists the accepted keys as { algorithm, keySize, signatureAlgorithm }; refused lists { algorithm, keySize, reason }. constraints, when resolved, gives issuingCaName, nameConstraintsPermitted, nameConstraintsExcluded, keyUsages, extendedKeyUsages (value, name), validityPeriodMin, validityPeriodMax, and allowWildcard.',
-        notes: 'Read-only. The caller also needs profile.use on both profiles (403 otherwise). Returns 404 if either profile does not exist or the signing profile\'s CA belongs to a space the caller cannot access. A requester reads the same answer from GET /api/v1/user/requests/key-options.',
+        notes: 'Read-only. The caller also needs profile.use on both profiles (403 otherwise). Returns 404 if either profile does not exist or the signing profile\'s CA belongs to a space the caller cannot access. A requester reads the same answer from GET /api/v1/user/requests/key-options. From 0.4.7 the answer covers a Composite ML-DSA algorithm exactly when the certificate profile\'s key algorithms name it: it is then under options, with keySize null and its own name as signatureAlgorithm, or under refused with the reason (the signing profile does not list it, the certificate profile\'s signature algorithms do not list it, or its RSA half is under the smallest RSA size the certificate profile names). A certificate profile that lists no key algorithms offers no composite. The seeded end-entity profiles list none, so none is offered until an administrator adds one.',
     },
 ];

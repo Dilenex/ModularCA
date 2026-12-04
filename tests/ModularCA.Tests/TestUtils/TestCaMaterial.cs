@@ -69,6 +69,15 @@ internal sealed class TestCaMaterial
     private static string SignatureAlgorithmFor(AsymmetricKeyParameter key)
         => key is RsaKeyParameters ? "SHA256WITHRSA" : ModularCA.Shared.Utils.KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(key);
 
+    /// <summary>
+    /// The factory a test CA signs with: the composite signer of the post-quantum lane for a
+    /// Composite ML-DSA key, which BouncyCastle cannot sign with, and BouncyCastle's own for every other key.
+    /// </summary>
+    private static ISignatureFactory SignatureFactoryFor(AsymmetricKeyParameter key)
+        => key is ModularCA.Shared.Signing.Composite.CompositeMlDsaPrivateKey
+            ? ModularCA.Tests.PostQuantum.CompositeLane.SignatureFactory(key)
+            : new Asn1SignatureFactory(SignatureAlgorithmFor(key), key, new SecureRandom());
+
     /// <summary>Creates a self-signed CA over <paramref name="keyPair"/>, for the tests of a CA whose key is not RSA.</summary>
     public static TestCaMaterial CreateCa(string subjectDn, AsymmetricCipherKeyPair keyPair)
     {
@@ -80,16 +89,16 @@ internal sealed class TestCaMaterial
         gen.SetSubjectDN(dn);
         gen.SetNotBefore(NotBefore);
         gen.SetNotAfter(NotAfter);
-        gen.SetPublicKey(keyPair.Public);
+        gen.SetSubjectPublicKeyInfo(ModularCA.Shared.Signing.KeyCodec.SubjectPublicKeyInfoOf(keyPair.Public));
         gen.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(true));
         gen.AddExtension(X509Extensions.KeyUsage, true,
             new KeyUsage(KeyUsage.KeyCertSign | KeyUsage.CrlSign | KeyUsage.DigitalSignature));
 
-        var spki = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(keyPair.Public);
+        var spki = ModularCA.Shared.Signing.KeyCodec.SubjectPublicKeyInfoOf(keyPair.Public);
         gen.AddExtension(X509Extensions.SubjectKeyIdentifier, false,
             X509ExtensionUtilities.CreateSubjectKeyIdentifier(spki));
 
-        var cert = gen.Generate(new Asn1SignatureFactory(SignatureAlgorithmFor(keyPair.Private), keyPair.Private, new SecureRandom()));
+        var cert = gen.Generate(SignatureFactoryFor(keyPair.Private));
         return new TestCaMaterial(cert, keyPair);
     }
 
@@ -112,10 +121,10 @@ internal sealed class TestCaMaterial
         gen.SetSubjectDN(new X509Name(subjectDn));
         gen.SetNotBefore(NotBefore);
         gen.SetNotAfter(NotAfter);
-        gen.SetPublicKey(subjectPublicKey);
+        gen.SetSubjectPublicKeyInfo(ModularCA.Shared.Signing.KeyCodec.SubjectPublicKeyInfoOf(subjectPublicKey));
         gen.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(isCa));
 
-        return gen.Generate(new Asn1SignatureFactory(SignatureAlgorithmFor(KeyPair.Private), KeyPair.Private, new SecureRandom()));
+        return gen.Generate(SignatureFactoryFor(KeyPair.Private));
     }
 
     /// <summary>Wraps this CA as the signer the responder will find in the keystore.</summary>

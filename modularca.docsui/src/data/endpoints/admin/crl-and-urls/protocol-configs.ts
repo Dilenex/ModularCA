@@ -34,7 +34,7 @@ export const adminProtocolConfigs: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Updated protocol configuration. Enabling SCEP on a CA whose key is not RSA is refused with 400: SCEP encrypts the request to the CA certificate using RSA key transport.',
+        responseDescription: 'Updated protocol configuration. Enabling SCEP on a CA whose key is not RSA is refused with 400: SCEP encrypts the request to the CA certificate using RSA key transport. That holds for an ML-DSA, SLH-DSA or Composite ML-DSA CA too, a composite with an RSA half included: SCEP has no post-quantum path.',
         notes: 'Every field left out keeps its stored value; enabled left out leaves the protocol on or off as it is (off when the CA has no configuration for it yet), and an explicit false turns it off. Since 0.4.6 isPublicVisible is no longer read: the public pages list no enrollment endpoint. A body that still sends it is accepted and the field ignored, and the listing no longer returns it. Since 0.4.6 an infrastructure certificate profile (one the system finds by name, one a CA issues its timestamp signer, OCSP responder or CMP signer from, or one listing time stamping or OCSP signing) is refused with 400 and code MCA-CFG-025; a row that already names one can still be switched off unchanged.',
     },
     {

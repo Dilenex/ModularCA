@@ -1,4 +1,5 @@
 import { listFromValue } from '@shared/components/chipList';
+import { CONSOLE_COMPOSITE_ALGORITHMS, compositeDescription, isCompositeMlDsa } from '@shared/compositeMlDsa';
 
 /*
  * Pure helpers for the list-valued fields on the Settings page. No React here, so they are
@@ -10,14 +11,21 @@ import { listFromValue } from '@shared/components/chipList';
  *
  * CertPolicyService matches Forbidden Algorithms against the CSR's signature algorithm as
  * CertificateUtil names it: `SHA256withRSA`, `SHA1withRSA` and so on. An algorithm it has no name
- * for is reported by OID, so MD5withRSA can only be matched as 1.2.840.113549.1.1.4.
+ * for is reported by OID, so MD5withRSA can only be matched as 1.2.840.113549.1.1.4. A Composite
+ * ML-DSA key signs under its own name, which is also its key algorithm name; the six a CA is
+ * offered are suggested, and any other composite name can be typed.
  */
 export const POLICY_SIGNATURE_ALGORITHMS = [
     'SHA1withRSA', 'SHA1withDSA',
     'SHA256withRSA', 'SHA384withRSA', 'SHA512withRSA', 'SHA256withRSAandMGF1',
     'SHA256withECDSA', 'SHA384withECDSA', 'SHA512withECDSA',
     'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87',
+    ...CONSOLE_COMPOSITE_ALGORITHMS,
 ];
+
+/** A suggestion as the list shows it: a composite name with what it is made of, any other name as it is. */
+export const policyAlgorithmLabel = (value: string): string =>
+    isCompositeMlDsa(value) ? `${value} (${compositeDescription(value)})` : value;
 
 /**
  * Fragments the compliance scan looks for (case-insensitive, anywhere in the name) in an issued

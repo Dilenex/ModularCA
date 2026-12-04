@@ -150,7 +150,8 @@ public class AcmeOrderController(
     /// clients. The original exception is logged at warn level for operator diagnostics, and the
     /// service has written the <c>FinalizeRefused</c> audit row. A certificate-policy refusal is
     /// answered 400: <c>badPublicKey</c> for a key outside the key policy, <c>badCSR</c> otherwise
-    /// (RFC 8555 section 7.4); the order is invalid either way, as after any other finalize refusal.
+    /// (RFC 8555 section 7.4), and so is a CSR that cannot be read or is not signed by its own key
+    /// (<c>badCSR</c>); the order is invalid each time, as after any other finalize refusal.
     /// </summary>
     [AcmeJws]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -227,6 +228,12 @@ public class AcmeOrderController(
                     $"The CSR's public key is not permitted by the key policy. Allowed: {KeyAlgorithmPolicy.AllowedPublicKeysText}.")
                 : AcmeError(400, "urn:ietf:params:acme:error:badCSR",
                     "The CSR is not permitted by the certificate policy.");
+        }
+        catch (InvalidRequestException ex) when (AcmeOrderService.RefusesTheCsr(ex))
+        {
+            _logger.LogWarning(ex, "ACME finalize refused the CSR for order {OrderId}: {Reason}", id, ex.Message);
+            return AcmeError(400, "urn:ietf:params:acme:error:badCSR",
+                "The CSR could not be read, or is not signed by the key it asks to have certified.");
         }
         catch (Exception ex) when (ex is RequestValidationException or InvalidOperationException)
         {

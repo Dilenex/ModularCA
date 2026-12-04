@@ -364,6 +364,7 @@ export default function AdminUiGuide() {
                     <li><strong>ECDSA</strong> P-256, P-384 and P-521</li>
                     <li><strong>Ed25519</strong> and <strong>Ed448</strong></li>
                     <li><strong>ML-DSA-44, ML-DSA-65, ML-DSA-87</strong> and <strong>SLH-DSA-SHA2-128F</strong>, the post-quantum signature algorithms</li>
+                    <li>A <strong>Composite ML-DSA</strong> algorithm (experimental), only where the certificate profile lists it by name. The certificate profiles a new install starts with for servers, users and devices list none; see Post-quantum and Composite ML-DSA keys under CA Management</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/request-profiles<br />
@@ -462,6 +463,83 @@ export default function AdminUiGuide() {
                     appears only where the server answers that it cannot check such a chain; a Linux server was seen to check
                     Ed25519.
                 </p>
+                <h3 className="text-lg font-semibold text-ink mt-4 mb-2">Post-quantum and Composite ML-DSA keys</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    A CA&apos;s key can be post-quantum: ML-DSA (FIPS 204), SLH-DSA (FIPS 205) or, from 0.4.7,
+                    Composite ML-DSA (RFC 10073). A composite is one key and one signature made of two halves: an
+                    ML-DSA half and a classical half, which is ECDSA, Ed25519 or RSA in the six the console offers.
+                    A signature made with it verifies only when both halves verify, so forging one takes breaking
+                    both algorithms. Composite ML-DSA is experimental.
+                </p>
+                <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
+                    <p className="text-ink text-sm">
+                        <span className="font-semibold">Warning:</span> No browser and no mainstream TLS stack
+                        validates a certificate chain signed with ML-DSA, SLH-DSA or a composite. A client that does
+                        not know the composite algorithm cannot check the certificate at all: RFC 10073 gives no
+                        backward compatibility.
+                    </p>
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    In the form for a new CA, Key Algorithm lists six composites under <strong>Composite ML-DSA
+                    (experimental)</strong>, each by what it is made of:
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>ML-DSA-65 with ECDSA P-256 (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MLDSA65-ECDSA-P256-SHA512</code>)</li>
+                    <li>ML-DSA-65 with ECDSA P-384 (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MLDSA65-ECDSA-P384-SHA512</code>)</li>
+                    <li>ML-DSA-87 with ECDSA P-384 (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MLDSA87-ECDSA-P384-SHA512</code>)</li>
+                    <li>ML-DSA-65 with Ed25519 (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MLDSA65-Ed25519-SHA512</code>)</li>
+                    <li>ML-DSA-65 with RSA 3072 PSS (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MLDSA65-RSA3072-PSS-SHA512</code>)</li>
+                    <li>ML-DSA-65 with RSA 4096 PSS (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MLDSA65-RSA4096-PSS-SHA512</code>)</li>
+                </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    The name in brackets is the algorithm as the API and the profiles spell it: the RFC name without
+                    its <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">id-</code> prefix. It is the key algorithm and the
+                    signature algorithm alike. A composite has no key size, so the form shows no Key Size for it. The two
+                    with an RSA half are marked high compute: the key takes seconds to generate. Under the selector
+                    the form names the chosen algorithm and warns that no browser or mainstream TLS stack validates it. A
+                    CA&apos;s page and a certificate&apos;s page show a composite by its name and what it is made of, with
+                    an Experimental tag. The API takes
+                    every algorithm of the RFC by name, except one whose RSA half is under 3072 bits: the floor for a
+                    CA&apos;s RSA key holds inside a composite too.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Under a composite CA these work: issuing for classical, ML-DSA and
+                    composite subject keys; full and delta CRLs; OCSP; renewing the CA&apos;s certificate; reissue and
+                    revocation; and enrollment over ACME, EST and CMP. A client connects to ACME, EST and CMP
+                    over the instance&apos;s Web TLS certificate, whatever CA it enrolls at, so keep that certificate
+                    under a CA with a classical chain. The CA&apos;s OCSP responder and timestamp signer get ML-DSA keys
+                    of the composite&apos;s level (ML-DSA-65 under MLDSA65), not composite keys, in certificates the
+                    composite CA signs. A composite key cannot be held on an HSM: the PKCS#11 layer refuses the
+                    algorithm.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    These do not work under an ML-DSA, SLH-DSA or composite CA:
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>Browser trust.</strong> No browser accepts such a CA or a certificate under it</li>
+                    <li><strong>TLS handshakes on Windows.</strong> Measured on Windows 11 (Schannel, .NET 10): a handshake fails inside the operating system&apos;s TLS stack when a peer&apos;s certificate is signed by an ML-DSA or composite CA, before the server&apos;s own check runs. Under such a CA mutual TLS, certificate sign-in and EST with a client certificate do not complete on that platform, and the console&apos;s Web TLS certificate should not be issued by it. The server&apos;s own check of such a chain is made in managed code and is the same on every platform. Linux is unmeasured</li>
+                    <li><strong>SCEP.</strong> SCEP needs a CA whose key is RSA and has no post-quantum path. A composite with an RSA half is refused like any other key that is not RSA. Use EST or CMP</li>
+                    <li><strong>Windows autoenrollment with a composite key.</strong> The request Windows sends is a CMC message, which the new key signs as CMS, and no standard defines a composite signature in CMS. Such a request is refused with a fault that names the algorithm</li>
+                </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    <strong>Profiles.</strong> A composite is one algorithm name with no size. The smallest RSA size a
+                    certificate profile names, and the certificate policy&apos;s MinRsaKeySize, apply to the RSA half. On
+                    a new install the signing profile made with each CA, the CA certificate profile and the
+                    infrastructure profiles list the six. The certificate profiles for servers, users and devices list
+                    none as a key, so a request with a composite subject key is refused, and the refusal names the
+                    profile, until an administrator adds the algorithm to that profile under Keys and signatures.
+                    There the six appear under Composite ML-DSA, marked post-quantum, experimental.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    <strong>An install made before 0.4.7.</strong> A profile that already exists is never rewritten,
+                    so its lists name no composite. A composite root can still be created: a root signs its own
+                    certificate and is checked against no profile. A composite intermediate is refused, with code
+                    MCA-PRF-000 and before any key is generated, until three lists name the algorithm: Allowed
+                    Algorithms of the parent CA&apos;s signing profile, and the key algorithms and the signature
+                    algorithms of the CA certificate profile. Each refusal names the profile and the list to change.
+                    A CA created before 0.4.7 also signs for a composite subject key only once its signing profile
+                    lists the algorithm.
+                </p>
                 <h3 className="text-lg font-semibold text-ink mt-4 mb-2">Renewing a CA certificate</h3>
                 <p className="text-ink leading-relaxed mb-3">
                     A CA&apos;s page lists every certificate the CA has had under Certificate History and Renewal, and offers
@@ -540,6 +618,7 @@ export default function AdminUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The protocols are EST, SCEP, CMP, ACME, OCSP and MSAE (Windows autoenrollment). SCEP can be served only by a CA whose key is RSA</li>
+                    <li>SCEP is classical only. A SCEP client encrypts its request to the CA certificate with RSA key transport, so SCEP has no post-quantum path: an ML-DSA, SLH-DSA or Composite ML-DSA CA cannot serve it, a composite with an RSA half included. Turning it on for such a CA is refused. Move devices that enroll at such a CA to EST or CMP</li>
                     <li>EST: HTTP authentication and Require Client Certificate. After EST is turned on for a CA, the first connection that presents a client certificate of that CA can be refused at the TLS handshake. The server keeps its list of EST CAs for <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Est.TrustAnchorRefreshSeconds</code> (60 by default) and reads it again in the background once a connection finds it older than that, so a retry a few seconds later is accepted</li>
                     <li>SCEP: Require Challenge Password</li>
                     <li>CMP: Require Signature Protection</li>
@@ -637,6 +716,7 @@ export default function AdminUiGuide() {
                     <li>A certificate or request profile belongs to every CA (System-wide) or to one, under CA Scope. A signing profile belongs to the CA named as its Issuer</li>
                     <li>A profile inherits when it names a parent under Inherits From and Enable Inheritance is ticked. The parent sets the baseline, the profile may only make it stricter, and a field left empty takes the parent&apos;s value. The profile&apos;s page shows the resolved values under Inheritance</li>
                     <li>A signing profile&apos;s inheritance is stored but not applied when a certificate is issued. The form says so</li>
+                    <li>A Composite ML-DSA algorithm (experimental) is one name with no size, in a certificate profile&apos;s Keys and signatures and in a signing profile&apos;s Allowed Algorithms. Which profiles list one, and what an install made before 0.4.7 has to add, is under Post-quantum and Composite ML-DSA keys in the CA Management section</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/cert-profiles<br />
@@ -1468,7 +1548,8 @@ sshd -t && systemctl reload ssh`}</pre>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Current Web TLS Certificate</strong> shows its serial, subject, Subject Alternative Names, signing profile, key algorithm, validity and the days left</li>
                     <li><strong>Reissue Web TLS Certificate</strong> asks for the subject, the Subject Alternative Names (DNS names and IP addresses only), Validity in days, a Key Algorithm and the Signing Profile, which decides the issuing CA. It asks for step-up MFA</li>
-                    <li>The key can be ECDSA (P-256, P-384, P-521) or RSA (2048, 3072, 4096, 7680 or 8192 bits), and no other. This is the console&apos;s own server certificate: no browser accepts a post-quantum (ML-DSA, SLH-DSA) or Ed25519 server certificate, so one in service would lock every administrator out. The API refuses any other key with a 400</li>
+                    <li>The key can be ECDSA (P-256, P-384, P-521) or RSA (2048, 3072, 4096, 7680 or 8192 bits), and no other. This is the console&apos;s own server certificate: no browser accepts a post-quantum (ML-DSA, SLH-DSA) or Ed25519 server certificate, so one in service would lock every administrator out. The API refuses any other key with a 400, a Composite ML-DSA key included</li>
+                    <li>That rule is about the certificate&apos;s own key. The Signing Profile decides who signs it, and a CA whose chain has an ML-DSA, SLH-DSA or Composite ML-DSA signature should not: no browser validates such a chain. The server checks the new certificate in managed code and then tests whether its TLS stack can present it; where it cannot, the reissue fails and the current certificate stays in use</li>
                     <li>A reissue always makes a new key and revokes the earlier certificate as superseded. The running server takes the new certificate without a restart. If the reissue fails, the page shows the error and the current certificate stays in use</li>
                     <li>The new certificate is loaded with its key and checked before any file is written. The certificate file (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/api-tls.pfx</code>) is then replaced in one step, and the file it replaces is kept beside it as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">api-tls.pfx.bak</code>, with the two before that. A reissue that fails leaves the file, its password and the certificate in use as they were. The scheduled renewal and the certificate issued at start are written the same way</li>
                     <li>A reissue is checked against the certificate profile of the certificate in use (the Web TLS Certificate Profile: its key sizes, signature algorithms, usages and its maximum validity, 397 days as seeded) and against the signing profile you choose (its key algorithms, its extended key usages and the name constraints of its CA). No request profile applies to a reissue. The request profile named Web TLS (Internal) is used by setup alone, for the names typed in the wizard</li>
@@ -1543,6 +1624,12 @@ sshd -t && systemctl reload ssh`}</pre>
                     For a CA that serves Windows autoenrollment (MSAE): a list of what has to be in place
                     before a domain-joined machine can enroll, each item marked OK, missing or not yet, and
                     a setup kit to hand to the domain administrator of the Active Directory forest.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Windows autoenrollment has no path for a Composite ML-DSA key. The autoenrollment engine
+                    sends a CMC request, which the new key signs as CMS, and no standard defines a composite
+                    signature in CMS, so a CMC request for a composite key is refused with a fault that names the
+                    algorithm. Enroll a composite key with a PKCS#10 over EST, CMP or ACME.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/msae/&#123;caId&#125;/readiness<br />

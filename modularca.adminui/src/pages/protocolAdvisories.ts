@@ -22,6 +22,21 @@ export const SCEP_WITHOUT_CHALLENGE: ProtocolAdvisory = {
 };
 
 /**
+ * The notice on SCEP's card and on its defaults: the protocol has no post-quantum path. A SCEP
+ * client encrypts its request to the CA certificate with RSA key transport, so the server
+ * refuses SCEP on any CA whose key is not RSA (`ScepRequiresRsaKey`), a post-quantum one included.
+ */
+export const SCEP_CLASSICAL_ONLY = {
+    title: 'SCEP is classical only',
+    detail: 'SCEP works only with an RSA CA key and has no post-quantum path. Plan to move devices that enroll over SCEP to EST or CMP.',
+} as const;
+
+/** The classical-only notice for a protocol, or null: today SCEP alone has one. */
+export function classicalOnlyNotice(protocol: string | null | undefined): { title: string; detail: string } | null {
+    return (protocol || '').toUpperCase() === 'SCEP' ? SCEP_CLASSICAL_ONLY : null;
+}
+
+/**
  * The notice for a protocol configuration that can run but is open by its own setting, unlike the
  * server's advisories, which say it cannot run: today SCEP with the challenge password off. Keyed
  * on the setting alone, so the protocol page can show it as the toggle changes; `requireEnabled`

@@ -4,15 +4,15 @@ using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Csr;
+using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.Pkcs;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
-using Org.BouncyCastle.Crypto.Operators;
 using Org.BouncyCastle.OpenSsl;
 using Org.BouncyCastle.Pkcs;
-using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
 using System.Text.Json;
 using ModularCA.Shared.Errors;
@@ -46,6 +46,8 @@ public class CsrService : ICsrService
     /// parameters against the signing and certificate profiles, and stores the CSR entity in the
     /// database with the private key held on it under Data Protection, for delivery as PKCS#12
     /// once the certificate is issued. A profile outside the issuing CA's scope is refused.
+    /// A Composite ML-DSA key (RFC 10073) is generated whole and signs the request with both
+    /// halves (<see cref="CertificationRequests.CreateSelfSigned"/>).
     /// </summary>
     public async Task<GeneratedCsr> GenerateCsrAsync(CreateCsrRequest request, Guid userId)
     {
@@ -119,13 +121,7 @@ public class CsrService : ICsrService
             : KeyAlgorithmPolicy.ResolveSignatureAlgorithm(request.KeyAlgorithm, request.KeySize);
 
         // Create CSR
-        var csr = new Pkcs10CertificationRequest(
-            signatureAlgorithm,
-            subject,
-            keyPair.Public,
-            attributes,
-            keyPair.Private
-        );
+        var csr = CertificationRequests.CreateSelfSigned(SignatureAlgorithm.FromName(signatureAlgorithm), subject, keyPair, attributes);
 
         // PEM encode CSR
         string csrPem;
@@ -183,6 +179,8 @@ public class CsrService : ICsrService
     /// Generates a CSR for an infrastructure certificate (TSA signer, OCSP responder).
     /// The private key is NOT encrypted onto the CSR entity — the caller writes it to the keystore.
     /// The CSR is auto-approved and marked as infrastructure so it bypasses quota enforcement.
+    /// The key signs its own request through <see cref="PrivateKeySignatureFactory"/>, so a
+    /// Composite ML-DSA key signs with both halves; a renewal with a new key comes through here.
     /// </summary>
     public async Task<(Guid csrId, Org.BouncyCastle.Crypto.AsymmetricCipherKeyPair keyPair)> GenerateInfrastructureCsrAsync(
         string subjectDn, string keyAlgorithm, int keySizeOrCurve,
@@ -195,7 +193,7 @@ public class CsrService : ICsrService
             await ValidateInfrastructureKeyParametersAsync(keyAlgorithm, keySizeOrCurve, certProfileId, signingProfileId);
 
         var keyPair = KeyAlgorithmPolicy.GenerateKeyPair(keyAlgorithm, keySizeOrCurve);
-        var csrSigner = new Asn1SignatureFactory(signatureAlgorithm, keyPair.Private, new SecureRandom());
+        var csrSigner = new PrivateKeySignatureFactory(SignatureAlgorithm.FromName(signatureAlgorithm), keyPair.Private);
         var csrId = await StoreInfrastructureCsrAsync(subjectDn, keyAlgorithm, keySizeStr, signatureAlgorithm,
             certProfile, signingProfile, keyPair.Public, csrSigner, sans, isInfrastructure, requestorUserId);
         return (csrId, keyPair);
@@ -302,7 +300,7 @@ public class CsrService : ICsrService
         var attr = new AttributePkcs(PkcsObjectIdentifiers.Pkcs9AtExtensionRequest, new DerSet(extensions));
         var attributes = new DerSet(attr);
 
-        var csr = new Pkcs10CertificationRequest(csrSigner, subject, publicKey, attributes);
+        var csr = CertificationRequests.Create(csrSigner, subject, publicKey, attributes);
 
         string csrPem;
         using (var sw = new StringWriter())
@@ -356,7 +354,9 @@ public class CsrService : ICsrService
     /// <summary>
     /// Uploads an externally-generated PEM-encoded CSR with optional subject and SAN overrides,
     /// validates its key parameters against the signing and certificate profiles, and stores the
-    /// CSR entity in the database with override metadata for use during issuance. A profile
+    /// CSR entity in the database with override metadata for use during issuance. A CSR that
+    /// cannot be read, or is not signed by its own key (both halves, for a Composite ML-DSA key),
+    /// is refused with <see cref="InvalidRequestException"/>. A profile
     /// outside the issuing CA's scope is refused. <paramref name="requestProfileId"/> is recorded
     /// as the request profile the request was made under; the caller has checked the request
     /// against it (<see cref="RequestProfileEnforcement"/>), and issuance checks again.
@@ -382,13 +382,8 @@ public class CsrService : ICsrService
         if (user == null)
             throw new Exception($"User associated with ID {userId} not found for assignment to CSR.");
 
-        var parsedCsr = CertificateUtil.ParseCsr(pem);
-
-        // Verify the CSR signature to detect corruption or tampering
-        using var csrReader = new StringReader(pem);
-        var csrPemReader = new PemReader(csrReader);
-        if (csrPemReader.ReadObject() is Pkcs10CertificationRequest csrObj && !csrObj.Verify())
-            throw new InvalidOperationException("CSR signature verification failed. The CSR may be corrupted or tampered with.");
+        // Read, and signed by its own key: a refusal the API answers 400.
+        var parsedCsr = CertificateUtil.ParseSignedCsr(pem);
 
         if (!IsValidKeyParameters(parsedCsr.KeyAlgorithm, parsedCsr.KeySize, parsedCsr.SignatureAlgorithm, signingProfile, certProfile))
             throw new Exception("Invalid key parameters.");
@@ -470,7 +465,9 @@ public class CsrService : ICsrService
     /// <summary>
     /// Validates that the requested key algorithm, key size, and signature algorithm are permitted
     /// by the signing profile's allowed algorithms and the certificate profile's allowed key sizes
-    /// and signature algorithms.
+    /// and signature algorithms. A Composite ML-DSA algorithm has no size of its own, but its RSA
+    /// half is held to the certificate profile's smallest RSA size
+    /// (<see cref="IssuanceValidationService.EnsureCompositeRsaHalfMeetsMinimum"/>).
     /// </summary>
     /// <remarks>
     /// <c>internal</c> rather than <c>private</c> so the empty-allow-list semantic can be pinned
@@ -501,6 +498,7 @@ public class CsrService : ICsrService
         // keySize validation only applies to RSA and ECDSA; EdDSA/PQC ignore it
         if (!IsKeySizeIgnored(algorithm) && validKeySizes.Count > 0 && !validKeySizes.Contains(keySize))
             throw new ProfileValidationException("Key size", keySize, validKeySizes, "certificate profile");
+        IssuanceValidationService.EnsureCompositeRsaHalfMeetsMinimum(algorithm, validKeySizes);
 
         if (validSignatureAlgorithms.Count > 0
             && !validSignatureAlgorithms.Contains(signatureAlgorithm, StringComparer.OrdinalIgnoreCase))
@@ -530,6 +528,7 @@ public class CsrService : ICsrService
             case "ML-DSA" or "ML-DSA-44" or "ML-DSA-65" or "ML-DSA-87" or "DILITHIUM":
             case "SLH-DSA" or "SPHINCSPLUS":
             case var a when a.StartsWith("SLH-DSA-"):
+            case var c when CompositeMlDsaAlgorithm.FindByName(c) is not null:
                 return true;
             default:
                 return false;
@@ -543,6 +542,7 @@ public class CsrService : ICsrService
             "ML-DSA" or "ML-DSA-44" or "ML-DSA-65" or "ML-DSA-87" or "DILITHIUM" => true,
             "SLH-DSA" or "SPHINCSPLUS" => true,
             var a when a.StartsWith("SLH-DSA-") => true,
+            var c when CompositeMlDsaAlgorithm.FindByName(c) is not null => true,
             _ => false
         };
 

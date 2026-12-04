@@ -1,4 +1,6 @@
 using ModularCA.Shared.Entities;
+using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using Org.BouncyCastle.Crypto.Parameters;
 
 namespace ModularCA.Shared.Utils;
@@ -33,7 +35,8 @@ public sealed record CaChainLink(string? KeyAlgorithm, string? SignatureAlgorith
 /// <summary>
 /// The rule for the key of a certificate authority, X.509 or SSH, on top of
 /// <see cref="KeyAlgorithmPolicy"/>: a NEW CA's RSA key must be at least
-/// <see cref="MinRsaBitsForNewCa"/> bits, and from 0.4.6 a new CA does not take an Ed448 key
+/// <see cref="MinRsaBitsForNewCa"/> bits, on its own or as the RSA half of a Composite ML-DSA key
+/// (RFC 10073), and from 0.4.6 a new CA does not take an Ed448 key
 /// (<see cref="Ed448Refusal"/>). NIST SP 800-57 Part 1 rates RSA 2048 at 112 bits of
 /// security and accepts that strength only through 2030; a CA key made today signs, and is relied
 /// on, long after that. Every path that creates a CA key asks <see cref="RefusalForNewCa(string, int)"/>:
@@ -116,6 +119,25 @@ public static class CaKeyPolicy
 
     private static bool IsEd448(string? algorithm) => string.Equals(algorithm?.Trim(), "Ed448", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// The refusal for a Composite ML-DSA key (RFC 10073) whose classical half is an RSA key under
+    /// <see cref="MinRsaBitsForNewCa"/> bits, or null. The floor a CA's RSA key has holds inside a
+    /// composite too: the classical half is there to stand if ML-DSA does not. Every other
+    /// composite the library supports may be a new CA's key.
+    /// </summary>
+    private static string? CompositeRsaHalfRefusal(string algorithm)
+    {
+        var composite = CompositeMlDsaAlgorithm.FindByName(algorithm.Trim())!;
+        if (composite.TraditionalKind is not (CompositeTraditionalKind.RsaPss or CompositeTraditionalKind.RsaPkcs1))
+            return null;
+        if (composite.RsaModulusBits >= MinRsaBitsForNewCa)
+            return null;
+        return $"A new CA cannot have a {composite.ProductName} key: its RSA half is {composite.RsaModulusBits} bits, and a CA's RSA key "
+            + $"must be at least {MinRsaBitsForNewCa} bits, inside a composite as on its own. Choose a composite with RSA 3072 or 4096, or with ECDSA.";
+    }
+
+    private static bool IsComposite(string? algorithm) => algorithm is not null && CompositeMlDsaAlgorithm.FindByName(algorithm.Trim()) is not null;
+
     private static readonly AsyncLocal<bool> MadeBefore046 = new();
 
     /// <summary>
@@ -127,7 +149,8 @@ public static class CaKeyPolicy
 
     /// <summary>
     /// Why a new CA may not have this key, or null when it may. Refused here: RSA under
-    /// <see cref="MinRsaBitsForNewCa"/> bits, and Ed448 (<see cref="Ed448Refusal"/>). Whether the
+    /// <see cref="MinRsaBitsForNewCa"/> bits, on its own or as the classical half of a Composite
+    /// ML-DSA key, and Ed448 (<see cref="Ed448Refusal"/>). Whether the
     /// algorithm and size are allowed at all is <see cref="KeyAlgorithmPolicy.IsAllowed(string, int)"/>'s to say.
     /// </summary>
     /// <param name="algorithm">The key algorithm as requested, e.g. <c>RSA</c> or <c>rsa</c>.</param>
@@ -135,6 +158,7 @@ public static class CaKeyPolicy
     public static string? RefusalForNewCa(string? algorithm, int keySize)
     {
         if (IsEd448(algorithm)) return MadeBefore046.Value ? null : Ed448Refusal;
+        if (IsComposite(algorithm)) return CompositeRsaHalfRefusal(algorithm!);
         if (!string.Equals(algorithm?.Trim(), "RSA", StringComparison.OrdinalIgnoreCase)) return null;
         if (keySize >= MinRsaBitsForNewCa) return null;
         return $"A new CA cannot have an RSA {keySize} key: a CA's RSA key must be at least {MinRsaBitsForNewCa} bits. "
@@ -144,10 +168,11 @@ public static class CaKeyPolicy
 
     /// <summary>
     /// <see cref="RefusalForNewCa(string, int)"/> for a size given as text (<c>"2048"</c>). A size
-    /// that is not a number is not refused here; Ed448 is, whatever rides beside it.
+    /// that is not a number is not refused here; Ed448 and a composite with an RSA half under the
+    /// floor are, whatever rides beside them.
     /// </summary>
     public static string? RefusalForNewCa(string? algorithm, string? keySize)
-        => IsEd448(algorithm) ? RefusalForNewCa(algorithm, 0) : int.TryParse(keySize, out var bits) ? RefusalForNewCa(algorithm, bits) : null;
+        => IsEd448(algorithm) || IsComposite(algorithm) ? RefusalForNewCa(algorithm, 0) : int.TryParse(keySize, out var bits) ? RefusalForNewCa(algorithm, bits) : null;
 
     /// <summary>
     /// What an operator should know about an existing CA's key, read from its certificate; empty
@@ -236,7 +261,7 @@ public static class CaKeyPolicy
                 : certificate.RawCertificate != null
                     ? new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(certificate.RawCertificate)
                     : null;
-            return parsed?.GetPublicKey() is RsaKeyParameters rsa ? rsa.Modulus.BitLength : null;
+            return parsed is not null && KeyCodec.PublicKeyOf(parsed) is RsaKeyParameters rsa ? rsa.Modulus.BitLength : null;
         }
         catch
         {

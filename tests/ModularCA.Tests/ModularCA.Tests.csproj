@@ -78,5 +78,8 @@
   <ItemGroup>
     <None Include="Core\Services\Msae\Fixtures\*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Ssh\Fixtures\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The test vectors of RFC 10073. The file is not in the repository yet; the vector tests
+         report themselves as skipped until it is. -->
+    <None Include="PostQuantum\Composite\Vectors\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

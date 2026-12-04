@@ -21,7 +21,7 @@ import {
     type Validator, validateAbsoluteFilePath, validateEmail, validateOrigin, validatePathPrefix, validatePositiveInteger,
 } from '@shared/validators';
 import {
-    DEPRECATED_ALGORITHM_SUGGESTIONS, POLICY_SIGNATURE_ALGORITHMS, certExpiryNotificationBody, jwtIpBindingMode, warningDaysFromConfig,
+    DEPRECATED_ALGORITHM_SUGGESTIONS, POLICY_SIGNATURE_ALGORITHMS, certExpiryNotificationBody, jwtIpBindingMode, policyAlgorithmLabel, warningDaysFromConfig,
 } from './settingsLists';
 import { LdapMappingsEditor, SunsetRulesEditor } from './SettingsTables';
 import { ApiKeysPanel } from '../components/ApiKeysPanel';
@@ -177,7 +177,8 @@ const listBlocked = (fields: [string, unknown, Validator][]): string | null => {
     return bad.length ? `Fix the entries marked invalid in ${bad.join(' and ')} before saving.` : null;
 };
 
-const FORBIDDEN_ALGORITHM_SUGGESTIONS: ChipSuggestion[] = POLICY_SIGNATURE_ALGORITHMS.map((value) => ({ value }));
+// A composite name is shown with what it is made of; every other suggestion is its own label.
+const FORBIDDEN_ALGORITHM_SUGGESTIONS: ChipSuggestion[] = POLICY_SIGNATURE_ALGORITHMS.map((value) => ({ value, label: policyAlgorithmLabel(value) }));
 const DEPRECATED_SUGGESTIONS: ChipSuggestion[] = DEPRECATED_ALGORITHM_SUGGESTIONS.map((value) => ({ value }));
 
 /** TsaConfig.DefaultPolicyOid on the server: the TSA policy under Dilenex's arc (docs/oid-allocation.md). */

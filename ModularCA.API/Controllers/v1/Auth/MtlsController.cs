@@ -248,18 +248,18 @@ public class MtlsController : ControllerBase
         certGen.SetSubjectDN(subjectDn);
         certGen.SetNotBefore(now);
         certGen.SetNotAfter(validTo);
-        certGen.SetPublicKey(clientKeyPair.Public);
+        certGen.SetSubjectPublicKeyInfo(KeyCodec.SubjectPublicKeyInfoOf(clientKeyPair.Public));
 
         // BasicConstraints - leaf
         certGen.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(false));
 
         // Subject Key Identifier
-        var leafPubKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(clientKeyPair.Public);
+        var leafPubKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(clientKeyPair.Public);
         certGen.AddExtension(X509Extensions.SubjectKeyIdentifier, false,
             X509ExtensionUtilities.CreateSubjectKeyIdentifier(leafPubKeyInfo));
 
         // Authority Key Identifier
-        var caPubKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(caCert.GetPublicKey());
+        var caPubKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(caCert));
         certGen.AddExtension(X509Extensions.AuthorityKeyIdentifier, false,
             X509ExtensionUtilities.CreateAuthorityKeyIdentifier(caPubKeyInfo));
 
@@ -273,7 +273,7 @@ public class MtlsController : ControllerBase
         // Sign the certificate through the signer. A refusal (the CA's key is not held, or
         // policy will not sign for this CA) surfaces as a conflict the user can report, not as
         // a certificate signed by something else.
-        var algorithm = SignatureAlgorithm.ForPublicKey(caCert.GetPublicKey());
+        var algorithm = SignatureAlgorithm.ForPublicKey(KeyCodec.PublicKeyOf(caCert));
         X509Certificate clientCert;
         try
         {
@@ -376,17 +376,7 @@ public class MtlsController : ControllerBase
 
         // Build PKCS#12
         var pkcs12Password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
-        var pkcs12Store = new Pkcs12StoreBuilder().Build();
-        var certEntry = new X509CertificateEntry(clientCert);
-        var caCertEntry = new X509CertificateEntry(caCert);
-
-        pkcs12Store.SetKeyEntry("mtls-client",
-            new AsymmetricKeyEntry(clientKeyPair.Private),
-            new[] { certEntry, caCertEntry });
-
-        using var pkcs12Stream = new MemoryStream();
-        pkcs12Store.Save(pkcs12Stream, pkcs12Password.ToCharArray(), new SecureRandom());
-        var pkcs12Bytes = pkcs12Stream.ToArray();
+        var pkcs12Bytes = Pkcs12Codec.Write("mtls-client", clientKeyPair.Private, [clientCert, caCert], pkcs12Password);
 
         Response.Headers.Append("X-Pkcs12-Password", pkcs12Password);
         Response.Headers.Append("Access-Control-Expose-Headers", "X-Pkcs12-Password");

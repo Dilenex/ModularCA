@@ -1,5 +1,6 @@
+using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using Org.BouncyCastle.Crypto;
-using Org.BouncyCastle.Pkcs;
 using Org.BouncyCastle.Security;
 
 namespace ModularCA.Keystore.Adapters
@@ -48,7 +49,8 @@ namespace ModularCA.Keystore.Adapters
         /// <see cref="System.Security.Cryptography.CryptographicOperations.ZeroMemory(Span{byte})"/>
         /// once the raw key material is no longer needed. Prefer
         /// <see cref="Sign(byte[], string)"/> for any signing operation — it keeps the key
-        /// in this handle and off the caller's managed heap.
+        /// in this handle and off the caller's managed heap. A Composite ML-DSA key is exported
+        /// as one PKCS#8 structure holding both halves (<see cref="KeyCodec.PrivateKeyInfoOf"/>).
         /// </summary>
         public byte[]? ExportPrivateKeyDer()
         {
@@ -57,15 +59,31 @@ namespace ModularCA.Keystore.Adapters
                     "Software-backed private key handle was created with canExport=false. " +
                     "Use Sign(byte[], string) to perform cryptographic operations without materialising the raw key.");
 
-            var pkInfo = PrivateKeyInfoFactory.CreatePrivateKeyInfo(_privateKey);
+            var pkInfo = KeyCodec.PrivateKeyInfoOf(_privateKey);
             return pkInfo.GetDerEncoded();
         }
 
         /// <summary>
         /// Signs the given data using the specified algorithm and returns the signature bytes.
+        /// A Composite ML-DSA key (RFC 10073) signs whole, here: both halves sign and the one
+        /// composite signature is returned, with the empty context that X.509 uses. Such a key
+        /// signs under its own algorithm name only, and a composite name is signed by no other
+        /// key.
         /// </summary>
+        /// <exception cref="InvalidKeyException">The key and the algorithm name do not belong together.</exception>
         public byte[] Sign(byte[] data, string algorithm)
         {
+            CompositeMlDsaAlgorithm? named = CompositeMlDsaAlgorithm.FindByName(algorithm);
+            if (_privateKey is CompositeMlDsaPrivateKey compositeKey)
+            {
+                if (!ReferenceEquals(named, compositeKey.Algorithm))
+                    throw new InvalidKeyException(
+                        $"A {compositeKey.Algorithm.ProductName} key signs with its own algorithm only, not {algorithm}.");
+                return CompositeMlDsaSigner.Sign(compositeKey, data, null);
+            }
+            if (named is not null)
+                throw new InvalidKeyException($"{named.ProductName} is signed only by a key of that algorithm.");
+
             var signer = SignerUtilities.GetSigner(algorithm);
             signer.Init(true, _privateKey);
             signer.BlockUpdate(data, 0, data.Length);

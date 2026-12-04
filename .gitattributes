@@ -91,3 +91,5 @@ config/*.example text eol=lf
 # ModularCA.Database and shipped under /usr/share/modularca/sql; both copies must be the same
 # bytes on every checkout platform.
 *.sql text eol=lf
+# Published test vectors are kept byte for byte.
+tests/ModularCA.Tests/PostQuantum/Composite/Vectors/*.json -text

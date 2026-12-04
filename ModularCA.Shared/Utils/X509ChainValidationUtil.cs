@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using ModularCA.Shared.Signing;
 
 namespace ModularCA.Shared.Utils;
 
@@ -9,6 +10,11 @@ namespace ModularCA.Shared.Utils;
 /// re-enrollment (<c>ModularCA.Core.Services.Est.EstService</c>) — routes through here so the
 /// two cannot drift apart. A CA product with two different chain validators eventually has one
 /// correct validator and one that silently rotted; this type exists so there is only ever one.
+/// <para>
+/// A chain that is not post-quantum is put to the operating system's engine. A post-quantum one
+/// (<see cref="PlatformChainBuild.IsPostQuantumChain"/>) is decided by
+/// <see cref="ManagedChainValidator"/> on every platform, before the engine is asked.
+/// </para>
 /// <para>
 /// It lives in <c>ModularCA.Shared</c> rather than <c>ModularCA.API</c> because
 /// <c>ModularCA.Core</c> (EST/SCEP/ACME protocol services) cannot reference the API assembly —
@@ -40,6 +46,12 @@ public static class X509ChainValidationUtil
     /// <summary>
     /// Proves that <paramref name="leafCert"/> was issued by <paramref name="anchorCert"/>, and,
     /// when <paramref name="requireRevocationCheck"/> is set, that it is not revoked.
+    /// <para>
+    /// What follows is how a chain that is not post-quantum is validated. A post-quantum chain is
+    /// not put to the operating system's engine, and a required revocation check of one is
+    /// refused here: see
+    /// <see cref="ValidateAgainstAnchor(X509Certificate2, X509Certificate2, IReadOnlyCollection{X509Certificate2}?, bool, bool, out string?)"/>.
+    /// </para>
     /// <para>
     /// Issuance is always decided the same way: an <see cref="X509Chain"/> is built with
     /// <paramref name="anchorCert"/> as the one and only trust anchor
@@ -121,9 +133,88 @@ public static class X509ChainValidationUtil
         IReadOnlyCollection<X509Certificate2>? anchorIssuers,
         bool requireRevocationCheck,
         out string? chainErrors)
+        => ValidateAgainstAnchor(leafCert, anchorCert, anchorIssuers, requireRevocationCheck,
+            revocationDecidedByCallerRecords: false, out chainErrors);
+
+    /// <summary>
+    /// <see cref="ValidateAgainstAnchor(X509Certificate2, X509Certificate2, IReadOnlyCollection{X509Certificate2}?, bool, out string?)"/>
+    /// for a caller that says whether it reads the certificate's revocation from this instance's
+    /// own records. That matters for a post-quantum chain alone.
+    /// <para>
+    /// A chain in which the leaf, the anchor or (when a revocation check is required) one of
+    /// <paramref name="anchorIssuers"/> is post-quantum (<see cref="PlatformChainBuild.IsPostQuantumChain"/>)
+    /// is not put to the operating system's engine, on any platform:
+    /// <see cref="ManagedChainValidator"/> decides whether the anchor issued the leaf, with no
+    /// intermediates, so the anchor must be the leaf's direct issuer. The engine is also what
+    /// fetches CRLs and OCSP answers, so for such a chain a required online revocation check is
+    /// not made. With <paramref name="revocationDecidedByCallerRecords"/> the caller's records
+    /// decide revocation, as they do when no online check is required; without it the certificate
+    /// is refused (<see cref="ManagedChainValidator.OnlineRevocationUnavailable"/>), since nothing
+    /// would have checked its revocation at all.
+    /// </para>
+    /// <para>Every other chain is validated exactly as the overload without the flag describes.</para>
+    /// </summary>
+    /// <param name="leafCert">The certificate whose issuance is being proven.</param>
+    /// <param name="anchorCert">The CA certificate that must have issued <paramref name="leafCert"/>.</param>
+    /// <param name="anchorIssuers">The certificates above <paramref name="anchorCert"/>; null or empty when the caller does not have them.</param>
+    /// <param name="requireRevocationCheck">When true, perform online revocation checking and fail closed.</param>
+    /// <param name="revocationDecidedByCallerRecords">
+    /// True when the caller refuses a certificate that this instance's records show revoked, on
+    /// hold or not on record, before or after this call.
+    /// </param>
+    /// <param name="chainErrors">Receives a human-readable failure reason, or <c>null</c> on success.</param>
+    /// <returns>
+    /// <c>true</c> when <paramref name="leafCert"/> chains to <paramref name="anchorCert"/> and,
+    /// if required and the chain is one the engine validates, its revocation check ran and found
+    /// it not revoked.
+    /// </returns>
+    public static bool ValidateAgainstAnchor(
+        X509Certificate2 leafCert,
+        X509Certificate2 anchorCert,
+        IReadOnlyCollection<X509Certificate2>? anchorIssuers,
+        bool requireRevocationCheck,
+        bool revocationDecidedByCallerRecords,
+        out string? chainErrors)
+    {
+        if (PlatformChainBuild.IsPostQuantumChain(leafCert, [anchorCert], requireRevocationCheck ? anchorIssuers : null))
+        {
+            var managed = ManagedChainValidator.Validate(leafCert, [anchorCert], intermediates: null, DateTime.UtcNow);
+            chainErrors = managed.Reason;
+            if (managed.IsValid && requireRevocationCheck && !revocationDecidedByCallerRecords)
+            {
+                chainErrors = $"{X509ChainStatusFlags.RevocationStatusUnknown}:{ManagedChainValidator.OnlineRevocationUnavailable}, and a revocation check is required.";
+                return false;
+            }
+            return managed.IsValid;
+        }
+        return ValidateWithPlatformEngine(leafCert, anchorCert, anchorIssuers, requireRevocationCheck, out chainErrors);
+    }
+
+    /// <summary>
+    /// The operating system's engine alone, whatever the chain's algorithms: what
+    /// <see cref="ValidateAgainstAnchor(X509Certificate2, X509Certificate2, IReadOnlyCollection{X509Certificate2}?, bool, out string?)"/>
+    /// does for a chain that is not post-quantum. Internal so that tests can compare the managed
+    /// validator with it; <paramref name="intermediates"/> and <paramref name="requiredEku"/> are
+    /// theirs, and the product passes neither.
+    /// </summary>
+    /// <param name="leafCert">The certificate whose issuance is being proven.</param>
+    /// <param name="anchorCert">The CA certificate that must have issued <paramref name="leafCert"/>.</param>
+    /// <param name="anchorIssuers">The certificates above <paramref name="anchorCert"/>, for a required revocation check.</param>
+    /// <param name="requireRevocationCheck">When true, perform online revocation checking and fail closed.</param>
+    /// <param name="chainErrors">Receives a human-readable failure reason, or <c>null</c> on success.</param>
+    /// <param name="intermediates">Certificates between the leaf and the anchor, offered to the engine; null for none.</param>
+    /// <param name="requiredEku">An application policy the engine must find the chain good for; null for none.</param>
+    internal static bool ValidateWithPlatformEngine(
+        X509Certificate2 leafCert,
+        X509Certificate2 anchorCert,
+        IReadOnlyCollection<X509Certificate2>? anchorIssuers,
+        bool requireRevocationCheck,
+        out string? chainErrors,
+        IReadOnlyCollection<X509Certificate2>? intermediates = null,
+        string? requiredEku = null)
     {
         if (!requireRevocationCheck || anchorIssuers is not { Count: > 0 } || IsSelfIssued(anchorCert))
-            return BuildToAnchor(leafCert, anchorCert, requireRevocationCheck, out chainErrors);
+            return BuildToAnchor(leafCert, anchorCert, requireRevocationCheck, out chainErrors, intermediates, requiredEku);
 
         // Issuance first, with no network access: the revocation build below fetches the URLs the
         // leaf names, and those are only worth fetching for a certificate the anchor issued.
@@ -150,12 +241,16 @@ public static class X509ChainValidationUtil
     /// <param name="anchorCert">The CA certificate that must have issued <paramref name="leafCert"/>.</param>
     /// <param name="requireRevocationCheck">When true, perform online revocation checking and fail closed.</param>
     /// <param name="chainErrors">Receives a human-readable failure reason, or <c>null</c> on success.</param>
+    /// <param name="intermediates">For tests: certificates between the leaf and the anchor, offered to the engine.</param>
+    /// <param name="requiredEku">For tests: an application policy the chain must be good for.</param>
     /// <returns><c>true</c> when the chain builds cleanly and terminates at <paramref name="anchorCert"/>.</returns>
     private static bool BuildToAnchor(
         X509Certificate2 leafCert,
         X509Certificate2 anchorCert,
         bool requireRevocationCheck,
-        out string? chainErrors)
+        out string? chainErrors,
+        IReadOnlyCollection<X509Certificate2>? intermediates = null,
+        string? requiredEku = null)
     {
         chainErrors = null;
 
@@ -168,6 +263,10 @@ public static class X509ChainValidationUtil
         // This turns off only the download of issuer certificates, not of CRLs or OCSP answers.
         chain.ChainPolicy.DisableCertificateDownloads = true;
         chain.ChainPolicy.CustomTrustStore.Add(anchorCert);
+        foreach (var intermediate in intermediates ?? [])
+            chain.ChainPolicy.ExtraStore.Add(intermediate);
+        if (requiredEku != null)
+            chain.ChainPolicy.ApplicationPolicy.Add(new System.Security.Cryptography.Oid(requiredEku));
         chain.ChainPolicy.RevocationMode = requireRevocationCheck
             ? X509RevocationMode.Online
             : X509RevocationMode.NoCheck;

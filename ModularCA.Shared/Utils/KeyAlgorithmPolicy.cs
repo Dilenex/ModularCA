@@ -1,3 +1,4 @@
+using ModularCA.Shared.Signing.Composite;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Parameters;
 
@@ -16,7 +17,11 @@ namespace ModularCA.Shared.Utils;
 /// power-of-two future-proof option common on offline roots). ECDSA curves are restricted to
 /// NIST P-256/P-384/P-521; Ed25519/Ed448 and FIPS 204/205 PQC are allowed; all other
 /// algorithms (DSA, GOST, legacy RSA sizes, non-NIST curves) are rejected with
-/// <see cref="ArgumentException"/>.
+/// <see cref="ArgumentException"/>. A Composite ML-DSA key (RFC 10073) is allowed for every
+/// algorithm <see cref="CompositeMlDsaAlgorithm"/> supports, under its product name
+/// (<c>MLDSA65-ECDSA-P384-SHA512</c>), which is its signature algorithm name too. The seeded
+/// lists name the six of <see cref="ConsoleCompositeAlgorithms"/> for the keys a CA holds; an
+/// end-entity profile allows a composite subject key only where an administrator adds it.
 /// </summary>
 public static class KeyAlgorithmPolicy
 {
@@ -26,7 +31,40 @@ public static class KeyAlgorithmPolicy
     /// The subject keys <see cref="IsAllowedPublicKey"/> accepts, as a refusal names them.
     /// </summary>
     public const string AllowedPublicKeysText =
-        "RSA 2048, 3072, 4096, 7680 or 8192; ECDSA P-256, P-384 or P-521; Ed25519; Ed448; ML-DSA; SLH-DSA";
+        "RSA 2048, 3072, 4096, 7680 or 8192; ECDSA P-256, P-384 or P-521; Ed25519; Ed448; ML-DSA; SLH-DSA; Composite ML-DSA";
+
+    /// <summary>
+    /// The keys a new CA may have, as a refusal of any other names them. The RSA floor is
+    /// <see cref="CaKeyPolicy.MinRsaBitsForNewCa"/>, on its own and as the RSA half of a composite,
+    /// and a new CA does not take Ed448 (<see cref="CaKeyPolicy.Ed448Refusal"/>).
+    /// </summary>
+    public const string AllowedCaKeysText =
+        "RSA 3072/4096/7680/8192, ECDSA P-256/P-384/P-521, Ed25519, ML-DSA-44/65/87, SLH-DSA-*, "
+        + "Composite ML-DSA by name (MLDSA65-ECDSA-P384-SHA512; an RSA half of 3072 bits or more)";
+
+    /// <summary>
+    /// What the certificate list's key algorithm filter is given to find every Composite ML-DSA
+    /// key: a composite name starts with its ML-DSA level (<c>MLDSA65-</c>), so no prefix stands
+    /// for the family as <c>ML-DSA</c> and <c>SLH-DSA</c> do for theirs.
+    /// </summary>
+    public const string CompositeFamilyName = "Composite ML-DSA";
+
+    /// <summary>
+    /// The Composite ML-DSA algorithms (RFC 10073) the consoles and the setup wizard offer for a
+    /// CA, by product name, in the order the forms list them: ML-DSA-65 with ECDSA P-256 and
+    /// P-384, ML-DSA-87 with ECDSA P-384, ML-DSA-65 with Ed25519, and ML-DSA-65 with RSA 3072 and
+    /// 4096 (RSASSA-PSS). The API accepts every algorithm <see cref="CompositeMlDsaAlgorithm"/>
+    /// supports; these are the ones a seeded CA profile lists. Held equal to
+    /// <c>shared/common/src/compositeMlDsa.ts</c> by <c>CompositeConsoleListTests</c>.
+    /// </summary>
+    public static readonly IReadOnlyList<string> ConsoleCompositeAlgorithms =
+    [
+        "MLDSA65-ECDSA-P256-SHA512", "MLDSA65-ECDSA-P384-SHA512", "MLDSA87-ECDSA-P384-SHA512",
+        "MLDSA65-Ed25519-SHA512", "MLDSA65-RSA3072-PSS-SHA512", "MLDSA65-RSA4096-PSS-SHA512",
+    ];
+
+    /// <summary>The composite the forms pre-select when the family is chosen: ML-DSA-65 with ECDSA P-384.</summary>
+    public const string DefaultConsoleCompositeAlgorithm = "MLDSA65-ECDSA-P384-SHA512";
 
     /// <summary>
     /// The SLH-DSA parameter sets a seeded profile lists and the consoles and the setup wizard
@@ -47,21 +85,25 @@ public static class KeyAlgorithmPolicy
     /// (<c>AllowedAlgorithms</c>, the subject keys the CA may sign), the CA certificate profile
     /// and the infrastructure certificate profiles (<c>AllowedKeyAlgorithms</c>), whose
     /// certificates a CA issues to itself. The end-entity profiles take the narrower
-    /// <see cref="SeededEndEntityKeyAlgorithms"/>. A profile that already exists is never
-    /// rewritten from this list.
+    /// <see cref="SeededEndEntityKeyAlgorithms"/>. The six composites of
+    /// <see cref="ConsoleCompositeAlgorithms"/> are listed so that an intermediate CA can be
+    /// created with one under any CA. A profile that already exists is never rewritten from this
+    /// list.
     /// </summary>
     public static readonly IReadOnlyList<string> SeededKeyAlgorithms =
     [
         "RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
         .. SeededSlhDsaSets,
+        .. ConsoleCompositeAlgorithms,
     ];
 
     /// <summary>
     /// The key algorithms an end-entity certificate profile is seeded with
     /// (<c>AllowedKeyAlgorithms</c>): those of <see cref="SeededKeyAlgorithms"/> with one SLH-DSA
-    /// set, SLH-DSA-SHA2-128F. A CA may hold any of the six seeded sets, and such a CA signs under
-    /// these profiles because <see cref="SeededSignatureAlgorithms"/> lists all six; a server,
-    /// user or device certificate with another SLH-DSA key needs an administrator to add the set.
+    /// set, SLH-DSA-SHA2-128F, and no Composite ML-DSA algorithm. A CA may hold any of the six
+    /// seeded sets or a composite of <see cref="ConsoleCompositeAlgorithms"/> and issues under
+    /// these profiles; a server, user or device certificate with another SLH-DSA key or with a
+    /// composite key needs an administrator to add the algorithm.
     /// </summary>
     public static readonly IReadOnlyList<string> SeededEndEntityKeyAlgorithms =
         ["RSA", "ECDSA", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"];
@@ -72,8 +114,9 @@ public static class KeyAlgorithmPolicy
 
     /// <summary>
     /// The signature algorithms a certificate profile is seeded with
-    /// (<c>AllowedSignatureAlgorithms</c>). EdDSA, ML-DSA and SLH-DSA sign under their key
-    /// algorithm's own name, so the tail of this list follows <see cref="SeededKeyAlgorithms"/>.
+    /// (<c>AllowedSignatureAlgorithms</c>): what a request may be signed with by its own key.
+    /// EdDSA, ML-DSA, SLH-DSA and Composite ML-DSA sign under their key algorithm's own name, so
+    /// the tail of this list follows <see cref="SeededKeyAlgorithms"/>.
     /// </summary>
     public static readonly IReadOnlyList<string> SeededSignatureAlgorithms =
     [
@@ -82,6 +125,7 @@ public static class KeyAlgorithmPolicy
         "SHA256withECDSA", "SHA384withECDSA", "SHA512withECDSA",
         "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
         .. SeededSlhDsaSets,
+        .. ConsoleCompositeAlgorithms,
     ];
 
     /// <summary>
@@ -114,11 +158,14 @@ public static class KeyAlgorithmPolicy
     /// <summary>
     /// Returns true if the given key algorithm + size/curve is allowed by the CA policy.
     /// Accepts RSA 2048/3072/4096/7680/8192, ECDSA P-256/P-384/P-521 (curve name or bit size),
-    /// Ed25519, Ed448, ML-DSA-44/65/87, and all SLH-DSA-SHA2/SHAKE parameter sets.
+    /// Ed25519, Ed448, ML-DSA-44/65/87, all SLH-DSA-SHA2/SHAKE parameter sets, and every
+    /// Composite ML-DSA algorithm the library supports, whatever size or curve is given with it.
     /// </summary>
     public static bool IsAllowed(string algorithm, string? sizeOrCurve)
     {
         if (string.IsNullOrWhiteSpace(algorithm)) return false;
+        if (CompositeMlDsaAlgorithm.FindByName(algorithm) is { } composite)
+            return composite.IsSupported;
         switch (algorithm.ToUpperInvariant())
         {
             case "RSA":
@@ -169,8 +216,9 @@ public static class KeyAlgorithmPolicy
     /// Whether a subject public key is allowed by <see cref="IsAllowed(string, string)"/>, judged
     /// from the key itself rather than from the algorithm and size a request row records:
     /// the RSA modulus length, the named EC curve (or explicit parameters equal to one), the
-    /// EdDSA type, or the ML-DSA/SLH-DSA parameter set. An EC key on any other curve is refused,
-    /// including one whose order merely has the same bit length as an allowed curve.
+    /// EdDSA type, the ML-DSA/SLH-DSA parameter set, or the Composite ML-DSA algorithm. An EC key
+    /// on any other curve is refused, including one whose order merely has the same bit length as
+    /// an allowed curve.
     /// </summary>
     /// <param name="publicKey">The key the certificate would certify.</param>
     /// <param name="description">The key as the refusal should name it, e.g. <c>RSA 1024</c>.</param>
@@ -197,6 +245,9 @@ public static class KeyAlgorithmPolicy
             case SlhDsaPublicKeyParameters slhDsa:
                 description = slhDsa.Parameters.Name;
                 return IsAllowed(slhDsa.Parameters.Name, (string?)null);
+            case CompositeMlDsaPublicKey composite:
+                description = composite.Algorithm.ProductName;
+                return IsAllowed(composite.Algorithm.ProductName, (string?)null);
             default:
                 description = publicKey?.GetType().Name ?? "no key";
                 return false;
@@ -251,13 +302,17 @@ public static class KeyAlgorithmPolicy
     /// Resolves the canonical BouncyCastle signature algorithm name for the given key algorithm
     /// and size/curve. Pairs ECDSA curves with NIST-recommended hashes (P-256→SHA-256,
     /// P-384→SHA-384, P-521→SHA-512) per SP 800-57. For EdDSA and PQC the signature algorithm
-    /// name equals the key algorithm name. Throws <see cref="ArgumentException"/> on unknown
+    /// name equals the key algorithm name, and so it does for Composite ML-DSA, which resolves to
+    /// the algorithm's product name. Throws <see cref="ArgumentException"/> on unknown
     /// or disallowed combinations.
     /// </summary>
     public static string ResolveSignatureAlgorithm(string algorithm, string? sizeOrCurve)
     {
         if (!IsAllowed(algorithm, sizeOrCurve))
             throw new ArgumentException($"Key algorithm '{algorithm}' with size/curve '{sizeOrCurve}' is not permitted by KeyAlgorithmPolicy.");
+
+        if (CompositeMlDsaAlgorithm.FindByName(algorithm) is { } composite)
+            return composite.ProductName;
 
         switch (algorithm.ToUpperInvariant())
         {
@@ -300,7 +355,8 @@ public static class KeyAlgorithmPolicy
 
     /// <summary>
     /// Generates a key pair after policy validation. Delegates to <see cref="KeyGenerationUtil.GenerateKeyPair"/>.
-    /// Throws <see cref="ArgumentException"/> if the algorithm + size/curve is not allowed.
+    /// Throws <see cref="ArgumentException"/> if the algorithm + size/curve is not allowed. A
+    /// Composite ML-DSA name gives a <see cref="CompositeMlDsaPrivateKey"/> and its public key.
     /// </summary>
     public static AsymmetricCipherKeyPair GenerateKeyPair(string algorithm, string sizeOrCurve)
     {
@@ -334,7 +390,48 @@ public static class KeyAlgorithmPolicy
         => GenerateKeyPair(algorithm, FormatKeySizeForProfile(algorithm, sizeOrCurve));
 
     /// <summary>
-    /// Detects the key algorithm name from a BouncyCastle key parameter (e.g. "RSA", "ECDSA", "Ed25519").
+    /// The modulus length of the RSA half of a Composite ML-DSA algorithm, by any of its names,
+    /// or null when <paramref name="algorithm"/> is not a composite with an RSA half. A minimum
+    /// set for RSA keys holds for this half too: it is there to stand if ML-DSA does not.
+    /// </summary>
+    public static int? CompositeRsaHalfBits(string? algorithm)
+    {
+        if (string.IsNullOrWhiteSpace(algorithm) || CompositeMlDsaAlgorithm.FindByName(algorithm.Trim()) is not { } composite)
+            return null;
+        return composite.TraditionalKind is CompositeTraditionalKind.RsaPss or CompositeTraditionalKind.RsaPkcs1
+            ? composite.RsaModulusBits
+            : null;
+    }
+
+    /// <summary>
+    /// The RSA minimum a profile's list of key sizes sets: the smallest RSA size it names, or
+    /// null when it names none, as an empty list and a list of curves alone do.
+    /// </summary>
+    public static int? RsaMinimumOf(IEnumerable<string>? allowedKeySizes)
+    {
+        int? minimum = null;
+        foreach (var entry in allowedKeySizes ?? [])
+        {
+            if (int.TryParse(entry, out var bits) && bits >= 1024 && (minimum is null || bits < minimum))
+                minimum = bits;
+        }
+        return minimum;
+    }
+
+    /// <summary>
+    /// The object identifiers of pure ML-DSA (FIPS 204: 44, 65, 87) and pure SLH-DSA (FIPS 205,
+    /// the twelve sets), <c>2.16.840.1.101.3.4.3.17</c> to <c>.31</c>. Each names both a public
+    /// key and the signature made with it. The pre-hash variants are not among them: RFC 9881 and
+    /// RFC 9909 keep those out of certificates.
+    /// </summary>
+    public static readonly IReadOnlySet<string> PostQuantumOids =
+        Enumerable.Range(17, 15).Select(arc => $"2.16.840.1.101.3.4.3.{arc}").ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Detects the key algorithm name from a BouncyCastle key parameter (e.g. "RSA", "ECDSA",
+    /// "Ed25519"). An ML-DSA or SLH-DSA key is named by its parameter set ("ML-DSA-87",
+    /// "SLH-DSA-SHA2-192F"), and a Composite ML-DSA key by its product name
+    /// ("MLDSA65-ECDSA-P384-SHA512").
     /// </summary>
     public static string DetectKeyAlgorithm(AsymmetricKeyParameter key) => key switch
     {
@@ -342,8 +439,12 @@ public static class KeyAlgorithmPolicy
         ECPublicKeyParameters or ECPrivateKeyParameters => "ECDSA",
         Ed25519PublicKeyParameters or Ed25519PrivateKeyParameters => "Ed25519",
         Ed448PublicKeyParameters or Ed448PrivateKeyParameters => "Ed448",
-        MLDsaPublicKeyParameters or MLDsaPrivateKeyParameters => "ML-DSA-65",
-        SlhDsaPublicKeyParameters or SlhDsaPrivateKeyParameters => "SLH-DSA-SHA2-128F",
+        MLDsaPublicKeyParameters mlDsa => mlDsa.Parameters.Name.ToUpperInvariant(),
+        MLDsaPrivateKeyParameters mlDsa => mlDsa.Parameters.Name.ToUpperInvariant(),
+        SlhDsaPublicKeyParameters slhDsa => slhDsa.Parameters.Name.ToUpperInvariant(),
+        SlhDsaPrivateKeyParameters slhDsa => slhDsa.Parameters.Name.ToUpperInvariant(),
+        CompositeMlDsaPublicKey composite => composite.Algorithm.ProductName,
+        CompositeMlDsaPrivateKey composite => composite.Algorithm.ProductName,
         _ => "Unknown"
     };
 
@@ -410,6 +511,12 @@ public static class KeyAlgorithmPolicy
 
             case SlhDsaPrivateKeyParameters slhDsaPriv:
                 return ResolveSlhDsaName(slhDsaPriv.Parameters.Name);
+
+            case CompositeMlDsaPublicKey compositePub:
+                return ResolveSignatureAlgorithm(compositePub.Algorithm.ProductName, (string?)null);
+
+            case CompositeMlDsaPrivateKey compositePriv:
+                return ResolveSignatureAlgorithm(compositePriv.Algorithm.ProductName, (string?)null);
 
             default:
                 throw new NotSupportedException(

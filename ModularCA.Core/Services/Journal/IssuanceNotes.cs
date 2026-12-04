@@ -155,7 +155,7 @@ public static class CaKeys
 
     /// <summary>The <c>caKey</c> of a CA certificate.</summary>
     public static byte[] Of(X509Certificate caCertificate)
-        => SHA256.HashData(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(caCertificate.GetPublicKey()).GetDerEncoded());
+        => SHA256.HashData(KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(caCertificate)).GetDerEncoded());
 
     /// <summary>The <c>caKey</c> of the CA certificate row <paramref name="caCertificateId"/>; null when the row is missing or does not parse.</summary>
     public static async Task<byte[]?> OfCertificateAsync(ModularCADbContext db, Guid? caCertificateId, CancellationToken cancellationToken = default)

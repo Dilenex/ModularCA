@@ -78,7 +78,10 @@ public interface ISigningService
     /// <summary>
     /// Signs <paramref name="data"/> with the key of <paramref name="key"/> using
     /// <paramref name="algorithm"/>, and returns the raw signature bytes as the algorithm
-    /// defines them (PKCS#1 v1.5 for RSA, DER-encoded r/s for ECDSA).
+    /// defines them (PKCS#1 v1.5 for RSA, DER-encoded r/s for ECDSA). A Composite ML-DSA key
+    /// (RFC 10073) signs under its own algorithm name only and returns the whole composite
+    /// signature, the ML-DSA signature followed by the traditional one, made inside the signer
+    /// in this one call with the empty context.
     /// </summary>
     /// <remarks>
     /// <para>

@@ -1,8 +1,6 @@
 using ModularCA.Shared.Errors;
 using ModularCA.Shared.Utils;
-using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.X509;
-using Org.BouncyCastle.Pkix;
 using Org.BouncyCastle.X509;
 using Org.BouncyCastle.X509.Extension;
 
@@ -11,8 +9,9 @@ namespace ModularCA.Core.Helpers;
 /// <summary>
 /// Enforces the NameConstraints extension (RFC 5280 §4.2.1.10) of every CA certificate in a
 /// certification path on the names of a certificate about to be issued under it, through
-/// BouncyCastle's <see cref="PkixNameConstraintValidator"/>: the subject DN (when not empty), the
-/// subject's emailAddress attributes as rfc822 names, and every subject alternative name.
+/// <see cref="NameConstraintMatching"/> (BouncyCastle's name constraint matcher): the subject DN
+/// (when not empty), the subject's emailAddress attributes as rfc822 names, and every subject
+/// alternative name.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -34,9 +33,6 @@ public static class NameConstraintEnforcer
     /// <param name="Permitted">Its permitted subtrees; empty when it has none.</param>
     /// <param name="Excluded">Its excluded subtrees; empty when it has none.</param>
     public sealed record CaConstraints(string CaSubject, IReadOnlyList<GeneralSubtree> Permitted, IReadOnlyList<GeneralSubtree> Excluded);
-
-    /// <summary>One name of the certificate being issued, in the form its check takes.</summary>
-    private sealed record SubjectName(string Label, int Tag, GeneralName? General, Asn1Sequence? Dn, string? SubjectEmail);
 
     /// <summary>
     /// The constraints of each certificate in <paramref name="path"/> that carries any, in path order.
@@ -98,125 +94,28 @@ public static class NameConstraintEnforcer
         var names = NamesOf(subject, sans);
         foreach (var ca in constraints)
         {
-            var validator = Validator(ca.Permitted, ca.Excluded);
-            foreach (var name in names)
-            {
-                if (!Passes(() => CheckPermitted(validator, name)))
-                {
-                    var permitted = ca.Permitted.Where(s => s.Base.TagNo == name.Tag).Select(s => Describe(s.Base));
-                    throw Violation($"{name.Label} is not within the permitted {TypeLabel(name.Tag)} subtrees "
-                        + $"[{string.Join(", ", permitted)}] of CA '{ca.CaSubject}'.");
-                }
-                if (!Passes(() => CheckExcluded(validator, name)))
-                {
-                    var culprit = ca.Excluded.Where(s => s.Base.TagNo == name.Tag)
-                        .FirstOrDefault(s => !Passes(() => CheckExcluded(Validator([], [s]), name)));
-                    throw Violation($"{name.Label} falls within the excluded subtree "
-                        + $"{(culprit != null ? Describe(culprit.Base) : TypeLabel(name.Tag))} of CA '{ca.CaSubject}'.");
-                }
-            }
+            if (NameConstraintMatching.Violation(ca.CaSubject, ca.Permitted, ca.Excluded, names) is { } message)
+                throw Violation(message);
         }
     }
 
     /// <summary>The names <see cref="Enforce"/> checks: subject DN and its emailAddress values when the subject is not empty, then every SAN.</summary>
-    private static List<SubjectName> NamesOf(X509Name subject, IEnumerable<string> sans)
+    private static List<NameConstraintMatching.SubjectName> NamesOf(X509Name subject, IEnumerable<string> sans)
     {
-        var names = new List<SubjectName>();
-        var dn = Asn1Sequence.GetInstance(subject.ToAsn1Object());
-        if (dn.Count > 0)
-        {
-            names.Add(new SubjectName($"Subject DN '{subject}'", GeneralName.DirectoryName, null, dn, null));
-            foreach (var email in subject.GetValueList(X509Name.EmailAddress))
-                names.Add(new SubjectName($"Subject emailAddress '{email}'", GeneralName.Rfc822Name, null, null, email));
-        }
+        var names = NameConstraintMatching.SubjectNamesOf(subject);
         foreach (var entry in sans)
         {
             if (string.IsNullOrWhiteSpace(entry))
                 continue;
             var general = SanGeneralNames.Parse(entry, out var type, out var value);
-            names.Add(new SubjectName($"SAN {type}:{value}", general.TagNo, general, null, null));
+            names.Add(new NameConstraintMatching.SubjectName($"SAN {type}:{value}", general.TagNo, general, null, null));
         }
         return names;
-    }
-
-    private static PkixNameConstraintValidator Validator(IReadOnlyList<GeneralSubtree> permitted, IReadOnlyList<GeneralSubtree> excluded)
-    {
-        var validator = new PkixNameConstraintValidator();
-        if (permitted.Count > 0)
-            validator.IntersectPermittedSubtree(new DerSequence(permitted.ToArray<Asn1Encodable>()));
-        foreach (var subtree in excluded)
-            validator.AddExcludedSubtree(subtree);
-        return validator;
-    }
-
-    private static void CheckPermitted(PkixNameConstraintValidator validator, SubjectName name)
-    {
-        if (name.Dn != null) validator.CheckPermittedDN(name.Dn);
-        else if (name.SubjectEmail != null) validator.CheckPermittedEmail(name.SubjectEmail);
-        else validator.CheckPermittedName(name.General!);
-    }
-
-    private static void CheckExcluded(PkixNameConstraintValidator validator, SubjectName name)
-    {
-        if (name.Dn != null) validator.CheckExcludedDN(name.Dn);
-        else if (name.SubjectEmail != null) validator.CheckExcludedEmail(name.SubjectEmail);
-        else validator.CheckExcludedName(name.General!);
-    }
-
-    private static bool Passes(Action check)
-    {
-        try
-        {
-            check();
-            return true;
-        }
-        catch (PkixNameConstraintValidatorException)
-        {
-            return false;
-        }
     }
 
     private static CertificatePolicyViolationException Violation(string message)
         => new([$"[NameConstraints] {message}"], ErrorCodes.NameConstraintViolation);
 
-    private static string TypeLabel(int tag) => tag switch
-    {
-        GeneralName.DnsName => "DNS",
-        GeneralName.IPAddress => "IP",
-        GeneralName.Rfc822Name => "EMAIL",
-        GeneralName.UniformResourceIdentifier => "URI",
-        GeneralName.DirectoryName => "DN",
-        GeneralName.OtherName => "otherName",
-        _ => $"[{tag}]",
-    };
-
     /// <summary>A subtree's base in the <c>TYPE:value</c> form signing profiles store it in.</summary>
-    public static string Describe(GeneralName name) => name.TagNo switch
-    {
-        GeneralName.DirectoryName => $"DN:{X509Name.GetInstance(name.Name)}",
-        GeneralName.IPAddress when name.Name is Asn1OctetString octets => $"IP:{IpRange(octets.GetOctets())}",
-        _ => $"{TypeLabel(name.TagNo)}:{name.Name}",
-    };
-
-    /// <summary>An IP subtree's address and mask as <c>address/prefix</c>, or <c>address/mask</c> when the mask is not contiguous.</summary>
-    private static string IpRange(byte[] octets)
-    {
-        if (octets.Length is not (8 or 32))
-            return Convert.ToHexString(octets);
-        var half = octets.Length / 2;
-        var address = new System.Net.IPAddress(octets[..half]);
-        var mask = octets[half..];
-        var prefix = 0;
-        var ended = false;
-        foreach (var b in mask)
-            for (var bit = 7; bit >= 0; bit--)
-            {
-                var set = ((b >> bit) & 1) == 1;
-                if (set && ended)
-                    return $"{address}/{new System.Net.IPAddress(mask)}";
-                if (set) prefix++;
-                else ended = true;
-            }
-        return $"{address}/{prefix}";
-    }
+    public static string Describe(GeneralName name) => NameConstraintMatching.Describe(name);
 }

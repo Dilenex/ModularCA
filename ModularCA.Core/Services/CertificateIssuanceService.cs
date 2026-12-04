@@ -239,7 +239,7 @@ namespace ModularCA.Core.Services
                 var lines = csrEntity.CSR.Split('\n');
                 var b64 = lines.Length >= 2 ? lines[1].Trim() : "";
                 var pubKeyDer = Convert.FromBase64String(b64);
-                publicKeyOverride = PublicKeyFactory.CreateKey(pubKeyDer);
+                publicKeyOverride = KeyCodec.PublicKey(pubKeyDer);
                 _logger.LogDebug(
                     "CMP issuance request {CsrId}: trusting upstream POP verification from CmpService.",
                     csrEntity.Id);
@@ -249,7 +249,7 @@ namespace ModularCA.Core.Services
                 var csrParser = new CsrParserService();
                 csr = csrParser.ParseFromPem(csrEntity.CSR);
 
-                if (!csr.Verify())
+                if (!SignatureVerification.VerifyRequest(csr))
                     throw new InvalidRequestException("CSR signature verification failed", ErrorCodes.CsrSignatureInvalid);
             }
 
@@ -287,7 +287,7 @@ namespace ModularCA.Core.Services
             if (!csrEntity.IsInfrastructureCert && !_validation.ValidityDurationMeetsMinimum(notBefore, notAfter, effectiveCertProfile))
                 throw new Exception($"Certificate validity duration is shorter than the profile's minimum ({effectiveCertProfile.ValidityPeriodMin ?? "not set"}). Either extend NotAfter, clear the minimum on the cert profile, or use a different profile.");
 
-            EnsureKeyAllowedBySystemPolicy(publicKeyOverride ?? csr!.GetPublicKey());
+            EnsureKeyAllowedBySystemPolicy(publicKeyOverride ?? KeyCodec.PublicKeyOf(csr!));
             _validation.ValidateAgainstCertProfile(csrEntity.KeyAlgorithm, csrEntity.KeySize, csrEntity.SignatureAlgorithm, effectiveCertProfile);
             _validation.ValidateAgainstSigningProfile(csrEntity.KeyAlgorithm, csrEntity.SignatureAlgorithm, csrEntity.SigningProfile);
 
@@ -429,7 +429,7 @@ namespace ModularCA.Core.Services
             serialBytes[0] = 0x00;
             RandomNumberGenerator.Fill(serialBytes.AsSpan(1));
             var serialNumber = new BigInteger(1, serialBytes);
-            var subjectPublicKey = publicKeyOverride ?? csr!.GetPublicKey();
+            var subjectPublicKey = publicKeyOverride ?? KeyCodec.PublicKeyOf(csr!);
             var subjectDn = isCmpRequest
                 ? new X509Name(SanitizeCmpSubject(csrEntity.Subject))
                 : _builder.ResolveSubjectDn(csr!, csrEntity);
@@ -775,7 +775,7 @@ namespace ModularCA.Core.Services
             var csrParser = new CsrParserService();
             var csr = csrParser.ParseFromPem(csrEntity.CSR);
 
-            if (!csr.Verify())
+            if (!SignatureVerification.VerifyRequest(csr))
                 throw new InvalidRequestException("CSR signature verification failed");
 
             // CLM-007: When the previous certificate was revoked for KeyCompromise (or
@@ -817,7 +817,7 @@ namespace ModularCA.Core.Services
             if (!_validation.ValidityDurationMeetsMinimum(notBefore, notAfter, effectiveCertProfile))
                 throw new Exception($"Reissued certificate validity duration is shorter than the profile's minimum ({effectiveCertProfile.ValidityPeriodMin ?? "not set"}). Extend NotAfter or use a different profile.");
 
-            EnsureKeyAllowedBySystemPolicy(csr.GetPublicKey());
+            EnsureKeyAllowedBySystemPolicy(KeyCodec.PublicKeyOf(csr));
             _validation.ValidateAgainstCertProfile(csrEntity.KeyAlgorithm, csrEntity.KeySize, csrEntity.SignatureAlgorithm, effectiveCertProfile);
             _validation.ValidateAgainstSigningProfile(csrEntity.KeyAlgorithm, csrEntity.SignatureAlgorithm, csrEntity.SigningProfile);
 
@@ -960,7 +960,7 @@ namespace ModularCA.Core.Services
 
             // Build and sign the certificate
             var issuedCert = await BuildSignedAsync(
-                serialNumber, caMatch, refCACert, reissueCaEntity, null, reissueSubjectDn, csr.GetPublicKey(),
+                serialNumber, caMatch, refCACert, reissueCaEntity, null, reissueSubjectDn, KeyCodec.PublicKeyOf(csr),
                 validFrom, validTo, standardOids, extendedOids,
                 reissueEffectiveSans, csrEntity.SigningProfile,
                 effectiveCertProfile.IsCaProfile,
@@ -1175,8 +1175,8 @@ namespace ModularCA.Core.Services
             {
                 var prevBcCert = new X509CertificateParser().ReadCertificate(compromised.RawCertificate)
                     ?? throw new InvalidDataException("The compromised certificate could not be read.");
-                var oldPubKeyDer = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(prevBcCert.GetPublicKey()).GetEncoded();
-                var newPubKeyDer = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(csr.GetPublicKey()).GetEncoded();
+                var oldPubKeyDer = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(prevBcCert)).GetEncoded();
+                var newPubKeyDer = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(csr)).GetEncoded();
                 return oldPubKeyDer.AsSpan().SequenceEqual(newPubKeyDer);
             }
             catch (Exception e)

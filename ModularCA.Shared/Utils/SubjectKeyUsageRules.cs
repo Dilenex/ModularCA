@@ -1,4 +1,5 @@
 using ModularCA.Shared.Errors;
+using ModularCA.Shared.Signing.Composite;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -13,7 +14,7 @@ namespace ModularCA.Shared.Utils;
 /// <list type="bullet">
 ///   <item>RSA: every usage. The key signs, and it enciphers.</item>
 ///   <item>ECDSA: not <c>keyEncipherment</c> or <c>dataEncipherment</c> (RFC 5480 §3). It can agree a key, so <c>keyAgreement</c> stays.</item>
-///   <item>Ed25519, Ed448, ML-DSA, SLH-DSA: signature keys only, so not <c>keyAgreement</c> either (RFC 8410 §5 for the first two).</item>
+///   <item>Ed25519, Ed448, ML-DSA, SLH-DSA, Composite ML-DSA: signature keys only, so not <c>keyAgreement</c> either (RFC 8410 §5 for the first two, RFC 10073 for the last).</item>
 /// </list>
 /// The bits are left out of the certificate, not refused: the profile is the same for every key
 /// its policy allows, and the key decides which of its usages apply. A request whose profile
@@ -73,10 +74,12 @@ public static class SubjectKeyUsageRules
     /// answer <see cref="UnusableMask"/> gives for such a key. Null for a name this does not
     /// know, which a profile check leaves unjudged.
     /// </summary>
-    /// <param name="algorithm">A key algorithm name, in any case: RSA, ECDSA, Ed25519, Ed448, ML-DSA-44, SLH-DSA-SHA2-128F and so on.</param>
+    /// <param name="algorithm">A key algorithm name, in any case: RSA, ECDSA, Ed25519, Ed448, ML-DSA-44, SLH-DSA-SHA2-128F, MLDSA65-ECDSA-P384-SHA512 and so on.</param>
     public static int? UnusableMaskForAlgorithm(string? algorithm)
     {
         var name = algorithm?.Trim().ToUpperInvariant() ?? string.Empty;
+        if (CompositeMlDsaAlgorithm.FindByName(name) is not null)
+            return EnciphermentMask | KeyUsage.KeyAgreement;
         if (name == "RSA")
             return 0;
         if (name is "ECDSA" or "EC")

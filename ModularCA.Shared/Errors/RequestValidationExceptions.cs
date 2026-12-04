@@ -259,17 +259,26 @@ public sealed class ProfileValidationException : RequestValidationException
     /// <summary>The values the profile permits, for inclusion in the error response.</summary>
     public IReadOnlyList<string> AllowedValues { get; }
 
-    /// <summary>Creates a validation failure describing what was rejected and what is allowed.</summary>
-    public ProfileValidationException(string parameter, string suppliedValue, IReadOnlyList<string> allowedValues, string profileKind)
+    private readonly string? _remediation;
+
+    /// <summary>
+    /// Creates a validation failure describing what was rejected and what is allowed.
+    /// <paramref name="remediation"/>, when given, says which list of which profile to change.
+    /// </summary>
+    public ProfileValidationException(string parameter, string suppliedValue, IReadOnlyList<string> allowedValues, string profileKind, string? remediation = null)
         : base($"{parameter} \"{suppliedValue}\" is not permitted by the {profileKind}. Allowed: {(allowedValues.Count > 0 ? string.Join(", ", allowedValues) : "(none configured)")}.")
     {
         Parameter = parameter;
         SuppliedValue = suppliedValue;
         AllowedValues = allowedValues;
+        _remediation = remediation;
     }
 
     /// <inheritdoc/>
     public override string Code => ErrorCodes.KeyParametersNotPermitted;
+
+    /// <inheritdoc/>
+    public override string? Remediation => _remediation;
 }
 
 /// <summary>

@@ -5,6 +5,7 @@ using ModularCA.Core.Services;
 using ModularCA.Database;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Signing;
 
 namespace ModularCA.API.HealthChecks;
 
@@ -227,7 +228,7 @@ public class ModularCAHealthCheck : IHealthCheck
                 .Where(c => c.NotAfter < DateTime.UtcNow.AddDays(30))
                 .Where(c => !trusted.Any(other => other.NotAfter > c.NotAfter
                     && other.SubjectDN.Equivalent(c.SubjectDN, true)
-                    && ModularCA.Shared.Utils.PublicKeyEquality.Same(other.GetPublicKey(), c.GetPublicKey())))
+                    && ModularCA.Shared.Utils.PublicKeyEquality.Same(KeyCodec.PublicKeyOf(other), KeyCodec.PublicKeyOf(c))))
                 .ToList();
 
             if (signers.Count == 0)

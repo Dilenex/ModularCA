@@ -24,6 +24,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using ModularCA.Core.Helpers;
+using ModularCA.Shared.Signing;
 
 namespace ModularCA.Core.Services.SchedulerJobs;
 
@@ -245,7 +246,7 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
         {
             try
             {
-                var publicKey = new X509CertificateParser().ReadCertificate(currentCert.RawData).GetPublicKey();
+                var publicKey = KeyCodec.PublicKeyOf(new X509CertificateParser().ReadCertificate(currentCert.RawData));
                 (string Algorithm, int Size)? fromCert = publicKey switch
                 {
                     RsaKeyParameters rsa => ("RSA", rsa.Modulus.BitLength),

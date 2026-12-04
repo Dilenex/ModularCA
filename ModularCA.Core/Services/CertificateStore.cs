@@ -6,6 +6,7 @@ using ModularCA.Shared.Models;
 using ModularCA.Shared.Utils;
 using System.Text.Json;
 using ModularCA.Core.Helpers;
+using ModularCA.Shared.Signing;
 
 namespace ModularCA.Core.Services;
 
@@ -170,7 +171,7 @@ public class CertificateStore(ModularCADbContext dbContext) : ICertificateStore
             try
             {
                 var cert = CertificateUtil.ParseFromPem(c.Pem);
-                var pubKey = cert.GetPublicKey();
+                var pubKey = KeyCodec.PublicKeyOf(cert);
                 if (pubKey is Org.BouncyCastle.Crypto.Parameters.RsaKeyParameters rsa)
                 {
                     model.KeyAlgorithm = "RSA";
@@ -191,11 +192,15 @@ public class CertificateStore(ModularCADbContext dbContext) : ICertificateStore
                     model.KeyAlgorithm = "Ed448";
                     model.KeySize = "456";
                 }
+                else if (pubKey is ModularCA.Shared.Signing.Composite.CompositeMlDsaPublicKey composite)
+                {
+                    model.KeyAlgorithm = composite.Algorithm.ProductName;
+                }
                 else
                 {
                     model.KeyAlgorithm = pubKey.GetType().Name.Replace("PublicKeyParameters", "");
                 }
-                model.SignatureAlgorithm = cert.SigAlgName;
+                model.SignatureAlgorithm = CertificateUtil.SignatureAlgorithmNameOf(cert);
             }
             catch { /* parsing failed — leave as empty */ }
             return model;

@@ -1,5 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { OCSP_RESPONDER_UNUSABLE, advisoriesOf, openEnrollmentNotice, protocolFindings, SCEP_WITHOUT_CHALLENGE } from '@adminui/pages/protocolAdvisories';
+import {
+    OCSP_RESPONDER_UNUSABLE, SCEP_CLASSICAL_ONLY, advisoriesOf, classicalOnlyNotice, openEnrollmentNotice, protocolFindings, SCEP_WITHOUT_CHALLENGE,
+} from '@adminui/pages/protocolAdvisories';
+
+describe('the classical-only notice', () => {
+    it('is on SCEP, in any letter case, and on no other protocol', () => {
+        expect(classicalOnlyNotice('SCEP')).toBe(SCEP_CLASSICAL_ONLY);
+        expect(classicalOnlyNotice('scep')).toBe(SCEP_CLASSICAL_ONLY);
+        for (const protocol of ['EST', 'CMP', 'ACME', 'OCSP', 'MSAE', '', null, undefined]) expect(classicalOnlyNotice(protocol)).toBeNull();
+    });
+
+    it('says RSA only, no post-quantum path, and where to move, within the length a console notice may have', () => {
+        expect(SCEP_CLASSICAL_ONLY.detail).toContain('only with an RSA CA key');
+        expect(SCEP_CLASSICAL_ONLY.detail).toContain('no post-quantum path');
+        expect(SCEP_CLASSICAL_ONLY.detail).toContain('EST or CMP');
+        const words = `${SCEP_CLASSICAL_ONLY.title} ${SCEP_CLASSICAL_ONLY.detail}`.split(/\s+/).length;
+        expect(words).toBeGreaterThanOrEqual(20);
+        expect(words).toBeLessThanOrEqual(40);
+    });
+});
 
 const scepOnEc = { reason: 'ScepRequiresRsaKey', message: 'SCEP cannot run on this CA: its key is ECDSA.' };
 

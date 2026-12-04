@@ -4,6 +4,7 @@ import {
     type KeyPolicyLists, type KeyPolicyState,
     applyPreset, blockingProblems, fromEditorState, parentAllows, problems, removeExtra, setAlgorithms, setFamily,
     setMode, setSignature, setSize, toEditorState, describePolicy,
+    COMPOSITE_PROFILE_WARNING, familyById, familyNote, highComputeNotice, signaturesFor, sizesFor, storedValueLabel, variantLabel,
 } from '@adminui/pages/profiles/keyPolicy';
 import { emptyForm, formFromProfile, formToUpdateBody, validate, KEY_POLICY_REASON } from '@adminui/pages/profiles/certProfile';
 
@@ -21,15 +22,23 @@ const codes = (s: KeyPolicyState, parent?: KeyPolicyLists) => problems(s, { pare
 // SetupController's defaults all store exactly these.
 // The six SLH-DSA SHA2 sets, spelled out here so this pins the shared list, not itself.
 const SLH = ['SLH-DSA-SHA2-128F', 'SLH-DSA-SHA2-128S', 'SLH-DSA-SHA2-192F', 'SLH-DSA-SHA2-192S', 'SLH-DSA-SHA2-256F', 'SLH-DSA-SHA2-256S'];
-const SEED_ALGORITHMS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH];
-// What a profile made before 0.4.6 was seeded with: one SLH-DSA set.
+// The six Composite ML-DSA algorithms a CA's own profiles are seeded with from 0.4.7, spelled out for the same reason.
+const COMPOSITE = [
+    'MLDSA65-ECDSA-P256-SHA512', 'MLDSA65-ECDSA-P384-SHA512', 'MLDSA87-ECDSA-P384-SHA512',
+    'MLDSA65-Ed25519-SHA512', 'MLDSA65-RSA3072-PSS-SHA512', 'MLDSA65-RSA4096-PSS-SHA512',
+];
+// What a CA profile made by 0.4.6 was seeded with: no composite.
+const SEED_046_ALGORITHMS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH];
+const SEED_ALGORITHMS = [...SEED_046_ALGORITHMS, ...COMPOSITE];
+// What an end-entity profile is seeded with: one SLH-DSA set and no composite. Also what every profile made before 0.4.6 holds.
 const OLD_SEED_ALGORITHMS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', 'SLH-DSA-SHA2-128F'];
 const SEED_SIZES = ['2048', '3072', '4096', '7680', '8192', 'P-256', 'P-384', 'P-521'];
-const SEED_SIGNATURES = [
+const SEED_046_SIGNATURES = [
     'SHA256withRSA', 'SHA384withRSA', 'SHA512withRSA', 'SHA256withRSAandMGF1', 'SHA384withRSAandMGF1', 'SHA512withRSAandMGF1',
     'SHA256withECDSA', 'SHA384withECDSA', 'SHA512withECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH,
 ];
-const OLD_SEED_SIGNATURES = SEED_SIGNATURES.filter((g) => !g.startsWith('SLH-DSA') || g === 'SLH-DSA-SHA2-128F');
+const SEED_SIGNATURES = [...SEED_046_SIGNATURES, ...COMPOSITE];
+const OLD_SEED_SIGNATURES = SEED_046_SIGNATURES.filter((g) => !g.startsWith('SLH-DSA') || g === 'SLH-DSA-SHA2-128F');
 
 describe('key policy catalog', () => {
     it('matches the server seed lists name for name and in order', () => {
@@ -52,6 +61,9 @@ describe('key policy: round trips', () => {
         ['all three empty (Any)', lists([], [], [])],
         ['the seeded full lists', lists(SEED_ALGORITHMS, SEED_SIZES, SEED_SIGNATURES)],
         ['the lists a profile made before 0.4.6 was seeded with', lists(OLD_SEED_ALGORITHMS, SEED_SIZES, OLD_SEED_SIGNATURES)],
+        ['the lists a CA profile made by 0.4.6 was seeded with, before any composite', lists(SEED_046_ALGORITHMS, SEED_SIZES, SEED_046_SIGNATURES)],
+        ['a composite the editor offers beside classical keys', lists(['ECDSA', 'MLDSA65-ECDSA-P384-SHA512'], ['P-384'], ['SHA384withECDSA', 'MLDSA65-ECDSA-P384-SHA512'])],
+        ['a composite the editor does not offer', lists(['ECDSA', 'MLDSA87-Ed448-SHAKE256'], ['P-384'], ['SHA384withECDSA', 'MLDSA87-Ed448-SHAKE256'])],
         ['CaCreationService signing AllowedAlgorithms as a cert ceiling', lists(SEED_ALGORITHMS, [], [])],
         ['restricted algorithms with unrestricted sizes and signatures', lists(['RSA', 'ECDSA'], [], [])],
         ['a mixed RSA and ECDSA size list', lists(['RSA', 'ECDSA'], ['2048', 'P-256'], ['SHA256withRSA', 'SHA256withRSAandMGF1', 'SHA256withECDSA'])],
@@ -297,9 +309,9 @@ describe('key policy: read-only description', () => {
         const d = describePolicy(lists(['RSA', 'ECDSA', 'Ed25519'], ['3072', '4096', 'P-256', 'P-384'],
             ['SHA256withRSA', 'SHA256withRSAandMGF1', 'SHA384withRSAandMGF1', 'SHA256withECDSA', 'SHA384withECDSA', 'Ed25519']));
         expect(d.families).toEqual([
-            { family: 'RSA', postQuantum: false, variants: [], sizes: { noun: 'Sizes', values: ['3072', '4096'] }, signatures: ['SHA-256 (PSS, PKCS#1)', 'SHA-384 (PSS)'] },
-            { family: 'ECDSA', postQuantum: false, variants: [], sizes: { noun: 'Curves', values: ['P-256', 'P-384'] }, signatures: ['SHA-256', 'SHA-384'] },
-            { family: 'EdDSA', postQuantum: false, variants: ['Ed25519'], sizes: null, signatures: null },
+            { family: 'RSA', postQuantum: false, experimental: false, variants: [], sizes: { noun: 'Sizes', values: ['3072', '4096'] }, signatures: ['SHA-256 (PSS, PKCS#1)', 'SHA-384 (PSS)'] },
+            { family: 'ECDSA', postQuantum: false, experimental: false, variants: [], sizes: { noun: 'Curves', values: ['P-256', 'P-384'] }, signatures: ['SHA-256', 'SHA-384'] },
+            { family: 'EdDSA', postQuantum: false, experimental: false, variants: ['Ed25519'], sizes: null, signatures: null },
         ]);
     });
 
@@ -314,5 +326,135 @@ describe('key policy: read-only description', () => {
         const d = describePolicy({ algorithms: ['RSA', 'Ed448'] }, 'algorithms');
         expect(d.families.map((f) => [f.family, f.variants, f.sizes, f.signatures])).toEqual([['RSA', [], null, null], ['EdDSA', ['Ed448'], null, null]]);
         expect(describePolicy({ algorithms: [] }, 'algorithms').any).toBe(true);
+    });
+});
+
+/**
+ * Composite ML-DSA (RFC 10073) as a key family: the six a CA is offered, each one algorithm with
+ * no size that signs under its own name. A stored composite outside the six is kept and shown.
+ */
+describe('key policy: Composite ML-DSA', () => {
+    const OTHER = 'MLDSA87-Ed448-SHAKE256';
+    const fam = familyById('Composite ML-DSA');
+
+    it('is a family of the six, with a fixed signature, no sizes, post-quantum and experimental', () => {
+        expect([...fam.algorithms]).toEqual(COMPOSITE);
+        expect([...fam.signatures]).toEqual(COMPOSITE);
+        expect(fam).toMatchObject({ label: 'Composite ML-DSA', fixedSignature: true, sizes: [], postQuantum: true, experimental: true });
+        expect(KEY_FAMILIES.filter((f) => f.experimental).map((f) => f.id)).toEqual(['Composite ML-DSA']);
+        expect(familyNote(fam)).toBe('post-quantum, experimental');
+        expect(familyNote(familyById('ML-DSA'))).toBe('post-quantum');
+        expect(familyNote(familyById('RSA'))).toBe('');
+    });
+
+    it('labels each algorithm by what it is made of', () => {
+        expect(COMPOSITE.map((a) => variantLabel(fam, a))).toEqual([
+            'ML-DSA-65 with ECDSA P-256', 'ML-DSA-65 with ECDSA P-384', 'ML-DSA-87 with ECDSA P-384',
+            'ML-DSA-65 with Ed25519', 'ML-DSA-65 with RSA 3072 PSS (high compute)', 'ML-DSA-65 with RSA 4096 PSS (high compute)',
+        ]);
+    });
+
+    it('signs with its own name and is checked against no size', () => {
+        for (const a of COMPOSITE) {
+            expect(signaturesFor(a)).toEqual([a]);
+            expect(sizesFor(a)).toEqual([]);
+        }
+    });
+
+    it('ticks the six with their signatures and asks for no size', () => {
+        let s = toEditorState(lists(['ECDSA'], ['P-384'], ['SHA384withECDSA']));
+        s = setFamily(s, 'Composite ML-DSA', true);
+        expect(fromEditorState(s)).toEqual(lists(['ECDSA', ...COMPOSITE], ['P-384'], ['SHA384withECDSA', ...COMPOSITE]));
+        expect(blockingProblems(s)).toEqual([]);
+        expect(codes(s)).toEqual([]);
+        s = setAlgorithms(s, ['MLDSA65-RSA3072-PSS-SHA512', 'MLDSA65-RSA4096-PSS-SHA512'], false);
+        expect(fromEditorState(s).algorithms).toEqual(['ECDSA', ...COMPOSITE.slice(0, 4)]);
+        expect(fromEditorState(s).signatures).toEqual(['SHA384withECDSA', ...COMPOSITE.slice(0, 4)]);
+    });
+
+    it('reads a stored name in any letter case as the algorithm it is', () => {
+        const s = toEditorState(lists(['mldsa65-ecdsa-p384-sha512'], [], ['MLDSA65-ECDSA-P384-SHA512']));
+        expect(s.algorithms).toEqual(['MLDSA65-ECDSA-P384-SHA512']);
+        expect(s.extras.algorithms).toEqual([]);
+        expect(fromEditorState(s).algorithms).toEqual(['mldsa65-ecdsa-p384-sha512']);
+    });
+
+    it('keeps a stored composite it does not offer through an edit, and names it once with what it is made of', () => {
+        const stored = lists(['ECDSA', OTHER], ['P-256'], ['SHA256withECDSA', OTHER]);
+        let s = toEditorState(stored);
+        expect(s.extras.algorithms).toEqual([OTHER]);
+        expect(s.extras.signatures).toEqual([OTHER]);
+
+        const kept = problems(s).filter((p) => p.code === 'extras');
+        expect(kept).toHaveLength(1);
+        expect(kept[0].blocking).toBe(false);
+        expect(kept[0].message).toBe('Also stored, and kept as is because this editor does not offer it: MLDSA87-Ed448-SHAKE256 (ML-DSA-87 with Ed448).');
+
+        // Edits around it: another family ticked, a curve added, the composite family ticked and unticked.
+        s = setFamily(s, 'RSA', true);
+        s = setSize(s, 'P-384', true);
+        s = setSignature(s, 'SHA384withECDSA', true);
+        s = setFamily(s, 'Composite ML-DSA', true);
+        s = setFamily(s, 'Composite ML-DSA', false);
+        s = setFamily(s, 'RSA', false);
+        const saved = fromEditorState(s);
+        expect(saved.algorithms).toEqual(['ECDSA', OTHER]);
+        expect(saved.sizes).toEqual(['P-256', 'P-384']);
+        expect(saved.signatures).toEqual(['SHA256withECDSA', OTHER, 'SHA384withECDSA']);
+        expect(blockingProblems(s)).toEqual([]);
+    });
+
+    it('keeps it for a signing profile, which has an algorithm list alone', () => {
+        const s = toEditorState({ algorithms: ['RSA', OTHER] });
+        expect(fromEditorState(setFamily(s, 'ECDSA', true)).algorithms).toEqual(['RSA', OTHER, 'ECDSA']);
+        expect(problems(s, { scope: 'algorithms' }).find((p) => p.code === 'extras')?.message).toContain('MLDSA87-Ed448-SHAKE256 (ML-DSA-87 with Ed448)');
+    });
+
+    it('shows a stored composite it does not offer under the family in the read-only view, and not as an unknown value', () => {
+        const d = describePolicy(lists(['ECDSA', 'MLDSA65-ECDSA-P384-SHA512', OTHER, 'DSA'], ['P-256'], ['SHA256withECDSA', 'MLDSA65-ECDSA-P384-SHA512', OTHER]));
+        expect(d.families.map((f) => f.family)).toEqual(['ECDSA', 'Composite ML-DSA']);
+        expect(d.families[1]).toEqual({
+            family: 'Composite ML-DSA', postQuantum: true, experimental: true,
+            variants: ['ML-DSA-65 with ECDSA P-384', 'ML-DSA-87 with Ed448'], sizes: null, signatures: null,
+        });
+        expect(d.extras).toEqual(['DSA']);
+
+        const only = describePolicy({ algorithms: [OTHER] }, 'algorithms');
+        expect(only.families).toEqual([{ family: 'Composite ML-DSA', postQuantum: true, experimental: true, variants: ['ML-DSA-87 with Ed448'], sizes: null, signatures: null }]);
+        expect(only.extras).toEqual([]);
+    });
+
+    it('labels a stored composite signature with no key beside it', () => {
+        expect(storedValueLabel(OTHER)).toBe('MLDSA87-Ed448-SHAKE256 (ML-DSA-87 with Ed448)');
+        expect(storedValueLabel('DSA')).toBe('DSA');
+        expect(describePolicy(lists(['ECDSA'], [], ['SHA256withECDSA', OTHER])).extras).toEqual(['MLDSA87-Ed448-SHAKE256 (ML-DSA-87 with Ed448)']);
+    });
+
+    it('is in no preset', () => {
+        for (const preset of PRESETS) {
+            expect(preset.lists.algorithms.filter((a) => COMPOSITE.includes(a) || a.startsWith('MLDSA'))).toEqual([]);
+            expect(preset.lists.signatures.filter((a) => a.startsWith('MLDSA'))).toEqual([]);
+        }
+    });
+
+    it('shows the amber notice while one with an RSA half is ticked, and the SLH-DSA one first when both apply', () => {
+        expect(highComputeNotice(['MLDSA65-ECDSA-P384-SHA512', 'MLDSA65-Ed25519-SHA512'])).toBeNull();
+        expect(highComputeNotice(['MLDSA65-RSA3072-PSS-SHA512'])).toContain('A composite with an RSA half is high compute');
+        expect(highComputeNotice(['SLH-DSA-SHA2-128S', 'MLDSA65-RSA3072-PSS-SHA512'])).toContain('SLH-DSA');
+    });
+
+    it('keeps its warning within the length a console notice may have', () => {
+        const words = COMPOSITE_PROFILE_WARNING.split(/\s+/).length;
+        expect(words).toBeGreaterThanOrEqual(20);
+        expect(words).toBeLessThanOrEqual(40);
+        expect(COMPOSITE_PROFILE_WARNING).toContain('experimental');
+    });
+
+    it('drops the composite signatures a seeded end-entity profile carries without a composite key, as it does the SLH-DSA ones', () => {
+        const s = toEditorState(lists(OLD_SEED_ALGORITHMS, SEED_SIZES, SEED_SIGNATURES));
+        expect(s.dropped.signatures).toEqual([...SLH.filter((g) => g !== 'SLH-DSA-SHA2-128F'), ...COMPOSITE]);
+        expect(fromEditorState(s).signatures).toEqual(OLD_SEED_SIGNATURES);
+        // Ticking a composite afterwards puts its signature back.
+        expect(fromEditorState(setAlgorithms(s, ['MLDSA65-ECDSA-P384-SHA512'], true)).signatures).toEqual([...OLD_SEED_SIGNATURES, 'MLDSA65-ECDSA-P384-SHA512']);
     });
 });

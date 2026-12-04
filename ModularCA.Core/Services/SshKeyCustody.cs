@@ -136,7 +136,7 @@ public static class SshKeyCustody
                             continue;
                         try
                         {
-                            var publicKey = SshPublicKey.FromKeyParameter(PublicKeyFactory.CreateKey(key.PublicKeyDer));
+                            var publicKey = SshPublicKey.FromKeyParameter(KeyCodec.PublicKey(key.PublicKeyDer));
                             if (!found.TryGetValue(key.Key.CertificateId, out var held))
                                 found[key.Key.CertificateId] = held = [];
                             held.Add(publicKey);

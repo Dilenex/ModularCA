@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using ModularCA.Core.Helpers;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
+using ModularCA.Shared.Signing;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.X509;
 using System.Globalization;
@@ -315,7 +316,7 @@ public class ComplianceReportService : IComplianceReportService
             if (x509 == null)
                 return ("Unknown", "Unknown");
 
-            var pubKey = x509.GetPublicKey();
+            var pubKey = KeyCodec.PublicKeyOf(x509);
 
             if (pubKey is RsaKeyParameters rsa)
                 return ("RSA", rsa.Modulus.BitLength.ToString(CultureInfo.InvariantCulture));
@@ -330,6 +331,9 @@ public class ComplianceReportService : IComplianceReportService
 
             if (pubKey is Org.BouncyCastle.Crypto.Parameters.Ed448PublicKeyParameters)
                 return ("Ed448", "456");
+
+            if (pubKey is ModularCA.Shared.Signing.Composite.CompositeMlDsaPublicKey composite)
+                return (composite.Algorithm.ProductName, "Unknown");
 
             return (x509.SigAlgName, "Unknown");
         }

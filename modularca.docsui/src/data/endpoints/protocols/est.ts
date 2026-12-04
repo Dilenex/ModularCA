@@ -16,7 +16,7 @@ export const est: ApiEndpoint[] = [
         auth: 'EST Client Auth',
         category: 'EST',
         responseDescription: 'Issued certificate in PKCS#7 format.',
-        notes: 'With a client certificate, every SAN the CSR asks for must be a SAN of the same type and value in that certificate (DNS names, email addresses and so on are compared case-insensitively, never across types). The client certificate\'s common name counts only as a DNS name, and only when the certificate carries no DNS SAN and the common name is a host name.',
+        notes: 'With a client certificate, every SAN the CSR asks for must be a SAN of the same type and value in that certificate (DNS names, email addresses and so on are compared case-insensitively, never across types). The client certificate\'s common name counts only as a DNS name, and only when the certificate carries no DNS SAN and the common name is a host name. From 0.4.7 the CSR may be over a Composite ML-DSA key (RFC 10073) where the CA\'s signing profile and the certificate profile list the algorithm; both halves of its signature must verify. A CSR that cannot be read, or that is not signed by the key it asks to have certified, is answered 400. A client certificate issued by an ML-DSA, SLH-DSA or Composite ML-DSA CA is checked in managed code on every platform. Where the server runs on Windows, though, the TLS handshake that presents it fails first, inside the operating system\'s TLS stack (measured on Windows 11, Schannel, .NET 10, for ML-DSA and composite CAs; Linux is unmeasured). At such a CA, enroll with HTTP authentication.',
     },
     {
         method: 'POST',
@@ -25,6 +25,7 @@ export const est: ApiEndpoint[] = [
         auth: 'EST Client Auth',
         category: 'EST',
         responseDescription: 'Re-issued certificate in PKCS#7 format.',
+        notes: 'From 0.4.7 the new key may be a Composite ML-DSA key, as on simpleenroll. A re-enrollment that presents the certificate the device holds meets the limit described there: under an ML-DSA or Composite ML-DSA CA, on a Windows server, the TLS handshake fails before the request is read.',
     },
     {
         method: 'GET',

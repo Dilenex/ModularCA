@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 using ModularCA.Journal;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
+using ModularCA.Shared.Signing;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Math;
 using Org.BouncyCastle.X509;
@@ -211,7 +212,7 @@ public partial class ModularCADbContext
             return null;
         try
         {
-            return SHA256.HashData(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(new X509Certificate(rawCertificate).GetPublicKey()).GetDerEncoded());
+            return SHA256.HashData(KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(new X509Certificate(rawCertificate))).GetDerEncoded());
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

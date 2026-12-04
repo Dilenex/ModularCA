@@ -1,4 +1,5 @@
-﻿using Org.BouncyCastle.Asn1.Sec;
+﻿using ModularCA.Shared.Signing.Composite;
+using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Asn1.X9;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Generators;
@@ -8,15 +9,20 @@ using Org.BouncyCastle.Security;
 namespace ModularCA.Shared.Utils;
 
 /// <summary>
-/// Generates cryptographic key pairs for various algorithms including RSA, ECDSA, EdDSA, and post-quantum (ML-DSA, SLH-DSA).
+/// Generates cryptographic key pairs for various algorithms including RSA, ECDSA, EdDSA, post-quantum (ML-DSA, SLH-DSA)
+/// and Composite ML-DSA (RFC 10073).
 /// </summary>
 public static class KeyGenerationUtil
 {
     /// <summary>
     /// Generates an asymmetric key pair for the specified algorithm and key size or curve name.
+    /// A Composite ML-DSA name (with or without <c>id-</c>) gives one composite key: both halves
+    /// are generated together and held in a <see cref="CompositeMlDsaPrivateKey"/>.
     /// </summary>
     public static AsymmetricCipherKeyPair GenerateKeyPair(string algorithm, string keySizeOrCurve)
     {
+        if (CompositeMlDsaAlgorithm.FindByName(algorithm) is { } composite)
+            return GenerateCompositeKeyPair(composite);
         var upper = algorithm.ToUpperInvariant();
         if (upper == "RSA") return GenerateRsaKeyPair(keySizeOrCurve);
         if (upper == "ECDSA") return GenerateEcdsaKeyPair(keySizeOrCurve);
@@ -27,6 +33,12 @@ public static class KeyGenerationUtil
         if (upper is "SLH-DSA" or "SPHINCSPLUS" || upper.StartsWith("SLH-DSA-"))
             return GenerateSlhDsaKeyPair(algorithm);
         throw new ArgumentException($"Unsupported key algorithm: {algorithm}");
+    }
+
+    private static AsymmetricCipherKeyPair GenerateCompositeKeyPair(CompositeMlDsaAlgorithm algorithm)
+    {
+        CompositeMlDsaPrivateKey privateKey = CompositeMlDsaPrivateKey.Generate(algorithm);
+        return new AsymmetricCipherKeyPair(privateKey.PublicKey, privateKey);
     }
 
     private static AsymmetricCipherKeyPair GenerateRsaKeyPair(string keySize)

@@ -1,3 +1,4 @@
+using ModularCA.Shared.Signing.Composite;
 using Net.Pkcs11Interop.Common;
 
 namespace ModularCA.Keystore.Hsm;
@@ -52,9 +53,17 @@ public static class Pkcs11AlgorithmMapper
     /// BouncyCastle-style algorithm identifier (e.g. "SHA256withRSA", "SHA384withECDSA", "Ed25519").
     /// </param>
     /// <returns>The matching mechanism and its parameters.</returns>
-    /// <exception cref="NotSupportedException">Thrown when the algorithm name is not recognised.</exception>
+    /// <exception cref="NotSupportedException">
+    /// Thrown when the algorithm name is not recognised, and for every Composite ML-DSA name: a
+    /// composite key is not supported on a PKCS#11 token.
+    /// </exception>
     public static Pkcs11SignMechanism GetSignMechanism(string bcAlgorithmName)
     {
+        if (CompositeMlDsaAlgorithm.FindByName(bcAlgorithmName) is { } composite)
+            throw new NotSupportedException(
+                $"{composite.ProductName} is a Composite ML-DSA algorithm, and a composite key is not supported on a PKCS#11 token: " +
+                "both halves must be held and used as one key. Keep a composite CA key in the software keystore.");
+
         if (SignMechanisms.TryGetValue(bcAlgorithmName, out var mechanism))
             return mechanism;
 

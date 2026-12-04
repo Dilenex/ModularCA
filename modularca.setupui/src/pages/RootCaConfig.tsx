@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { useAutoFocus } from '../hooks/useAutoFocus';
-import { SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SHA2_VARIANTS, isHighComputeSlhDsa } from '@shared/slhDsa';
+import { SLH_DSA_HIGH_COMPUTE_NOTICE, isHighComputeSlhDsa } from '@shared/slhDsa';
+import {
+    COMPOSITE_CA_WARNING, COMPOSITE_FAMILY, COMPOSITE_FAMILY_LABEL, COMPOSITE_HIGH_COMPUTE_NOTICE, COMPOSITE_WHAT_IT_IS,
+    compositeDetail, isHighComputeComposite,
+} from '@shared/compositeMlDsa';
+import {
+    ROOT_KEY_VARIANTS as keySizeOptions, defaultRootKeyVariant, rootKeyVariantLabel, rootKeyVariantOptionLabel, type KeyAlgorithm,
+} from './rootKey';
 
-export type KeyAlgorithm = 'ECDSA' | 'RSA' | 'Ed25519' | 'ML-DSA' | 'SLH-DSA';
+export type { KeyAlgorithm } from './rootKey';
 
 export interface RootCaData {
     commonName: string;
@@ -22,16 +29,6 @@ interface RootCaConfigProps {
     setupToken?: string;
     onChange: (data: RootCaData) => void;
 }
-
-const keySizeOptions: Record<KeyAlgorithm, string[]> = {
-    ECDSA: ['256', '384', '521'],
-    // No 2048: a new CA's RSA key is at least 3072 bits (the server refuses a smaller one).
-    RSA: ['3072', '4096', '7680', '8192'],
-    Ed25519: [],
-    'ML-DSA': ['44', '65', '87'],
-    // The six SHA2 sets, from the list the console shares; kept here as variants ("192s").
-    'SLH-DSA': [...SLH_DSA_SHA2_VARIANTS],
-};
 
 const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, onChange }) => {
     const autoFocusRef = useAutoFocus<HTMLInputElement>();
@@ -65,8 +62,7 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
 
     const handleAlgorithmChange = (alg: KeyAlgorithm) => {
         const sizes = keySizeOptions[alg];
-        const defaultSize = alg === 'ECDSA' ? '384' : alg === 'RSA' ? '4096' : alg === 'ML-DSA' ? '65' : alg === 'SLH-DSA' ? '128f' : '';
-        onChange({ ...data, keyAlgorithm: alg, keySize: sizes.length > 0 ? defaultSize : '' });
+        onChange({ ...data, keyAlgorithm: alg, keySize: sizes.length > 0 ? defaultRootKeyVariant(alg) : '' });
     };
 
     // Build subject DN preview
@@ -183,7 +179,11 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                             <option value="Ed25519">Ed25519 (not trusted by browsers as a root)</option>
                             <option value="ML-DSA">ML-DSA (FIPS 204 — Post-Quantum, no browser support)</option>
                             <option value="SLH-DSA">SLH-DSA (FIPS 205 — Post-Quantum, no browser support)</option>
+                            <option value={COMPOSITE_FAMILY}>{COMPOSITE_FAMILY_LABEL}</option>
                         </select>
+                        {data.keyAlgorithm === COMPOSITE_FAMILY && (
+                            <p id="rootCompositeWarning" role="note" className="text-xs text-warn mt-2">{COMPOSITE_CA_WARNING}</p>
+                        )}
                         {(data.keyAlgorithm === 'Ed25519' || data.keyAlgorithm === 'ML-DSA' || data.keyAlgorithm === 'SLH-DSA') && (
                             <p className="text-xs text-warn mt-2">
                                 ⚠ Firefox, Chrome, and Safari reject this algorithm as a root trust anchor ({data.keyAlgorithm === 'Ed25519' ? 'SEC_ERROR_UNSUPPORTED_KEYALG on import' : 'no browser has shipped support yet'}). Pick <strong>ECDSA</strong> or <strong>RSA</strong> if end users will install this Root CA into their browser trust store.
@@ -199,7 +199,7 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                     {keySizeOptions[data.keyAlgorithm].length > 0 && (
                         <div>
                             <label htmlFor="keySize" className="block text-sm font-medium text-ink mb-1">
-                                Key Size
+                                {rootKeyVariantLabel(data.keyAlgorithm)}
                             </label>
                             <select
                                 id="keySize"
@@ -209,7 +209,7 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                             >
                                 {keySizeOptions[data.keyAlgorithm].map(size => (
                                     <option key={size} value={size}>
-                                        {(size === '7680' || size === '8192' || (data.keyAlgorithm === 'SLH-DSA' && isHighComputeSlhDsa(size))) ? `${size} (high compute)` : size}
+                                        {rootKeyVariantOptionLabel(data.keyAlgorithm, size)}
                                     </option>
                                 ))}
                             </select>
@@ -218,10 +218,18 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                                     A CA's RSA key is at least 3072 bits: NIST SP 800-57 accepts RSA 2048 only through 2030, and a root made today is relied on well beyond that.
                                 </p>
                             )}
-                            {(data.keySize === '7680' || data.keySize === '8192') && (
+                            {data.keyAlgorithm === 'RSA' && (data.keySize === '7680' || data.keySize === '8192') && (
                                 <p className="text-xs text-warn mt-1">
                                     ⚠ High-compute RSA — key generation may take 30+ seconds.
                                 </p>
+                            )}
+                            {data.keyAlgorithm === COMPOSITE_FAMILY && (
+                                <p className="text-xs text-ink-muted mt-1">
+                                    <span className="data-mono">{data.keySize}</span>: {compositeDetail(data.keySize)}. {COMPOSITE_WHAT_IT_IS} It has no key size.
+                                </p>
+                            )}
+                            {data.keyAlgorithm === COMPOSITE_FAMILY && isHighComputeComposite(data.keySize) && (
+                                <p className="text-xs text-warn mt-1">{COMPOSITE_HIGH_COMPUTE_NOTICE}</p>
                             )}
                             {data.keyAlgorithm === 'SLH-DSA' && isHighComputeSlhDsa(data.keySize) && (
                                 <p className="text-xs text-warn mt-1">{SLH_DSA_HIGH_COMPUTE_NOTICE}</p>

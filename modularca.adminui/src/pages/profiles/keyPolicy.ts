@@ -16,8 +16,12 @@
 import {
     SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SHA2_SETS, isHighComputeSlhDsa, slhDsaShortLabel,
 } from '@shared/slhDsa';
+import {
+    COMPOSITE_FAMILY, COMPOSITE_HIGH_COMPUTE_NOTICE, CONSOLE_COMPOSITE_ALGORITHMS,
+    compositeDescription, compositeOptionLabel, isCompositeMlDsa, isHighComputeComposite,
+} from '@shared/compositeMlDsa';
 
-export type FamilyId = 'RSA' | 'ECDSA' | 'EdDSA' | 'ML-DSA' | 'SLH-DSA';
+export type FamilyId = 'RSA' | 'ECDSA' | 'EdDSA' | 'ML-DSA' | 'SLH-DSA' | typeof COMPOSITE_FAMILY;
 
 export interface KeyFamily {
     id: FamilyId;
@@ -34,6 +38,8 @@ export interface KeyFamily {
     /** EdDSA and the PQC families: the signature algorithm IS the key algorithm. */
     fixedSignature: boolean;
     postQuantum?: boolean;
+    /** Composite ML-DSA: offered, and labeled as not yet something clients validate. */
+    experimental?: boolean;
 }
 
 // The ...andMGF1 entries are RSASSA-PSS. They are NOT optional extras: CertPolicy
@@ -70,21 +76,42 @@ export const KEY_FAMILIES: readonly KeyFamily[] = [
         variantLabels: Object.fromEntries(SLH_DSA_SHA2_SETS.map((a) => [a, slhDsaShortLabel(a)])),
         sizes: [], signatures: SLH_DSA_SHA2_SETS, postQuantum: true,
     },
+    {
+        // Composite ML-DSA (RFC 10073): the six the CA form and the setup wizard offer. Each is
+        // one algorithm with no size, shown by what it is made of. A stored composite outside the
+        // six is kept as it is (see `extras`) and described in the read-only view.
+        id: COMPOSITE_FAMILY, label: COMPOSITE_FAMILY, algorithms: CONSOLE_COMPOSITE_ALGORITHMS, fixedSignature: true,
+        variantLabels: Object.fromEntries(CONSOLE_COMPOSITE_ALGORITHMS.map((a) => [a, compositeOptionLabel(a)])),
+        sizes: [], signatures: CONSOLE_COMPOSITE_ALGORITHMS, postQuantum: true, experimental: true,
+    },
 ];
+
+/** "(post-quantum)", "(post-quantum, experimental)" or nothing: what follows a family's name. */
+export const familyNote = (fam: Pick<KeyFamily, 'postQuantum' | 'experimental'>): string =>
+    [fam.postQuantum ? 'post-quantum' : '', fam.experimental ? 'experimental' : ''].filter(Boolean).join(', ');
+
+/** The amber warning under the Composite ML-DSA family while one of its algorithms is ticked. */
+export const COMPOSITE_PROFILE_WARNING =
+    'Composite ML-DSA is experimental. A certificate with a composite key is checked only by software that knows the '
+    + 'algorithm, and no browser or mainstream TLS stack does. Tick one only for clients you have tested.';
+
+/** A stored value this catalog does not offer, as it is shown: a composite with what it is made of. */
+export const storedValueLabel = (value: string): string =>
+    isCompositeMlDsa(value) ? `${value} (${compositeDescription(value)})` : value;
 
 export const ALL_ALGORITHMS: readonly string[] = KEY_FAMILIES.flatMap((f) => f.algorithms);
 export const ALL_SIZES: readonly string[] = KEY_FAMILIES.flatMap((f) => f.sizes);
 /**
- * Every signature algorithm offered, as a literal (with the shared SLH-DSA list spread in) so
- * SignatureAlgorithmVocabularyTests can hold it to the seed list. The web tests hold it to
- * KEY_FAMILIES.
+ * Every signature algorithm offered, as a literal (with the shared SLH-DSA and composite lists
+ * spread in) so SignatureAlgorithmVocabularyTests can hold it to the seed list. The web tests
+ * hold it to KEY_FAMILIES.
  */
 export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS = [
     'SHA256withRSA', 'SHA384withRSA', 'SHA512withRSA',
     'SHA256withRSAandMGF1', 'SHA384withRSAandMGF1', 'SHA512withRSAandMGF1',
     'SHA256withECDSA', 'SHA384withECDSA', 'SHA512withECDSA',
     'Ed25519', 'Ed448',
-    'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH_DSA_SHA2_SETS,
+    'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH_DSA_SHA2_SETS, ...CONSOLE_COMPOSITE_ALGORITHMS,
 ];
 export const ALL_SIGNATURES: readonly string[] = ALLOWED_SIGNATURE_ALGORITHM_OPTIONS;
 
@@ -126,7 +153,9 @@ export const variantLabel = (fam: KeyFamily, alg: string): string => fam.variant
 
 /** The amber notice for a ticked set that is slow to use, or null when none of them is. */
 export const highComputeNotice = (algorithms: readonly string[]): string | null =>
-    algorithms.some(isHighComputeSlhDsa) ? SLH_DSA_HIGH_COMPUTE_NOTICE : null;
+    algorithms.some(isHighComputeSlhDsa) ? SLH_DSA_HIGH_COMPUTE_NOTICE
+        : algorithms.some(isHighComputeComposite) ? COMPOSITE_HIGH_COMPUTE_NOTICE
+            : null;
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
@@ -500,11 +529,12 @@ export const problems = (s: KeyPolicyState, opts: ProblemOptions = {}): KeyPolic
         }
     }
 
-    const extras = scope === 'full' ? [...s.extras.algorithms, ...s.extras.sizes, ...s.extras.signatures] : s.extras.algorithms;
+    // A fixed-signature algorithm outside the catalog is stored in two lists under one name; it is named once.
+    const extras = uniq(scope === 'full' ? [...s.extras.algorithms, ...s.extras.sizes, ...s.extras.signatures] : s.extras.algorithms);
     if (extras.length > 0) {
         out.push({
             code: 'extras', tone: 'info', blocking: false,
-            message: `Also stored, and kept as is because this editor does not offer ${extras.length > 1 ? 'them' : 'it'}: ${listText(extras)}.`,
+            message: `Also stored, and kept as is because this editor does not offer ${extras.length > 1 ? 'them' : 'it'}: ${listText(extras.map(storedValueLabel))}.`,
         });
     }
 
@@ -531,6 +561,7 @@ export const blockingProblems = (s: KeyPolicyState, opts: ProblemOptions = {}): 
 export interface KeyPolicyFamilyDescription {
     family: string;
     postQuantum: boolean;
+    experimental: boolean;
     /** Ticked variants, for families with more than one (EdDSA, ML-DSA) or a labelled one. */
     variants: string[];
     /** Null when the family has no sizes or curves. */
@@ -556,9 +587,15 @@ export const describePolicy = (lists: Partial<KeyPolicyLists>, scope: 'full' | '
     const s = toEditorState(scope === 'full' ? lists : { algorithms: lists.algorithms ?? [] });
     if (s.mode === 'any') return { any: true, families: [], extras: [] };
 
+    // A stored composite the catalog does not offer is still a Composite ML-DSA key the profile
+    // allows: it is listed with its family, by what it is made of, and not as an unknown value.
+    const otherComposites = uniq(s.extras.algorithms.filter(isCompositeMlDsa));
+    const isOtherComposite = (v: string) => otherComposites.some((c) => c.toLowerCase() === v.toLowerCase());
+
     const families: KeyPolicyFamilyDescription[] = [];
     for (const fam of KEY_FAMILIES) {
-        const algs = fam.algorithms.filter((a) => s.algorithms.includes(a));
+        const composite = fam.id === COMPOSITE_FAMILY;
+        const algs = [...fam.algorithms.filter((a) => s.algorithms.includes(a)), ...(composite ? otherComposites : [])];
         if (algs.length === 0) continue;
         const showVariants = fam.algorithms.length > 1 || !!fam.variantLabels;
         const full = scope === 'full' && !fam.fixedSignature;
@@ -567,7 +604,8 @@ export const describePolicy = (lists: Partial<KeyPolicyLists>, scope: 'full' | '
         families.push({
             family: fam.label,
             postQuantum: !!fam.postQuantum,
-            variants: showVariants ? algs.map((a) => fam.variantLabels ? a : variantLabel(fam, a)) : [],
+            experimental: !!fam.experimental,
+            variants: showVariants ? algs.map((a) => composite ? compositeDescription(a) : fam.variantLabels ? a : variantLabel(fam, a)) : [],
             sizes: full && fam.sizes.length > 0
                 ? { noun: fam.sizeNoun ?? 'Sizes', values: !s.explicit.sizes && sizeValues.length === fam.sizes.length ? 'any' : sizeValues }
                 : null,
@@ -576,6 +614,7 @@ export const describePolicy = (lists: Partial<KeyPolicyLists>, scope: 'full' | '
                 : null,
         });
     }
-    const extras = scope === 'full' ? [...s.extras.algorithms, ...s.extras.sizes, ...s.extras.signatures] : s.extras.algorithms;
-    return { any: false, families, extras };
+    const extras = (scope === 'full' ? [...s.extras.algorithms, ...s.extras.sizes, ...s.extras.signatures] : s.extras.algorithms)
+        .filter((v) => !isOtherComposite(v));
+    return { any: false, families, extras: uniq(extras).map(storedValueLabel) };
 };

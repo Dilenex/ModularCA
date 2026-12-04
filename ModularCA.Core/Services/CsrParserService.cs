@@ -2,6 +2,7 @@
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.OpenSsl;
 using Org.BouncyCastle.Pkcs;
+using ModularCA.Shared.Signing;
 
 namespace ModularCA.Core.Services
 {
@@ -36,7 +37,7 @@ namespace ModularCA.Core.Services
 
         public AsymmetricKeyParameter ExtractPublicKey(Pkcs10CertificationRequest csr)
         {
-            return csr.GetPublicKey();
+            return KeyCodec.PublicKeyOf(csr);
         }
     }
 }

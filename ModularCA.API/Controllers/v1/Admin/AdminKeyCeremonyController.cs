@@ -180,8 +180,11 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <summary>
     /// Null when CA-creation parameters would pass the checks execution applies, else the response
     /// to send now, before anyone approves: 400 for a control character in a text field, an
-    /// RSA key under 3072 bits (<see cref="ModularCA.Shared.Utils.CaKeyPolicy"/>), an
-    /// invalid or reserved label, or a name constraint <see cref="ModularCA.Shared.Utils.NameConstraintRules"/> refuses,
+    /// RSA key under 3072 bits (<see cref="ModularCA.Shared.Utils.CaKeyPolicy"/>), a key algorithm
+    /// and size the key policy does not know (<see cref="ModularCA.Shared.Utils.KeyAlgorithmPolicy.IsAllowed(string, int)"/>), an
+    /// invalid or reserved label, a name constraint <see cref="ModularCA.Shared.Utils.NameConstraintRules"/> refuses,
+    /// or an intermediate's key that the parent's signing profile or the CA certificate profile does not list
+    /// (<see cref="CaCreationService.EnsureProfilesAdmitCaKeyAsync"/>, with the list to change as <c>remediation</c>),
     /// 409 for a label or name another CA has, 404 for a CA certificate profile outside the new
     /// CA's scope.
     /// </summary>
@@ -191,6 +194,11 @@ public class AdminKeyCeremonyController : ControllerBase
             return new BadRequestObjectResult(new { error = controlError });
         if (ModularCA.Shared.Utils.CaKeyPolicy.RefusalForNewCa(parameters.KeyAlgorithm, parameters.KeySize) is { } keyRefusal)
             return new BadRequestObjectResult(new { error = keyRefusal });
+        if (!ModularCA.Shared.Utils.KeyAlgorithmPolicy.IsAllowed(parameters.KeyAlgorithm, parameters.KeySize))
+            return new BadRequestObjectResult(new
+            {
+                error = $"Key algorithm '{parameters.KeyAlgorithm}' with size/curve '{parameters.KeySize}' is not permitted. Allowed: {ModularCA.Shared.Utils.KeyAlgorithmPolicy.AllowedCaKeysText}.",
+            });
         if ((ModularCA.Shared.Utils.NameConstraintRules.ListError(parameters.NameConstraintsPermitted, nameof(parameters.NameConstraintsPermitted))
             ?? ModularCA.Shared.Utils.NameConstraintRules.ListError(parameters.NameConstraintsExcluded, nameof(parameters.NameConstraintsExcluded))) is string ncError)
             return new BadRequestObjectResult(new { error = ncError });
@@ -198,12 +206,19 @@ public class AdminKeyCeremonyController : ControllerBase
         {
             await caCreation.EnsureNamingAsync(parameters.SubjectCN, parameters.Label);
             if (parameters.ParentCaId is Guid parentCaId)
+            {
                 await caCreation.EnsureCaCertProfileAdmittedAsync(parameters.CertProfileId, parentCaId, parameters.SpaceId);
+                await caCreation.EnsureProfilesAdmitCaKeyAsync(parentCaId, parameters.CertProfileId, parameters.KeyAlgorithm, parameters.KeySize);
+            }
             return null;
         }
         catch (ArgumentException ex)
         {
             return new BadRequestObjectResult(new { error = ex.Message });
+        }
+        catch (ModularCA.Shared.Errors.ProfileValidationException ex)
+        {
+            return new BadRequestObjectResult(new { error = ex.Message, code = ex.Code, remediation = ex.Remediation });
         }
         catch (ModularCA.Shared.Errors.ResourceConflictException ex)
         {

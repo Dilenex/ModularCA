@@ -48,10 +48,25 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// Checks whether the RSA key size meets the minimum configured requirement.
-        /// Only applies when the key algorithm is RSA and the key size is a numeric value.
+        /// Applies when the key algorithm is RSA and the key size is a numeric value, and to the
+        /// RSA half of a Composite ML-DSA key, whose size the algorithm's name fixes.
         /// </summary>
         private void CheckMinRsaKeySize(CertificateIssuanceContext context, List<PolicyViolation> violations)
         {
+            if (ModularCA.Shared.Utils.KeyAlgorithmPolicy.CompositeRsaHalfBits(context.KeyAlgorithm) is int rsaHalf)
+            {
+                if (rsaHalf < _config.MinRsaKeySize)
+                {
+                    violations.Add(new PolicyViolation
+                    {
+                        Rule = "MinRsaKeySize",
+                        Severity = "Error",
+                        Message = $"The RSA half of {context.KeyAlgorithm} is {rsaHalf} bits, below the minimum required {_config.MinRsaKeySize} bits."
+                    });
+                }
+                return;
+            }
+
             if (!string.Equals(context.KeyAlgorithm, "RSA", StringComparison.OrdinalIgnoreCase))
                 return;
 

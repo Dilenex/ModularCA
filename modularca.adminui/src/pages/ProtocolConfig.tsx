@@ -16,7 +16,7 @@ import ProtocolMap from './ProtocolMap';
 import ProtocolDefaults from './ProtocolDefaults';
 import { defaultsScope, issuableCertProfiles } from './protocolDefaultsModel';
 import { NO_SPACE, caIdOf, filterCas, inSpace, spaceOptions, toMapCa } from './protocolMapModel';
-import { advisoriesOf, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
+import { advisoriesOf, classicalOnlyNotice, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
 import {
     failedProfileLists, initialProtocolConfigState, itemsOf, protocolConfigReducer, saveTarget, settleProtocolConfigPage,
     shownConfigs, type PageList, ACME_CHALLENGE_OPTIONS, servedChallengeTypes,
@@ -561,6 +561,7 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                             notice={{ title: `${protocol} cannot run on this CA`, detail: a.message, code: a.reason }}
                         />
                     ))}
+                    {classicalOnlyNotice(protocol) && <InlineNotice severity="info" notice={classicalOnlyNotice(protocol)} />}
                     {/* Follows the picker, so it goes as soon as another profile is chosen. */}
                     {(() => {
                         const chosen = certProfiles.find((p: any) => p.id === form.certProfileId);

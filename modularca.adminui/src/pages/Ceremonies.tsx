@@ -11,6 +11,7 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { algorithmDisplay } from '@shared/compositeMlDsa';
 import ConfirmModal from '../components/ConfirmModal';
 import TemporaryPasswordModal from '../components/TemporaryPasswordModal';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
@@ -282,7 +283,7 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
                 <div>
                     <span className="text-xs font-semibold text-ink-muted">CA Parameters</span>
                     <DetailField label="Common Name" value={params.subjectCN || params.SubjectCN || '-'} />
-                    <DetailField label="Algorithm" value={params.keyAlgorithm || params.KeyAlgorithm || '-'} />
+                    <DetailField label="Algorithm" value={algorithmDisplay(params.keyAlgorithm || params.KeyAlgorithm) || '-'} />
                     <DetailField label="Key Size" value={params.keySize || params.KeySize || '-'} />
                     <DetailField label="Validity (Years)" value={params.validityYears || params.ValidityYears || '-'} />
                     <DetailField label="Space ID" value={params.spaceId || params.SpaceId || 'Instance'} mono={!!(params.spaceId || params.SpaceId)} />

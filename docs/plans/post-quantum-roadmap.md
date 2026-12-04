@@ -1,0 +1,342 @@
+# Post-quantum roadmap
+
+Status: **agreed 2026-12-03; nothing built yet.** Written on `0.4.7-dev` (opened from `0.4.6-dev`
+at `8064ca67`). The owner's decisions are under "Decisions" below: every phase is in scope for
+0.4.7, and composite certificates are the main focus. The inventory comes from a search of the
+code, not from running each path; Phase 0 exists to replace that with tests.
+
+## The assumption
+
+Plan as if RSA, ECDSA, EdDSA and (EC)DH are broken: a signature under any of them can be forged and
+anything encrypted to them can be read, including traffic and files recorded earlier. Symmetric
+cryptography and hashes stand: AES-256, SHA-2, HMAC, HKDF, scrypt.
+
+Two different deadlines follow from that:
+
+- **Confidentiality is already late.** Whatever is encrypted to a classical key today can be
+  stored now and read later. This covers TLS sessions without a post-quantum key exchange and
+  private keys wrapped under RSA.
+- **Authenticity breaks on the day.** A signature only has to hold until it is checked, so
+  signing can move later, but every long-lived signature (a root certificate, a timestamp, the
+  signer journal) has to be re-anchored before that day, not after.
+
+Outside dates to plan against: NIST IR 8547 puts quantum-vulnerable public-key algorithms at
+deprecated after 2030 and disallowed after 2035 (the final text is reported as published in
+October 2026; confirm against NIST's own page before quoting it to a customer).
+
+## Where the product stands
+
+| Area | Today | If classical is dead |
+|---|---|---|
+| CA keys and certificate signing | RSA, ECDSA, Ed25519/Ed448, ML-DSA-44/65/87, twelve SLH-DSA sets (`PqcKeyGenerationService`, `CaCreationService`, `CsrService`) | **Holds** for a CA created with ML-DSA or SLH-DSA |
+| Timestamp signer of a post-quantum CA | Gets a post-quantum key (`CaCreationService`) | Holds; not tested by name |
+| Signer journal signatures | Accepts ML-DSA and SLH-DSA (`JournalSignatures.IsKnownAlgorithm`) | Holds only if the system key is post-quantum; a classical journal already written is forgeable |
+| Keystore files, row MAC, backup passwords, session tokens, webhooks | scrypt, AES-GCM, HMAC-SHA256 | **Holds** |
+| Stored private keys, non-RSA | AES key derived by HKDF from the secondary passphrase (`KeyEncryptionUtil`) | Holds |
+| Stored private keys, RSA | AES key wrapped with RSA-OAEP (`KeyEncryptionUtil`) | **Readable** from any old copy of the database |
+| CA certificate renewal | Same key only; a new key is "Not built" (`CaCertificateRenewalService`) | **No migration path** for an existing hierarchy |
+| Hybrid certificates | None; noted as not available | No overlap period for old and new clients |
+| Encryption and key-agreement certificates | No ML-KEM anywhere | Cannot issue one |
+| Console web TLS certificate | RSA or ECDSA only, by rule (`WebTlsKeyPolicy`), because no browser accepts another | **Forgeable**; depends on browsers |
+| TLS key exchange (console, signer, database, LDAP, SMTP) | Not set by the product; the operating system's TLS library decides | **Unknown**; to be measured |
+| Node to signer mutual TLS | TLS 1.2 or 1.3 with certificates from the signer identity CA | Forgeable if that CA is classical; post-quantum certificates in `SslStream` untested |
+| ACME account signatures | RS256, PS256, ES256, ES384 (`AcmeJwsService`) | **Forgeable**; depends on the JOSE registry and clients |
+| DPoP and passkeys | ES256 (`DpopProofService`, WebAuthn) | Forgeable; depends on browsers and authenticators |
+| SCEP | RSA only, by the protocol | **Dead**; no fix exists |
+| SSH CA | RSA, ECDSA, Ed25519 (`SshAlgorithms`) | Forgeable; depends on OpenSSH |
+| HSM | RSA, ECDSA, EdDSA mechanisms (`Pkcs11AlgorithmMapper`) | A post-quantum CA key cannot live in an HSM |
+| Windows autoenrollment (MSAE) | RSA and ECC templates | Depends on Windows |
+| Tests | Post-quantum cases for CA creation, key policy, the journal format, web TLS refusal, one SLH-DSA intermediate | No test names a post-quantum CA for OCSP, CRL, timestamping, ACME, EST or CMP |
+
+## Principles
+
+1. **Measure before building.** A test lane with a post-quantum hierarchy comes first; it decides
+   what the later phases really contain.
+2. **Migration over features.** An installed CA that cannot move is the largest gap. A way to
+   move an existing hierarchy outranks any new algorithm.
+3. **Confidentiality first among fixes,** because it is the part that is already being lost.
+4. **Algorithm agility, not a second fork.** One code path that takes an algorithm name; no
+   "PQC mode". The post-quantum algorithms are FIPS 203, 204 and 205 only.
+5. **Say what depends on others.** Where a browser, OpenSSH, an ACME client or an HSM has to move
+   first, the product reports it and is ready, and does not pretend.
+6. **Composite is the main line, and it is the IETF's composite, not ours.** Composite ML-DSA
+   is built to RFC 10073 (November 2026), byte for byte, and checked against the RFC's test
+   vectors and a second implementation. It is labeled experimental in the console until those
+   checks pass. No combination the RFC does not define.
+
+## Phases
+
+Effort: S is days, M is one to two weeks, L is longer. Every phase is in scope for 0.4.7; the
+order is under "Order of work".
+
+### Phase 0: know what works
+
+| # | Item | Effort |
+|---|---|---|
+| Q0.1 | **Post-quantum test lane.** One fixture: an ML-DSA-65 root, an ML-DSA-65 issuing CA and an SLH-DSA issuing CA. Run it through leaf issuance, CRL and delta CRL, OCSP (direct and delegated), timestamping, EST, CMP, ACME, the signer over gRPC, backup and restore, and the journal. Each protocol either passes or gets a refusal with an error code and a line in this document. | M |
+| Q0.2 | **Measure TLS.** A test and a startup log line that say which key-exchange group each listener and outgoing connection negotiates (console, signer, PostgreSQL, LDAP, SMTP), on Linux with OpenSSL 3.5 or later and on Windows. | S |
+| Q0.3 | **Readiness report.** Extend the compliance scan and health score to count what is classical: CAs, live certificates by algorithm and expiry, RSA-wrapped stored keys, SSH CA keys, the system key, the web TLS key. One page in the console and one API read. | M |
+| Q0.4 | **Sizes.** ML-DSA and SLH-DSA signatures and keys are kilobytes. Check column sizes, request size limits, OCSP over GET, the CRL size on a large CA, the journal segment size and the audit row. | S |
+
+#### Q0.1 and Q0.4 results (2026-12-03)
+
+The lane is `tests/ModularCA.Tests/PostQuantum/`: 62 tests when written, 56 passing with PostgreSQL and 6 skipped
+with their finding; after the fixes below only the two in-memory CRL rows (F3) stay skipped. Under an ML-DSA-65 and an SLH-DSA-SHA2-128F issuing CA these already work:
+leaf issuance (classical and ML-DSA-65 subject keys), full and delta CRL (the CRL service on
+PostgreSQL), OCSP by a delegated responder and by the CA key, timestamp tokens, EST, ACME, CMP
+with a classical device key, the signer in process and over gRPC, keystore files with backup and
+restore, and the journal under a post-quantum system key. SCEP is refused with
+`ScepRequiresRsaKey`, as intended.
+
+| # | Finding | Where | Fix |
+|---|---|---|---|
+| F1 | CMP refuses an ML-DSA or SLH-DSA subject key: "Unsupported key algorithm OID" | `CmpService.MapKeyAlgorithm` | **Fixed** 2026-12-03 |
+| F2 | CMP refuses signature protection made with ML-DSA or SLH-DSA | `CmpService`, the protection allow-list | **Fixed** 2026-12-03 |
+| F3 | The CRL service runs only on a relational database, so the in-memory lane skips it; the PostgreSQL rows cover it | `CrlService` | None; a limit of the test world |
+| F4 | A timestamp token carries no certificate even when the request asks for one (RFC 3161 §2.4.1). Not a post-quantum fault | `TimestampService` | **Fixed** 2026-12-03 |
+| F5 | `DetectKeyAlgorithm` names every ML-DSA key ML-DSA-65 and every SLH-DSA key SLH-DSA-SHA2-128F (read, not run) | `KeyAlgorithmPolicy` | **Fixed** 2026-12-03: named by parameter set |
+| F6 | An ML-DSA CA of any level gets ML-DSA-65 OCSP and timestamp keys; an SLH-DSA CA gets SHA2-128F ones (read, not run) | `CaCreationService` | With Q1.4 |
+| S1 | The OCSP request limit is 8 kB. A request signed with an ML-DSA-65 certificate is 9 kB under an ML-DSA CA and 23 kB under an SLH-DSA CA (the service accepts it; the controller's refusal is read, not run) | `OcspController` | **Fixed** 2026-12-03: 128 kB on both POST routes |
+| S2 | No other limit or column is too small: EST 256 kB, CMP 512 kB, the signer channel 64 MB, the keystore field 1 MiB; certificate and CRL columns are unbounded. `SshCaKeys.KeyType` is 20 characters, which matters for Q4.3 | | None now |
+| S3 | Sizes to expect: an OCSP response is 9 to 15 kB (ML-DSA-65) and 21 to 39 kB (SLH-DSA-128F); a CRL starts at 3.6 kB and 17 kB; a journal certificate record is 4 kB and 18 kB | | Docs |
+
+Not covered yet: setup with a post-quantum system CA, a full backup archive restore, node to
+signer mutual TLS on post-quantum certificates (Q5.1), the HTTP controllers, EST with a
+post-quantum client certificate, and the HSM.
+
+### Phase 1: a way to move
+
+| # | Item | Effort |
+|---|---|---|
+| Q1.1 | **CA re-key.** A CA gets a new key, of any allowed algorithm, under the same subject, by a key ceremony. Issue the rollover certificates of RFC 4210 §4.4 (old signed by new, new signed by old) so both populations validate during the change. The old key signs only its last CRL and is then retired, not deleted. | L |
+| Q1.2 | **Cross-certification.** A new post-quantum root and the existing root certify each other, so a client that trusts either builds a path. This is the route for a root whose key must change. | L |
+| Q1.3 | **System signing CA and signer identity CA re-key,** with the journal recording the change (the journal already has "old system key signs the new one"). | M |
+| Q1.4 | **ML-DSA-65 is the default.** The setup wizard, `bootstrap.yaml.example`, a new CA in the console and the seeded profiles default to ML-DSA-65. ML-DSA (44, 65, 87) and SLH-DSA (all twelve sets) are both offered at every level; the classical algorithms stay selectable, marked as such. | M |
+| Q1.4a | **Policy presets.** Add "post-quantum only" and "post-quantum for CAs, classical leaves allowed until a date" to the algorithm policy, built on the existing forbidden-algorithm and sunset rules. | M |
+| Q1.6 | **The console's own certificate under a post-quantum root.** No browser validates a chain that ends in, or passes through, an ML-DSA or SLH-DSA signature, composite included. With ML-DSA-65 as the default root, a default install's console certificate cannot be verified by any browser even after the root is installed. Needs one of: a small classical CA kept only for the console certificate, an operator-supplied certificate as the documented default, or an ACME-issued public certificate. **Open decision; blocks turning the default on, not building it.** | M |
+| Q1.5 | **Bulk reissue.** Reissue every live certificate of a CA under its new key or a new CA, by profile, with a dry run and a report. Auto-renewal already exists; this drives it on demand. | M |
+
+### Phase 2: confidentiality
+
+| # | Item | Effort |
+|---|---|---|
+| Q2.1 | **Re-wrap RSA-wrapped stored keys** under the symmetric path the other key types already use, by a migration at start, and drop the RSA-OAEP write path. Old backups keep the old wrap: say so in the release note. | M |
+| Q2.2 | **ML-KEM certificates.** Issue end-entity certificates for ML-KEM-512/768/1024 public keys. A KEM key cannot sign its own request, so proof of possession needs another route (a challenge the holder decapsulates, or server-side key generation). | L |
+| Q2.3 | **Key delivery with ML-KEM.** Where the product returns a server-generated private key, wrap it with CMS KEMRecipientInfo (RFC 9629) when the requester has an ML-KEM key. | M |
+| Q2.4 | **Require a post-quantum key exchange** where Q0.2 shows the platform can do it: a setting that refuses a signer or database connection negotiated on a classical group. Off by default until the supported platforms all offer it. | M |
+
+### Phase 3: composite certificates (the main focus)
+
+One certificate, one signature field, two signatures inside it: ML-DSA and a classical algorithm.
+A verifier that knows the composite algorithm checks both; the certificate stays sound if either
+one breaks. BouncyCastle 2.7.0 carries the composite object identifiers
+(`id_MLDSA65_ECDSA_P384_SHA512` and the rest) but no composite signer, so the signing and
+verification are ours to write, to RFC 10073.
+
+**Built (Q3.1 to Q3.3):** the library is `ModularCA.Shared/Signing/Composite/`, all eighteen
+algorithms. It passes the RFC's own test vectors for every one of them (keys, PKCS#8, the
+self-signed certificate, and the signature without and with a context), and thirteen are also
+cross-checked against the .NET runtime's implementation.
+
+**Built (Q3.5, first slice):** a composite key travels as a key like any other. `KeyCodec` reads
+and writes it (SubjectPublicKeyInfo, PKCS#8), `SignatureVerification` checks certificates, CRLs
+and requests signed with it, and the signer's key handle signs whole under the key's own
+algorithm name, `MLDSA65-ECDSA-P384-SHA512` (the RFC name without `id-`). Through
+`CaCreationService` a composite root, a composite intermediate and leaves with classical, ML-DSA
+and composite keys are issued and verify; the signer contract holds in process and over gRPC;
+the keystore keeps a composite key as one entry; a PKCS#11 token refuses one. The CA's OCSP and
+timestamp keys are ML-DSA of the matching level.
+
+**Built (Q3.6, second slice):** nothing in the product calls BouncyCastle's key or signature
+factories directly any more; about 130 call sites moved to `KeyCodec` and
+`SignatureVerification`, and `KeyAndSignatureSeamGuardTests` fails on a new direct call (fifteen
+are allowed by name, each with its reason). Under a composite CA, by test: full and delta CRLs
+(the CRL service on PostgreSQL), OCSP by the delegated responder and by the CA key, an OCSP
+request signed with a composite certificate, reissue of a composite-key certificate, CA
+certificate renewal of a root and an intermediate, revocation with back-fill and adoption by
+issuer signature, the journal's records, and the views that name an algorithm.
+
+**Built (Q3.7, third slice):**
+
+- *Requests.* A request over a composite key is verified, both halves, at ACME finalization, EST
+  enroll and re-enroll, CMP (ir, cr, kur, and a message protected by a composite signature) and
+  upload, at a composite, an ML-DSA and a classical CA. A request with either half spoiled gets
+  the protocol's own refusal (`badCSR`, 400, `badPOP`), not a fault. CMC refuses a composite key
+  by name: no standard defines a composite signature in CMS. SCEP refuses a composite CA.
+- *Profiles.* A composite name is one algorithm with no size. A certificate profile's smallest
+  RSA size and the certificate policy's `MinRsaKeySize` hold for the RSA half.
+- *Keys the server generates.* A composite subject key is generated whole, signs its own request
+  and is delivered once as PKCS#12; a renewal with a new key takes the same path.
+- *PKCS#12.* `Pkcs12Codec` writes and reads a post-quantum private key (ML-DSA, SLH-DSA or
+  composite): PBES2 with PBKDF2-HMAC-SHA-256 and AES-256-CBC, an HMAC-SHA-256 MAC, 200,000
+  iterations. The .NET runtime reads the file and `Pkcs12Codec` reads one .NET wrote. A
+  classical key is written as before (BouncyCastle's defaults: 3DES, RC2-40 and a SHA-1 MAC),
+  for the clients that read nothing newer.
+- *The seam.* Eighteen more direct BouncyCastle calls moved (`PrivateKeySignatureFactory`,
+  `CertificationRequests`, `Pkcs12Codec`); the guard now also catches `Asn1SignatureFactory`,
+  `SetPublicKey`, a request built by algorithm name and `Pkcs12Store`.
+- *Setup.* Under a composite root the system signing CA, the timestamp key and the OCSP key are
+  ML-DSA of the composite's level, so the keystore signature and the journal stay ML-DSA.
+- *Remote signer.* CRLs, OCSP, renewal, reissue and revocation for a composite CA run over gRPC;
+  the contract did not change.
+
+**Built (chain validation):** `ManagedChainValidator` checks a post-quantum chain in managed code
+on every platform: every signature through `SignatureVerification` (both halves of a composite
+link), validity, basicConstraints, keyCertSign, pathLenConstraint, name constraints (the
+anchor's included), unknown critical extensions and the required extended key usage, with a
+bounded search. It agrees with the Windows engine on 127 classical chains per key type except
+where the engine is looser than RFC 5280 (a self-signed anchor with no basicConstraints; the
+name constraints of an intermediate CA used as the anchor, which the engine does not apply: a
+weakness of today's classical path, not yet fixed there). A chain is post-quantum when the
+certificate or a trusted CA certificate is; what a peer sends does not choose the engine. Wired
+at certificate sign-in, EST, SCEP renewal, the mutual TLS handshake and middleware, the upstream
+trust policy and the Web TLS check. Revocation of such a chain is this instance's records; a
+caller that requires an online check and has none is refused. A Web TLS certificate the
+platform cannot present is refused before it is written.
+
+**Built (Q3.8, and the refusal lifted):** a new CA may have a composite key; the floor of 3072
+bits for the RSA half stays. The console's CA form, the profile editor, the settings lists, the
+sunset rules, the certificate filter and the detail pages know the algorithm, the setup wizard
+offers a composite root, and the docs say what is true of it. The console offers six
+(`KeyAlgorithmPolicy.ConsoleCompositeAlgorithms`; ML-DSA-65 with ECDSA P-384 is the one
+pre-selected in setup) and the API takes every supported one by name. The six join the seeded
+key algorithms a CA may hold and the seeded signature algorithms, as the SLH-DSA sets do; seeded
+end-entity key lists are unchanged. An install whose profiles predate this is told which
+profile and list to change before a composite intermediate can be made; a composite root needs
+nothing. Setup runs end to end on PostgreSQL with an `MLDSA65-ECDSA-P384-SHA512` root: the node
+starts, serves the root and a CRL, and provisions its web certificate. SCEP is marked classical
+only (Q4.4).
+
+**Still open for composite:**
+
+- **The operating system's TLS stack.** Measured on the development machine (Windows 11, Schannel,
+  .NET 10) with loopback handshakes: a client or server that receives a P-256 certificate signed
+  with ML-DSA-65 or a composite fails the handshake inside the TLS stack, before any callback of
+  ours runs; and .NET cannot present a certificate issued under `MLDSA65-Ed25519-SHA512` or
+  `MLDSA65-RSA3072-PSS-SHA512` at all. So under a post-quantum CA, on that platform, mutual TLS,
+  certificate sign-in and EST with a client certificate cannot complete a handshake, and the
+  console's own certificate cannot be one a browser accepts (Q1.6). Linux with OpenSSL is
+  unmeasured.
+- CMS signed by a composite key (no published standard; the CA's timestamp signer is ML-DSA).
+- The console pages have not been looked at in a browser; the controllers are not driven over
+  HTTP by a test.
+- The setup wizard's own path (`RunFromSetupRequest`) is not run end to end by a test; the
+  PostgreSQL test installs from `bootstrap.yaml`.
+- The compliance scan's weak-RSA check does not look at a composite's RSA half.
+- The classical half of the default composite (P-384 today; the RFC's general recommendation is
+  P-256) and whether the Ed448 refusal for a CA should reach `MLDSA87-Ed448-SHAKE256` are the
+  owner's to decide.
+
+What the RFC fixes:
+
+- The message both halves sign is `M' = Prefix || Label || len(ctx) || ctx || PH(M)`: the prefix
+  is the 32 ASCII bytes `CompositeAlgorithmSignatures2025`, the label is the algorithm's own
+  (`COMPSIG-MLDSA65-ECDSA-P384-SHA512`), the context length is one byte, and the pre-hash is
+  SHA-256, SHA-512 or SHAKE256 by algorithm.
+- ML-DSA signs `M'` with the label as its context; the classical half signs `M'`. Verification
+  succeeds only when both do.
+- Keys and signatures are plain concatenation, ML-DSA first: public key `mldsaPK || tradPK`,
+  private key `mldsaSeed (32 bytes) || tradSK`, signature `mldsaSig || tradSig`.
+- In a certificate the algorithm identifier has no parameters and the raw bytes sit in the bit
+  string. A composite key may sign and nothing else, and neither half may be used on its own or
+  in another composite.
+- The RFC states it gives no backward compatibility: a client that does not know the object
+  identifier cannot validate the certificate at all.
+
+| # | Item | Effort |
+|---|---|---|
+| Q3.1 | **Pin the document.** RFC 10073: its eighteen object identifiers (`1.3.6.1.5.5.7.6.37` to `.54`), labels, prefix and test vectors are recorded in the repository; a test fails when a constant drifts. | S |
+| Q3.2 | **Composite keys.** Generate, encode and parse composite public and private keys (the ML-DSA part and the classical part, as the document lays them out). The keystore holds the pair as one entry, so the two halves cannot be separated or rolled back apart. | M |
+| Q3.3 | **Sign and verify.** The document's construction: the prefix, the label, the context and the pre-hash, then both component signatures, concatenated. Verification requires both. Checked against the document's vectors and against a second implementation (BouncyCastle for Java or OpenSSL with a provider) in a test that can run offline from stored samples. | L |
+| Q3.4 | **Which combinations.** The library implements every RFC 10073 combination BouncyCastle can carry; the console offers a short list. Proposed: ML-DSA-65 with ECDSA P-256 (the RFC's general recommendation, §10.4) or P-384, ML-DSA-87 with ECDSA P-384, ML-DSA-65 with Ed25519, and ML-DSA-65 with RSA-3072-PSS or RSA-4096-PSS for estates that are RSA only. | S |
+| Q3.5 | **Through the signer.** `SignatureAlgorithm`, the signing service contract, the gRPC signer and the journal's known-algorithm list take the composite names; one signing call produces the whole composite signature inside the signer, so no half ever leaves it. | M |
+| Q3.6 | **Everything a CA signs.** Certificates, CRLs and delta CRLs, OCSP responses, timestamp tokens, CMP protection, the keystore file signature and journal checkpoints under a composite CA. Each is a row in the Q0.1 lane. | L |
+| Q3.7 | **Requests.** A certificate request signed with a composite key is verified (both halves) at every entry point: the console, the API, EST, CMP and ACME finalization. | M |
+| Q3.8 | **Console and docs.** Composite in the CA creation form, the profile key lists, the algorithm policy and the certificate detail view (both component algorithms shown), with the experimental label and the client-support warning. | M |
+| Q3.9 | **Migration with composite.** Q1.1 and Q1.2 accept a composite key as the new key, so an existing classical CA can re-key straight to composite. Only clients that know the composite algorithm validate under the new key; the rollover certificates carry the others until they are updated. | (in Q1.1) |
+
+### Phase 4: protocols at the edge (as each ecosystem moves)
+
+| # | Item | Waits on |
+|---|---|---|
+| Q4.1 | ACME account keys with ML-DSA | The JOSE algorithm registration and at least one client |
+| Q4.2 | DPoP with ML-DSA; passkeys with a post-quantum COSE algorithm | Browsers (WebCrypto) and authenticators |
+| Q4.3 | SSH CA with `ssh-mldsa-*` or the composite key type | An OpenSSH release that ships one; the IETF drafts are active |
+| Q4.4 | **SCEP end of life.** Mark SCEP as classical-only in the console and the docs now, refuse it under a post-quantum CA with a clear error (it is refused for non-RSA CAs already), and point devices to EST or CMP | Nothing |
+| Q4.5 | EST and CMP with post-quantum client certificates and signature protection | Q0.1 says what already works |
+| Q4.6 | Windows autoenrollment templates with post-quantum keys | Windows clients |
+
+### Phase 5: the product's own trust
+
+| # | Item | Waits on |
+|---|---|---|
+| Q5.1 | Node to signer mutual TLS on post-quantum certificates | `SslStream` support on the bundled runtime; Q0.1 measures it |
+| Q5.2 | Console web TLS: keep RSA or ECDSA while browsers require it; shorten its lifetime and add a post-quantum certificate the day one browser accepts it | Browsers |
+| Q5.3 | HSM: ML-DSA, SLH-DSA and ML-KEM through PKCS#11 3.2 mechanisms | HSMs that implement 3.2; test with a software token that does |
+| Q5.4 | **Re-anchor the journal.** A post-quantum checkpoint key countersigns the chain written under a classical key, so history before the change stays provable | Q1.3 |
+| Q5.5 | **Long-lived signatures.** A way to re-timestamp existing timestamp tokens and to archive-timestamp audit exports under a post-quantum TSA | Q0.1 |
+| Q5.6 | Signed backups and keystore files under the new system key | Q1.3 |
+
+## Order of work
+
+All of it is 0.4.7. The order, each step building on the one before:
+
+1. **Q0.1 and Q0.4**, the test lane and the size check, with ML-DSA and SLH-DSA hierarchies.
+2. **Phase 3, composite:** Q3.1 to Q3.5, then Q3.6 to Q3.8 as rows of the lane.
+3. **Q2.1**, the re-wrap of RSA-wrapped stored keys: small, and the one place data is exposed now.
+4. **Phase 1, migration:** re-key and cross-certification, taking composite keys from the start,
+   then the ML-DSA-65 default once Q1.6 is decided.
+5. **Q0.2 and Q0.3**, the TLS measurement and the readiness report.
+6. **The rest of Phase 2:** ML-KEM certificates and key delivery, the key-exchange requirement.
+7. **Q4.4 and Q4.5:** SCEP marked classical-only; EST and CMP under post-quantum and composite.
+8. **Phase 5:** the journal re-anchor, long-lived signatures, signed backups, PKCS#11 3.2.
+9. **Phase 4 items that wait on others** ship when their ecosystem does; until then the product
+   reports them as classical in the readiness report.
+
+## Outside dependencies to watch
+
+| What | State when written | Check |
+|---|---|---|
+| ML-DSA in X.509 | RFC 9881, October 2025 | Done |
+| SLH-DSA and ML-KEM in X.509 | Believed published as RFCs; numbers not confirmed here | rfc-editor.org |
+| Composite ML-DSA | **RFC 10073**, November 2026 (was `draft-ietf-lamps-pq-composite-sigs-19`); object identifiers present in BouncyCastle 2.7.0, no signer | The RFC's errata page; Q3.1 pins it |
+| .NET 10 | `MLKem` is stable; `MLDsa`, `SlhDsa` and `CompositeMLDsa` are marked experimental; Linux needs OpenSSL 3.5 or later, Windows needs a CNG with post-quantum support | Each runtime update |
+| TLS hybrid key exchange | Offered by OpenSSL 3.5 and by recent Windows updates; behavior under `SslStream` not confirmed | Q0.2 |
+| PKCS#11 3.2 | Defines ML-DSA, SLH-DSA and ML-KEM mechanisms; HSM support is arriving unevenly | Vendor release notes |
+| OpenSSH | Drafts for `ssh-mldsa-44/65/87` and for composite keys; no shipped release confirmed | OpenSSH release notes |
+| BouncyCastle | 2.7.0 in use; provides ML-DSA, SLH-DSA, ML-KEM (engine, encapsulation, `KemRecipientInfo`) and the composite object identifiers | Each update, for a composite signer to check ours against |
+
+## Decisions
+
+Made by the owner on 2026-12-03:
+
+1. **Scope of 0.4.7: all of it.** Every phase above.
+2. **ML-DSA-65 is the standard default** for new installs and new CAs. **Built, not forced yet:**
+   the default ships behind a setting that is off, so an install keeps today's classical default
+   until the owner turns it on. Q1.6 no longer blocks the work, only the switch.
+3. **ML-DSA and SLH-DSA are both options,** at every level of a hierarchy.
+4. **Composite is the main focus,** and the composite signer is ours to build (BouncyCastle
+   2.7.0 has none). Parallel issuance (two certificates per request) is not built.
+5. **0.4.6 stays separate.** Its changelog sections remain as they are, apart from 0.4.7's.
+
+Still open:
+
+- **Q1.6, the console's certificate under a post-quantum root:** a classical CA kept for the
+  console only, an operator-supplied certificate by default, or a public ACME certificate.
+- **Whether composite becomes the default later** in place of ML-DSA-65, once clients validate
+  it.
+- **A composite CA's timestamp signer.** A timestamp token is a CMS signed message, and RFC 10073
+  covers X.509 only; composite in CMS is a separate IETF document that is not yet an RFC. Until
+  it is, a composite CA's timestamp signer (and anything else that signs CMS) would use ML-DSA of
+  the matching level. To confirm.
+- **The classical half of the default composite:** ECDSA P-256 (the RFC's recommendation) or
+  P-384 (Q3.4).
+
+## Not planned
+
+- A hybrid or combined scheme of our own, or a composite combination the IETF document does not
+  define.
+- Parallel issuance of a classical and a post-quantum certificate for one request.
+- Stateful hash-based signatures (LMS, XMSS): the state handling does not fit a CA that restores
+  from backup.
+- Algorithms outside FIPS 203, 204 and 205 until a standard and a library exist.

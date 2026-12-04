@@ -7,6 +7,7 @@ using ModularCA.Shared.Enrollment;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Composite;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.Cmp;
@@ -765,9 +766,15 @@ public class CmpService : ICmpService, IEnrollmentProtocol
             "1.3.101.112",           // Ed25519
             "1.3.101.113",           // Ed448
         };
+        // ML-DSA and SLH-DSA, pure variants.
+        allowedSigAlgs.UnionWith(KeyAlgorithmPolicy.PostQuantumOids);
 
         var sigOid = header.ProtectionAlg.Algorithm.Id;
-        if (!allowedSigAlgs.Contains(sigOid))
+        // Composite ML-DSA (RFC 10073): every algorithm the library signs and verifies.
+        var compositeSigAlg = CompositeMlDsaAlgorithm.FindByOid(sigOid);
+        if (compositeSigAlg is { IsSupported: false })
+            return $"Unsupported CMP signature algorithm: {compositeSigAlg.ProductName}";
+        if (compositeSigAlg is null && !allowedSigAlgs.Contains(sigOid))
             return $"Unsupported CMP signature algorithm: {sigOid}";
 
         // Extract signing cert from extraCerts. BouncyCastle's PkiMessage exposes extraCerts
@@ -812,7 +819,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
 
         try
         {
-            signingCert.Verify(caCert.GetPublicKey());
+            SignatureVerification.VerifyCertificate(signingCert, KeyCodec.PublicKeyOf(caCert));
         }
         catch
         {
@@ -840,14 +847,15 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         try
         {
             var sigAlgName = CertificateUtil.NormalizeSigAlgName(sigOid);
-            var signer = SignerUtilities.GetSigner(sigAlgName);
-            signer.Init(false, signingCert.GetPublicKey());
 
             var protectedPart = new DerSequence(header, body).GetDerEncoded();
-            signer.BlockUpdate(protectedPart, 0, protectedPart.Length);
 
             var sigBytes = request.Protection.GetBytes();
-            if (!signer.VerifySignature(sigBytes))
+            // A composite signature is named with its parameters absent, and both halves verify or neither counts.
+            var verified = compositeSigAlg is not null
+                ? SignatureVerification.VerifyRaw(header.ProtectionAlg, KeyCodec.PublicKeyOf(signingCert), protectedPart, sigBytes)
+                : SignatureVerification.VerifyRaw(sigAlgName, KeyCodec.PublicKeyOf(signingCert), protectedPart, sigBytes);
+            if (!verified)
                 return "Protected-part signature did not verify.";
         }
         catch (Exception ex)
@@ -1957,7 +1965,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
             builder.AddCmpCertificate(reqCtx.SignerIssuerCert);
 
         // Sign through the signer with the algorithm the signing key's type calls for
-        var sigAlg = CertificateUtil.NormalizeSigAlgName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(caCert.GetPublicKey()));
+        var sigAlg = CertificateUtil.NormalizeSigAlgName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(KeyCodec.PublicKeyOf(caCert)));
         var sigFactory = new SigningServiceSignatureFactory(_signer, caKey.Key, SignatureAlgorithm.FromName(sigAlg), caKey.Context);
         var protectedMsg = builder.Build(sigFactory);
 
@@ -2272,7 +2280,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         var caKeys = await _signer.ListKeysAsync(new SigningContext(SignerCaller, SigningPurpose.Cmp, null, null));
         foreach (var signer in _keystore.GetSigners())
         {
-            var spki = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(signer.PublicCertificate.GetPublicKey()).GetDerEncoded();
+            var spki = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(signer.PublicCertificate)).GetDerEncoded();
             var info = caKeys.FirstOrDefault(k => k.Kind == KeyKind.Ca && k.CaId != null && k.PublicKeyDer.AsSpan().SequenceEqual(spki));
             if (info != null)
                 return (signer.PublicCertificate, new CmpSignerKey(info.Key, SigningContext.ForCa(SignerCaller, SigningPurpose.Cmp, info.CaId!.Value, info.SpaceId)), null);
@@ -2298,8 +2306,54 @@ public class CmpService : ICmpService, IEnrollmentProtocol
             "1.2.840.10045.2.1" => ("ECDSA", EstimateEcKeySize(publicKeyInfo, logger)),
             "1.3.101.112" => ("Ed25519", "256"),
             "1.3.101.113" => ("Ed448", "456"),
+            _ when KeyAlgorithmPolicy.PostQuantumOids.Contains(algOid) => (PostQuantumKeyName(publicKeyInfo, logger), "0"),
+            _ when CompositeMlDsaAlgorithm.FindByOid(algOid) is { } composite => (CompositeKeyName(composite, publicKeyInfo, logger), "0"),
             _ => throw new InvalidOperationException($"Unsupported key algorithm OID '{algOid}' in CMP request")
         };
+    }
+
+    /// <summary>
+    /// The product name of a Composite ML-DSA key ("MLDSA65-ECDSA-P384-SHA512"), which is the one
+    /// name the request row records for it: a composite key has no size or curve of its own. A
+    /// key that names a composite algorithm and does not decode as one, or one of an algorithm
+    /// the library does not support, is refused.
+    /// </summary>
+    /// <param name="composite">The algorithm the SubjectPublicKeyInfo names.</param>
+    /// <param name="publicKeyInfo">The key to name.</param>
+    /// <param name="logger">Where a parse failure is reported, when there is one to report it to.</param>
+    private static string CompositeKeyName(CompositeMlDsaAlgorithm composite, SubjectPublicKeyInfo publicKeyInfo, Microsoft.Extensions.Logging.ILogger? logger)
+    {
+        try
+        {
+            if (composite.IsSupported && KeyCodec.PublicKey(publicKeyInfo) is CompositeMlDsaPublicKey key)
+                return KeyAlgorithmPolicy.DetectKeyAlgorithm(key);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "CMP could not parse a Composite ML-DSA SubjectPublicKeyInfo; rejecting the request.");
+        }
+        throw new InvalidOperationException($"Unable to read the {composite.ProductName} public key in the CMP request.");
+    }
+
+    /// <summary>
+    /// The parameter set of an ML-DSA or SLH-DSA key ("ML-DSA-65", "SLH-DSA-SHA2-128F"), read from
+    /// the key itself. A key that does not parse as one is refused.
+    /// </summary>
+    /// <param name="publicKeyInfo">The key to name.</param>
+    /// <param name="logger">Where a parse failure is reported, when there is one to report it to.</param>
+    private static string PostQuantumKeyName(SubjectPublicKeyInfo publicKeyInfo, Microsoft.Extensions.Logging.ILogger? logger)
+    {
+        try
+        {
+            var name = KeyAlgorithmPolicy.DetectKeyAlgorithm(KeyCodec.PublicKey(publicKeyInfo));
+            if (name.StartsWith("ML-DSA-", StringComparison.Ordinal) || name.StartsWith("SLH-DSA-", StringComparison.Ordinal))
+                return name;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "CMP could not parse a post-quantum SubjectPublicKeyInfo; rejecting the request.");
+        }
+        throw new InvalidOperationException("Unable to read the post-quantum public key in the CMP request.");
     }
 
     /// <summary>
@@ -2315,7 +2369,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     {
         try
         {
-            var keyParams = PublicKeyFactory.CreateKey(publicKeyInfo);
+            var keyParams = KeyCodec.PublicKey(publicKeyInfo);
             if (keyParams is Org.BouncyCastle.Crypto.Parameters.RsaKeyParameters rsa)
                 return rsa.Modulus.BitLength.ToString();
             throw new InvalidOperationException(
@@ -2451,13 +2505,9 @@ public class CmpService : ICmpService, IEnrollmentProtocol
                     if (pubKeyInfo == null)
                         return (false, "CertTemplate has no public key for POP verification.", FailBadPop);
 
-                    var pubKey = PublicKeyFactory.CreateKey(pubKeyInfo);
-                    var sigAlgName = CertificateUtil.NormalizeSigAlgName(algId.Algorithm.Id);
+                    var pubKey = KeyCodec.PublicKey(pubKeyInfo);
 
-                    var signer = SignerUtilities.GetSigner(sigAlgName);
-                    signer.Init(false, pubKey);
-                    signer.BlockUpdate(certReqDer, 0, certReqDer.Length);
-                    return signer.VerifySignature(signature)
+                    return SignatureVerification.VerifyRaw(algId, pubKey, certReqDer, signature)
                         ? (true, null, 0)
                         : (false, "POP signature verification failed.", FailBadPop);
                 }

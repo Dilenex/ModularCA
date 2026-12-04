@@ -235,9 +235,16 @@ public class EstService : IEstService, IEnrollmentProtocol
         {
             parsedCsr = CertificateUtil.ParseCsr(csrPem);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is RequestValidationException or InvalidOperationException)
         {
             parseFailure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+        }
+        catch (Exception ex)
+        {
+            // Whatever the ASN.1 or key decoding threw (a Composite ML-DSA key that does not decode
+            // throws InvalidKeyException), the request is one that cannot be read: a 400, not a fault.
+            parseFailure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(
+                new InvalidRequestException($"The CSR could not be read ({ex.GetType().Name})."));
         }
 
         // Set by the identity binding when the caller authenticated with a username; the SAN
@@ -539,10 +546,13 @@ public class EstService : IEstService, IEnrollmentProtocol
         }
 
         // 1. Verify the client certificate is not expired
+        // X509Certificate2 gives its validity in local time; everything below is in UTC.
         var now = DateTime.UtcNow;
-        if (now > clientCert.NotAfter)
+        var certNotBefore = clientCert.NotBefore.ToUniversalTime();
+        var certNotAfter = clientCert.NotAfter.ToUniversalTime();
+        if (now > certNotAfter)
             await ThrowReenrollRejectedAsync("Client certificate has expired and cannot be used for re-enrollment.", caLabel, sourceIp, clientCert);
-        if (now < clientCert.NotBefore)
+        if (now < certNotBefore)
             await ThrowReenrollRejectedAsync("Client certificate is not yet valid.", caLabel, sourceIp, clientCert);
 
         // 2-3. Prove the target CA issued this certificate, and that it has not been revoked.
@@ -551,8 +561,8 @@ public class EstService : IEstService, IEnrollmentProtocol
             reason => ThrowReenrollRejectedAsync(reason, caLabel, sourceIp, clientCert));
 
         // 4. Only allow re-enrollment within the last 30% of the validity period
-        var totalValidity = clientCert.NotAfter - clientCert.NotBefore;
-        var renewalWindowStart = clientCert.NotBefore + TimeSpan.FromTicks((long)(totalValidity.Ticks * 0.70));
+        var totalValidity = certNotAfter - certNotBefore;
+        var renewalWindowStart = certNotBefore + TimeSpan.FromTicks((long)(totalValidity.Ticks * 0.70));
         if (now < renewalWindowStart)
             await ThrowReenrollRejectedAsync(
                 $"Re-enrollment is only allowed within the renewal window (last 30% of validity). " +
@@ -736,11 +746,14 @@ public class EstService : IEstService, IEnrollmentProtocol
             // required, revocation is still caught by the database gate immediately below.
             // When it is, the CA's own issuers are handed over as well, where this instance
             // holds them, so the check has a complete chain to run on under an intermediate CA.
+            // A post-quantum chain is validated in managed code and cannot be checked online; the
+            // database gate below is then what decides its revocation, which the flag says.
             var requireRevocationCheck = (await _securityPolicy.GetAsync()).RequireMtlsOcspCheck;
             using var anchorIssuers = await ModularCA.Core.Helpers.AnchorIssuerPath.LoadAsync(
                 _db, caCertEntity!, requireRevocationCheck);
             if (!X509ChainValidationUtil.ValidateAgainstAnchor(
-                    clientCert, anchorCert, anchorIssuers.Certificates, requireRevocationCheck, out var chainErrors))
+                    clientCert, anchorCert, anchorIssuers.Certificates, requireRevocationCheck,
+                    revocationDecidedByCallerRecords: true, out var chainErrors))
             {
                 _logger.LogWarning(
                     "EST chain validation failed for subject '{Subject}' against CA '{CaSubject}': {ChainErrors}",

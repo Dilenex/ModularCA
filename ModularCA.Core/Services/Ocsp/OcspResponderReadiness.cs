@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using ModularCA.Database;
 using ModularCA.Shared.Enrollment;
 using ModularCA.Shared.Interfaces;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.X509;
@@ -58,7 +59,7 @@ public static class OcspResponderRules
             return "The responder certificate was not issued by this CA.";
         try
         {
-            responder.Verify(ca.GetPublicKey());
+            SignatureVerification.VerifyCertificate(responder, KeyCodec.PublicKeyOf(ca));
         }
         catch (Exception)
         {

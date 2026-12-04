@@ -6,7 +6,7 @@ import {
     KEY_FAMILIES, PRESETS, RSA_PSS_DEFAULT, RSA_SIGNATURE_GRID,
     type KeyFamily, type KeyPolicyLists, type KeyPolicyState,
     applyPreset, describePolicy, hashLabel, parentAllows, problems as findProblems, setAlgorithms, setFamily, setMode, setSignature, setSize,
-    highComputeNotice, sizeLabel, variantLabel, type KeyPolicyDescription,
+    COMPOSITE_PROFILE_WARNING, familyNote, highComputeNotice, sizeLabel, variantLabel, type KeyPolicyDescription,
 } from './keyPolicy';
 
 export interface ParentKeyPolicy {
@@ -63,11 +63,11 @@ export const KeyPolicyEditor: React.FC<{
         <div className="mt-2 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1.5">
             {KEY_FAMILIES.map((fam) => (
                 <React.Fragment key={fam.id}>
-                    <span className="text-xs text-ink-muted">{fam.label}{fam.postQuantum ? ' (post-quantum)' : ''}</span>
+                    <span className="text-xs text-ink-muted">{fam.label}{familyNote(fam) ? ` (${familyNote(fam)})` : ''}</span>
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
                         {fam.algorithms.map((a) => (
                             <CheckboxRow key={a} checked={s.algorithms.includes(a) && allowed('algorithms', a)}
-                                option={{ value: a, label: a, disabled: !allowed('algorithms', a), disabledReason: notAllowed }}
+                                option={{ value: a, label: fam.experimental ? variantLabel(fam, a) : a, disabled: !allowed('algorithms', a), disabledReason: notAllowed }}
                                 onChange={(v) => onChange(setAlgorithms(s, [a], v, parentLists))} />
                         ))}
                     </div>
@@ -92,8 +92,8 @@ export const KeyPolicyEditor: React.FC<{
                         <TriCheckbox checked={on} mixed={on && ticked.length < fam.algorithms.filter((a) => allowed('algorithms', a)).length}
                             disabled={!famEnabled} onChange={(v) => onChange(setFamily(s, fam.id, v, parentLists))} />
                         <span className="text-sm font-medium text-ink">{fam.label}</span>
-                        {variantText && !(on && multi) && <span className="text-xs text-ink-muted">{variantText}</span>}
-                        {fam.postQuantum && <span className="text-xs text-ink-muted">(post-quantum)</span>}
+                        {variantText && !(on && multi) && !fam.experimental && <span className="text-xs text-ink-muted">{variantText}</span>}
+                        {familyNote(fam) && <span className="text-xs text-ink-muted">({familyNote(fam)})</span>}
                         {!famEnabled && <span className="sr-only">{notAllowed}</span>}
                     </label>
                 </legend>
@@ -110,6 +110,7 @@ export const KeyPolicyEditor: React.FC<{
                                     ))}
                                 </div>
                                 {highComputeNotice(ticked) && <p className="mt-1 text-xs text-warn">{highComputeNotice(ticked)}</p>}
+                                {fam.experimental && <p className="mt-1 text-xs text-warn">{COMPOSITE_PROFILE_WARNING}</p>}
                             </fieldset>
                         )}
                         {full && fam.sizes.length > 0 && (
@@ -220,7 +221,7 @@ const PolicyDescription: React.FC<{ d: KeyPolicyDescription; anyText: string }> 
             {d.families.map((f) => (
                 <div key={f.family}>
                     <div className="font-medium text-ink">
-                        {f.family}{f.postQuantum && <span className="ml-1.5 text-xs font-normal text-ink-muted">post-quantum</span>}
+                        {f.family}{familyNote(f) && <span className="ml-1.5 text-xs font-normal text-ink-muted">{familyNote(f)}</span>}
                     </div>
                     <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-0.5 pl-3 text-ink">
                         {f.variants.length > 0 && (f.sizes || f.signatures) && (<><dt className="text-xs text-ink-muted">Variants</dt><dd>{f.variants.join(', ')}</dd></>)}
@@ -231,7 +232,7 @@ const PolicyDescription: React.FC<{ d: KeyPolicyDescription; anyText: string }> 
                 </div>
             ))}
             {d.extras.length > 0 && (
-                <div className="text-xs text-ink-muted">Also stored, not recognized: <span className="data-mono">{d.extras.join(', ')}</span></div>
+                <div className="text-xs text-ink-muted">Also stored, not offered by the editor: <span className="data-mono">{d.extras.join(', ')}</span></div>
             )}
         </div>
     );
