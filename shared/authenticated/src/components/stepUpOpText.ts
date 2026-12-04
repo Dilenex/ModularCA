@@ -34,6 +34,7 @@ const TEXT: Record<string, string> = {
     'undo-retire-cert': "Undo a certificate's retirement, so it can be renewed again",
     'revoke-self-cert': 'Revoke one of your own certificates',
     'reissue-cert': 'Reissue a certificate with a new key',
+    'bulk-reissue': 'Run a bulk reissue plan: reissue every certificate the plan lists',
     'export-cert': 'Export a certificate and its private key',
     'update-cert-acl': 'Change who may access a certificate',
     'create-user': 'Create a user account',

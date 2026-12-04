@@ -113,7 +113,12 @@ public sealed class SignerBootstrap
     /// <param name="scopes">Opens database scopes of the signer's own.</param>
     /// <param name="audit">Where the signer records its decisions.</param>
     /// <param name="logger">Logger.</param>
-    /// <param name="keyWrapping">The passphrase non-RSA key wraps are derived from, for unwrapping a stored end-entity key.</param>
+    /// <param name="keyWrapping">
+    /// The keystore's secondary passphrase, from which the wrap of a stored end-entity key and,
+    /// with the keystore key, the key of a sealed secret are derived. Null takes it from where
+    /// the unlock took it, <paramref name="yamlPath"/> and the environment variable, when the
+    /// keystores are unlocked: a signer that unlocked a keystore has its passphrase.
+    /// </param>
     /// <param name="failClosedOnAuditFailure">Whether a decision the audit cannot record is refused; the signer role's setting, false in process.</param>
     /// <param name="journal">
     /// Where the signer's issuance journal is and how its checks behave, or null for a signer
@@ -151,7 +156,7 @@ public sealed class SignerBootstrap
             logger,
             unlocked: Unlocked,
             backend: _backend,
-            keyWrapping: keyWrapping,
+            keyWrapping: keyWrapping ?? (Unlocked ? Config.KeystoreKeyWrappingPassphraseProvider.TryCreate(yamlPath) : null),
             failClosedOnAuditFailure: failClosedOnAuditFailure,
             hsmKeyRefusals: _hsmRefusals,
             journal: signerJournal);

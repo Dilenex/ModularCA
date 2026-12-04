@@ -172,7 +172,35 @@ export const adminConfiguration: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
         ],
         responseDescription: 'Update confirmation. Rejects MinRsaKeySize < 2048 or MaxValidityDays < 1.',
-        notes: 'While the policy is enabled, MinRsaKeySize blocks issuance for an RSA key under it. From 0.4.7 it applies to the RSA half of a Composite ML-DSA key too, whose size the algorithm\'s name fixes: with MinRsaKeySize at 3072, MLDSA44-RSA2048-PSS-SHA256 is refused and MLDSA65-RSA3072-PSS-SHA512 is not. A composite with an ECDSA or Ed25519 half is not affected.',
+        notes: 'While the policy is enabled, MinRsaKeySize blocks issuance for an RSA key under it. From 0.4.7 it applies to the RSA half of a Composite ML-DSA key too, whose size the algorithm\'s name fixes: with MinRsaKeySize at 3072, MLDSA44-RSA2048-PSS-SHA256 is refused and MLDSA65-RSA3072-PSS-SHA512 is not. A composite with an ECDSA or Ed25519 half is not affected. From 0.4.7 an entry of forbiddenAlgorithms names a signature algorithm (SHA1withRSA), a key algorithm (RSA) or a key algorithm and size (RSA-2048, ECDSA-P-256), and an entry or a sunset rule may start with CA: or EndEntity: to apply to CA certificates or to end-entity certificates only (CA:RSA, EndEntity:RSA:2031-01-01); with no scope it applies to every certificate, as before. The rules look at the certificate\'s own key and the signature on its request, not at the key of the CA that signs it, and they apply to a new root CA and to the certificates a CA issues to itself. A colon that follows no scope is refused with 400. defaultKeyFamily in the body is not read: use PUT /api/v1/admin/config/default-key-family.',
+    },
+    {
+        method: 'PUT',
+        path: '/api/v1/admin/config/default-key-family',
+        summary: 'Set which key a form pre-selects and a CA creation request gets when it names none: Classical or PostQuantum (ML-DSA-65). Requires step-up MFA.',
+        auth: 'Authorize (SystemAdmin)',
+        category: 'Admin Configuration',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
+        ],
+        requestBody: [
+            { name: 'defaultKeyFamily', type: 'string', required: true, description: 'Classical or PostQuantum, spelled so.' },
+        ],
+        responseDescription: 'Update confirmation with the value. 400 for any other value; nothing is saved.',
+        notes: 'Added in 0.4.7. The setting is CertPolicy.DefaultKeyFamily, Classical unless set. PostQuantum makes ML-DSA-65 the key of a new root or intermediate CA whose request names no keyAlgorithm, and the key a certificate request form pre-selects where the profiles accept it; a profile that does not accept ML-DSA-65 keeps its own first key. It is a default and not a rule: it refuses nothing, changes no profile, no existing CA and no certificate, and applies whether or not the certificate policy is enabled. The console\'s Web TLS certificate and the SSH CAs stay classical. With a post-quantum root, no browser can validate the console\'s own certificate, and on Windows certificate sign-in and mutual TLS do not complete. Applies at once.',
+    },
+    {
+        method: 'GET',
+        path: '/api/v1/admin/config/certificate-policy/presets',
+        summary: 'List the post-quantum presets of the algorithm policy: the entries each adds to the forbidden-algorithm list and to the sunset rules.',
+        auth: 'Authorize (SystemAdmin)',
+        category: 'Admin Configuration',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'classicalAlgorithms, and presets: each with id, forbiddenAlgorithms (entries to add) and sunsetAlgorithms (rules to add, each without its date).',
+        notes: 'Added in 0.4.7. Reading it changes nothing: a preset is a fill the console\'s policy editor adds to the two lists, and it is saved with PUT /api/v1/admin/config/certificate-policy. post-quantum-only adds every classical algorithm name to forbiddenAlgorithms: RSA, ECDSA, Ed25519 and Ed448, each RSA size and ECDSA curve, and the classical signature algorithms. post-quantum-cas adds the same names with CA: to forbiddenAlgorithms, and with EndEntity: to algorithmSunsetRules, where each takes :YYYY-MM-DD, the date from which classical end-entity certificates are refused. The names come from the lists the profiles are seeded with. ML-DSA, SLH-DSA and Composite ML-DSA are not named: a composite counts as post-quantum. Once saved, the policy also refuses the certificates a classical CA issues to itself (OCSP responder, timestamp and CMP signer) and the console\'s Web TLS certificate, which is RSA or ECDSA by rule: post-quantum-only at once, post-quantum-cas from the date.',
     },
     {
         method: 'PUT',

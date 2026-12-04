@@ -388,7 +388,7 @@ public sealed class HubInventoryTests : IDisposable
         var state = new SignerContactState();
         IHealthCheck Check(ISigningService signer) => (IHealthCheck)Activator.CreateInstance(
             ApiAssembly.TypeNamed("ModularCA.API.HealthChecks.ModularCAHealthCheck"),
-            db, keystore, signer, new ApiCertificateProvider(), new SystemConfig(), null, null, state)!;
+            db, keystore, signer, new ApiCertificateProvider(), new SystemConfig(), null, null, state, null)!;
 
         Assert.Null(state.Last);
         var before = DateTime.UtcNow;

@@ -53,10 +53,25 @@ public class SetupRootCa
 
     /// <summary>
     /// Key algorithm: RSA, ECDSA, Ed25519, ML-DSA, SLH-DSA, or a Composite ML-DSA algorithm by its
-    /// product name (e.g. <c>MLDSA65-ECDSA-P384-SHA512</c>), which has no key size.
+    /// product name (e.g. <c>MLDSA65-ECDSA-P384-SHA512</c>), which has no key size. Left out, it
+    /// is the default of <see cref="DefaultKeyFamily"/>: ECDSA, or ML-DSA-65
+    /// (<see cref="ModularCA.Shared.Utils.KeyFamilyDefaults.SetupRootKey"/>).
     /// </summary>
     [System.Text.Json.Serialization.JsonPropertyName("keyAlgorithm")]
-    public string Algorithm { get; set; } = "ECDSA";
+    public string Algorithm
+    {
+        get => _algorithm ?? ModularCA.Shared.Utils.KeyFamilyDefaults.SetupRootKey(DefaultKeyFamily).Algorithm;
+        set => _algorithm = value;
+    }
+    private string? _algorithm;
+
+    /// <summary>
+    /// What the instance pre-selects for keys from then on, written to
+    /// <c>CertPolicy.DefaultKeyFamily</c> at the end of setup: <c>Classical</c> (the default) or
+    /// <c>PostQuantum</c>. It also decides the root key when <see cref="Algorithm"/> is left out.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+    public ModularCA.Shared.Models.Config.DefaultKeyFamily DefaultKeyFamily { get; set; } = ModularCA.Shared.Models.Config.DefaultKeyFamily.Classical;
 
     /// <summary>
     /// Key size / parameter set. String-typed so it can carry the full range of algorithm
@@ -70,8 +85,17 @@ public class SetupRootCa
     /// </list>
     /// Bootstrap readers convert this to the int form expected by
     /// <c>CertificateRequestModel.KeySize</c> via <see cref="SetupKeySizeParser.ParseToInt"/>.
+    /// Left out, it is <c>"384"</c>, or the size of the default key when <see cref="Algorithm"/>
+    /// is left out too.
     /// </summary>
-    public string? KeySize { get; set; } = "384";
+    public string? KeySize
+    {
+        get => _keySizeGiven ? _keySize
+            : _algorithm == null ? ModularCA.Shared.Utils.KeyFamilyDefaults.SetupRootKey(DefaultKeyFamily).KeySize : "384";
+        set { _keySize = value; _keySizeGiven = true; }
+    }
+    private string? _keySize;
+    private bool _keySizeGiven;
 
     /// <summary>CA certificate validity in years.</summary>
     public int ValidityYears { get; set; } = 10;
@@ -444,9 +468,10 @@ public static class SetupKeySizeParser
 
         if (upper == "SLH-DSA" && !string.IsNullOrWhiteSpace(keySize))
         {
-            // Accept the SHA2 variants "128f" / "128s" / "192f" / "192s" / "256f" / "256s": the
-            // sets profiles are seeded with (KeyAlgorithmPolicy.SeededSlhDsaSets).
-            var set = "SLH-DSA-SHA2-" + keySize.Trim().ToUpperInvariant();
+            // A SHA2 variant is "128f" to "256s" and a SHAKE variant "shake-128f" to "shake-256s":
+            // the sets profiles are seeded with (KeyAlgorithmPolicy.SeededSlhDsaSets).
+            var variant = keySize.Trim().ToUpperInvariant();
+            var set = "SLH-DSA-" + (variant.StartsWith("SHAKE-", StringComparison.Ordinal) ? variant : "SHA2-" + variant);
             return ModularCA.Shared.Utils.KeyAlgorithmPolicy.SeededSlhDsaSets.Contains(set) ? set : "SLH-DSA-SHA2-128F";
         }
 

@@ -269,14 +269,45 @@ public sealed class CompositeBootstrapTests : IDisposable
     }
 
     /// <summary>
-    /// A root that is not composite gets what it always got: a system signing CA of the root's
-    /// own algorithm and size, and ECDSA P-256 helper keys.
+    /// An ML-DSA or SLH-DSA root gets a system signing CA of its own algorithm, as always, and
+    /// helper keys of its own parameter set. Before 0.4.7 its timestamp and OCSP keys were ECDSA
+    /// P-256, which a break of classical algorithms would forge under a post-quantum root.
+    /// </summary>
+    [Theory]
+    [InlineData("ML-DSA", "65", "ML-DSA-65", 65)]
+    [InlineData("ML-DSA-87", null, "ML-DSA-87", 0)]
+    [InlineData("ML-DSA-44", null, "ML-DSA-44", 0)]
+    [InlineData("SLH-DSA", "192f", "SLH-DSA-SHA2-192F", 192)]
+    [InlineData("SLH-DSA-SHAKE-128F", "shake-128f", "SLH-DSA-SHAKE-128F", 128)]
+    public void Setup_for_an_ml_dsa_or_slh_dsa_root_makes_its_helper_keys_of_the_root_s_own_set(string algorithmAsEntered, string? keySizeAsEntered, string systemAlgorithm, int systemKeySize)
+    {
+        var rootAlgorithm = SetupKeySizeParser.ResolveAlgorithm(algorithmAsEntered, keySizeAsEntered);
+        var rootKeySize = SetupKeySizeParser.ParseToInt(algorithmAsEntered, keySizeAsEntered);
+        var rootKeys = KeyAlgorithmPolicy.GenerateKeyPair(rootAlgorithm, rootKeySize);
+
+        foreach (var rootKey in new[] { rootKeys.Private, rootKeys.Public })
+        {
+            Assert.Equal((systemAlgorithm, systemKeySize), BootstrapCertCreator.SystemSigningKeyFor(rootKey, rootAlgorithm, rootKeySize));
+            Assert.Equal(systemAlgorithm, KeyAlgorithmPolicy.DetectKeyAlgorithm(BootstrapCertCreator.GenerateInfrastructureKeyPair(rootKey).Public));
+        }
+
+        var made = RunSetupFor(algorithmAsEntered, keySizeAsEntered);
+        Assert.Equal(systemAlgorithm, KeyAlgorithmPolicy.DetectKeyAlgorithm(KeyCodec.PublicKeyOf(made.System)));
+        foreach (var helper in new[] { made.Tsa, made.Ocsp })
+        {
+            Assert.Equal(systemAlgorithm, KeyAlgorithmPolicy.DetectKeyAlgorithm(KeyCodec.PublicKeyOf(helper)));
+            SignatureVerification.VerifyCertificate(helper, KeyCodec.PublicKeyOf(made.Root));
+        }
+    }
+
+    /// <summary>
+    /// A classical root gets what it always got: a system signing CA of the root's own algorithm
+    /// and size, and ECDSA P-256 helper keys.
     /// </summary>
     [Theory]
     [InlineData("ECDSA", "P-384", "ECDSA", 384)]
     [InlineData("Ed25519", null, "Ed25519", 0)]
-    [InlineData("ML-DSA", "65", "ML-DSA-65", 65)]
-    [InlineData("ML-DSA-87", null, "ML-DSA-87", 0)]
+    [InlineData("RSA", "3072", "RSA", 3072)]
     public void Setup_for_a_root_that_is_not_composite_is_unchanged(string algorithmAsEntered, string? keySizeAsEntered, string systemAlgorithm, int systemKeySize)
     {
         var rootAlgorithm = SetupKeySizeParser.ResolveAlgorithm(algorithmAsEntered, keySizeAsEntered);

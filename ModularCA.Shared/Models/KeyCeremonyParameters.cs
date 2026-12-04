@@ -32,11 +32,36 @@ public class KeyCeremonyParameters
     [MaxLength(256)]
     public string? SubjectC { get; set; }
 
-    // Key algorithm & size
+    /// <summary>
+    /// The new CA's key algorithm. Left out of a request, it is ECDSA, or the instance's
+    /// post-quantum default once <see cref="UseDefaultKeyWhenNoneNamed"/> has been asked.
+    /// </summary>
     [Required, MaxLength(50)]
-    public string KeyAlgorithm { get; set; } = "ECDSA";
+    public string KeyAlgorithm
+    {
+        get => _keyAlgorithmNamed ? _keyAlgorithm! : "ECDSA";
+        set { _keyAlgorithm = value; _keyAlgorithmNamed = true; }
+    }
+    private string? _keyAlgorithm;
+    private bool _keyAlgorithmNamed;
 
+    /// <summary>The RSA modulus length or ECDSA curve size; 384 when left out. Not read for any other algorithm.</summary>
     public int KeySize { get; set; } = 384;
+
+    /// <summary>
+    /// Gives the parameters the instance's default CA key
+    /// (<see cref="Utils.KeyFamilyDefaults.NewCaKey"/>) when the request named no key algorithm
+    /// and the default is post-quantum. A request that names one, and every request while the
+    /// default is classical, is left as it is. Called before the parameters are checked and
+    /// stored, so approvers see the key that will be made.
+    /// </summary>
+    /// <param name="family">The instance's <c>CertPolicy.DefaultKeyFamily</c>.</param>
+    public void UseDefaultKeyWhenNoneNamed(Config.DefaultKeyFamily family)
+    {
+        if (_keyAlgorithmNamed || family != Config.DefaultKeyFamily.PostQuantum)
+            return;
+        (KeyAlgorithm, KeySize) = Utils.KeyFamilyDefaults.NewCaKey(family);
+    }
 
     // Validity & scope
     public int ValidityYears { get; set; } = 10;

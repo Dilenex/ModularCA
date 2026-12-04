@@ -27,9 +27,11 @@ const COMPOSITE = [
     'MLDSA65-ECDSA-P256-SHA512', 'MLDSA65-ECDSA-P384-SHA512', 'MLDSA87-ECDSA-P384-SHA512',
     'MLDSA65-Ed25519-SHA512', 'MLDSA65-RSA3072-PSS-SHA512', 'MLDSA65-RSA4096-PSS-SHA512',
 ];
-// What a CA profile made by 0.4.6 was seeded with: no composite.
+// The six SLH-DSA SHAKE sets, seeded beside the SHA2 sets from 0.4.7.
+const SHAKE = ['SLH-DSA-SHAKE-128F', 'SLH-DSA-SHAKE-128S', 'SLH-DSA-SHAKE-192F', 'SLH-DSA-SHAKE-192S', 'SLH-DSA-SHAKE-256F', 'SLH-DSA-SHAKE-256S'];
+// What a CA profile made by 0.4.6 was seeded with: no SHAKE set and no composite.
 const SEED_046_ALGORITHMS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH];
-const SEED_ALGORITHMS = [...SEED_046_ALGORITHMS, ...COMPOSITE];
+const SEED_ALGORITHMS = [...SEED_046_ALGORITHMS, ...SHAKE, ...COMPOSITE];
 // What an end-entity profile is seeded with: one SLH-DSA set and no composite. Also what every profile made before 0.4.6 holds.
 const OLD_SEED_ALGORITHMS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', 'SLH-DSA-SHA2-128F'];
 const SEED_SIZES = ['2048', '3072', '4096', '7680', '8192', 'P-256', 'P-384', 'P-521'];
@@ -37,7 +39,7 @@ const SEED_046_SIGNATURES = [
     'SHA256withRSA', 'SHA384withRSA', 'SHA512withRSA', 'SHA256withRSAandMGF1', 'SHA384withRSAandMGF1', 'SHA512withRSAandMGF1',
     'SHA256withECDSA', 'SHA384withECDSA', 'SHA512withECDSA', 'Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH,
 ];
-const SEED_SIGNATURES = [...SEED_046_SIGNATURES, ...COMPOSITE];
+const SEED_SIGNATURES = [...SEED_046_SIGNATURES, ...SHAKE, ...COMPOSITE];
 const OLD_SEED_SIGNATURES = SEED_046_SIGNATURES.filter((g) => !g.startsWith('SLH-DSA') || g === 'SLH-DSA-SHA2-128F');
 
 describe('key policy catalog', () => {
@@ -452,7 +454,7 @@ describe('key policy: Composite ML-DSA', () => {
 
     it('drops the composite signatures a seeded end-entity profile carries without a composite key, as it does the SLH-DSA ones', () => {
         const s = toEditorState(lists(OLD_SEED_ALGORITHMS, SEED_SIZES, SEED_SIGNATURES));
-        expect(s.dropped.signatures).toEqual([...SLH.filter((g) => g !== 'SLH-DSA-SHA2-128F'), ...COMPOSITE]);
+        expect(s.dropped.signatures).toEqual([...SLH.filter((g) => g !== 'SLH-DSA-SHA2-128F'), ...SHAKE, ...COMPOSITE]);
         expect(fromEditorState(s).signatures).toEqual(OLD_SEED_SIGNATURES);
         // Ticking a composite afterwards puts its signature back.
         expect(fromEditorState(setAlgorithms(s, ['MLDSA65-ECDSA-P384-SHA512'], true)).signatures).toEqual([...OLD_SEED_SIGNATURES, 'MLDSA65-ECDSA-P384-SHA512']);

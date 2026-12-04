@@ -129,6 +129,21 @@ public sealed class SignerGrpcService : Wire.Signer.SignerBase
             return new ExportKeyResponse { Wrapped = ByteString.CopyFrom(wrapped) };
         }, "ExportKey");
 
+    /// <summary>
+    /// Has the signer move the stored key on the row the request names off the RSA-OAEP wrap. A
+    /// holder that is no table or a row id that is no GUID is <see cref="StatusCode.InvalidArgument"/>;
+    /// everything else is the signer's decision, audited there. The answer is the outcome only.
+    /// </summary>
+    public override Task<RewrapStoredKeyResponse> RewrapStoredKey(RewrapStoredKeyRequest request, ServerCallContext context)
+        => GuardAsync(async () =>
+        {
+            var outcome = await _signer.RewrapStoredKeyAsync(
+                WireMapping.StoredKeyFromWire(request),
+                ContextFrom(request.Context, context),
+                context.CancellationToken);
+            return new RewrapStoredKeyResponse { Outcome = outcome.ToString() };
+        }, "RewrapStoredKey");
+
     /// <inheritdoc />
     public override Task<ListKeysResponse> ListKeys(ListKeysRequest request, ServerCallContext context)
         => GuardAsync(async () =>
@@ -173,6 +188,22 @@ public sealed class SignerGrpcService : Wire.Signer.SignerBase
                 : await _signer.UnwrapBoundSecretAsync(request.Wrapped.ToByteArray(), request.Binding, signingContext, context.CancellationToken);
             return new UnwrapSecretResponse { Secret = ByteString.CopyFrom(secret) };
         }, "UnwrapSecret");
+
+    /// <summary>
+    /// Has the signer seal the envelope the request carries again, under the current
+    /// derivation. An empty binding is none. The answer is the envelope to keep and whether it
+    /// is a new one; the secret is in neither message.
+    /// </summary>
+    public override Task<ResealSecretResponse> ResealSecret(ResealSecretRequest request, ServerCallContext context)
+        => GuardAsync(async () =>
+        {
+            var resealed = await _signer.ResealSecretAsync(
+                request.Wrapped.ToByteArray(),
+                request.Binding.Length == 0 ? null : request.Binding,
+                ContextFrom(request.Context, context),
+                context.CancellationToken);
+            return new ResealSecretResponse { Wrapped = ByteString.CopyFrom(resealed.Wrapped), Resealed = resealed.Resealed };
+        }, "ResealSecret");
 
     /// <summary>
     /// The signer's own account of its state, with the HSM settings the host loaded at start

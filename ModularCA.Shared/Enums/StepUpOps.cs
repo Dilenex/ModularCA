@@ -40,6 +40,12 @@ public static class StepUpOps
 
     // Certificate reissuance
     public const string ReissueCert = "reissue-cert";
+    /// <summary>
+    /// Starting the run of a bulk reissue plan: every certificate the plan would reissue, under
+    /// one token bound to the plan. Not the operation of reissuing one certificate: a token for
+    /// that does not reach it.
+    /// </summary>
+    public const string BulkReissue = "bulk-reissue";
 
     // Certificate export
     public const string ExportCert = "export-cert";
@@ -297,7 +303,7 @@ public static class StepUpOps
         RevokeCert, HoldCert, UnholdCert,
         RevokeSerial, RevokeAllMissingSerials, AdoptCertificate, AcknowledgeContinuityEvent,
         RevokeSelfCert,
-        ReissueCert,
+        ReissueCert, BulkReissue,
         ExportCert,
         UpdateCertAcl,
         CreateUser, UpdateUser, DeleteUser,

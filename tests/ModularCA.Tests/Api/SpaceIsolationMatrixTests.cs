@@ -289,6 +289,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminKeyCeremonyController", "List", "/api/v1/admin/ceremonies"),
         Get("Admin.AdminCertificateController", "ListCertificates", "/api/v1/admin/certificates", ("page", 1), ("pageSize", 100)),
         Get("Admin.AdminCertificateController", "GetLifecycleSummary", "/api/v1/admin/certificates/lifecycle-summary"),
+        Get("Admin.AdminPostQuantumReadinessController", "GetReadiness", "/api/v1/admin/post-quantum/readiness"),
         Get("Admin.AdminWhitelistController", "GetAll", "/api/v1/admin/whitelists"),
         Get("Admin.AdminSshController", "GetCaKeys", "/api/v1/admin/ssh/ca-keys"),
         Get("Admin.AdminSshTemplateController", "GetAll", "/api/v1/admin/ssh/templates"),

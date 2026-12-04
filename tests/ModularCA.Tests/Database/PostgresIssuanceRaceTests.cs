@@ -138,6 +138,9 @@ public class PostgresIssuanceRaceTests
         /// <summary>The gate the first issuance after <see cref="QuotaGate.Arm"/> stops at.</summary>
         public QuotaGate Gate { get; } = new();
 
+        /// <summary>The in-process signer every issuance of the world signs through.</summary>
+        public ModularCA.Shared.Signing.ISigningService Signer => _signer!;
+
         public Guid CaId { get; } = Guid.NewGuid();
         public Guid CaCertificateId { get; } = Guid.NewGuid();
         public Guid SpaceId { get; } = Guid.NewGuid();

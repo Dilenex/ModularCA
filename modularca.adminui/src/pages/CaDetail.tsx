@@ -22,6 +22,8 @@ import InfrastructureProfiles from '../components/InfrastructureProfiles';
 import RevokedSerialsPanel from '../components/RevokedSerialsPanel';
 import MissingFromCrlPanel from '../components/MissingFromCrlPanel';
 import CaCertificateRenewal from '../components/CaCertificateRenewal';
+import BulkReissuePanel from '../components/BulkReissuePanel';
+import { TEXT as BULK_REISSUE_TEXT } from './bulkReissue';
 import { useAuth } from '../context/AuthContext';
 
 function formatDate(d: string | null) {
@@ -51,7 +53,8 @@ function flattenCas(cas: any[]): any[] {
 /// Read-only detail page for a single certificate authority: CA info, certificate details, protocol
 /// configurations, service URLs and OCSP responder. CAs aren't edited in place (creation lives on the
 /// CA Management page), so this page is View-only. Its actions are the reissue of the CA's
-/// infrastructure certificates and, for a caller with cert.revoke on the CA, revoking a serial or
+/// infrastructure certificates, the bulk reissue of the certificates it issued (for a caller with
+/// ca.manage on the CA) and, for a caller with cert.revoke on the CA, revoking a serial or
 /// adopting a certificate the CA does not hold.
 /// </summary>
 const CaDetail: React.FC = () => {
@@ -441,6 +444,14 @@ const CaDetail: React.FC = () => {
                 </DetailSection>
                 </div>
 
+
+                {/* The bulk reissue of what this CA issued: a plan first, then its run. The panel
+                    says so itself where the CA has nothing to reissue or the reader may not. */}
+                {ca.id && (
+                    <DetailSection title={BULK_REISSUE_TEXT.section}>
+                        <BulkReissuePanel ca={ca} allCas={visibleCas} />
+                    </DetailSection>
+                )}
 
                 {/* Revocation of what this CA does not hold. Only an X.509 CA with a certificate has
                     a CRL to put a serial on, and only cert.revoke on this CA may do it. */}

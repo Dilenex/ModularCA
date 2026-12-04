@@ -8,6 +8,28 @@ public static class AuditActionType
     public const string CertificateHeld = "CertificateHeld";
     public const string CertificateUnheld = "CertificateUnheld";
     public const string CertificateReissued = "CertificateReissued";
+    /// <summary>
+    /// A bulk reissue was planned for a CA: a dry run that issued nothing. Details name the plan,
+    /// the source and target CA, the filters and the options.
+    /// </summary>
+    public const string BulkReissuePlanned = "BulkReissuePlanned";
+    /// <summary>
+    /// An administrator started the run of a bulk reissue plan. Details name the plan, both CAs,
+    /// the options and the plan's totals: what was approved to run.
+    /// </summary>
+    public const string BulkReissueStarted = "BulkReissueStarted";
+    /// <summary>
+    /// An administrator asked for a bulk reissue to be canceled, or discarded a plan that was
+    /// never run. Details name the plan and the state it was in.
+    /// </summary>
+    public const string BulkReissueCancelRequested = "BulkReissueCancelRequested";
+    /// <summary>
+    /// The run of a bulk reissue ended: it reached every certificate of its plan, or was
+    /// canceled. Details name the plan, who started it, the final state and the totals by
+    /// outcome and by reason. Each certificate it reissued has its own
+    /// <see cref="CertificateIssued"/> and <see cref="CertificateReissued"/> record.
+    /// </summary>
+    public const string BulkReissueFinished = "BulkReissueFinished";
     public const string CertificateExported = "CertificateExported";
     /// <summary>
     /// A serial was recorded as revoked for a CA with no certificate row behind it (a tombstone).
@@ -293,6 +315,21 @@ public static class AuditActionType
     public const string KeystoreKeyReplaced = "KeystoreKeyReplaced";
     public const string KeystoreBackupCreated = "KeystoreBackupCreated";
     public const string KeystoreBackfillRun = "KeystoreBackfillRun";
+    /// <summary>
+    /// A pass of the start-time re-wrap of stored end-entity keys looked at one row or more: the
+    /// details carry how many were moved off RSA-OAEP, how many were already on the
+    /// passphrase-derived wrap and marked, how many were left and for which reasons, and how
+    /// many still await it. Counts and reasons only; nothing of a key.
+    /// </summary>
+    public const string StoredKeyRewrapRun = "StoredKeyRewrapRun";
+    /// <summary>
+    /// A pass of the start-time re-seal of the secrets kept behind the signer (secret settings,
+    /// CMP shared secrets) looked at one secret or more: the details carry how many were sealed
+    /// again under the keystore's secondary passphrase and the system key together, how many
+    /// were left and for which reasons, and how many are still sealed under the system key
+    /// alone. Counts and reasons only; nothing of a secret or an envelope.
+    /// </summary>
+    public const string SealedSecretResealRun = "SealedSecretResealRun";
 
     // Trust anchors (cross-certification)
     public const string TrustAnchorImported = "TrustAnchorImported";

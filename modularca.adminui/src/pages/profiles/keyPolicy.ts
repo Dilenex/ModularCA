@@ -14,7 +14,7 @@
  */
 
 import {
-    SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SHA2_SETS, isHighComputeSlhDsa, slhDsaShortLabel,
+    SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SETS, isHighComputeSlhDsa, slhDsaShortLabel,
 } from '@shared/slhDsa';
 import {
     COMPOSITE_FAMILY, COMPOSITE_HIGH_COMPUTE_NOTICE, CONSOLE_COMPOSITE_ALGORITHMS,
@@ -71,10 +71,10 @@ export const KEY_FAMILIES: readonly KeyFamily[] = [
         sizes: [], signatures: ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'], postQuantum: true,
     },
     {
-        // The six SHA2 sets, from the list the console's CA form and the setup wizard share.
-        id: 'SLH-DSA', label: 'SLH-DSA', algorithms: SLH_DSA_SHA2_SETS, fixedSignature: true,
-        variantLabels: Object.fromEntries(SLH_DSA_SHA2_SETS.map((a) => [a, slhDsaShortLabel(a)])),
-        sizes: [], signatures: SLH_DSA_SHA2_SETS, postQuantum: true,
+        // The twelve sets, SHA2 then SHAKE, from the list the console's CA form and the setup wizard share.
+        id: 'SLH-DSA', label: 'SLH-DSA', algorithms: SLH_DSA_SETS, fixedSignature: true,
+        variantLabels: Object.fromEntries(SLH_DSA_SETS.map((a) => [a, slhDsaShortLabel(a)])),
+        sizes: [], signatures: SLH_DSA_SETS, postQuantum: true,
     },
     {
         // Composite ML-DSA (RFC 10073): the six the CA form and the setup wizard offer. Each is
@@ -111,7 +111,7 @@ export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS = [
     'SHA256withRSAandMGF1', 'SHA384withRSAandMGF1', 'SHA512withRSAandMGF1',
     'SHA256withECDSA', 'SHA384withECDSA', 'SHA512withECDSA',
     'Ed25519', 'Ed448',
-    'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH_DSA_SHA2_SETS, ...CONSOLE_COMPOSITE_ALGORITHMS,
+    'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', ...SLH_DSA_SETS, ...CONSOLE_COMPOSITE_ALGORITHMS,
 ];
 export const ALL_SIGNATURES: readonly string[] = ALLOWED_SIGNATURE_ALGORITHM_OPTIONS;
 

@@ -147,3 +147,50 @@ public sealed record ExportWrap(string Format, string Password, IReadOnlyList<by
 /// <param name="SpaceId">The space the owning CA belongs to, when one does.</param>
 /// <param name="Backend">Where the key lives: <see cref="SignerHealth.SoftwareBackend"/> or <see cref="SignerHealth.Pkcs11Backend"/>.</param>
 public sealed record KeyInfo(KeyRef Key, byte[] PublicKeyDer, KeyKind Kind, Guid? CaId, Guid? SpaceId, string Backend);
+
+/// <summary>
+/// Which table holds a stored end-entity key: the private key the CA generated before
+/// re-download ended, wrapped, on a row. No keystore holds such a key.
+/// </summary>
+public enum StoredKeyHolder
+{
+    /// <summary>A <c>Certificates</c> row: the key of an issued end-entity certificate.</summary>
+    Certificate,
+
+    /// <summary>A <c>CertificateRequests</c> row: the key of a request, issued or not.</summary>
+    CertificateRequest,
+}
+
+/// <summary>
+/// A reference to a stored end-entity key by the row that holds it, for
+/// <see cref="ISigningService.RewrapStoredKeyAsync"/>. The caller holds this and nothing of the
+/// key: the signer reads the row itself.
+/// </summary>
+/// <param name="Holder">The table the row is in.</param>
+/// <param name="RowId">The row's id: a <c>Certificates.CertificateId</c> or a <c>CertificateRequests.Id</c>.</param>
+public sealed record StoredKeyRef(StoredKeyHolder Holder, Guid RowId)
+{
+    /// <summary>Renders the reference as <c>holder:row-id</c> for logs and audit rows.</summary>
+    public override string ToString() => $"{Holder}:{RowId}";
+}
+
+/// <summary>What <see cref="ISigningService.ResealSecretAsync"/> returned for an envelope it did not refuse.</summary>
+/// <param name="Wrapped">The envelope to keep: a new version 3 one, or the one offered when it was already current.</param>
+/// <param name="Resealed">Whether <paramref name="Wrapped"/> is a new envelope; false when the one offered was already at the current version.</param>
+public sealed record ResealedSecret(byte[] Wrapped, bool Resealed);
+
+/// <summary>What <see cref="ISigningService.RewrapStoredKeyAsync"/> did to a row it did not refuse.</summary>
+public enum StoredKeyRewrapOutcome
+{
+    /// <summary>The content key was wrapped with RSA-OAEP; it is now on the passphrase-derived wrap and the row says so.</summary>
+    Rewrapped,
+
+    /// <summary>
+    /// The row had no wrap marker and its wrapping CA key is not RSA, so its wrap was already
+    /// the passphrase-derived one: it opened as that, and the row now says so. No blob changed.
+    /// </summary>
+    Confirmed,
+
+    /// <summary>The row already said its wrap is the passphrase-derived one. Nothing was read further or written.</summary>
+    AlreadyCurrent,
+}

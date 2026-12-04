@@ -26,9 +26,9 @@ import { FieldHint, InfoButton, InfoField, InfoPanel, inputClass, labelClass } f
 import { NEW_CA_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import { CEREMONY_UNKNOWN_HINT, INSTANCE_SCOPE, ceremonyRequiredFor, createCaButtonLabel } from './caCreation';
 import { CA_RSA_FLOOR_HINT, CA_RSA_KEY_SIZES } from './tighterDefaults';
-import { SLH_DSA_SHA2_SETS, slhDsaSetLabel } from '@shared/slhDsa';
-import { COMPOSITE_FAMILY_LABEL, CONSOLE_COMPOSITE_ALGORITHMS, algorithmDisplay, compositeOptionLabel, isCompositeMlDsa } from '@shared/compositeMlDsa';
-import { hasKeySize, keyAlgorithmHints, requestedKeySize } from './caKeyChoice';
+import { algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
+import type { DefaultKeyFamilyName } from '@shared/keyFamily';
+import { caKeyAlgorithmGroups, hasKeySize, keyAlgorithmHints, newCaKeyDefault, requestedKeySize } from './caKeyChoice';
 import { validityNotes } from './caRenewal';
 import { type CeremonyRefusal, readCeremonyRefusal } from './ceremonyRefusal';
 import { candidateSetKey, reconcileParent } from './caParent';
@@ -110,6 +110,9 @@ const X509Authorities: React.FC = () => {
     const [formC, setFormC] = useState('');
     const [formKeyAlg, setFormKeyAlg] = useState('ECDSA');
     const [formKeySize, setFormKeySize] = useState('384');
+    // The instance's default key family: it orders the selector and pre-selects the key until one is chosen.
+    const [keyFamily, setKeyFamily] = useState<DefaultKeyFamilyName>('Classical');
+    const keyChosen = React.useRef(false);
     const [formValidityYears, setFormValidityYears] = useState('10');
     const [formParentCa, setFormParentCa] = useState('');
     const [formLabel, setFormLabel] = useState('');
@@ -218,6 +221,23 @@ const X509Authorities: React.FC = () => {
             .catch(() => { if (!cancelled) setInstanceCeremony(null); });
         return () => { cancelled = true; };
     }, [managesAllSpaces]);
+
+    // Unanswered or refused, the panel keeps the classical default it starts with.
+    useEffect(() => {
+        let cancelled = false;
+        apiGet<any>('/api/v1/admin/authorities/key-defaults')
+            .then((answer) => {
+                if (cancelled) return;
+                const preselected = newCaKeyDefault(answer);
+                setKeyFamily(preselected.family);
+                if (!keyChosen.current) {
+                    setFormKeyAlg(preselected.algorithm);
+                    setFormKeySize(preselected.keySize);
+                }
+            })
+            .catch(() => { /* the classical default stands */ });
+        return () => { cancelled = true; };
+    }, []);
 
     // A space administrator of one space has nothing to choose; a system administrator picks.
     useEffect(() => {
@@ -437,20 +457,17 @@ const X509Authorities: React.FC = () => {
                             <InfoField label="Key Algorithm" htmlFor="new-ca-key-algorithm" info={NEW_CA_FIELD_EXPLANATIONS.keyAlgorithm.text}>
                                 <select id="new-ca-key-algorithm" value={formKeyAlg} onChange={(e) => {
                                     // The size list changes with the algorithm, so the size follows it.
+                                    keyChosen.current = true;
                                     setFormKeyAlg(e.target.value);
                                     if (e.target.value === 'RSA') setFormKeySize(CA_RSA_KEY_SIZES[0].value);
                                     else if (e.target.value === 'ECDSA') setFormKeySize('384');
                                 }} className={inputClass}>
-                                    <option value="RSA">RSA</option>
-                                    <option value="ECDSA">ECDSA</option>
-                                    <option value="Ed25519">Ed25519</option>
-                                    <option value="ML-DSA-44">ML-DSA-44</option>
-                                    <option value="ML-DSA-65">ML-DSA-65</option>
-                                    <option value="ML-DSA-87">ML-DSA-87</option>
-                                    {SLH_DSA_SHA2_SETS.map((set) => <option key={set} value={set}>{slhDsaSetLabel(set)}</option>)}
-                                    <optgroup label={COMPOSITE_FAMILY_LABEL}>
-                                        {CONSOLE_COMPOSITE_ALGORITHMS.map((name) => <option key={name} value={name}>{compositeOptionLabel(name)}</option>)}
-                                    </optgroup>
+                                    {caKeyAlgorithmGroups(keyFamily).map((group, i) => {
+                                        const options = group.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>);
+                                        return group.label
+                                            ? <optgroup key={group.label} label={group.label}>{options}</optgroup>
+                                            : <React.Fragment key={i}>{options}</React.Fragment>;
+                                    })}
                                 </select>
                                 {keyAlgorithmHints(formKeyAlg).map((hint) => <FieldHint key={hint.text} tone={hint.tone}>{hint.text}</FieldHint>)}
                             </InfoField>

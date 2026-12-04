@@ -10,7 +10,7 @@ using Xunit;
 namespace ModularCA.Tests.Core.Services;
 
 /// <summary>
-/// An intermediate CA with each of the six SLH-DSA SHA2 sets is created under a root through
+/// An intermediate CA with each of the twelve SLH-DSA sets, SHA2 and SHAKE, is created under a root through
 /// <see cref="CaCreationService"/>. The intermediate's key is the subject key of a certificate its
 /// parent signs, so it is checked against the parent's signing profile (<c>AllowedAlgorithms</c>)
 /// and the CA certificate profile (<c>AllowedKeyAlgorithms</c>, <c>AllowedSignatureAlgorithms</c>).
@@ -45,16 +45,28 @@ public sealed class SlhDsaIntermediateCaTests
         Assert.Equal(set, key.Parameters.Name, ignoreCase: true);
         issued.Verify(CertificateUtil.ParseFromPem(rootRow.Pem).GetPublicKey());
 
-        // The new CA's own signing profile is seeded with the six as well.
+        // The new CA's own signing profile is seeded with the twelve as well.
         var seeded = JsonSerializer.Deserialize<List<string>>(
             w.Db.SigningProfiles.Single(p => p.IssuerId == issuing.CertificateId).AllowedAlgorithms)!;
         Assert.Equal(KeyAlgorithmPolicy.SeededKeyAlgorithms, seeded);
+
+        // Its OCSP responder and timestamp keys are of its own set (finding F6), and verify under it.
+        Assert.Equal(set, CaCreationService.InfrastructureKeyFor(issued), ignoreCase: true);
+        foreach (var helperId in new[] { issuing.OcspResponderCertificateId, issuing.TsaCertificateId })
+        {
+            var helper = CertificateUtil.ParseFromPem(w.Db.Certificates.Single(c => c.CertificateId == helperId).Pem);
+            Assert.Equal(set, Assert.IsType<SlhDsaPublicKeyParameters>(helper.GetPublicKey()).Parameters.Name, ignoreCase: true);
+            helper.Verify(issued.GetPublicKey());
+        }
     }
 
     [Theory]
     [InlineData("SLH-DSA-SHA2-128F")]
     [InlineData("SLH-DSA-SHA2-192F")]
     [InlineData("SLH-DSA-SHA2-256F")]
+    [InlineData("SLH-DSA-SHAKE-128F")]
+    [InlineData("SLH-DSA-SHAKE-192F")]
+    [InlineData("SLH-DSA-SHAKE-256F")]
     public Task An_intermediate_with_a_fast_set_is_created_under_a_root(string set) => An_intermediate_is_created_with(set);
 
     /// <summary>The "S" sets take seconds per key and per signature, so these are out of the fast tier.</summary>
@@ -63,6 +75,9 @@ public sealed class SlhDsaIntermediateCaTests
     [InlineData("SLH-DSA-SHA2-128S")]
     [InlineData("SLH-DSA-SHA2-192S")]
     [InlineData("SLH-DSA-SHA2-256S")]
+    [InlineData("SLH-DSA-SHAKE-128S")]
+    [InlineData("SLH-DSA-SHAKE-192S")]
+    [InlineData("SLH-DSA-SHAKE-256S")]
     public Task An_intermediate_with_a_small_set_is_created_under_a_root(string set) => An_intermediate_is_created_with(set);
 
     [Fact]
@@ -78,9 +93,9 @@ public sealed class SlhDsaIntermediateCaTests
     }
 
     /// <summary>
-    /// What the seeded list governs: the subject keys a CA may sign, not the key the CA holds. A
-    /// root is created with a SHAKE set, which no profile is seeded with; an intermediate with
-    /// that set is refused under it, by the root's signing profile.
+    /// What a signing profile's list governs: the subject keys a CA may sign, not the key the CA
+    /// holds. A root holds a SHAKE set; with its signing profile holding the list an install
+    /// seeded before the SHAKE sets were added, an intermediate with that set is refused under it.
     /// </summary>
     [Fact]
     public async Task The_signing_profile_list_limits_the_keys_a_ca_signs_and_not_the_key_it_holds()
@@ -90,6 +105,10 @@ public sealed class SlhDsaIntermediateCaTests
         var rootRow = w.Db.Certificates.Single(c => c.CertificateId == root.CertificateId);
         Assert.Equal("SLH-DSA-SHAKE-128F",
             Assert.IsType<SlhDsaPublicKeyParameters>(CertificateUtil.ParseFromPem(rootRow.Pem).GetPublicKey()).Parameters.Name, ignoreCase: true);
+        var profile = w.Db.SigningProfiles.Single(p => p.IssuerId == root.CertificateId);
+        profile.AllowedAlgorithms = JsonSerializer.Serialize(
+            KeyAlgorithmPolicy.SeededKeyAlgorithms.Where(a => !a.StartsWith("SLH-DSA-SHAKE-", StringComparison.Ordinal)));
+        w.Db.SaveChanges();
 
         var refused = await Assert.ThrowsAnyAsync<Exception>(() => w.Creation.CreateIntermediateAsync(
             root, rootRow, "Shake Issuing", "Acme", null, null, null, "US", "SLH-DSA-SHAKE-128F", 0, 2, null, w.SpaceId));
@@ -143,20 +162,26 @@ public sealed class SlhDsaSetListTests
     internal static List<string> SharedFrontEndSets()
     {
         var source = RepoFile("shared", "common", "src", "slhDsa.ts");
-        var declaration = Regex.Match(source, @"export const SLH_DSA_SHA2_SETS = \[(?<body>[^\]]*)\]");
-        Assert.True(declaration.Success, "SLH_DSA_SHA2_SETS was renamed and this guard went blind");
-        return Regex.Matches(declaration.Groups["body"].Value, "'([^']+)'").Select(m => m.Groups[1].Value).ToList();
+        var sets = new List<string>();
+        foreach (var list in new[] { "SLH_DSA_SHA2_SETS", "SLH_DSA_SHAKE_SETS" })
+        {
+            var declaration = Regex.Match(source, @"export const " + list + @" = \[(?<body>[^\]]*)\]");
+            Assert.True(declaration.Success, $"{list} was renamed and this guard went blind");
+            sets.AddRange(Regex.Matches(declaration.Groups["body"].Value, "'([^']+)'").Select(m => m.Groups[1].Value));
+        }
+        Assert.Contains("export const SLH_DSA_SETS = [...SLH_DSA_SHA2_SETS, ...SLH_DSA_SHAKE_SETS]", source);
+        return sets;
     }
 
     [Fact]
     public void The_front_end_list_equals_the_seeded_list()
     {
         Assert.Equal(KeyAlgorithmPolicy.SeededSlhDsaSets, SharedFrontEndSets());
-        Assert.Equal(6, KeyAlgorithmPolicy.SeededSlhDsaSets.Count);
+        Assert.Equal(12, KeyAlgorithmPolicy.SeededSlhDsaSets.Count);
     }
 
     [Theory]
-    [InlineData("modularca.adminui", "src", "pages", "CaManagement.tsx")]
+    [InlineData("modularca.adminui", "src", "pages", "caKeyChoice.ts")]
     [InlineData("modularca.adminui", "src", "pages", "profiles", "keyPolicy.ts")]
     [InlineData("modularca.setupui", "src", "pages", "RootCaConfig.tsx")]
     public void A_form_takes_the_sets_from_the_shared_list(params string[] file)
@@ -166,7 +191,11 @@ public sealed class SlhDsaSetListTests
         // No set spelled out as an option or a catalog entry beside the shared list. The preset and
         // the comments in keyPolicy.ts name SLH-DSA-SHA2-128F, which is not a list of what is offered.
         Assert.DoesNotMatch(@"SLH-DSA-SHA2-(128S|192F|192S|256F|256S)", source);
+        Assert.DoesNotMatch(@"SLH-DSA-SHAKE-", source);
         Assert.DoesNotMatch(@"'(128s|192f|192s|256f|256s)'", source);
+        // The form offers all twelve, not the SHA2 half.
+        Assert.DoesNotContain("SLH_DSA_SHA2_SETS", source);
+        Assert.DoesNotContain("SLH_DSA_SHA2_VARIANTS", source);
     }
 
     [Fact]
@@ -178,27 +207,40 @@ public sealed class SlhDsaSetListTests
             Assert.Equal(set, KeyAlgorithmPolicy.ResolveSignatureAlgorithm(set, (string?)null));
             Assert.Contains(set, KeyAlgorithmPolicy.SeededKeyAlgorithms);
             Assert.Contains(set, KeyAlgorithmPolicy.SeededSignatureAlgorithms);
-            var variant = set["SLH-DSA-SHA2-".Length..].ToLowerInvariant();
+            // The wizard's variant: "192s" for a SHA2 set, "shake-192s" for a SHAKE one (slhDsaVariant in slhDsa.ts).
+            var variant = set.StartsWith("SLH-DSA-SHA2-", StringComparison.Ordinal)
+                ? set["SLH-DSA-SHA2-".Length..].ToLowerInvariant()
+                : set["SLH-DSA-".Length..].ToLowerInvariant();
             Assert.Equal(set, SetupKeySizeParser.ResolveAlgorithm("SLH-DSA", variant));
+            // The wizard sends the whole name beside the variant, and that passes through as it is.
+            Assert.Equal(set, SetupKeySizeParser.ResolveAlgorithm(set, variant));
+            Assert.Equal(0, SetupKeySizeParser.ParseToInt(set, null));
         }
         Assert.Equal("SLH-DSA-SHA2-128F", SetupKeySizeParser.ResolveAlgorithm("SLH-DSA", "not-a-set"));
     }
 
+    /// <summary>
+    /// The six SHAKE sets are seeded where the six SHA2 sets are: the lists of the keys a CA
+    /// holds and signs, not the end-entity key list.
+    /// </summary>
     [Fact]
-    public void The_api_still_accepts_the_shake_sets_that_no_profile_is_seeded_with()
+    public void The_shake_sets_are_seeded_for_a_ca_as_the_sha2_sets_are()
     {
         foreach (var size in new[] { "128", "192", "256" })
             foreach (var form in new[] { "F", "S" })
             {
                 var shake = $"SLH-DSA-SHAKE-{size}{form}";
                 Assert.True(KeyAlgorithmPolicy.IsAllowed(shake, (string?)null));
-                Assert.DoesNotContain(shake, KeyAlgorithmPolicy.SeededKeyAlgorithms);
+                Assert.Contains(shake, KeyAlgorithmPolicy.SeededKeyAlgorithms);
+                Assert.Contains(shake, KeyAlgorithmPolicy.SeededSignatureAlgorithms);
+                Assert.DoesNotContain(shake, KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms);
+                Assert.Equal(AlgorithmFamily.PostQuantum, AlgorithmFamily.OfName(shake));
             }
     }
 
     /// <summary>
-    /// The six sets are for the keys a CA holds. An end-entity profile is seeded with one,
-    /// SLH-DSA-SHA2-128F, and with every signature a CA holding any of the six signs with, so
+    /// The twelve sets are for the keys a CA holds. An end-entity profile is seeded with one,
+    /// SLH-DSA-SHA2-128F, and with every signature a CA holding any of the twelve signs with, so
     /// such a CA can issue under it.
     /// </summary>
     [Fact]

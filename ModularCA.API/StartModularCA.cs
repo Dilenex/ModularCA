@@ -1283,6 +1283,8 @@ builder.Services.AddSingleton(settingsPersistence);
 builder.Services.AddSingleton(signerSecretsState);
 // What the readiness check last learned of the signer, with its time; the hub's inventory reads it.
 builder.Services.AddSingleton<ModularCA.Core.Services.SignerContactState>();
+// The first TLS handshake of each kind of connection, for the log, the health data and the readiness report.
+builder.Services.AddSingleton<ModularCA.Shared.Net.TlsObservations>();
 // What the readiness check last learned of the signer's issuance journal, for the hub's inventory.
 builder.Services.AddSingleton<ModularCA.Core.Services.Journal.SignerJournalState>();
 builder.Services.AddSingleton<ModularCA.Core.Services.AuditHashChainService>();
@@ -1465,7 +1467,9 @@ builder.Services.AddHttpClient("AcmeChallenge")
         // the validator so individual address attempts are capped.
         c.Timeout = TimeSpan.FromSeconds(10);
     });
-builder.Services.AddHttpClient("CtLog");
+builder.Services.AddHttpClient("CtLog")
+    .ConfigurePrimaryHttpMessageHandler(sp => ModularCA.Shared.Net.TlsObservingHttp.CreateHandler(
+        sp.GetRequiredService<ModularCA.Shared.Net.TlsObservations>(), ModularCA.Shared.Net.TlsConnectionKind.OutboundHttp));
 
 // OCSP Protocol Service
 builder.Services.AddScoped<IOcspService, OcspResponderService>();
@@ -1945,7 +1949,8 @@ if (signerIsRemote)
     builder.Services.AddSingleton<ModularCA.Shared.Signing.ISigningService>(sp =>
         new ModularCA.Signer.Client.RemoteSigningService(
             remoteSigner,
-            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ModularCA.Signer.Client.RemoteSigningService>>()));
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ModularCA.Signer.Client.RemoteSigningService>>(),
+            sp.GetRequiredService<ModularCA.Shared.Net.TlsObservations>()));
 }
 else
 {
@@ -1965,20 +1970,16 @@ else
             journal: ModularCA.API.Startup.SignerRole.JournalSettings(signerPaths, config)));
 }
 
-// Key wrapping passphrase provider for HKDF-based non-RSA private key encryption. A node with
-// a remote signer holds no keystore password, so it gets the provider that refuses.
+// Key wrapping passphrase provider for the HKDF-based wrap of stored private keys and for the
+// seal of the node's secrets. A node with a remote signer holds no keystore password, so it
+// gets the provider that refuses. An install that keeps the passphrase in the environment
+// variable only has no keystore.yaml and still has the passphrase.
 var kwYamlPath = Path.Combine(AppContext.BaseDirectory, "config", "keystore.yaml");
-if (!isSetupMode && !signerIsRemote && !ingressOnly && File.Exists(kwYamlPath))
-{
-    builder.Services.AddSingleton<IKeyWrappingPassphraseProvider>(
-        new KeystoreKeyWrappingPassphraseProvider(kwYamlPath));
-}
-else
-{
-    // Setup mode or keystore.yaml doesn't exist yet (post-reset) — provide no-op provider
-    builder.Services.AddSingleton<IKeyWrappingPassphraseProvider>(
-        new SetupModeKeyWrappingPassphraseProvider());
-}
+IKeyWrappingPassphraseProvider? keyWrappingPassphrase = isSetupMode || signerIsRemote || ingressOnly ? null
+    : File.Exists(kwYamlPath) ? new KeystoreKeyWrappingPassphraseProvider(kwYamlPath)
+    : KeystoreKeyWrappingPassphraseProvider.TryCreate(kwYamlPath);
+// Setup mode, or no passphrase to be had yet (post-reset): the provider that refuses.
+builder.Services.AddSingleton<IKeyWrappingPassphraseProvider>(keyWrappingPassphrase ?? new SetupModeKeyWrappingPassphraseProvider());
 
 
 var Config = builder.Configuration.GetSection("CA");
@@ -2085,6 +2086,36 @@ builder.Services.AddSingleton<ModularCA.Core.Services.SshKeyImportState>();
 builder.Services.AddScoped<ModularCA.Core.Services.SshKeyFileImport>();
 if (!isSetupMode && controlActive)
     builder.Services.AddHostedService<ModularCA.API.Services.SshKeyImportRetryService>();
+// Private keys an early version stored on certificate and request rows, wrapped with RSA-OAEP
+// under an RSA CA, are moved to the passphrase-derived wrap by the signer. The control role
+// asks at every start, in the background: a restore of an older backup brings such rows back.
+builder.Services.AddScoped<ModularCA.Core.Services.StoredKeyRewrap>(sp => new ModularCA.Core.Services.StoredKeyRewrap(
+    sp.GetRequiredService<ModularCADbContext>(),
+    sp.GetRequiredService<ModularCA.Shared.Signing.ISigningService>(),
+    sp.GetRequiredService<IAuditService>(),
+    sp.GetRequiredService<ILogger<ModularCA.Core.Services.StoredKeyRewrap>>()));
+if (!isSetupMode && controlActive)
+    builder.Services.AddHostedService<ModularCA.API.Services.StoredKeyRewrapService>();
+// The secret settings and the CMP shared secrets a build up to 0.4.6 sealed under the system
+// key alone are sealed again by the signer, under the keystore's secondary passphrase as well.
+// The control role asks at every start, in the background, after the secrets have been read:
+// a restore of an older backup brings such envelopes back.
+builder.Services.AddScoped<ModularCA.Core.Services.SealedSecretReseal>(sp => new ModularCA.Core.Services.SealedSecretReseal(
+    sp.GetRequiredService<ModularCADbContext>(),
+    sp.GetRequiredService<ModularCA.Shared.Signing.ISigningService>(),
+    sp.GetRequiredService<IAuditService>(),
+    sp.GetRequiredService<ILogger<ModularCA.Core.Services.SealedSecretReseal>>()));
+if (!isSetupMode && controlActive)
+    builder.Services.AddHostedService<ModularCA.API.Services.SealedSecretResealService>();
+// The bulk reissue of a CA's certificates: plans and runs are rows, and the control role works
+// through them in the background, under an advisory lock for each source CA, from wherever a
+// restart left them.
+builder.Services.AddScoped<ICertificateReissueService>(sp => (CertificateIssuanceService)sp.GetRequiredService<ICertificateIssuanceService>());
+builder.Services.AddScoped<ModularCA.Core.Services.BulkReissue.BulkReissueService>();
+builder.Services.AddSingleton<ModularCA.Core.Services.BulkReissue.BulkReissueSignal>();
+builder.Services.AddSingleton<ModularCA.Core.Services.BulkReissue.BulkReissueWorker>();
+if (!isSetupMode && controlActive)
+    builder.Services.AddHostedService<ModularCA.API.Services.BulkReissueWorkerService>();
 builder.Services.AddScoped<ILdapGroupProvider>(sp => sp.GetRequiredService<ModularCA.Auth.Services.ILdapAuthService>() as ILdapGroupProvider
     ?? throw new InvalidOperationException("LdapAuthService must implement ILdapGroupProvider"));
 builder.Services.AddScoped<ILdapGroupSyncService, LdapGroupSyncService>();
@@ -2092,6 +2123,8 @@ builder.Services.AddSchedulerJob<LdapGroupSyncJob>(activeRoles);
 builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddSingleton<IWebhookService, WebhookService>();
 builder.Services.AddHttpClient("Webhook")
+    .ConfigurePrimaryHttpMessageHandler(sp => ModularCA.Shared.Net.TlsObservingHttp.CreateHandler(
+        sp.GetRequiredService<ModularCA.Shared.Net.TlsObservations>(), ModularCA.Shared.Net.TlsConnectionKind.OutboundHttp))
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(10));
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<ISecurityAlertService, SecurityAlertService>();
@@ -2109,6 +2142,15 @@ builder.Services.AddSchedulerJob<BackupVerificationJob>(activeRoles);
 builder.Services.AddSchedulerJob<AuditRetentionJob>(activeRoles);
 builder.Services.AddScoped<ICertHealthScoreService, CertHealthScoreService>();
 builder.Services.AddScoped<IComplianceReportService, ComplianceReportService>();
+builder.Services.AddSingleton<PostQuantumReadinessCache>();
+builder.Services.AddScoped<ISealedSecretReadiness, SealedSecretReadiness>();
+builder.Services.AddScoped<PostQuantumReadinessService>();
+if (!isSetupMode)
+    builder.Services.AddHostedService(sp => new ModularCA.API.Services.TlsStartupObservationService(
+        sp.GetRequiredService<IServiceScopeFactory>(),
+        sp.GetRequiredService<ModularCA.Shared.Net.TlsObservations>(),
+        signerChannel: signerIsRemote,
+        emailEnabled: config.Email.Enabled));
 
 var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck<ModularCA.API.HealthChecks.ModularCAHealthCheck>("modularca")
@@ -2712,6 +2754,8 @@ else
                 // run unchanged on the bytes that follow it.
                 if (config.Https.ProxyProtocol)
                     ModularCA.API.ProxyProtocol.ProxyProtocolHosting.UseProxyProtocol(listenOptions, proxyProtocolNetworks, $"HTTPS {listenOptions.EndPoint}");
+                // The two steps around UseHttps record the listener's first handshake, once.
+                ModularCA.Signer.Server.TlsObservationListener.UseTlsHelloTap(listenOptions, ModularCA.Shared.Net.TlsConnectionKind.Console);
                 listenOptions.UseHttps(new Microsoft.AspNetCore.Server.Kestrel.Https.TlsHandshakeCallbackOptions
                 {
                     OnConnection = ctx =>
@@ -2826,6 +2870,8 @@ else
                     },
                     HandshakeTimeout = TimeSpan.FromSeconds(10),
                 });
+                ModularCA.Signer.Server.TlsObservationListener.UseTlsObservation(listenOptions, ModularCA.Shared.Net.TlsConnectionKind.Console,
+                    ModularCA.Signer.Server.TlsObservationListener.FirstClientOnly);
             };
 
             var addresses = (config.Https.ListenAddress ?? "0.0.0.0")

@@ -98,15 +98,17 @@ public static class BootstrapCertCreator
 
     /// <summary>
     /// Generates the key of a certificate setup makes for the root's own use, its timestamp
-    /// signer or its OCSP responder: ECDSA P-256, as always, except under a Composite ML-DSA
-    /// root, where it is ML-DSA of the composite's own level and not a composite key, by the
-    /// rule a CA created at run time follows
-    /// (<see cref="ModularCA.Core.Services.CaCreationService.CompositeInfrastructureKeyAlgorithm"/>).
+    /// signer or its OCSP responder: ECDSA P-256 under a classical root, as always. Under a
+    /// post-quantum root it follows the rule a CA created at run time follows
+    /// (<see cref="ModularCA.Core.Services.CaCreationService.PostQuantumInfrastructureKeyAlgorithm"/>):
+    /// the root's own parameter set under ML-DSA or SLH-DSA, and ML-DSA of the composite's own
+    /// level, not a composite key, under Composite ML-DSA. Before 0.4.7 an ML-DSA or SLH-DSA
+    /// root got ECDSA P-256 helper keys here, which a classical break would forge.
     /// </summary>
     /// <param name="rootKey">The root's key, public or private.</param>
     public static AsymmetricCipherKeyPair GenerateInfrastructureKeyPair(AsymmetricKeyParameter rootKey)
-        => ModularCA.Core.Services.CaCreationService.CompositeInfrastructureKeyAlgorithm(rootKey) is { } mlDsa
-            ? KeyAlgorithmPolicy.GenerateKeyPair(mlDsa, 0)
+        => ModularCA.Core.Services.CaCreationService.PostQuantumInfrastructureKeyAlgorithm(rootKey) is { } postQuantum
+            ? KeyAlgorithmPolicy.GenerateKeyPair(postQuantum, 0)
             : KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256");
 
     /// <summary>

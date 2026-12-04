@@ -234,7 +234,7 @@ public sealed class PostQuantumKeystoreTests(ITestOutputHelper output) : IDispos
         var subject = Pq.Keys(Pq.MlDsa65);
         var passphrase = "secondary"u8.ToArray();
 
-        Assert.Throws<ArgumentException>(() => KeyEncryptionUtil.EncryptPrivateKey(ca.Public, subject.Private));
+        Assert.Throws<ArgumentException>(() => KeyEncryptionUtil.EncryptPrivateKey(ca.Public, subject.Private, []));
         var wrap = KeyEncryptionUtil.EncryptPrivateKey(ca.Public, subject.Private, passphrase);
         var unwrapped = KeyEncryptionUtil.DecryptPrivateKey(wrap.aesKeyEncrypted, wrap.iv, wrap.encryptedPrivateKey, ca.Private, passphrase: passphrase);
 

@@ -38,8 +38,9 @@ const useReportInvalid = (invalid: boolean, onInvalidChange?: (invalid: boolean)
 };
 
 /**
- * Settings › Certificate Policy › Algorithm Sunset Rules: rows of an algorithm and a date, stored
- * as `ALG:YYYY-MM-DD`. Invalid rows are marked and reported through `onInvalidChange`.
+ * Settings › Certificate Policy › Algorithm Sunset Rules: rows of an algorithm, the certificates
+ * it applies to and a date, stored as `[SCOPE:]ALG:YYYY-MM-DD`. Invalid rows are marked and
+ * reported through `onInvalidChange`.
  */
 export const SunsetRulesEditor: React.FC<{ value: unknown; onChange: (rules: string[]) => void; onInvalidChange?: (invalid: boolean) => void }> = ({ value, onChange, onInvalidChange }) => {
     const { rows, change } = useSeededRows<SunsetRow, string[]>(
@@ -49,13 +50,14 @@ export const SunsetRulesEditor: React.FC<{ value: unknown; onChange: (rules: str
         <fieldset className="min-w-0">
             <legend className={labelClass}>Algorithm Sunset Rules</legend>
             <RowTableEditor<SunsetRow> id="cert-policy-sunset" caption="Algorithm sunset rules" value={rows} onChange={change}
-                columns={SUNSET_COLUMNS} newRow={() => ({ algorithm: '', date: '' })} addLabel="+ Add rule"
+                columns={SUNSET_COLUMNS} newRow={() => ({ algorithm: '', scope: '', date: '' })} addLabel="+ Add rule"
                 rowLabel={(r, i) => r.algorithm.trim() || `rule ${i + 1}`} emptyText="No sunset rules." aria-describedby="cert-policy-sunset-hint" />
             <FieldHint id="cert-policy-sunset-hint">
                 From the date on, issuance with that algorithm is refused; in the 90 days before, it is allowed with a warning, so sunsets can be
                 entered years ahead. The algorithm is compared, ignoring case, with the key algorithm and size (RSA-2048, ECDSA-P-256), the key
                 algorithm alone (RSA, Ed25519, ML-DSA-65, or a Composite ML-DSA name such as MLDSA65-ECDSA-P384-SHA512, which has no size) or the
-                signature algorithm (SHA1withRSA).
+                signature algorithm (SHA1withRSA). A rule applies to every certificate unless it is limited to CA certificates or to end-entity
+                certificates.
             </FieldHint>
         </fieldset>
     );

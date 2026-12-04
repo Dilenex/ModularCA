@@ -41,6 +41,8 @@ public class StepUpGuardTests
         ["AdminIssuanceController.IssueCertificate"] = "follows through on an approval, which is gated (owner, 2026-10-06)",
         ["AdminIssuanceController.IssueWithServerKey"] = RoutineIssuance,
         ["AdminCertificateController.RenewCertificate"] = RoutineIssuance,
+        ["AdminBulkReissueController.CreatePlan"] = "a dry run: it issues, revokes and notifies nothing, and the run of the plan asks for step-up",
+        ["AdminBulkReissueController.Cancel"] = "stops a bulk reissue or discards its plan; it issues and revokes nothing and undoes nothing",
 
         ["AdminEnrollmentTokenController.RevokeToken"] = "takes an enrollment credential away",
         ["AdminCertificateController.AddCertificateTag"] = "a label on a certificate; trust is unchanged",

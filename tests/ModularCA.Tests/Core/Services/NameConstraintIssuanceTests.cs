@@ -145,13 +145,29 @@ public sealed class NameConstraintIssuanceTests
         /// <summary>The certificate policy issuance evaluates; a test adds violations to refuse.</summary>
         public ConfigurablePolicy Policy { get; } = new();
 
+        /// <summary>
+        /// The configuration CA creation reads. <see cref="EnforceConfiguredPolicy"/> makes issuance
+        /// evaluate its certificate policy too, with the real <see cref="CertPolicyService"/>.
+        /// </summary>
+        public SystemConfig Config { get; } = new();
+
+        /// <summary>Has issuance evaluate <see cref="Config"/>'s certificate policy, as the product does.</summary>
+        public void EnforceConfiguredPolicy()
+            => Policy.Real = new CertPolicyService(Config, NullLogger<CertPolicyService>.Instance);
+
         /// <param name="journal">The signer's issuance journal, for the tests of what issuance records in it; none otherwise.</param>
         /// <param name="signerOver">
         /// The signer creation and issuance sign through, made over the signer world and the journal: a
         /// client of a signer hosted over gRPC, for the lanes that run remote. The in-process signer when null.
         /// </param>
+        /// <param name="revocationOver">The revocation service issuance revokes a reissued certificate's predecessor through, made over the world's context; <see cref="RevokingRevocation"/> when null.</param>
+        /// <param name="issuanceAudit">The audit issuance writes to; a recorder of its own when null.</param>
+        /// <param name="alerts">The alerts the quota service raises; a recorder of its own when null.</param>
         public IssuanceWorld(ModularCA.Keystore.Signing.SignerJournal? journal = null,
-            Func<SignerTestWorld, ModularCA.Keystore.Signing.SignerJournal?, ModularCA.Shared.Signing.ISigningService>? signerOver = null)
+            Func<SignerTestWorld, ModularCA.Keystore.Signing.SignerJournal?, ModularCA.Shared.Signing.ISigningService>? signerOver = null,
+            Func<ModularCADbContext, ICertificateRevocationService>? revocationOver = null,
+            IAuditService? issuanceAudit = null,
+            ISecurityAlertService? alerts = null)
         {
             var signer = signerOver?.Invoke(_world, journal)
                 ?? TestSigner.Over(_world.Keystore, _world.DatabaseName, _world.Persistence, journal);
@@ -197,10 +213,10 @@ public sealed class NameConstraintIssuanceTests
                 profileResolver: new ProfileResolutionService(Db, NullLogger<ProfileResolutionService>.Instance),
                 ctSubmission: InstanceCeremonyEndpointTests.Fake<ICtSubmissionService>.Create(),
                 certPolicy: Policy,
-                quotaService: new QuotaService(Db, new RecordingAlertService(), NullLogger<QuotaService>.Instance),
-                audit: new RecordingAuditService(),
+                quotaService: new QuotaService(Db, alerts ?? new RecordingAlertService(), NullLogger<QuotaService>.Instance),
+                audit: issuanceAudit ?? new RecordingAuditService(),
                 certificateAccessService: InstanceCeremonyEndpointTests.Fake<ICertificateAccessService>.Create(),
-                revocation: RevokingRevocation.Over(Db),
+                revocation: revocationOver?.Invoke(Db) ?? RevokingRevocation.Over(Db),
                 logger: NullLogger<CertificateIssuanceService>.Instance);
             Creation = new CaCreationService(
                 Db,
@@ -208,7 +224,7 @@ public sealed class NameConstraintIssuanceTests
                 new NoServiceUrls(),
                 new CsrService(Db, new HeldKeyService(Db, new EphemeralDataProtectionProvider(), new RecordingAuditService())),
                 Issuance,
-                new SystemConfig(),
+                Config,
                 NullLogger<CaCreationService>.Instance,
                 signer);
         }
@@ -262,16 +278,21 @@ public sealed class NameConstraintIssuanceTests
             public Task<bool> DeleteAsync(Guid caCertificateId) => Task.FromResult(false);
         }
 
-        /// <summary>A certificate policy that reports <see cref="Violations"/>, none by default.</summary>
+        /// <summary>
+        /// A certificate policy that reports <see cref="Violations"/>, none by default, and what
+        /// <see cref="Real"/> finds when a test gives it the product's own policy service.
+        /// </summary>
         internal sealed class ConfigurablePolicy : ICertPolicyService
         {
             public List<PolicyViolation> Violations { get; } = [];
-            public List<PolicyViolation> Evaluate(CertificateIssuanceContext context) => [.. Violations];
+            public ICertPolicyService? Real { get; set; }
+            public List<PolicyViolation> Evaluate(CertificateIssuanceContext context) => [.. Violations, .. Real?.Evaluate(context) ?? []];
         }
 
         /// <summary>
-        /// A revocation service whose <c>RevokeCertificateAsync</c> marks the row revoked as the real
-        /// one does, refusing an already-revoked certificate; every other member is a no-op.
+        /// A revocation service whose <c>RevokeCertificateAsync</c> and <c>RevokeQuietlyAsync</c>
+        /// mark the row revoked as the real one does, refusing an already-revoked certificate;
+        /// every other member is a no-op.
         /// </summary>
         internal class RevokingRevocation : System.Reflection.DispatchProxy
         {
@@ -286,16 +307,18 @@ public sealed class NameConstraintIssuanceTests
 
             protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
             {
-                if (targetMethod!.Name == nameof(ICertificateRevocationService.RevokeCertificateAsync))
+                if (targetMethod!.Name is nameof(ICertificateRevocationService.RevokeCertificateAsync) or nameof(ICertificateRevocationService.RevokeQuietlyAsync))
                 {
+                    // The reason is the third argument of a revocation and the second of a quiet one.
+                    var reason = (ModularCA.Shared.Enums.RevocationReason)args!.First(a => a is ModularCA.Shared.Enums.RevocationReason)!;
                     var cert = _db.Certificates.Single(c => c.CertificateId == (Guid)args![0]!);
                     if (cert.Revoked)
                         throw new InvalidOperationException("Certificate is already revoked.");
                     cert.Revoked = true;
-                    cert.RevocationReason = args![2]!.ToString();
+                    cert.RevocationReason = reason.ToString();
                     cert.RevocationDate = DateTime.UtcNow;
                     _db.SaveChanges();
-                    return Task.FromResult(new RevocationResult(cert.CertificateId, cert.SerialNumber, "Revoked", (ModularCA.Shared.Enums.RevocationReason)args[2]!, DateTime.UtcNow, null));
+                    return Task.FromResult(new RevocationResult(cert.CertificateId, cert.SerialNumber, "Revoked", reason, DateTime.UtcNow, null));
                 }
                 var type = targetMethod.ReturnType;
                 if (type == typeof(Task)) return Task.CompletedTask;

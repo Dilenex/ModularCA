@@ -12,6 +12,7 @@ import { REQUEST_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import type { ServerKeyOptions, ValidityCeilingPreflight } from '@shared/generated';
 import { describeCeiling, exceedsCeiling, toDatetimeLocalValue } from '../pages/validityCeiling';
 import { algorithmOptionLabel, chooseAlgorithm, findOption, groupRefusals, keyChoiceHints, offeredAlgorithms, offeredSizes, requestKeySize, settleKeyChoice, type KeyChoice } from '../pages/keyOptions';
+import { defaultKeyFamilyOf } from '@shared/keyFamily';
 import { compositeDescription } from '@shared/compositeMlDsa';
 import { designatedCertProfileIds, offeredCertProfiles, settleCertProfile } from '../pages/requestCertProfiles';
 import { casInScope, certProfilesOf, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf } from '../pages/requestCaPicker';
@@ -589,7 +590,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             .then((data) => {
                 if (cancelled) return;
                 setKeyOptions(data);
-                setKeyChoice((current) => settleKeyChoice(data.options, current));
+                setKeyChoice((current) => settleKeyChoice(data.options, current, data.preferred));
             })
             .catch((err) => { if (!cancelled) setKeyOptionsError(errorNotice(err, 'Could not check which keys these profiles accept')); });
         return () => { cancelled = true; };
@@ -1222,8 +1223,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                                 onChange={(e) => setKeyChoice(chooseAlgorithm(offeredKeys, e.target.value))}
                                                 className={inputClass}
                                             >
-                                                {offeredAlgorithms(offeredKeys).map(a => (
-                                                    <option key={a} value={a}>{algorithmOptionLabel(a)}</option>
+                                                {offeredAlgorithms(offeredKeys, defaultKeyFamilyOf(keyOptions.defaultKeyFamily)).map(a => (
+                                                    <option key={a} value={a}>{algorithmOptionLabel(a, defaultKeyFamilyOf(keyOptions.defaultKeyFamily))}</option>
                                                 ))}
                                             </select>
                                             {keyChoiceHints(keyChoice).map((hint) => <FieldHint key={hint.text} tone={hint.tone}>{hint.text}</FieldHint>)}

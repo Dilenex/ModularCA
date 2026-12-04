@@ -335,19 +335,15 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
     /// Checks whether the request profile associated with the given cert profile requires
     /// manual admin approval. Returns true if any linked request profile has RequireApproval set.
     /// If no request profile references the cert profile, returns false (no approval needed).
+    /// The rule is <see cref="RequestProfileEnforcement.UnattendedIssuanceNeedsApprovalAsync"/>,
+    /// which the bulk reissue asks too.
     /// </summary>
     /// <param name="certProfileId">The certificate profile ID to check.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>True if the profile requires admin approval; false otherwise.</returns>
-    private async Task<bool> CheckProfileRequiresApprovalAsync(Guid certProfileId, CancellationToken cancellationToken)
-    {
-        // Check if any request profile that references this cert profile requires approval
-        var requiresApproval = await _db.RequestProfiles
-            .AsNoTracking()
-            .AnyAsync(rp => rp.DefaultCertProfileId == certProfileId && rp.RequireApproval, cancellationToken);
-
-        return requiresApproval;
-    }
+    private Task<bool> CheckProfileRequiresApprovalAsync(Guid certProfileId, CancellationToken cancellationToken)
+        => new RequestProfileEnforcement(_db, new ProfileResolutionService(_db, NullLogger<ProfileResolutionService>.Instance))
+            .UnattendedIssuanceNeedsApprovalAsync(null, certProfileId, cancellationToken);
 
     /// <summary>
     /// Attempts to auto-issue a renewal certificate by invoking the issuance pipeline.

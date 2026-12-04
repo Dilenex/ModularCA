@@ -93,3 +93,5 @@ config/*.example text eol=lf
 *.sql text eol=lf
 # Published test vectors are kept byte for byte.
 tests/ModularCA.Tests/PostQuantum/Composite/Vectors/*.json -text
+tests/ModularCA.Tests/PostQuantum/Kem/Vectors/*.json -text
+tests/ModularCA.Tests/PostQuantum/Kem/Vectors/*.txt -text

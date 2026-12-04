@@ -811,6 +811,44 @@ The **kind** is in the associated data, so the separation below is not only a po
 wrapped as a held private key does not authenticate as a CMP secret even if the policy were
 bypassed, because the AAD would differ and AES-GCM would refuse.
 
+### Version 3: the passphrase and the key together (0.4.7)
+
+The derivation above takes one input, the PKCS#8 encoding of the designated key, and that encoding
+holds nothing its public key does not determine: for an RSA or ECDSA key it is rebuilt byte for
+byte from the private values (`SystemKeyReconstructionTests`). The key's certificate is in the
+database. Whoever can compute a classical private key from its public key therefore opens every
+version 1 and version 2 blob with a copy of the database alone.
+
+A signer that has the secondary passphrase of `ca-certs.keystore` writes version 3 instead. One
+layout serves a secret with a binding and one without:
+
+```
+"MCAW" | version 3 | kind (1) | key id (32) | binding length (u16, 0 for none) | binding (UTF-8) | salt (32) | nonce (12) | ciphertext+tag
+AAD  = everything before the salt
+ikm  = u32be(len(passphrase)) || passphrase || u32be(len(PKCS#8)) || PKCS#8
+kek  = HKDF-SHA256(ikm, salt = 32 random bytes per blob, info = "ModularCA.SecretSeal.v3" || AAD)
+```
+
+The passphrase is in no database and no certificate; the PKCS#8 encoding is in the keystore only.
+The key needs both, so a copy of the passphrase without the keystore opens nothing either, as
+before. The version byte says which derivation sealed a blob, and a blob is opened that one way:
+a version 1 or 2 blob by the legacy derivation, which stays as a read path, a version 3 blob by
+this one, and neither is tried for the other. A signer with no secondary passphrase still seals
+the legacy way and says so in its log; it does not open a version 3 blob.
+
+`ResealSecretAsync(wrapped, binding, ctx)` under the purpose `SecretReseal` takes a legacy blob and
+returns the same secret in a version 3 blob, checked by opening it before it is returned. The
+secret does not leave the signer and the signer writes no row. It re-seals the two kinds the node
+keeps in its database, `CmpSharedSecret` and `SettingSecret`, and the purpose permits nothing
+else. The control role runs `SealedSecretReseal` at every start, in the background, after the
+settings step has read the secrets: each legacy blob in `SettingsSecrets.Value` and
+`EnrollmentTokens.CmpSecretWrapped` is offered to the signer and replaced by one statement that
+changes the row only while it still holds the blob that was read. A secret setting keeps its
+version and revision. What is left is counted in the log, in a `SealedSecretResealRun` audit
+record and under `sealedSecrets` in the health check's data. A backup archive seals its
+`secrets/*.wrapped` under version 3; an older archive restores through the legacy read path.
+Backups, replicas and database copies made before the re-seal keep the legacy blobs.
+
 ### Who may wrap and unwrap what
 
 | `SigningPurpose` | may wrap | may unwrap |

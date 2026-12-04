@@ -181,6 +181,20 @@ public static class ErrorCodes
     /// </summary>
     public const string InfrastructureProfileAsDefault = "MCA-CFG-025";
 
+    /// <summary>
+    /// The CA or signing profile a reissue names as its target cannot be used: it does not exist,
+    /// it is an SSH CA or the system signing CA, or the signing profile is not one of the target
+    /// CA's. Raised when a bulk reissue is planned, and when a certificate is reissued under a
+    /// signing profile that has since been deleted.
+    /// </summary>
+    public const string ReissueTargetUnusable = "MCA-CFG-026";
+
+    /// <summary>
+    /// The target CA of a bulk reissue belongs to another space than the CA whose certificates
+    /// it would move. A certificate does not leave its space.
+    /// </summary>
+    public const string ReissueTargetOutsideSpace = "MCA-CFG-027";
+
     // ---- RES: missing resource, or collision with existing state ---------------------------
 
     /// <summary>A resource the request named does not exist or is not of the required kind.</summary>
@@ -232,6 +246,19 @@ public static class ErrorCodes
     /// retried with the certificate ID. Answers 409, as the admin serial endpoints already did.
     /// </summary>
     public const string CertificateSerialAmbiguous = "MCA-RES-010";
+
+    /// <summary>
+    /// A bulk reissue is already running for the CA. One runs at a time for each source CA; the
+    /// next starts when it has ended or been canceled.
+    /// </summary>
+    public const string BulkReissueRunActive = "MCA-RES-011";
+
+    /// <summary>
+    /// The bulk reissue plan is not in a state the action applies to: it is still being computed,
+    /// it has already been run or canceled, or it was computed too long ago to run and has to be
+    /// planned again.
+    /// </summary>
+    public const string BulkReissuePlanState = "MCA-RES-012";
 
     // ---- POL: deliberate certificate-policy limits ------------------------------------------
 

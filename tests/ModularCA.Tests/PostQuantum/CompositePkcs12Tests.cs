@@ -447,7 +447,7 @@ public sealed class CompositePkcs12Tests
         var certificateId = Guid.NewGuid();
         using (var db = world.OpenDb())
         {
-            var wrap = KeyEncryptionUtil.EncryptPrivateKey(ca.PublicKey, key);
+            var wrap = ModularCA.Tests.TestUtils.LegacyStoredKeyWrap.RsaOaep(ca.PublicKey, key);
             db.Certificates.Add(new CertificateEntity
             {
                 CertificateId = certificateId,
@@ -455,7 +455,7 @@ public sealed class CompositePkcs12Tests
                 SubjectDN = leaf.SubjectDN.ToString(), Issuer = leaf.IssuerDN.ToString(), IsCA = false,
                 Pem = CertificateUtil.ConvertDerToPem(leaf.GetEncoded(), "CERTIFICATE"), RawCertificate = leaf.GetEncoded(),
                 NotBefore = leaf.NotBefore, NotAfter = leaf.NotAfter,
-                EncryptedAesForPrivateKey = wrap.aesKeyEncrypted, AesKeyEncryptionIv = wrap.iv, EncryptedPrivateKey = wrap.encryptedPrivateKey,
+                EncryptedAesForPrivateKey = wrap.WrappedKey, AesKeyEncryptionIv = wrap.Iv, EncryptedPrivateKey = wrap.Ciphertext,
                 EncryptionCertSerialNumber = CertificateUtil.FormatSerialNumber(ca.Certificate.SerialNumber),
             });
             db.SaveChanges();

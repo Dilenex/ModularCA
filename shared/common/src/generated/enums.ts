@@ -101,6 +101,13 @@ export const CertificateAccessLevel = {
 } as const;
 export type CertificateAccessLevel = (typeof CertificateAccessLevel)[keyof typeof CertificateAccessLevel];
 
+/** From `ModularCA.Shared/Models/Config/DefaultKeyFamily.cs`. */
+export const DefaultKeyFamily = {
+    Classical: 'Classical',
+    PostQuantum: 'PostQuantum',
+} as const;
+export type DefaultKeyFamily = (typeof DefaultKeyFamily)[keyof typeof DefaultKeyFamily];
+
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
 export const JwtIpBindingMode = {
     Off: 'Off',

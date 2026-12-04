@@ -7,7 +7,8 @@ import type { NetworkData } from './NetworkAdvanced';
 import type { WebTlsCertificateData } from './WebTlsCertificate';
 import { getCsrfToken } from '../utils/csrf';
 import { COMPOSITE_CA_WARNING } from '@shared/compositeMlDsa';
-import { qualifyPqcAlgorithm, rootKeyRequest, rootKeySummary } from './rootKey';
+import { POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf } from '@shared/keyFamily';
+import { defaultKeyFamilySummary, qualifyPqcAlgorithm, rootKeyRequest, rootKeySummary, showsConsoleCertificateWarning } from './rootKey';
 
 interface DatabaseConfig {
     rootHost: string;
@@ -90,6 +91,8 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
                 // is string? and parses this via SetupKeySizeParser. A Composite ML-DSA
                 // root goes as its product name with no size.
                 ...rootKeyRequest(rootCa.keyAlgorithm, rootCa.keySize || ''),
+                // Carried into CertPolicy.DefaultKeyFamily at the end of setup.
+                defaultKeyFamily: defaultKeyFamilyOf(rootCa.defaultKeyFamily),
                 validityYears: rootCa.validityYears,
             },
             admin: {
@@ -266,7 +269,11 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
                 <SummaryRow label="Key Algorithm" value={rootKey.experimental ? `${rootKey.algorithm}, experimental` : rootKey.algorithm} />
                 {rootKey.keySize && <SummaryRow label="Key Size" value={rootKey.keySize} />}
                 <SummaryRow label="Validity" value={`${rootCa.validityYears} years`} />
+                <SummaryRow label="Default Key Family" value={defaultKeyFamilySummary(rootCa.defaultKeyFamily)} />
                 {rootKey.experimental && <p role="note" className="text-xs text-warn pt-1">{COMPOSITE_CA_WARNING}</p>}
+                {showsConsoleCertificateWarning(rootCa.keyAlgorithm, rootCa.defaultKeyFamily) && (
+                    <p id="reviewConsoleCertificateWarning" role="note" className="text-xs text-warn pt-1">{POST_QUANTUM_ROOT_CONSOLE_WARNING}</p>
+                )}
             </SummaryCard>
 
             {/* Admin Account */}

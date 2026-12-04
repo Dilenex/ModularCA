@@ -68,9 +68,10 @@ public static class KeyAlgorithmPolicy
 
     /// <summary>
     /// The SLH-DSA parameter sets a seeded profile lists and the consoles and the setup wizard
-    /// offer: the six SHA2 sets of FIPS 205. <see cref="IsAllowed(string, string)"/> also accepts
-    /// the six SHAKE sets, which the API takes and no profile is seeded with. The "S" (small
-    /// signature) sets take seconds per key and per signature. Held equal to
+    /// offer: the twelve of FIPS 205, the six SHA2 sets and then the six SHAKE sets. The "S"
+    /// (small signature) sets take seconds per key and per signature. A profile that already
+    /// exists is never rewritten from this list, so an install whose profiles were seeded with
+    /// the SHA2 sets alone lists a SHAKE set only where an administrator adds it. Held equal to
     /// <c>shared/common/src/slhDsa.ts</c> by <c>SlhDsaSetListTests</c>.
     /// </summary>
     public static readonly IReadOnlyList<string> SeededSlhDsaSets =
@@ -78,6 +79,9 @@ public static class KeyAlgorithmPolicy
         "SLH-DSA-SHA2-128F", "SLH-DSA-SHA2-128S",
         "SLH-DSA-SHA2-192F", "SLH-DSA-SHA2-192S",
         "SLH-DSA-SHA2-256F", "SLH-DSA-SHA2-256S",
+        "SLH-DSA-SHAKE-128F", "SLH-DSA-SHAKE-128S",
+        "SLH-DSA-SHAKE-192F", "SLH-DSA-SHAKE-192S",
+        "SLH-DSA-SHAKE-256F", "SLH-DSA-SHAKE-256S",
     ];
 
     /// <summary>
@@ -100,7 +104,7 @@ public static class KeyAlgorithmPolicy
     /// <summary>
     /// The key algorithms an end-entity certificate profile is seeded with
     /// (<c>AllowedKeyAlgorithms</c>): those of <see cref="SeededKeyAlgorithms"/> with one SLH-DSA
-    /// set, SLH-DSA-SHA2-128F, and no Composite ML-DSA algorithm. A CA may hold any of the six
+    /// set, SLH-DSA-SHA2-128F, and no Composite ML-DSA algorithm. A CA may hold any of the twelve
     /// seeded sets or a composite of <see cref="ConsoleCompositeAlgorithms"/> and issues under
     /// these profiles; a server, user or device certificate with another SLH-DSA key or with a
     /// composite key needs an administrator to add the algorithm.

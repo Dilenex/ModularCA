@@ -161,6 +161,15 @@ public class CertificateEntity
     public byte[]? AesKeyEncryptionIv { get; set; }
 
     public byte[]? EncryptedAesForPrivateKey { get; set; }
+
+    /// <summary>
+    /// How <see cref="EncryptedAesForPrivateKey"/> is wrapped: one of the <see cref="StoredKeyWrap"/>
+    /// values, or null on a row written before the column existed. The signer reads a stored
+    /// key by this and by nothing else.
+    /// </summary>
+    [MaxLength(StoredKeyWrap.MaxLength)]
+    public string? PrivateKeyWrap { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public virtual ICollection<CertificateAccessListEntity> AccessList { get; set; } = new List<CertificateAccessListEntity>();

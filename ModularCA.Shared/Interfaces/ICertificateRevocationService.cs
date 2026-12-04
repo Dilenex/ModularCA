@@ -95,6 +95,24 @@ namespace ModularCA.Shared.Interfaces
         /// <summary><see cref="UnholdCertificateAsync(Guid?, string?)"/> on behalf of <paramref name="actor"/>, who is named on the audit row of each other certificate the release reaches.</summary>
         Task<RevocationResult> UnholdCertificateAsync(Guid? certificateId, string? certificateSerialNumber, RevocationActor actor)
             => UnholdCertificateAsync(certificateId, certificateSerialNumber);
+
+        /// <summary>
+        /// <see cref="RevokeCertificateAsync(Guid?, string?, RevocationReason, DateTime?, RevocationActor)"/>
+        /// as one of many revocations made in a row: no notification is sent for it and the CRL
+        /// is not regenerated. The caller regenerates the CRL once for the batch
+        /// (<see cref="RegenerateCrlsOfCaAsync"/>); OCSP answers from the row at once either way.
+        /// The default revokes as a single revocation does, for an implementation that has neither.
+        /// </summary>
+        Task<RevocationResult> RevokeQuietlyAsync(Guid certificateId, RevocationReason reason, RevocationActor actor)
+            => RevokeCertificateAsync(certificateId, null, reason, null, actor);
+
+        /// <summary>
+        /// Regenerates the CRL (and the delta CRL, where one is configured) of CA
+        /// <paramref name="caId"/>, as a single revocation does on its own: one CRL for each key
+        /// the CA has signed under. Returns how many were regenerated; one that fails is logged
+        /// and left to the scheduled CRL run. The default does nothing.
+        /// </summary>
+        Task<int> RegenerateCrlsOfCaAsync(Guid caId) => Task.FromResult(0);
     }
 
     /// <summary>

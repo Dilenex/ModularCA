@@ -311,6 +311,46 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     }
 
     /// <summary>
+    /// Refuses to move <paramref name="request"/> to <paramref name="issuingCaId"/> when the
+    /// request profile it was made under is bound to another CA (<see cref="BindingAdmits"/>),
+    /// with <see cref="ErrorCodes.RequestProfileRefused"/>. A request made under no profile, or
+    /// under one that no longer exists, passes here: the names are still held to it at issuance.
+    /// </summary>
+    /// <param name="request">The request whose certificate is reissued under another signing profile.</param>
+    /// <param name="issuingCaId">The CA that would sign.</param>
+    public async Task EnsureBindingAdmitsAsync(CertRequestEntity request, Guid issuingCaId)
+    {
+        if (request.RequestProfileId is not Guid profileId)
+            return;
+        var bound = await db.RequestProfiles.AsNoTracking()
+            .Where(p => p.Id == profileId)
+            .Select(p => new { p.Name, p.CertificateAuthorityId })
+            .FirstOrDefaultAsync();
+        if (bound != null && !BindingAdmits(bound.CertificateAuthorityId, issuingCaId))
+            throw new ConfigurationValidationException(
+                $"The request profile '{bound.Name}' does not permit this request: it belongs to another CA than the signing profile issues from.",
+                ErrorCodes.RequestProfileRefused);
+    }
+
+    /// <summary>
+    /// Whether a certificate that would be renewed or reissued without a person asking for it
+    /// has to wait for approval instead: its request was made under a request profile that
+    /// requires approval, or, when it was made under none, some request profile that requires
+    /// approval names its certificate profile as the default. The scheduled renewal and the bulk
+    /// reissue both ask here, so neither issues what a person would have had to approve.
+    /// </summary>
+    /// <param name="requestProfileId">The request profile the certificate's request was made under, if any.</param>
+    /// <param name="certProfileId">The certificate profile it was issued under.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    public async Task<bool> UnattendedIssuanceNeedsApprovalAsync(Guid? requestProfileId, Guid certProfileId, CancellationToken cancellationToken = default)
+    {
+        if (requestProfileId != null)
+            return await InitialStatusAsync(requestProfileId) != PendingStatus;
+        return await db.RequestProfiles.AsNoTracking()
+            .AnyAsync(rp => rp.DefaultCertProfileId == certProfileId && rp.RequireApproval, cancellationToken);
+    }
+
+    /// <summary>
     /// The status a new request made under <paramref name="requestProfileId"/> starts in:
     /// <c>PendingApproval</c> when its effective profile requires approval, <c>Pending</c>
     /// otherwise, under no profile, or under one that no longer exists.

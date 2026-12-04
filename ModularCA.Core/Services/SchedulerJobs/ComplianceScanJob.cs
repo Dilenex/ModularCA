@@ -7,6 +7,7 @@ using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Models.Config;
 using ModularCA.Shared.Signing;
+using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -19,9 +20,11 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// Scheduled job that scans all active (non-revoked, non-expired) certificates for
 /// security vulnerabilities and compliance issues. Findings include weak RSA keys,
 /// deprecated signature algorithms, over-long validity periods, missing SANs on TLS
-/// server certificates, certificates expiring without a renewal request, and wildcard
-/// certificates. The scan is idempotent: duplicate findings are not created, and
-/// findings for certificates that are no longer active are automatically resolved.
+/// server certificates, certificates expiring without a renewal request, wildcard
+/// certificates, and, when the certificate policy is enforced and has sunset rules, certificates
+/// that stay valid after the sunset of their algorithm. The scan is idempotent: duplicate
+/// findings are not created, and findings for certificates that are no longer active are
+/// automatically resolved.
 ///
 /// Inherits <see cref="SingletonCronJob"/> so the base class owns past-due math against
 /// <c>ComplianceScan.Schedule</c>, missed-run policy, timeout enforcement,
@@ -103,7 +106,8 @@ public class ComplianceScanJob : SingletonCronJob
 
         // Compliance scans sweep every active cert; on large installs
         // the initial materialisation can exceed the 30s default command timeout.
-        _db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
+        if (_db.Database.IsRelational())
+            _db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
 
         _logger.LogInformation("Starting certificate compliance scan");
 
@@ -147,7 +151,15 @@ public class ComplianceScanJob : SingletonCronJob
         // that no longer applies to it, are closed here so nobody has to resolve them by hand.
         await AutoResolveExemptFindings(existingFindings, activeCerts, infrastructure, now, cancellationToken);
 
+        // Sunset rules count only while the policy that holds them is enforced at issuance.
+        IReadOnlyList<AlgorithmSunsetRule> sunsetRules = _config.CertPolicy.Enabled
+            ? AlgorithmSunsetRule.ParseAll(_config.CertPolicy.AlgorithmSunsetRules)
+            : [];
+        var analyzed = new HashSet<Guid>();
+        var outlivingSunset = new HashSet<Guid>();
+
         int newFindings = 0;
+        int changedFindings = 0;
 
         foreach (var cert in activeCerts)
         {
@@ -155,12 +167,23 @@ public class ComplianceScanJob : SingletonCronJob
             // scan. The per-tick failure path (DB outage, etc.) still propagates.
             try
             {
-                var findings = AnalyzeCertificate(cert, scanConfig, now, renewalSet, infrastructure.Contains(cert));
+                var findings = AnalyzeCertificate(cert, scanConfig, now, renewalSet, infrastructure.Contains(cert), sunsetRules);
+                analyzed.Add(cert.CertificateId);
                 foreach (var finding in findings)
                 {
                     var key = (cert.CertificateId, finding.Type);
-                    if (existingLookup.ContainsKey(key))
-                        continue; // Already reported and unresolved — skip
+                    if (finding.Type == OutlivesSunsetType)
+                        outlivingSunset.Add(cert.CertificateId);
+                    if (existingLookup.TryGetValue(key, out var reported))
+                    {
+                        // Already reported and unresolved. A sunset finding names the rule's date, which may have moved.
+                        if (finding.Type == OutlivesSunsetType && reported.Description != finding.Description)
+                        {
+                            reported.Description = finding.Description;
+                            changedFindings++;
+                        }
+                        continue;
+                    }
 
                     _db.CertComplianceFindings.Add(finding);
                     newFindings++;
@@ -180,9 +203,13 @@ public class ComplianceScanJob : SingletonCronJob
             }
         }
 
+        changedFindings += ResolveSunsetFindingsNoRuleCovers(existingFindings, analyzed, outlivingSunset, now);
+
+        if (newFindings > 0 || changedFindings > 0)
+            await _db.SaveChangesAsync(cancellationToken);
+
         if (newFindings > 0)
         {
-            await _db.SaveChangesAsync(cancellationToken);
             _logger.LogInformation(
                 "Certificate compliance scan complete: {NewFindings} new finding(s) across {Total} active certificate(s)",
                 newFindings, activeCerts.Count);
@@ -239,13 +266,19 @@ public class ComplianceScanJob : SingletonCronJob
     /// <see cref="InfrastructureCertificates"/>). Its validity period and its names come from the
     /// infrastructure profile, so the over-long validity and missing SAN checks are not made.
     /// </param>
+    /// <param name="sunsetRules">
+    /// The sunset rules of an enforced certificate policy, or none. With rules, a certificate
+    /// that stays valid after the sunset date of its algorithm gets an
+    /// <see cref="OutlivesSunsetType"/> finding; with none, the check is not made.
+    /// </param>
     /// <returns>List of vulnerability findings for this certificate.</returns>
     internal List<CertComplianceFindingEntity> AnalyzeCertificate(
         CertificateEntity cert,
         ComplianceScanConfig scanConfig,
         DateTime now,
         HashSet<Guid> renewalSet,
-        bool infrastructure = false)
+        bool infrastructure = false,
+        IReadOnlyList<AlgorithmSunsetRule>? sunsetRules = null)
     {
         var findings = new List<CertComplianceFindingEntity>();
 
@@ -323,7 +356,70 @@ public class ComplianceScanJob : SingletonCronJob
                 "Certificate includes a wildcard domain — not a vulnerability but worth tracking"));
         }
 
+        // 7. Valid after the sunset of its algorithm: issuance will refuse a replacement from that date.
+        if (bcCert != null && sunsetRules is { Count: > 0 } && OutlivedSunset(bcCert, cert.NotAfter, sunsetRules) is { } sunset)
+        {
+            findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Warning, OutlivesSunsetType,
+                $"Certificate is valid until {cert.NotAfter:yyyy-MM-dd}, after the sunset of {sunset.Algorithm} on {sunset.Date:yyyy-MM-dd} set by the certificate policy"));
+        }
+
         return findings;
+    }
+
+    /// <summary>The finding type for a certificate that stays valid after the sunset of its algorithm.</summary>
+    internal const string OutlivesSunsetType = "OutlivesAlgorithmSunset";
+
+    /// <summary>
+    /// The earliest sunset rule that names a certificate and whose date the certificate outlives,
+    /// or null. A rule names the certificate by its key algorithm (<c>RSA</c>), its key algorithm
+    /// and size (<c>RSA-2048</c>, <c>ECDSA-P-256</c>), or the algorithm it is signed with, the
+    /// last ignoring case and hyphens as <see cref="MatchesDeprecatedAlgorithm"/> does. A rule
+    /// scoped to CA certificates names only a certificate whose basic constraints say CA, and
+    /// one scoped to end-entity certificates only a certificate that is not a CA's.
+    /// </summary>
+    /// <param name="certificate">The certificate.</param>
+    /// <param name="notAfter">When it expires.</param>
+    /// <param name="rules">The sunset rules.</param>
+    internal static AlgorithmSunsetRule? OutlivedSunset(X509Certificate certificate, DateTime notAfter, IReadOnlyList<AlgorithmSunsetRule> rules)
+    {
+        static string Fold(string s) => s.Replace("-", string.Empty).ToUpperInvariant();
+        var key = KeyCodec.PublicKeyOf(certificate);
+        var keyAlgorithm = KeyAlgorithmPolicy.DetectKeyAlgorithm(key);
+        var keySize = key switch
+        {
+            RsaKeyParameters rsa => rsa.Modulus.BitLength.ToString(),
+            ECPublicKeyParameters ec => $"P-{ec.Parameters.Curve.FieldSize}",
+            _ => string.Empty,
+        };
+        var signature = Fold(CertificateUtil.SignatureAlgorithmNameOf(certificate));
+        var isCaCertificate = certificate.GetBasicConstraints() >= 0;
+
+        return rules
+            .Where(rule => notAfter > rule.Date && rule.Scope.Covers(isCaCertificate)
+                && (rule.Names(keyAlgorithm, keySize, null) || Fold(rule.Algorithm) == signature))
+            .OrderBy(rule => rule.Date)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Marks as resolved the unresolved sunset findings of certificates this scan read and found
+    /// no sunset rule for: the rule was removed, its date moved past the certificate's expiry, or
+    /// the policy is no longer enforced. Returns how many it resolved; the caller saves.
+    /// </summary>
+    private static int ResolveSunsetFindingsNoRuleCovers(List<CertComplianceFindingEntity> existingFindings,
+        HashSet<Guid> analyzed, HashSet<Guid> outlivingSunset, DateTime now)
+    {
+        var resolved = 0;
+        foreach (var finding in existingFindings)
+        {
+            if (finding.IsResolved || finding.Type != OutlivesSunsetType
+                || !analyzed.Contains(finding.CertificateId) || outlivingSunset.Contains(finding.CertificateId))
+                continue;
+            finding.IsResolved = true;
+            finding.ResolvedAt = now;
+            resolved++;
+        }
+        return resolved;
     }
 
     /// <summary>

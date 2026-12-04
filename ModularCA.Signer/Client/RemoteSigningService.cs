@@ -5,6 +5,7 @@ using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
+using ModularCA.Shared.Net;
 using ModularCA.Shared.Signing;
 using ModularCA.Signer.Identity;
 using Wire = ModularCA.Signer.Wire;
@@ -64,7 +65,10 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
     /// Opens the channel. The pin must normalise and the client certificate must carry its
     /// private key; neither is checked against the signer until the first call.
     /// </summary>
-    public RemoteSigningService(RemoteSignerOptions options, ILogger<RemoteSigningService> logger)
+    /// <param name="options">The signer's address, this node's client certificate and the signer's pin.</param>
+    /// <param name="logger">The log.</param>
+    /// <param name="tlsObservations">Where the channel's first TLS handshake is recorded; null to record none.</param>
+    public RemoteSigningService(RemoteSignerOptions options, ILogger<RemoteSigningService> logger, TlsObservations? tlsObservations = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -94,6 +98,8 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
                     certificate is X509Certificate2 x509 && SpkiPin.Matches(x509, options.PinnedServerSpki),
             },
         };
+        if (tlsObservations != null)
+            TlsObservingHttp.Attach(handler, tlsObservations, TlsConnectionKind.Signer);
 
         _channel = GrpcChannel.ForAddress(options.Endpoint, new GrpcChannelOptions
         {
@@ -268,6 +274,30 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The call was added in 0.4.7. A signer that predates it answers gRPC
+    /// <see cref="StatusCode.Unimplemented"/>, which comes back as a refusal,
+    /// <see cref="SigningRefusalReason.OperationUnsupported"/>, whose message says the signer is
+    /// upgraded first. The row and the context cross; no key, wrap or passphrase does.
+    /// </remarks>
+    public async Task<StoredKeyRewrapOutcome> RewrapStoredKeyAsync(StoredKeyRef stored, SigningContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stored);
+        ArgumentNullException.ThrowIfNull(context);
+        try
+        {
+            return await CallAsync(async options =>
+                Wire.WireMapping.FromWire(await _client.RewrapStoredKeyAsync(Wire.WireMapping.ToWire(stored, context), options)),
+                _options.CallTimeout, cancellationToken);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unimplemented)
+        {
+            throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
+                $"The signer at {_options.Endpoint} predates the re-wrap of stored keys: it has no call that moves one off RSA-OAEP. Upgrade the signer; the keys stay as they are until then.");
+        }
+    }
+
+    /// <inheritdoc />
     public Task<IReadOnlyList<KeyInfo>> ListKeysAsync(SigningContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -353,6 +383,37 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
             }, options);
             return response.Secret.ToByteArray();
         }, _options.CallTimeout, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The call was added in 0.4.7. A signer that predates it answers gRPC
+    /// <see cref="StatusCode.Unimplemented"/>, which comes back as a refusal,
+    /// <see cref="SigningRefusalReason.OperationUnsupported"/>, whose message says the signer is
+    /// upgraded first. The envelope crosses in each direction; the secret does not.
+    /// </remarks>
+    public async Task<ResealedSecret> ResealSecretAsync(byte[] wrapped, string? binding, SigningContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(wrapped);
+        ArgumentNullException.ThrowIfNull(context);
+        try
+        {
+            return await CallAsync(async options =>
+            {
+                var response = await _client.ResealSecretAsync(new Wire.ResealSecretRequest
+                {
+                    Wrapped = ByteString.CopyFrom(wrapped),
+                    Context = Wire.WireMapping.ToWire(context),
+                    Binding = binding ?? string.Empty,
+                }, options);
+                return new ResealedSecret(response.Wrapped.ToByteArray(), response.Resealed);
+            }, _options.CallTimeout, cancellationToken);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unimplemented)
+        {
+            throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
+                $"The signer at {_options.Endpoint} predates the re-seal of secrets: it has no call that seals one under the keystore's secondary passphrase. Upgrade the signer; the secrets stay as they are until then.");
+        }
     }
 
     /// <inheritdoc />

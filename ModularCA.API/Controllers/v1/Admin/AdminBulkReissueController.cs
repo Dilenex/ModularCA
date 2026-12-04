@@ -1,0 +1,252 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
+using ModularCA.API.Controllers.v1.Auth;
+using ModularCA.API.Filters;
+using ModularCA.API.Startup;
+using ModularCA.Auth.Authorization;
+using ModularCA.Auth.Interfaces;
+using ModularCA.Core.Services.BulkReissue;
+using ModularCA.Database;
+using ModularCA.Shared.Authorization;
+using ModularCA.Shared.Entities;
+using ModularCA.Shared.Enums;
+using ModularCA.Shared.Models.BulkReissue;
+using ModularCA.Shared.Modes;
+using Serilog;
+
+namespace ModularCA.API.Controllers.v1.Admin;
+
+/// <summary>
+/// The bulk reissue of a CA's certificates (roadmap Q1.5): a plan, which is a dry run kept row
+/// by row, and the run of that plan in the background. Every endpoint is the CA
+/// administrator's: <c>ca.manage</c> on the CA in the route, whose certificates are reissued.
+/// A plan that names another CA as its target also needs <c>ca.manage</c> on that one, and
+/// whoever asks for a plan or starts a run needs <c>profile.use</c> on the profiles it issues
+/// under. Starting a run needs step-up MFA bound to the plan.
+/// </summary>
+[ApiController]
+[Route("api/v1/admin/authorities/{caId:guid}/reissue-plans")]
+[Authorize]
+[NodeRole(ProcessRole.Control)]
+public class AdminBulkReissueController(
+    BulkReissueService bulk,
+    BulkReissueSignal signal,
+    ModularCADbContext db,
+    ICurrentUserService currentUser,
+    ICaGroupAuthorizationService auth,
+    IDistributedCache cache) : ControllerBase
+{
+    /// <summary>
+    /// The bulk reissues of this CA, newest first: each plan with its options, its state, its
+    /// counts and, once run, the run's progress. Without the totals by reason and profile.
+    /// </summary>
+    /// <param name="caId">The CA whose certificates are reissued.</param>
+    /// <param name="take">How many to return, at most 200.</param>
+    [HttpGet("")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    public async Task<IActionResult> List(Guid caId, [FromQuery] int take = 50)
+        => Ok(new { items = await bulk.ListAsync(caId, take, HttpContext.RequestAborted) });
+
+    /// <summary>
+    /// Asks for a plan: which of this CA's live certificates would be reissued, under which CA,
+    /// and which would not and why. Nothing is issued. The plan is computed in the background;
+    /// the answer is 202 with the plan in state <c>Planning</c>, and <see cref="Get"/> says when
+    /// it is <c>Planned</c>. The target is this CA unless <c>targetCaId</c> names another CA of
+    /// the same space, on which the caller also needs <c>ca.manage</c>. Certificates under a
+    /// profile the caller does not hold <c>profile.use</c> on are refused in the plan. 400 for
+    /// a target that cannot be used (<c>MCA-CFG-026</c>) or is in another space
+    /// (<c>MCA-CFG-027</c>); 409 while another plan of this CA is being computed
+    /// (<c>MCA-RES-012</c>).
+    /// </summary>
+    /// <param name="caId">The CA whose certificates are reissued.</param>
+    /// <param name="request">The target, the filters and the options.</param>
+    [ModeGate(ModeOperation.Issue)]
+    [HttpPost("")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    public async Task<IActionResult> CreatePlan(Guid caId, [FromBody] BulkReissuePlanRequest request)
+    {
+        await currentUser.EnsureLoadedAsync();
+        if (currentUser.User == null) return Unauthorized();
+        var userId = currentUser.User.Id;
+
+        if (request.TargetCaId is Guid targetCaId && targetCaId != caId && await DenyTargetAsync(userId, targetCaId) is { } denied)
+            return denied;
+
+        var (certProfiles, signingProfiles) = await bulk.ProfilesOfPlanAsync(caId, request, HttpContext.RequestAborted);
+        var plan = await bulk.CreatePlanAsync(caId, request, Actor(),
+            await DeniedAsync(userId, "CertProfile", certProfiles), await DeniedAsync(userId, "SigningProfile", signingProfiles),
+            HttpContext.RequestAborted);
+        signal.Raise();
+        return Accepted(await bulk.ViewAsync(caId, plan.Id, HttpContext.RequestAborted));
+    }
+
+    /// <summary>
+    /// One bulk reissue of this CA: the plan with its totals by reason and by certificate
+    /// profile, and, once run, the run's progress (reissued, refused, skipped, failed,
+    /// remaining) and, once ended, its report totals. 404 for a plan of another CA.
+    /// </summary>
+    /// <param name="caId">The CA whose certificates are reissued.</param>
+    /// <param name="planId">The plan.</param>
+    [HttpGet("{planId:guid}")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    public async Task<IActionResult> Get(Guid caId, Guid planId)
+        => await bulk.ViewAsync(caId, planId, HttpContext.RequestAborted) is { } view ? Ok(view) : NotFound(new { error = "The bulk reissue plan was not found." });
+
+    /// <summary>
+    /// A page of a plan's certificates, in a fixed order: serial, subject, what the plan decided
+    /// and why, what the run did and why, and the new serial. <c>after</c> is the
+    /// <c>certificateId</c> of the last row of the page before. Narrowed by <c>plan</c>
+    /// (<c>WouldReissue</c>, <c>Refused</c>, <c>LeftToClient</c>), <c>outcome</c>
+    /// (<c>Reissued</c>, <c>Refused</c>, <c>Skipped</c>, <c>Failed</c>, <c>NotReached</c>),
+    /// <c>reason</c> and <c>certProfileId</c>.
+    /// </summary>
+    /// <param name="caId">The CA whose certificates are reissued.</param>
+    /// <param name="planId">The plan.</param>
+    /// <param name="after">The last certificate of the page before.</param>
+    /// <param name="take">The page size, at most 1000.</param>
+    /// <param name="plan">Only rows the plan decided this for.</param>
+    /// <param name="outcome">Only rows the run did this with.</param>
+    /// <param name="reason">Only rows with this reason, in the plan or in the run.</param>
+    /// <param name="certProfileId">Only rows of this certificate profile.</param>
+    [HttpGet("{planId:guid}/certificates")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    public async Task<IActionResult> Certificates(Guid caId, Guid planId, [FromQuery] Guid? after = null, [FromQuery] int take = 100,
+        [FromQuery] string? plan = null, [FromQuery] string? outcome = null, [FromQuery] string? reason = null, [FromQuery] Guid? certProfileId = null)
+    {
+        if (!await OwnsAsync(caId, planId))
+            return NotFound(new { error = "The bulk reissue plan was not found." });
+        take = Math.Clamp(take, 1, 1000);
+        var rows = await bulk.RowsAsync(planId, after, take, plan, outcome, reason, certProfileId, HttpContext.RequestAborted);
+        return Ok(new
+        {
+            items = rows.Select(r => new BulkReissueRowView
+            {
+                CertificateId = r.CertificateId,
+                SerialNumber = r.SerialNumber,
+                SubjectDN = r.SubjectDN,
+                CertProfileId = r.CertProfileId,
+                Plan = r.Plan,
+                PlanReason = r.PlanReason,
+                Outcome = r.Outcome,
+                Reason = r.Reason,
+                Detail = r.Detail,
+                NewSerialNumber = r.NewSerialNumber,
+                ProcessedAt = r.ProcessedAt,
+            }),
+            next = rows.Count == take ? rows[^1].CertificateId : (Guid?)null,
+        });
+    }
+
+    /// <summary>
+    /// The report of a bulk reissue as a CSV file, every certificate of the plan: serial,
+    /// subject, what the plan decided and why, what the run did and why, a detail, the new
+    /// serial and when. Available for a plan as well as for a run, at any time.
+    /// </summary>
+    /// <param name="caId">The CA whose certificates are reissued.</param>
+    /// <param name="planId">The plan.</param>
+    [HttpGet("{planId:guid}/report.csv")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    public async Task<IActionResult> Report(Guid caId, Guid planId)
+    {
+        if (!await OwnsAsync(caId, planId))
+            return NotFound(new { error = "The bulk reissue plan was not found." });
+        Response.ContentType = "text/csv; charset=utf-8";
+        Response.Headers.ContentDisposition = $"attachment; filename=\"bulk-reissue-{planId:N}.csv\"";
+        await bulk.WriteCsvAsync(planId, Response.Body, HttpContext.RequestAborted);
+        return new EmptyResult();
+    }
+
+    /// <summary>
+    /// Starts the run of a complete plan: what the plan would reissue is what runs, in the
+    /// background, at the plan's pace. Needs step-up MFA for <c>bulk-reissue</c> bound to the
+    /// plan, <c>ca.manage</c> on the target CA as well, and <c>profile.use</c> on every profile
+    /// the plan issues under. 409 for a plan that is not complete, was already run or canceled,
+    /// would reissue nothing or is older than seven days (<c>MCA-RES-012</c>), and while another
+    /// run of this CA is under way (<c>MCA-RES-011</c>). Refused in maintenance and DR mode.
+    /// </summary>
+    /// <param name="caId">The CA whose certificates are reissued.</param>
+    /// <param name="planId">The plan to run.</param>
+    /// <param name="mfaToken">The step-up token.</param>
+    [ModeGate(ModeOperation.Issue)]
+    [HttpPost("{planId:guid}/run")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    public async Task<IActionResult> Run(Guid caId, Guid planId, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
+    {
+        await currentUser.EnsureLoadedAsync();
+        if (currentUser.User == null) return Unauthorized();
+        var userId = currentUser.User.Id;
+
+        var plan = await db.BulkReissueRuns.AsNoTracking().FirstOrDefaultAsync(r => r.Id == planId && r.SourceCaId == caId);
+        if (plan == null)
+            return NotFound(new { error = "The bulk reissue plan was not found." });
+        if (plan.TargetCaId != caId && await DenyTargetAsync(userId, plan.TargetCaId) is { } denied)
+            return denied;
+
+        var (certProfiles, signingProfiles) = await bulk.ProfilesOfRunAsync(planId, HttpContext.RequestAborted);
+        if ((await DeniedAsync(userId, "CertProfile", certProfiles)).Count > 0 || (await DeniedAsync(userId, "SigningProfile", signingProfiles)).Count > 0)
+        {
+            Log.Warning("Authorization denied for user {UserId} starting bulk reissue {PlanId}: no profile.use on a profile the plan issues under", userId, planId);
+            return StatusCode(403, new { error = "You do not have profile.use on every profile this plan issues under. Ask for a plan of your own: it leaves out what you may not use." });
+        }
+
+        if (!await MfaStepUpController.ValidateStepUpTokenAsync(cache, HttpContext, mfaToken, StepUpOps.BulkReissue, planId.ToString()))
+            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true, operation = StepUpOps.BulkReissue });
+
+        await bulk.StartRunAsync(planId, Actor(), HttpContext.RequestAborted);
+        signal.Raise();
+        return Accepted(await bulk.ViewAsync(caId, planId, HttpContext.RequestAborted));
+    }
+
+    /// <summary>
+    /// Cancels a bulk reissue. A plan being computed, or never run, is canceled at once. A run
+    /// ends after the certificate it is on and writes its report; what it already reissued stays
+    /// reissued, and nothing is undone. 409 once it has ended (<c>MCA-RES-012</c>).
+    /// </summary>
+    /// <param name="caId">The CA whose certificates are reissued.</param>
+    /// <param name="planId">The plan or run.</param>
+    [ModeGate(ModeOperation.Restriction)]
+    [HttpPost("{planId:guid}/cancel")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    public async Task<IActionResult> Cancel(Guid caId, Guid planId)
+    {
+        await currentUser.EnsureLoadedAsync();
+        if (currentUser.User == null) return Unauthorized();
+        if (!await OwnsAsync(caId, planId))
+            return NotFound(new { error = "The bulk reissue plan was not found." });
+
+        await bulk.CancelAsync(planId, Actor(), HttpContext.RequestAborted);
+        signal.Raise();
+        return Ok(await bulk.ViewAsync(caId, planId, HttpContext.RequestAborted));
+    }
+
+    private BulkReissueActor Actor()
+        => new(currentUser.User!.Id, currentUser.User.Username ?? string.Empty, HttpContext.Connection.RemoteIpAddress?.ToString());
+
+    private Task<bool> OwnsAsync(Guid caId, Guid planId)
+        => db.BulkReissueRuns.AsNoTracking().AnyAsync(r => r.Id == planId && r.SourceCaId == caId);
+
+    /// <summary>
+    /// The refusal for a target CA the caller does not administer, or null when they do. A
+    /// target that does not exist is refused the same way, so the answer does not say which.
+    /// </summary>
+    private async Task<IActionResult?> DenyTargetAsync(Guid userId, Guid targetCaId)
+    {
+        if (await BodyTargetAuthorization.IsAllowedAsync(auth, new CaTargetResolver(db), userId, Capabilities.CaManage, CaTarget.Ca, targetCaId))
+            return null;
+        Log.Warning("Authorization denied for user {UserId} on {Method} {Path}: required capability {Capability} on target CA {TargetCaId}",
+            userId, Request.Method, Request.Path.Value, Capabilities.CaManage, targetCaId);
+        return StatusCode(403, new { error = $"You need {Capabilities.CaManage} on the target certificate authority as well." });
+    }
+
+    /// <summary>The profiles among <paramref name="profileIds"/> the caller does not hold <c>profile.use</c> on.</summary>
+    private async Task<List<Guid>> DeniedAsync(Guid userId, string resourceType, IEnumerable<Guid> profileIds)
+    {
+        var denied = new List<Guid>();
+        foreach (var id in profileIds)
+            if (!await auth.HasResourceCapabilityAsync(userId, Capabilities.ProfileUse, resourceType, id))
+                denied.Add(id);
+        return denied;
+    }
+}

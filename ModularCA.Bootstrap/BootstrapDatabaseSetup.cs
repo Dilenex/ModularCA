@@ -288,6 +288,9 @@ public static class BootstrapDatabaseSetup
     /// Generates the runtime config.yaml containing JWT settings, security parameters, logging,
     /// email, HTTPS, and other application configuration; the database credentials go to
     /// db.yaml only. An existing file is rewritten in place, keeping its owner, group and mode.
+    /// The default key family chosen at setup (<c>CA.DefaultKeyFamily</c> of
+    /// <paramref name="bootstrapConfig"/>) is written as <c>CertPolicy.DefaultKeyFamily</c>, which
+    /// the first start moves to the settings store with the rest.
     /// </summary>
     public static void WriteConfigFile(
         string configDir,
@@ -444,6 +447,10 @@ public static class BootstrapDatabaseSetup
             Hub = new
             {
                 AffiliationTokenSha256 = BootstrapInputSections.HubTokenHash(bootstrapConfig?.Hub)
+            },
+            CertPolicy = new
+            {
+                DefaultKeyFamily = (bootstrapConfig?.CA?.DefaultKeyFamily ?? Shared.Models.Config.DefaultKeyFamily.Classical).ToString()
             }
         };
 

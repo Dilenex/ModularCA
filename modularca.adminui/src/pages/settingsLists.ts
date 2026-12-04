@@ -28,6 +28,53 @@ export const policyAlgorithmLabel = (value: string): string =>
     isCompositeMlDsa(value) ? `${value} (${compositeDescription(value)})` : value;
 
 /**
+ * The certificates a rule of the algorithm policy applies to, as the rule is written: nothing for
+ * all of them, `CA` or `EndEntity` before a colon for one kind (AlgorithmRuleScopes on the server).
+ */
+export type PolicyRuleScope = '' | 'CA' | 'EndEntity';
+
+/** The two scopes a rule can be limited to, as an editor offers them. */
+export const POLICY_RULE_SCOPES: readonly { value: Exclude<PolicyRuleScope, ''>; label: string }[] = [
+    { value: 'CA', label: 'CA certificates' },
+    { value: 'EndEntity', label: 'End-entity certificates' },
+];
+
+/** What the empty choice of a scope selector says. */
+export const POLICY_RULE_SCOPE_ALL = 'All certificates';
+
+/**
+ * Splits `[SCOPE:]ALGORITHM` as the server does (AlgorithmRuleScopes.TrySplit): the scope read
+ * without regard to case. Null when the algorithm is blank, when what stands before the first
+ * colon is not a scope, or when a second colon follows.
+ */
+export function splitScopedAlgorithm(text: string): { scope: PolicyRuleScope; algorithm: string } | null {
+    const trimmed = text.trim();
+    const colon = trimmed.indexOf(':');
+    if (colon < 0) return trimmed ? { scope: '', algorithm: trimmed } : null;
+    const word = trimmed.slice(0, colon).trim().toLowerCase();
+    const scope = POLICY_RULE_SCOPES.find((s) => s.value.toLowerCase() === word)?.value;
+    const algorithm = trimmed.slice(colon + 1).trim();
+    return scope && algorithm && !algorithm.includes(':') ? { scope, algorithm } : null;
+}
+
+/** `[SCOPE:]ALGORITHM` as it is stored. */
+export const scopedAlgorithm = (scope: PolicyRuleScope, algorithm: string): string => (scope ? `${scope}:${algorithm.trim()}` : algorithm.trim());
+
+/**
+ * One entry of Forbidden Algorithms, as ConfigInputRules.ForbiddenAlgorithmsError judges it: a
+ * colon may only follow a scope. An entry with no colon is taken as it is.
+ */
+export const validateForbiddenAlgorithm = (entry: string): string | null =>
+    entry.includes(':') && !splitScopedAlgorithm(entry) ? 'A colon may only follow a scope, as in CA:RSA or EndEntity:RSA.' : null;
+
+/** Under Forbidden Algorithms. */
+export const FORBIDDEN_ALGORITHMS_HINT =
+    'A request whose signature algorithm or key has exactly one of these names is refused at issuance (case does not matter). Use the '
+    + 'full name: a signature algorithm such as SHA1withRSA, a key algorithm such as RSA, or a key and size such as RSA-2048 or '
+    + 'ECDSA-P-256; a fragment like SHA1 matches nothing. CA: or EndEntity: before a name limits it to CA certificates or to '
+    + 'end-entity certificates. An algorithm the server has no name for is matched by its OID, e.g. 1.2.840.113549.1.1.4 for MD5withRSA.';
+
+/**
  * Fragments the compliance scan looks for (case-insensitive, anywhere in the name) in an issued
  * certificate's signature algorithm as BouncyCastle names it, e.g. `SHA-1withRSA`, `MD5withRSA`.
  * The scan ignores hyphens on both sides, so `SHA1` and `SHA-1` both match.

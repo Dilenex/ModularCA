@@ -183,10 +183,39 @@ namespace ModularCA.Shared.Utils
             public int ValidityDays { get; set; } = 397;
         }
 
+        /// <summary>The root CA of an unattended bootstrap.</summary>
         public class CaConfig
         {
-            public string Algorithm { get; set; } = "RSA";
-            public int KeySize { get; set; } = 4096;
+            /// <summary>
+            /// The root's key algorithm. Left out, it is the default of <see cref="DefaultKeyFamily"/>:
+            /// RSA, or ML-DSA-65 (<see cref="KeyFamilyDefaults.BootstrapRootKey"/>).
+            /// </summary>
+            public string Algorithm
+            {
+                get => _algorithm ?? KeyFamilyDefaults.BootstrapRootKey(DefaultKeyFamily).Algorithm;
+                set => _algorithm = value;
+            }
+            private string? _algorithm;
+
+            /// <summary>
+            /// The root's key size, read for RSA and ECDSA. Left out, it is 4096, or the size of
+            /// the default key when <see cref="Algorithm"/> is left out too.
+            /// </summary>
+            public int KeySize
+            {
+                get => _keySize ?? (_algorithm == null ? KeyFamilyDefaults.BootstrapRootKey(DefaultKeyFamily).KeySize : 4096);
+                set => _keySize = value;
+            }
+            private int? _keySize;
+
+            /// <summary>
+            /// What the instance pre-selects for keys from then on, written to
+            /// <c>CertPolicy.DefaultKeyFamily</c>: <c>Classical</c> (the default, and the key
+            /// being absent) or <c>PostQuantum</c>. It decides the root key only when
+            /// <see cref="Algorithm"/> is left out.
+            /// </summary>
+            public ModularCA.Shared.Models.Config.DefaultKeyFamily DefaultKeyFamily { get; set; } = ModularCA.Shared.Models.Config.DefaultKeyFamily.Classical;
+
             public int ValidityYears { get; set; } = 10;
             public CaSubjectConfig Subject { get; set; } = new();
         }

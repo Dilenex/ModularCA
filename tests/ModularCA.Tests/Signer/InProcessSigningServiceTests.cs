@@ -388,6 +388,68 @@ public sealed class InProcessSigningServiceTests : SigningServiceContractTests
         Assert.NotNull(asked.Summary);
     }
 
+    /// <summary>
+    /// A re-wrap changes a row, so it is recorded before the change is kept: a signer role that
+    /// cannot record it leaves the row exactly as it was, wrap and marker.
+    /// </summary>
+    [Fact]
+    public async Task A_rewrap_the_signer_role_cannot_record_is_not_made()
+    {
+        var world = SignerTestWorld.Create();
+        var id = world["leaf"].Ref.CertificateId;
+        ModularCA.Shared.Entities.CertificateEntity Row()
+        {
+            using var db = world.OpenDb();
+            return db.Certificates.Single(c => c.CertificateId == id);
+        }
+        var before = Row();
+        var audit = new UnwritableAuditSink();
+        var signer = new InProcessSigningService(world.Keystore, world.Scopes, audit, world.Persistence,
+            NullLogger<InProcessSigningService>.Instance, unlocked: true, keyWrapping: SignerTestWorld.KeyWrapping, failClosedOnAuditFailure: true);
+
+        var ex = await Assert.ThrowsAsync<SigningRefusedException>(() => signer.RewrapStoredKeyAsync(
+            new StoredKeyRef(StoredKeyHolder.Certificate, id), new SigningContext("contract-test", SigningPurpose.StoredKeyRewrap, null, null)));
+
+        Assert.Equal(SigningRefusalReason.AuditUnavailable, ex.Reason);
+        var asked = Assert.Single(audit.Asked);
+        Assert.Equal("RewrapStoredKey", asked.Operation);
+        Assert.True(asked.Allowed);
+        var after = Row();
+        Assert.Null(after.PrivateKeyWrap);
+        Assert.Equal(before.EncryptedAesForPrivateKey, after.EncryptedAesForPrivateKey);
+
+        // The same signer, able to record, moves the row.
+        var recording = new InProcessSigningService(world.Keystore, world.Scopes, new DatabaseSignerAuditSink(world.Scopes), world.Persistence,
+            NullLogger<InProcessSigningService>.Instance, unlocked: true, keyWrapping: SignerTestWorld.KeyWrapping, failClosedOnAuditFailure: true);
+        Assert.Equal(StoredKeyRewrapOutcome.Rewrapped, await recording.RewrapStoredKeyAsync(
+            new StoredKeyRef(StoredKeyHolder.Certificate, id), new SigningContext("contract-test", SigningPurpose.StoredKeyRewrap, null, null)));
+        Assert.Equal(ModularCA.Shared.Entities.StoredKeyWrap.Passphrase, Row().PrivateKeyWrap);
+    }
+
+    /// <summary>
+    /// A re-seal the signer role cannot record returns nothing: the caller keeps the envelope
+    /// it has, which still opens, and no new envelope exists outside the signer unrecorded.
+    /// </summary>
+    [Fact]
+    public async Task A_reseal_the_signer_role_cannot_record_returns_no_envelope()
+    {
+        var world = SignerTestWorld.Create();
+        var legacy = ModularCA.Tests.TestUtils.LegacySealedSecret.Seal(SecretKind.CmpSharedSecret,
+            world["ca-rsa"].Certificate, world["ca-rsa"].PrivateKeyPkcs8, "a-cmp-shared-secret-0123456789"u8.ToArray());
+        var audit = new UnwritableAuditSink();
+        var signer = new InProcessSigningService(world.Keystore, world.Scopes, audit, world.Persistence,
+            NullLogger<InProcessSigningService>.Instance, unlocked: true, keyWrapping: SignerTestWorld.KeyWrapping, failClosedOnAuditFailure: true);
+
+        var ex = await Assert.ThrowsAsync<SigningRefusedException>(() => signer.ResealSecretAsync(legacy, null,
+            new SigningContext("contract-test", SigningPurpose.SecretReseal, null, null)));
+
+        Assert.Equal(SigningRefusalReason.AuditUnavailable, ex.Reason);
+        var asked = Assert.Single(audit.Asked);
+        Assert.Equal("ResealSecret", asked.Operation);
+        Assert.True(asked.Allowed);
+        Assert.Contains("\"outcome\":\"Resealed\"", asked.Summary);
+    }
+
     [Fact]
     public async Task The_signature_factory_lets_a_generator_sign_a_certificate_the_ca_key_verifies()
     {

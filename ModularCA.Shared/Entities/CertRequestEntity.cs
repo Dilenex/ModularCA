@@ -38,6 +38,14 @@ public class CertRequestEntity
 
     public byte[]? EncryptedAesForPrivateKey { get; set; }
 
+    /// <summary>
+    /// How <see cref="EncryptedAesForPrivateKey"/> is wrapped: one of the <see cref="StoredKeyWrap"/>
+    /// values, or null on a row written before the column existed. Carried to the certificate
+    /// row with the wrap when the request is issued.
+    /// </summary>
+    [MaxLength(StoredKeyWrap.MaxLength)]
+    public string? PrivateKeyWrap { get; set; }
+
     public string? EncryptionCertSerialNumber { get; set; }
 
     public Guid? CertProfileId { get; set; }

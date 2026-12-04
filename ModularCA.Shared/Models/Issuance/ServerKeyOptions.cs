@@ -25,12 +25,22 @@ public sealed record ServerKeyRefusal(string Algorithm, string? KeySize, string 
 /// <param name="Options">The accepted keys, in catalog order.</param>
 /// <param name="Refused">The keys the CA could generate but the pair refuses.</param>
 /// <param name="Constraints">What the pair imposes on the certificate besides its key; null when not resolved.</param>
+/// <param name="Preferred">
+/// The accepted key a form pre-selects: the first, or ML-DSA-65 when the instance's default key
+/// family is post-quantum and the pair accepts it. Null when none is accepted or not resolved.
+/// </param>
+/// <param name="DefaultKeyFamily">
+/// The instance's <c>CertPolicy.DefaultKeyFamily</c>, <c>Classical</c> or <c>PostQuantum</c>,
+/// which decides the order a form lists the keys in.
+/// </param>
 public sealed record ServerKeyOptions(
     string SigningProfileName,
     string CertProfileName,
     List<ServerKeyOption> Options,
     List<ServerKeyRefusal> Refused,
-    ProfilePairConstraints? Constraints = null);
+    ProfilePairConstraints? Constraints = null,
+    ServerKeyOption? Preferred = null,
+    string DefaultKeyFamily = "Classical");
 
 /// <summary>An extended key usage as a profile stores it, with the OID catalog's name for it.</summary>
 /// <param name="Value">The stored value: an OID, or a name from an older profile.</param>

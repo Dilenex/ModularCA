@@ -1958,7 +1958,7 @@ public abstract partial class SigningServiceContractTests
 
         Assert.True(WrappedSecretEnvelope.TryRead(blob, out var header));
         Assert.Equal((SecretKind.SettingSecret, "setting:JWT_Secret"), (header.Kind, header.Binding));
-        Assert.Equal(WrappedSecretEnvelope.Version2, blob[4]);
+        Assert.Equal(WrappedSecretEnvelope.Version3, blob[4]);
         Assert.DoesNotContain(Convert.ToHexStringLower(WrappableSecret), Convert.ToHexStringLower(blob));
         Assert.Equal(WrappableSecret, await signer.UnwrapBoundSecretAsync(blob, "setting:JWT_Secret", context));
 

@@ -202,7 +202,7 @@ public class SignatureAlgorithmVocabularyTests
         var offered = ListLiteral(source, "export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS", '[', ']');
         var start = source.IndexOf("export const ALLOWED_SIGNATURE_ALGORITHM_OPTIONS", StringComparison.Ordinal);
         var literal = source[start..source.IndexOf(']', start)];
-        if (literal.Contains("...SLH_DSA_SHA2_SETS", StringComparison.Ordinal))
+        if (literal.Contains("...SLH_DSA_SETS", StringComparison.Ordinal))
             offered.AddRange(SlhDsaSetListTests.SharedFrontEndSets());
         if (literal.Contains("...CONSOLE_COMPOSITE_ALGORITHMS", StringComparison.Ordinal))
             offered.AddRange(ModularCA.Tests.PostQuantum.CompositeConsoleListTests.SharedFrontEndList());

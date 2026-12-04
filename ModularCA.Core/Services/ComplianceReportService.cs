@@ -376,9 +376,9 @@ public class ComplianceReportService : IComplianceReportService
     /// Escapes a value for safe inclusion in a CSV field.
     /// Neutralizes spreadsheet formula injection (a leading =,+,-,@,tab,CR that Excel/Sheets would
     /// execute as a formula) by prefixing a single quote, then wraps in double quotes if the value
-    /// contains commas, quotes, or newlines.
+    /// contains commas, quotes, or newlines. The bulk reissue report writes its CSV through it too.
     /// </summary>
-    private static string CsvEscape(string value)
+    internal static string CsvEscape(string value)
     {
         if (string.IsNullOrEmpty(value))
             return string.Empty;

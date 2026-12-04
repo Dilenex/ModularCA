@@ -1796,7 +1796,14 @@ namespace ModularCA.Shared.Models.Config
         // IgnoreUnmatchedProperties, so a leftover `MaxValidityDays:` key is ignored rather than
         // failing the load — but it is also no longer honoured, which is the point.
 
-        /// <summary>Signature algorithms that are forbidden. Certificates using these are blocked at issuance.</summary>
+        /// <summary>
+        /// Algorithms that are forbidden: a certificate whose request is signed with one, or
+        /// whose key is one, is refused at issuance. An entry names a signature algorithm
+        /// (<c>SHA1withRSA</c>), a key algorithm (<c>RSA</c>) or a key algorithm and size
+        /// (<c>RSA-2048</c>, <c>ECDSA-P-256</c>), compared without case. With <c>CA:</c> or
+        /// <c>EndEntity:</c> before it, it applies to CA certificates or to end-entity
+        /// certificates only (<see cref="ModularCA.Shared.Utils.ForbiddenAlgorithmRule"/>).
+        /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public List<string> ForbiddenAlgorithms { get; set; } = new() { "SHA1WithRSA", "MD5WithRSA" };
 
@@ -1817,10 +1824,24 @@ namespace ModularCA.Shared.Models.Config
         /// <summary>
         /// Algorithm sunset rules in the format "AlgorithmSpec:YYYY-MM-DD".
         /// After the specified date the algorithm is forbidden. For example,
-        /// "RSA-2048:2030-01-01" means RSA-2048 keys are forbidden after 1 Jan 2030.
+        /// "RSA-2048:2030-01-01" means RSA-2048 keys are forbidden after 1 Jan 2030. With
+        /// <c>CA:</c> or <c>EndEntity:</c> before the algorithm, the rule applies to CA
+        /// certificates or to end-entity certificates only
+        /// (<see cref="ModularCA.Shared.Utils.AlgorithmSunsetRule"/>).
         /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public List<string> AlgorithmSunsetRules { get; set; } = new();
+
+        /// <summary>
+        /// Which key a form pre-selects and a request gets when it names none: <c>Classical</c>
+        /// (the default, and what every version before 0.4.7 did) or <c>PostQuantum</c>, which is
+        /// ML-DSA-65 for a new CA and for a server-generated key wherever the profile allows it.
+        /// It is a default and not a rule: it applies whether or not <see cref="Enabled"/> is on,
+        /// refuses nothing, and changes no profile, no existing CA and no certificate. The
+        /// console's Web TLS certificate and the SSH CAs stay classical.
+        /// </summary>
+        [Setting(SettingClass.InstanceWide, SettingReload.Live)]
+        public DefaultKeyFamily DefaultKeyFamily { get; set; } = DefaultKeyFamily.Classical;
 
         /// <summary>
         /// Cron expression controlling when <c>CertExpireJob</c> sweeps for certificates

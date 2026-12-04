@@ -45,9 +45,25 @@ describe('the families and their variants', () => {
         ]);
         expect(rootKeyVariantOptionLabel('RSA', '4096')).toBe('4096');
         expect(rootKeyVariantOptionLabel('RSA', '8192')).toBe('8192 (high compute)');
-        expect(rootKeyVariantOptionLabel('SLH-DSA', '192s')).toBe('192s (high compute)');
-        expect(rootKeyVariantOptionLabel('SLH-DSA', '192f')).toBe('192f');
+        // An SLH-DSA variant names its hash since the SHAKE sets joined the SHA2 ones.
+        expect(rootKeyVariantOptionLabel('SLH-DSA', '192s')).toBe('SHA2-192S (high compute)');
+        expect(rootKeyVariantOptionLabel('SLH-DSA', '192f')).toBe('SHA2-192F');
+        expect(rootKeyVariantOptionLabel('SLH-DSA', 'shake-256s')).toBe('SHAKE-256S (high compute)');
+        expect(rootKeyVariantOptionLabel('SLH-DSA', 'shake-256f')).toBe('SHAKE-256F');
         expect(rootKeyVariantOptionLabel('ECDSA', '384')).toBe('384');
+    });
+
+    it('offer all twelve SLH-DSA sets and all three ML-DSA sets, and send each by its whole name', () => {
+        expect(ROOT_KEY_VARIANTS['ML-DSA']).toEqual(['44', '65', '87']);
+        expect(ROOT_KEY_VARIANTS['SLH-DSA']).toEqual([
+            '128f', '128s', '192f', '192s', '256f', '256s',
+            'shake-128f', 'shake-128s', 'shake-192f', 'shake-192s', 'shake-256f', 'shake-256s',
+        ]);
+        expect(ROOT_KEY_VARIANTS['SLH-DSA'].map((v) => rootKeyRequest('SLH-DSA', v).keyAlgorithm)).toEqual([
+            'SLH-DSA-SHA2-128F', 'SLH-DSA-SHA2-128S', 'SLH-DSA-SHA2-192F', 'SLH-DSA-SHA2-192S', 'SLH-DSA-SHA2-256F', 'SLH-DSA-SHA2-256S',
+            'SLH-DSA-SHAKE-128F', 'SLH-DSA-SHAKE-128S', 'SLH-DSA-SHAKE-192F', 'SLH-DSA-SHAKE-192S', 'SLH-DSA-SHAKE-256F', 'SLH-DSA-SHAKE-256S',
+        ]);
+        expect(rootKeySummary('SLH-DSA', 'shake-192s').algorithm).toBe('SLH-DSA-SHAKE-192S');
     });
 
     it('count ML-DSA, SLH-DSA and Composite ML-DSA as post-quantum roots', () => {

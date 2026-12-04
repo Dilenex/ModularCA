@@ -68,6 +68,7 @@ const ADMIN_ROUTE_TITLES: Array<[string, string]> = [
     // Intelligence
     ['/intel/inventory', 'Cert Inventory'],
     ['/intel/compliance', 'Compliance'],
+    ['/intel/post-quantum', 'Post-Quantum Readiness'],
     ['/intel/vulnerabilities', 'Vulnerabilities'],
 
     // CA management

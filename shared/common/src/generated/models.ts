@@ -261,6 +261,97 @@ export interface BasicConstraintsInfo {
     pathLength?: number | null;
 }
 
+/** From `ModularCA.Shared/Models/BulkReissue/BulkReissueModels.cs`. */
+export interface BulkReissueFilters {
+    certProfileIds?: string[] | null;
+    expiresBefore?: string | null;
+    expiresAfter?: string | null;
+    keyFamily?: string | null;
+    keyAlgorithm?: string | null;
+}
+
+/** From `ModularCA.Shared/Models/BulkReissue/BulkReissueModels.cs`. */
+export interface BulkReissuePlanRequest {
+    targetCaId?: string | null;
+    targetSigningProfileId?: string | null;
+    filters?: BulkReissueFilters | null;
+    revokeSuperseded: boolean;
+    notifyHolders: boolean;
+    certificatesPerMinute?: number | null;
+}
+
+/** From `ModularCA.Shared/Models/BulkReissue/BulkReissueModels.cs`. */
+export interface BulkReissueProfileTotals {
+    certProfileId?: string | null;
+    name?: string | null;
+    selected: number;
+    wouldReissue: number;
+    refused: number;
+    leftToClient: number;
+    reissued: number;
+    notReissued: number;
+}
+
+/** From `ModularCA.Shared/Models/BulkReissue/BulkReissueModels.cs`. */
+export interface BulkReissueRowView {
+    certificateId: string;
+    serialNumber?: string | null;
+    subjectDN?: string | null;
+    certProfileId?: string | null;
+    plan: string;
+    planReason?: string | null;
+    outcome?: string | null;
+    reason?: string | null;
+    detail?: string | null;
+    newSerialNumber?: string | null;
+    processedAt?: string | null;
+}
+
+/** From `ModularCA.Shared/Models/BulkReissue/BulkReissueModels.cs`. */
+export interface BulkReissueTotals {
+    byOutcome: Record<string, number>;
+    byReason: Record<string, number>;
+    byProfile: BulkReissueProfileTotals[];
+    signingProfileIds: string[];
+}
+
+/** From `ModularCA.Shared/Models/BulkReissue/BulkReissueModels.cs`. */
+export interface BulkReissueView {
+    id: string;
+    sourceCaId: string;
+    sourceCaName?: string | null;
+    targetCaId: string;
+    targetCaName?: string | null;
+    targetSigningProfileId?: string | null;
+    targetSigningProfileName?: string | null;
+    filters: BulkReissueFilters;
+    revokeSuperseded: boolean;
+    notifyHolders: boolean;
+    certificatesPerMinute: number;
+    state: string;
+    selected: number;
+    wouldReissue: number;
+    refused: number;
+    leftToClient: number;
+    reissued: number;
+    runRefused: number;
+    skipped: number;
+    failed: number;
+    remaining: number;
+    planTotals?: BulkReissueTotals | null;
+    runTotals?: BulkReissueTotals | null;
+    createdAt: string;
+    createdBy?: string | null;
+    plannedAt?: string | null;
+    runnableUntil?: string | null;
+    startedAt?: string | null;
+    startedBy?: string | null;
+    cancelRequestedBy?: string | null;
+    heartbeatAt?: string | null;
+    finishedAt?: string | null;
+    error?: string | null;
+}
+
 /** From `ModularCA.Shared/Models/Revocation/RevokeCertificateRequest.cs`. */
 export interface BulkRevokeRequest {
     serialNumbers: string[];
@@ -482,6 +573,7 @@ export interface CertPolicyConfig {
     requireSans: boolean;
     rsaSignaturePadding: string;
     algorithmSunsetRules: string[];
+    defaultKeyFamily: E.DefaultKeyFamily;
     expireCheckSchedule: string;
 }
 
@@ -1472,6 +1564,8 @@ export interface ServerKeyOptions {
     options: ServerKeyOption[];
     refused: ServerKeyRefusal[];
     constraints?: ProfilePairConstraints | null;
+    preferred?: ServerKeyOption | null;
+    defaultKeyFamily: string;
 }
 
 /** From `ModularCA.Shared/Models/Issuance/ServerKeyOptions.cs`. */
@@ -1590,6 +1684,7 @@ export interface SetupRootCa {
     state?: string | null;
     country?: string | null;
     keyAlgorithm: string;
+    defaultKeyFamily: E.DefaultKeyFamily;
     keySize?: string | null;
     validityYears: number;
 }

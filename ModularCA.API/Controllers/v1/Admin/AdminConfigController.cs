@@ -637,7 +637,10 @@ public class AdminConfigController(
     /// Updates the certificate policy configuration (validity limits, key size requirements, SAN enforcement).
     /// An algorithm sunset rule that is not <c>ALG:YYYY-MM-DD</c>
     /// (<see cref="ConfigInputRules.AlgorithmSunsetRuleError"/>) is refused with 400, rather than
-    /// saved and then skipped at issuance with a log line. Requires step-up MFA verification.
+    /// saved and then skipped at issuance with a log line, and so is a forbidden algorithm whose
+    /// colon does not follow a scope (<see cref="ConfigInputRules.ForbiddenAlgorithmsError"/>).
+    /// <c>DefaultKeyFamily</c> in the body is not read: it has its own endpoint
+    /// (<see cref="UpdateDefaultKeyFamily"/>). Requires step-up MFA verification.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("certificate-policy")]
@@ -649,6 +652,8 @@ public class AdminConfigController(
             return BadRequest(new { error = "MinRsaKeySize must be >= 2048." });
         if (ConfigInputRules.AlgorithmSunsetRulesError(update.AlgorithmSunsetRules) is { } sunsetError)
             return BadRequest(new { error = sunsetError });
+        if (ConfigInputRules.ForbiddenAlgorithmsError(update.ForbiddenAlgorithms) is { } forbiddenError)
+            return BadRequest(new { error = forbiddenError });
 
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
@@ -662,6 +667,46 @@ public class AdminConfigController(
         await AuditConfigChange("CertPolicy", new { update.Enabled, update.MinRsaKeySize, update.RequireSans });
         return Ok(new { message = "Certificate policy updated", config = _config.CertPolicy });
     }
+
+    /// <summary>
+    /// Sets <c>CertPolicy.DefaultKeyFamily</c>: which key a form pre-selects and a request gets
+    /// when it names none, <c>Classical</c> or <c>PostQuantum</c> (ML-DSA-65). It changes a
+    /// default and nothing else, and applies at once. A value that is neither is refused with
+    /// 400. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// </summary>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+    [HttpPut("default-key-family")]
+    [RequireStepUp(StepUpOps.UpdateConfig)]
+    public async Task<IActionResult> UpdateDefaultKeyFamily([FromBody] DefaultKeyFamilyUpdateRequest request)
+    {
+        if (request.DefaultKeyFamily == null || !Enum.GetNames<DefaultKeyFamily>().Contains(request.DefaultKeyFamily, StringComparer.Ordinal))
+            return BadRequest(new { error = $"DefaultKeyFamily must be {nameof(DefaultKeyFamily.Classical)} or {nameof(DefaultKeyFamily.PostQuantum)}." });
+        var family = Enum.Parse<DefaultKeyFamily>(request.DefaultKeyFamily);
+
+        await _currentUser.EnsureLoadedAsync();
+        if (_currentUser.User == null) return Unauthorized();
+
+        var previous = _config.CertPolicy.DefaultKeyFamily;
+        _config.CertPolicy.DefaultKeyFamily = family;
+        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        await AuditConfigChange("CertPolicy", new { DefaultKeyFamily = family.ToString(), Previous = previous.ToString() });
+        return Ok(new { message = "Default key family updated", defaultKeyFamily = family.ToString() });
+    }
+
+    /// <summary>
+    /// The post-quantum presets of the algorithm policy, for the console's policy editor
+    /// (<see cref="AlgorithmPolicyPresets"/>): the classical algorithm names a rule can be
+    /// compared with, taken from the lists the profiles are seeded with, and for each preset the
+    /// entries it adds to the forbidden-algorithm list and the sunset rules it adds, each
+    /// without its date. Reading it changes nothing: the editor fills its fields and the
+    /// operator saves them with <c>PUT certificate-policy</c>.
+    /// </summary>
+    [HttpGet("certificate-policy/presets")]
+    public IActionResult GetCertPolicyPresets() => Ok(new
+    {
+        classicalAlgorithms = AlgorithmPolicyPresets.ClassicalAlgorithms,
+        presets = AlgorithmPolicyPresets.All.Select(p => new { id = p.Id, forbiddenAlgorithms = p.ForbiddenAlgorithms, sunsetAlgorithms = p.SunsetAlgorithms }),
+    });
 
     /// <summary>
     /// Updates the mTLS configuration (enable/disable, auth subdomain, required paths, trusted CAs).
@@ -1131,6 +1176,13 @@ public class MtlsUpdateRequest
 
     /// <summary>Trust-anchor certificate file paths; null keeps, empty clears.</summary>
     public List<string>? TrustedCaCertPaths { get; set; }
+}
+
+/// <summary>Request body for PUT /config/default-key-family.</summary>
+public class DefaultKeyFamilyUpdateRequest
+{
+    /// <summary><c>Classical</c> or <c>PostQuantum</c>, spelled so.</summary>
+    public string? DefaultKeyFamily { get; set; }
 }
 
 /// <summary>Request body for PUT /config/ca-lifecycle. Every value is in days, from 0 (off) to 36500.</summary>

@@ -6,11 +6,60 @@
  * The selector's values are the names the API takes: `RSA` and `ECDSA` with a size, and every
  * other algorithm whole (`Ed25519`, `ML-DSA-65`, an SLH-DSA set, a Composite ML-DSA product name).
  */
-import { SLH_DSA_HIGH_COMPUTE_NOTICE, isHighComputeSlhDsa, isSlhDsa } from '@shared/slhDsa';
+import { SLH_DSA_HIGH_COMPUTE_NOTICE, SLH_DSA_SETS, isHighComputeSlhDsa, isSlhDsa, slhDsaSetLabel } from '@shared/slhDsa';
 import {
-    COMPOSITE_CA_WARNING, COMPOSITE_HIGH_COMPUTE_NOTICE, COMPOSITE_WHAT_IT_IS,
-    compositeDetail, isCompositeMlDsa, isHighComputeComposite,
+    COMPOSITE_CA_WARNING, COMPOSITE_FAMILY_LABEL, COMPOSITE_HIGH_COMPUTE_NOTICE, COMPOSITE_WHAT_IT_IS, CONSOLE_COMPOSITE_ALGORITHMS,
+    compositeDetail, compositeOptionLabel, isCompositeMlDsa, isHighComputeComposite,
 } from '@shared/compositeMlDsa';
+import { type DefaultKeyFamilyName, POST_QUANTUM_DEFAULT_ALGORITHM, defaultKeyFamilyOf, familyOptionLabel } from '@shared/keyFamily';
+
+export interface CaKeyOption {
+    /** The name the API takes. */
+    value: string;
+    label: string;
+}
+
+/** A run of options in the selector; one with a label is shown as a group under it. */
+export interface CaKeyOptionGroup {
+    label?: string;
+    options: CaKeyOption[];
+}
+
+const CLASSICAL_CA_KEYS = ['RSA', 'ECDSA', 'Ed25519'] as const;
+const ML_DSA_SETS = ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'] as const;
+
+/**
+ * The key algorithm selector of the Create CA panel. While the instance's default is classical:
+ * RSA, ECDSA and Ed25519, then ML-DSA, the twelve SLH-DSA sets and the composites, as the panel
+ * always listed them. With the post-quantum default: ML-DSA, SLH-DSA and the composites first,
+ * then the three classical algorithms, each saying "(classical)".
+ */
+export function caKeyAlgorithmGroups(defaultFamily: DefaultKeyFamilyName): CaKeyOptionGroup[] {
+    const classical: CaKeyOption[] = CLASSICAL_CA_KEYS.map((value) => ({ value, label: familyOptionLabel(value, value, defaultFamily) }));
+    const postQuantum: CaKeyOption[] = [
+        ...ML_DSA_SETS.map((value) => ({ value, label: value })),
+        ...SLH_DSA_SETS.map((value) => ({ value, label: slhDsaSetLabel(value) })),
+    ];
+    const composite: CaKeyOptionGroup = {
+        label: COMPOSITE_FAMILY_LABEL,
+        options: CONSOLE_COMPOSITE_ALGORITHMS.map((value) => ({ value, label: compositeOptionLabel(value) })),
+    };
+    return defaultFamily === 'PostQuantum'
+        ? [{ options: postQuantum }, composite, { options: classical }]
+        : [{ options: [...classical, ...postQuantum] }, composite];
+}
+
+/**
+ * The key the Create CA panel pre-selects, from `GET /api/v1/admin/authorities/key-defaults`:
+ * ECDSA P-384, or ML-DSA-65 once the instance's default is post-quantum. An answer that is
+ * missing or not understood is the classical one, which is the server's when unset.
+ */
+export function newCaKeyDefault(answer: unknown): { family: DefaultKeyFamilyName; algorithm: string; keySize: string } {
+    const family = defaultKeyFamilyOf((answer as { defaultKeyFamily?: unknown } | null | undefined)?.defaultKeyFamily);
+    return family === 'PostQuantum'
+        ? { family, algorithm: POST_QUANTUM_DEFAULT_ALGORITHM, keySize: '0' }
+        : { family, algorithm: 'ECDSA', keySize: '384' };
+}
 
 /** ML-DSA (FIPS 204), SLH-DSA (FIPS 205) and Composite ML-DSA (RFC 10073). */
 export const isPostQuantumKey = (algorithm: string): boolean =>

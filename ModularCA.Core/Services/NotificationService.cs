@@ -43,6 +43,22 @@ public interface INotificationService
     /// <param name="subject">The subject distinguished name from the CSR.</param>
     /// <param name="protocol">The enrollment protocol that received the request (e.g. EST, CMP, SCEP).</param>
     Task NotifyCsrPendingApprovalAsync(string subject, string protocol);
+
+    /// <summary>
+    /// Tells the account that holds a certificate that an administrator replaced it, by one
+    /// e-mail to that account's address: the old and the new serial, the CA that issued the
+    /// replacement, and that it is downloaded from the console. Nothing is sent to
+    /// administrators and no webhook is posted, so reissuing many certificates sends each holder
+    /// one message and nobody else any. The default sends nothing.
+    /// </summary>
+    /// <param name="holderEmail">The holder's address.</param>
+    /// <param name="subjectDN">The certificate's subject.</param>
+    /// <param name="replacedSerial">The serial of the certificate that was replaced.</param>
+    /// <param name="newSerial">The serial of its replacement.</param>
+    /// <param name="issuingCaName">The CA that issued the replacement.</param>
+    /// <param name="replacedRevoked">Whether the replaced certificate was revoked.</param>
+    Task NotifyHolderCertReissuedAsync(string holderEmail, string subjectDN, string replacedSerial, string newSerial, string issuingCaName, bool replacedRevoked)
+        => Task.CompletedTask;
 }
 
 public class NotificationService : INotificationService
@@ -263,6 +279,42 @@ public class NotificationService : INotificationService
               Serial: {newSerial}
               Expires: {newExpiry:yyyy-MM-dd HH:mm} UTC
             """);
+
+    /// <inheritdoc />
+    public async Task NotifyHolderCertReissuedAsync(string holderEmail, string subjectDN, string replacedSerial, string newSerial, string issuingCaName, bool replacedRevoked)
+    {
+        if (!_config.Email.Enabled || string.IsNullOrWhiteSpace(holderEmail))
+            return;
+        try
+        {
+            await _email.SendAsync(holderEmail, $"[ModularCA] Your certificate was replaced: {subjectDN}",
+                $"""
+                ModularCA Notification
+                ======================
+
+                Event: Certificate Replaced
+                Time: {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC
+
+                An administrator reissued a certificate you hold. The replacement certifies the
+                same key, so the private key you already have goes with it.
+
+                Certificate Details:
+                  Subject: {subjectDN}
+                  Replaced Serial: {replacedSerial}
+                  New Serial: {newSerial}
+                  Issued By: {issuingCaName}
+
+                Action Required:
+                  Sign in to the console, download the new certificate and its chain, and install
+                  them where the replaced certificate is used.
+                  {(replacedRevoked ? "The replaced certificate has been revoked." : "The replaced certificate stays valid until it expires.")}
+                """);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send the reissue notification for certificate {Serial}", newSerial);
+        }
+    }
 
     private async Task SendNotification(string eventType, string? directRecipient, string subject, string body)
     {

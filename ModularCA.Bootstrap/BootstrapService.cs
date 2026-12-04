@@ -709,6 +709,7 @@ public class BootstrapService
             {
                 Algorithm = SetupKeySizeParser.ResolveAlgorithm(request.RootCa.Algorithm, request.RootCa.KeySize),
                 KeySize = SetupKeySizeParser.ParseToInt(request.RootCa.Algorithm, request.RootCa.KeySize),
+                DefaultKeyFamily = request.RootCa.DefaultKeyFamily,
                 ValidityYears = request.RootCa.ValidityYears,
                 Subject = new YamlBootstrapLoader.CaSubjectConfig
                 {

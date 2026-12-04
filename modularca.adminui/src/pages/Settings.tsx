@@ -21,8 +21,14 @@ import {
     type Validator, validateAbsoluteFilePath, validateEmail, validateOrigin, validatePathPrefix, validatePositiveInteger,
 } from '@shared/validators';
 import {
-    DEPRECATED_ALGORITHM_SUGGESTIONS, POLICY_SIGNATURE_ALGORITHMS, certExpiryNotificationBody, jwtIpBindingMode, policyAlgorithmLabel, warningDaysFromConfig,
+    DEPRECATED_ALGORITHM_SUGGESTIONS, FORBIDDEN_ALGORITHMS_HINT, POLICY_SIGNATURE_ALGORITHMS, certExpiryNotificationBody, jwtIpBindingMode,
+    policyAlgorithmLabel, validateForbiddenAlgorithm, warningDaysFromConfig,
 } from './settingsLists';
+import {
+    DEFAULT_KEY_FAMILY_OPTIONS, POLICY_PRESETS, POLICY_PRESET_HINT, type PolicyPresetId, type PolicyPresetText, type PresetPreviewCounts,
+    applyPolicyPreset, findServerPreset, presetBlockedReason, presetPreviewCounts, presetWarning,
+} from './policyPresets';
+import { DEFAULT_KEY_FAMILY_HINT, POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf } from '@shared/keyFamily';
 import { LdapMappingsEditor, SunsetRulesEditor } from './SettingsTables';
 import { ApiKeysPanel } from '../components/ApiKeysPanel';
 import { CARD_FIELDS, type SettingsIndex, describeField, fieldBadges, fieldLocked, fieldsApply, indexSettings, secretState } from './settingsMeta';
@@ -306,6 +312,12 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     const [restarting, setRestarting] = useState(false);
     const [ldapMappingsInvalid, setLdapMappingsInvalid] = useState(false);
     const [sunsetInvalid, setSunsetInvalid] = useState(false);
+    // Certificate Policy presets: the date for the dated one, which preset filled the lists, and what it would stop.
+    const [presetDate, setPresetDate] = useState('');
+    const [presetFilling, setPresetFilling] = useState<PolicyPresetId | null>(null);
+    const [presetFilled, setPresetFilled] = useState<{ id: PolicyPresetId; date: string } | null>(null);
+    const [presetCounts, setPresetCounts] = useState<PresetPreviewCounts | null>(null);
+    const [confirmPolicySave, setConfirmPolicySave] = useState(false);
 
     // Restarting the server is the most destructive control on this page, and it was the
     // one place in adminui still using a native window.confirm — ConfirmModal is used in
@@ -571,6 +583,26 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
         const body: Record<string, any> = {};
         for (const f of fields) body[f] = config.security[f];
         return saveSection('security', body, sectionKey);
+    };
+
+    /* A preset only fills the two lists; the counts of what it would stop come from reads that exist already. */
+    const fillPolicyPreset = async (preset: PolicyPresetText) => {
+        setPresetFilling(preset.id);
+        try {
+            const served = findServerPreset(await apiGet<any>('/api/v1/admin/config/certificate-policy/presets'), preset.id);
+            if (!served) throw new Error('The server did not return this preset.');
+            setConfig((current: any) => ({ ...current, certPolicy: { ...current.certPolicy, ...applyPolicyPreset(current.certPolicy, served, presetDate) } }));
+            const [readiness, profiles] = await Promise.all([
+                apiGet<any>('/api/v1/admin/post-quantum/readiness').catch(() => null),
+                apiGet<any>('/api/v1/admin/cert-profiles').catch(() => null),
+            ]);
+            setPresetCounts(presetPreviewCounts(readiness, profiles));
+            setPresetFilled({ id: preset.id, date: presetDate });
+        } catch (err: any) {
+            showToast('error', err.message || 'Could not fill in the preset');
+        } finally {
+            setPresetFilling(null);
+        }
     };
 
     const toggle = (key: string) => setExpanded(expanded === key ? null : key);
@@ -1538,15 +1570,64 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     <div className="md:col-span-2">
                                         <ConfigChips label="Forbidden Algorithms" value={listFromValue(config.certPolicy?.forbiddenAlgorithms)} path="certPolicy.forbiddenAlgorithms" onChange={(v) => update('certPolicy', 'forbiddenAlgorithms', v)}
                                             suggestions={FORBIDDEN_ALGORITHM_SUGGESTIONS} caseInsensitive mono placeholder="e.g. SHA1withRSA"
-                                            hint="A request whose signature algorithm has exactly one of these names is refused at issuance (case does not matter). Use the full name, such as SHA1withRSA; a fragment like SHA1 matches nothing. An algorithm the server has no name for is matched by its OID, e.g. 1.2.840.113549.1.1.4 for MD5withRSA." />
+                                            validate={validateForbiddenAlgorithm} hint={FORBIDDEN_ALGORITHMS_HINT} />
                                     </div>
                                     <div className="md:col-span-2">
                                         <SunsetRulesEditor value={config.certPolicy?.algorithmSunsetRules}
                                             onChange={(v) => update('certPolicy', 'algorithmSunsetRules', v)} onInvalidChange={setSunsetInvalid} />
                                     </div>
+                                    <fieldset className="md:col-span-2 min-w-0 space-y-3">
+                                        <legend className={labelClass}>Post-Quantum Presets</legend>
+                                        <FieldHint>{POLICY_PRESET_HINT}</FieldHint>
+                                        {POLICY_PRESETS.map((preset) => {
+                                            const blocked = presetBlockedReason(preset, presetDate);
+                                            return (
+                                                <div key={preset.id} className="space-y-1">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <button type="button" className={actionButton} disabled={presetFilling !== null || !!blocked}
+                                                            onClick={() => fillPolicyPreset(preset)}>
+                                                            {presetFilling === preset.id ? 'Filling in...' : preset.label}
+                                                        </button>
+                                                        {preset.needsDate && (
+                                                            <input type="date" aria-label="Date classical end-entity certificates stop" value={presetDate}
+                                                                onChange={(e) => setPresetDate(e.target.value)} className={`${inputClass} w-44`} />
+                                                        )}
+                                                    </div>
+                                                    <FieldHint>{preset.description}</FieldHint>
+                                                    {preset.needsDate && blocked && <FieldHint>{blocked}</FieldHint>}
+                                                </div>
+                                            );
+                                        })}
+                                        {presetFilled && <FieldHint tone="warn">{presetWarning(presetFilled.id, presetCounts, presetFilled.date)}</FieldHint>}
+                                    </fieldset>
                                 </div>
-                                <SaveButton saving={saving === 'certPolicy'} onClick={() => saveSection('certificate-policy', config.certPolicy, 'certPolicy')}
-                                    blockedReason={sunsetInvalid ? 'Fix the sunset rules marked in red before saving.' : null} />
+                                <SaveButton saving={saving === 'certPolicy'}
+                                    onClick={() => (presetFilled ? setConfirmPolicySave(true) : saveSection('certificate-policy', config.certPolicy, 'certPolicy'))}
+                                    blockedReason={sunsetInvalid ? 'Fix the sunset rules marked in red before saving.'
+                                        : listBlocked([['Forbidden Algorithms', config.certPolicy?.forbiddenAlgorithms, validateForbiddenAlgorithm]])} />
+                                <ConfirmModal
+                                    isOpen={confirmPolicySave}
+                                    title="Save the certificate policy"
+                                    message={presetFilled ? presetWarning(presetFilled.id, presetCounts, presetFilled.date) : ''}
+                                    confirmLabel="Save policy"
+                                    tone="warn"
+                                    loading={saving === 'certPolicy'}
+                                    onConfirm={async () => {
+                                        await saveSection('certificate-policy', config.certPolicy, 'certPolicy');
+                                        setConfirmPolicySave(false);
+                                        setPresetFilled(null);
+                                    }}
+                                    onCancel={() => setConfirmPolicySave(false)}
+                                />
+                                <div className="border-t border-line pt-4 space-y-3">
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        <ConfigSelect label="Default Key Family" value={defaultKeyFamilyOf(config.certPolicy?.defaultKeyFamily)} options={DEFAULT_KEY_FAMILY_OPTIONS}
+                                            path="certPolicy.defaultKeyFamily" onChange={(v) => update('certPolicy', 'defaultKeyFamily', v)} hint={DEFAULT_KEY_FAMILY_HINT} />
+                                    </div>
+                                    {defaultKeyFamilyOf(config.certPolicy?.defaultKeyFamily) === 'PostQuantum' && <FieldHint tone="warn">{POST_QUANTUM_ROOT_CONSOLE_WARNING}</FieldHint>}
+                                    <SaveButton saving={saving === 'defaultKeyFamily'} label="Save Default"
+                                        onClick={() => saveSection('default-key-family', { defaultKeyFamily: defaultKeyFamilyOf(config.certPolicy?.defaultKeyFamily) }, 'defaultKeyFamily')} />
+                                </div>
                             </div>
                         )}
                     </div>

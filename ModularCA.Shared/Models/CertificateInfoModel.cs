@@ -36,6 +36,10 @@ namespace ModularCA.Shared.Models
         [JsonIgnore]
         public byte[]? EncryptedPrivateKey { get; set; }
 
+        /// <summary>How <see cref="EncryptedAesKey"/> is wrapped, as the row it was carried from says; null with no stored key or an unmarked one.</summary>
+        [JsonIgnore]
+        public string? PrivateKeyWrap { get; set; }
+
         /// <summary>
         /// Whether an exportable private key is stored for this certificate.
         /// </summary>

@@ -32,7 +32,7 @@ namespace ModularCA.Core.Services
     /// validation to <see cref="IssuanceValidationService"/>, certificate construction to
     /// <see cref="CertificateBuilderService"/>, and persists the result to the database.
     /// </summary>
-    public class CertificateIssuanceService : ICertificateIssuanceService
+    public class CertificateIssuanceService : ICertificateIssuanceService, ICertificateReissueService
     {
         /// <summary>Why nothing is renewed or reissued from a retired certificate (<see cref="ErrorCodes.CertificateRetired"/>).</summary>
         public const string RetiredMessage = "This certificate was retired, so it is not renewed or reissued. Enroll a new certificate for its subject.";
@@ -450,7 +450,8 @@ namespace ModularCA.Core.Services
             // Evaluate system-wide certificate policy rules before building the certificate
             EnforceCertPolicy(csrEntity.KeyAlgorithm, csrEntity.KeySize, csrEntity.SignatureAlgorithm,
                 validFrom, validTo, subjectDn.ToString(), ParseSanJson(effectiveSans),
-                effectiveCertProfile.SourceProfileId.ToString(), csrEntity.IsInfrastructureCert);
+                effectiveCertProfile.SourceProfileId.ToString(), csrEntity.IsInfrastructureCert,
+                isCaCertificate: allowCaProfile || effectiveCertProfile.IsCaProfile);
 
             // Validate subject DN and SANs against the name constraints of every CA in the path
             await ValidateNameConstraintsAsync(caMatch, refCACert, subjectDn, ParseSanJson(effectiveSans),
@@ -486,8 +487,8 @@ namespace ModularCA.Core.Services
             var certPem = EncodeCertPem(issuedCert);
 
             // A key the CA generated before re-download ended is stored, wrapped, on the request
-            // row. It is carried to the certificate row as it is, wrap and wrapping-CA serial
-            // together, so its holder can still export it until the certificate expires. Nothing
+            // row. It is carried to the certificate row as it is, wrap, wrap marker and wrapping-CA
+            // serial together, so its holder can still export it until the certificate expires. Nothing
             // is unwrapped here and nothing new is ever stored: a request made since carries no key.
             var certIv = csrEntity.AesKeyEncryptionIv;
             var certEncryptedAes = csrEntity.EncryptedAesForPrivateKey;
@@ -500,6 +501,7 @@ namespace ModularCA.Core.Services
                 encryptionCertSerial, isCa: effectiveCertProfile.IsCaProfile,
                 issuerCertificateId: refCACert.CertificateId,
                 expiryWarnings: effectiveCertProfile.ExpiryWarnings);
+            certModel.PrivateKeyWrap = certEncryptedAes != null ? csrEntity.PrivateKeyWrap : null;
 
             await _certStore.SaveCertificateAsync(issuedCert.GetEncoded(), certModel);
 
@@ -611,6 +613,37 @@ namespace ModularCA.Core.Services
         public async Task<IssuanceResult> ReissueCertificateAsync(Guid? certId, string? certSN, Guid? csrId, DateTime? notBefore, DateTime? notAfter, string? newSubjectDn = null, List<string>? newSans = null,
             ValidityCeilingEnforcement ceilingEnforcement = ValidityCeilingEnforcement.AlwaysShorten)
         {
+            var outcome = await ReissueCoreAsync(certId, certSN, csrId, notBefore, notAfter, newSubjectDn, newSans, ceilingEnforcement, ReissueOptions.Default);
+            if (outcome.PredecessorRevocationFailure is { } failure)
+                throw failure;
+            return outcome.Issuance!;
+        }
+
+        /// <summary>
+        /// Reissues <paramref name="certificateId"/> as <see cref="ReissueCertificateAsync"/> does,
+        /// from its stored request and over the same subject key, with what
+        /// <paramref name="options"/> change: another signing profile (and so, possibly, another
+        /// CA), the predecessor left unrevoked, or a dry run. A dry run makes every check a real
+        /// reissue makes, in the same order and by the same code, and returns before the signer
+        /// is asked; a refusal is the same exception either way. A reissue under another signing
+        /// profile is also refused when the request profile the certificate was requested under
+        /// is bound to another CA than the one that would sign. A replacement that was issued
+        /// while its predecessor could not be revoked is reported in the outcome, not thrown.
+        /// </summary>
+        /// <param name="certificateId">The certificate to replace.</param>
+        /// <param name="options">What differs from a single reissue.</param>
+        /// <param name="cancellationToken">Cancellation, observed before anything is signed.</param>
+        public Task<ReissueOutcome> ReissueAsync(Guid certificateId, ReissueOptions options, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            cancellationToken.ThrowIfCancellationRequested();
+            return ReissueCoreAsync(certificateId, null, null, null, null, null, null, ValidityCeilingEnforcement.AlwaysShorten, options);
+        }
+
+        /// <summary>The reissue behind <see cref="ReissueCertificateAsync"/> and <see cref="ReissueAsync"/>.</summary>
+        private async Task<ReissueOutcome> ReissueCoreAsync(Guid? certId, string? certSN, Guid? csrId, DateTime? notBefore, DateTime? notAfter, string? newSubjectDn, List<string>? newSans,
+            ValidityCeilingEnforcement ceilingEnforcement, ReissueOptions options)
+        {
             var issuanceDiagnostics = new List<Diagnostic>();
             CertRequestEntity? csrEntity = null;
             if (certId != null)
@@ -661,7 +694,8 @@ namespace ModularCA.Core.Services
             // reissue of the same certificate waits here, then finds the predecessor already marked
             // reissued and is refused before it signs. Both rows were read before the lock, so they
             // are refreshed from the database once it is held.
-            await using var issuanceTransaction = await ReserveRequestAsync(csrEntity.Id, CancellationToken.None);
+            // A dry run reserves nothing: it writes nothing a second reissue could collide with.
+            await using var issuanceTransaction = options.DryRun ? null : await ReserveRequestAsync(csrEntity.Id, CancellationToken.None);
             if (_db.Database.IsNpgsql() && _db.Entry(csrEntity).State == EntityState.Unchanged)
                 await _db.Entry(csrEntity).ReloadAsync();
 
@@ -698,6 +732,14 @@ namespace ModularCA.Core.Services
             if (csrEntity.SigningProfile == null)
                 throw new ConfigurationValidationException("No signing profile associated with CSR");
 
+            // The signing profile the replacement is issued under: the request's own, or the one
+            // the caller names. Every check below is made against this one.
+            var signingProfile = csrEntity.SigningProfile;
+            var movesProfile = options.TargetSigningProfileId is Guid wanted && wanted != signingProfile.Id;
+            if (movesProfile)
+                signingProfile = await _db.SigningProfiles.FirstOrDefaultAsync(p => p.Id == options.TargetSigningProfileId)
+                    ?? throw new ConfigurationValidationException("The signing profile to reissue under no longer exists.", ErrorCodes.ReissueTargetUnusable);
+
             if (string.IsNullOrWhiteSpace(csrEntity.CSR))
                 throw new InvalidRequestException("CSR field is empty");
 
@@ -725,13 +767,17 @@ namespace ModularCA.Core.Services
 
             // The issuing CA is judged before the predecessor is auto-revoked below, so a reissue
             // the CA can never sign does not take the predecessor out of service first.
-            var (caMatch, refCACert) = await ResolveCaAsync(csrEntity.SigningProfile);
+            var (caMatch, refCACert) = await ResolveCaAsync(signingProfile);
             var reissueCaEntity = (await IssuingCaGuard.EnsureUsableAsync(
                 _db, refCACert, caMatch, requireAuthority: true, DateTime.UtcNow))!;
             var caSpace = await _policies.ResolveAsync(reissueCaEntity.SpaceId);
             EnsureScopeIssues(caSpace);
             if (string.Equals(reissueCaEntity.Label, "system-signing-ca", StringComparison.OrdinalIgnoreCase))
                 throw new ConfigurationValidationException("The system signing CA is reserved for keystore signing only and cannot issue certificates. Reconfigure the signing profile to use a non-system CA.", ErrorCodes.SystemSigningCaReserved);
+
+            // A request profile bound to one CA is not carried to another.
+            if (movesProfile)
+                await new RequestProfileEnforcement(_db, _profileResolver).EnsureBindingAdmitsAsync(csrEntity, reissueCaEntity.Id);
 
             // The profile must still be in the issuing CA's scope, checked before the predecessor is revoked.
             if (csrEntity.CertProfileId is Guid reissueProfileId)
@@ -752,7 +798,7 @@ namespace ModularCA.Core.Services
                 var sanlessProfile = await _profileResolver.ResolveCertProfileAsync(sanlessProfileId);
                 EnsureSanlessCertificateIsValid(
                     string.IsNullOrWhiteSpace(newSubjectDn) ? prevCert.SubjectDN : newSubjectDn,
-                    _validation.SetupAllowedExtendedOids(sanlessProfile.ExtendedKeyUsages, csrEntity.SigningProfile.AllowedEKUs,
+                    _validation.SetupAllowedExtendedOids(sanlessProfile.ExtendedKeyUsages, signingProfile.AllowedEKUs,
                         allowNoExtendedKeyUsage: sanlessProfile.IsCaProfile || csrEntity.IsInfrastructureCert));
             }
 
@@ -767,8 +813,10 @@ namespace ModularCA.Core.Services
             // (e.g. the Web TLS cert) carry an empty reason while unrevoked, which reads as "not yet revoked".
             var allowedReissueReasons = new[] { "Superseded", "CessationOfOperation" };
             var isExpired = prevCert.NotAfter < DateTime.UtcNow;
-            var revokePredecessor = !isExpired && !prevCert.Revoked;
-            if (!isExpired && !revokePredecessor && !allowedReissueReasons.Contains(prevCert.RevocationReason, StringComparer.OrdinalIgnoreCase))
+            var predecessorInService = !isExpired && !prevCert.Revoked;
+            // A caller that keeps the predecessor leaves it valid until it expires; it is still marked reissued.
+            var revokePredecessor = predecessorInService && options.RevokePredecessor;
+            if (!isExpired && !predecessorInService && !allowedReissueReasons.Contains(prevCert.RevocationReason, StringComparer.OrdinalIgnoreCase))
                 throw new ConfigurationValidationException($"Reissue is only allowed for revoked certificates with reasons:" +
                     $" {string.Join(", ", allowedReissueReasons)} (or naturally expired).\nIn the event of a key compromise, create a new CSR.", ErrorCodes.ReissueReasonNotPermitted);
 
@@ -819,11 +867,11 @@ namespace ModularCA.Core.Services
 
             EnsureKeyAllowedBySystemPolicy(KeyCodec.PublicKeyOf(csr));
             _validation.ValidateAgainstCertProfile(csrEntity.KeyAlgorithm, csrEntity.KeySize, csrEntity.SignatureAlgorithm, effectiveCertProfile);
-            _validation.ValidateAgainstSigningProfile(csrEntity.KeyAlgorithm, csrEntity.SignatureAlgorithm, csrEntity.SigningProfile);
+            _validation.ValidateAgainstSigningProfile(csrEntity.KeyAlgorithm, csrEntity.SignatureAlgorithm, signingProfile);
 
             // Infrastructure certs (TSA, OCSP) bypass quota enforcement
             if (!csrEntity.IsInfrastructureCert)
-                await EnforceQuotaAsync(csrEntity.SigningProfile);
+                await EnforceQuotaAsync(signingProfile, readOnly: options.DryRun);
 
             var now = DateTime.UtcNow;
             // The default expiry is the profile maximum from the requested start (from now when
@@ -936,12 +984,13 @@ namespace ModularCA.Core.Services
             // Evaluate system-wide certificate policy rules before building the certificate
             EnforceCertPolicy(csrEntity.KeyAlgorithm, csrEntity.KeySize, csrEntity.SignatureAlgorithm,
                 validFrom, validTo, reissueSubjectDn.ToString(), ParseSanJson(reissueEffectiveSans),
-                effectiveCertProfile.SourceProfileId.ToString(), csrEntity.IsInfrastructureCert);
+                effectiveCertProfile.SourceProfileId.ToString(), csrEntity.IsInfrastructureCert,
+                isCaCertificate: effectiveCertProfile.IsCaProfile);
 
             // Validate subject DN and SANs against issuing CA name constraints
             await ValidateNameConstraintsAsync(caMatch, refCACert, reissueSubjectDn, ParseSanJson(reissueEffectiveSans), isCaCertificate: false);
 
-            var extendedOids = _validation.SetupAllowedExtendedOids(effectiveCertProfile.ExtendedKeyUsages, csrEntity.SigningProfile.AllowedEKUs, issuanceDiagnostics,
+            var extendedOids = _validation.SetupAllowedExtendedOids(effectiveCertProfile.ExtendedKeyUsages, signingProfile.AllowedEKUs, issuanceDiagnostics,
                 allowNoExtendedKeyUsage: effectiveCertProfile.IsCaProfile || csrEntity.IsInfrastructureCert);
             var standardOids = _validation.SetupAllowedStandardOids(effectiveCertProfile.KeyUsages);
 
@@ -951,6 +1000,10 @@ namespace ModularCA.Core.Services
             // lost — no row, so never on a CRL, never revocable, invisible to OCSP. Checking before
             // signing is the only ordering that cannot produce that outcome.
             EnsureSubjectDnIsStorable(reissueSubjectDn);
+
+            // Every check that can refuse has been made. A dry run ends here, with nothing signed or written.
+            if (options.DryRun)
+                return new ReissueOutcome(null, null, null, issuanceDiagnostics);
 
             // A reissue replaces the certificate the request last issued; the signer's journal
             // record says so.
@@ -962,7 +1015,7 @@ namespace ModularCA.Core.Services
             var issuedCert = await BuildSignedAsync(
                 serialNumber, caMatch, refCACert, reissueCaEntity, null, reissueSubjectDn, KeyCodec.PublicKeyOf(csr),
                 validFrom, validTo, standardOids, extendedOids,
-                reissueEffectiveSans, csrEntity.SigningProfile,
+                reissueEffectiveSans, signingProfile,
                 effectiveCertProfile.IsCaProfile,
                 effectiveCertProfile.AllowWildcard,
                 RequestedExtension.FromJson(csrEntity.AdditionalExtensions), origin);
@@ -972,12 +1025,20 @@ namespace ModularCA.Core.Services
 
             // Save to DB
             var certModel = BuildCertModel(issuedCert, certPem, standardOids, extendedOids,
-                effectiveCertProfile.SourceProfileId, csrEntity.SigningProfile.Id, null, null, null,
+                effectiveCertProfile.SourceProfileId, signingProfile.Id, null, null, null,
                 isCa: effectiveCertProfile.IsCaProfile,
                 issuerCertificateId: refCACert.CertificateId,
                 expiryWarnings: effectiveCertProfile.ExpiryWarnings);
 
             await _certStore.SaveCertificateAsync(issuedCert.GetEncoded(), certModel);
+
+            // The request row follows its certificate to the signing profile it is now issued
+            // under, so a later renewal or reissue of the replacement stays at that CA.
+            if (movesProfile)
+            {
+                csrEntity.SigningProfileId = signingProfile.Id;
+                csrEntity.SigningProfile = signingProfile;
+            }
 
             await SetCsrStatus(_db, csrEntity, certModel.SerialNumber);
 
@@ -1025,7 +1086,7 @@ namespace ModularCA.Core.Services
 
             // Increment Prometheus metrics for certificate reissuance
             var reissueCaLabel = caMatch.SubjectDN?.ToString() ?? "unknown";
-            var reissueProfileName = csrEntity.SigningProfile?.Name ?? "unknown";
+            var reissueProfileName = signingProfile.Name ?? "unknown";
             MetricsService.CertsIssued.WithLabels(reissueCaLabel, reissueProfileName).Inc();
 
             // Always emit CertificateIssued to the general audit log
@@ -1059,24 +1120,31 @@ namespace ModularCA.Core.Services
             // The replacement is issued, stored and linked; only now is the predecessor revoked. A
             // failure here leaves both certificates valid, never neither: the predecessor is
             // already marked reissued, so a retry cannot issue a second replacement.
+            Exception? revocationFailure = null;
             if (revokePredecessor)
             {
                 try
                 {
-                    await _revocation.RevokeCertificateAsync(prevCert.CertificateId, null, Shared.Enums.RevocationReason.Superseded);
+                    if (options.QuietRevocation)
+                        await _revocation.RevokeQuietlyAsync(prevCert.CertificateId, Shared.Enums.RevocationReason.Superseded, options.Actor ?? new RevocationActor(null, "system"));
+                    else if (options.Actor != null)
+                        await _revocation.RevokeCertificateAsync(prevCert.CertificateId, null, Shared.Enums.RevocationReason.Superseded, null, options.Actor);
+                    else
+                        await _revocation.RevokeCertificateAsync(prevCert.CertificateId, null, Shared.Enums.RevocationReason.Superseded);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex,
                         "Reissue issued {NewSerial} but could not revoke its predecessor {OldSerial}; revoke it (Superseded) manually.",
                         certModel.SerialNumber, prevCert.SerialNumber);
-                    throw new InvalidOperationException(
+                    revocationFailure = new InvalidOperationException(
                         $"The replacement certificate {certModel.SerialNumber} was issued, but revoking its predecessor "
                         + $"{prevCert.SerialNumber} failed: {ex.Message} Revoke the predecessor (reason Superseded) manually.", ex);
                 }
             }
 
-            return new IssuanceResult(certPem, issuanceDiagnostics);
+            return new ReissueOutcome(new IssuanceResult(certPem, issuanceDiagnostics), newCertForLink?.CertificateId, certModel.SerialNumber,
+                issuanceDiagnostics, PredecessorRevoked: revokePredecessor && revocationFailure == null, PredecessorRevocationFailure: revocationFailure);
         }
 
         /// <summary>
@@ -1593,9 +1661,11 @@ namespace ModularCA.Core.Services
         /// <param name="subjectDn">The subject distinguished name.</param>
         /// <param name="sans">The list of Subject Alternative Names.</param>
         /// <param name="certProfileName">The certificate profile identifier.</param>
+        /// <param name="isInfrastructureCert">Whether the certificate is one a CA issues for its own use.</param>
+        /// <param name="isCaCertificate">Whether the certificate is a CA certificate, which decides the algorithm rules scoped to one kind.</param>
         private void EnforceCertPolicy(string keyAlgorithm, string keySize, string signatureAlgorithm,
             DateTime notBefore, DateTime notAfter, string subjectDn, List<string>? sans, string certProfileName,
-            bool isInfrastructureCert = false)
+            bool isInfrastructureCert = false, bool isCaCertificate = false)
         {
             var context = new CertificateIssuanceContext
             {
@@ -1608,6 +1678,7 @@ namespace ModularCA.Core.Services
                 SubjectAlternativeNames = sans ?? new List<string>(),
                 CertProfileName = certProfileName ?? string.Empty,
                 IsInfrastructureCert = isInfrastructureCert,
+                IsCaCertificate = isCaCertificate,
             };
 
             var violations = _certPolicy.Evaluate(context);
@@ -1712,7 +1783,11 @@ namespace ModularCA.Core.Services
         /// issuances still run side by side.
         /// </remarks>
         /// <param name="signingProfile">The signing profile whose issuer identifies the CA.</param>
-        private async Task EnforceQuotaAsync(SigningProfileEntity signingProfile)
+        /// <param name="readOnly">
+        /// A dry run: the quota is read (<see cref="IQuotaService.CheckQuotaAsync"/>) and judged by
+        /// its own <c>IsExceeded</c>, with no lock taken and no quota alert raised.
+        /// </param>
+        private async Task EnforceQuotaAsync(SigningProfileEntity signingProfile, bool readOnly = false)
         {
             if (signingProfile.IssuerId == null)
                 return; // Self-signed; no quota applies
@@ -1724,11 +1799,20 @@ namespace ModularCA.Core.Services
             if (ca == null)
                 return; // CA entity not registered; skip quota check
 
-            if ((await _quotaService.CheckQuotaAsync(ca.Id)).MaxCertificates == 0)
+            var quota = await _quotaService.CheckQuotaAsync(ca.Id);
+            if (quota.MaxCertificates == 0)
                 return; // Unlimited
 
-            await LockCaQuotaAsync(ca.Id);
-            var canIssue = await _quotaService.CanIssueCertificateAsync(ca.Id);
+            bool canIssue;
+            if (readOnly)
+            {
+                canIssue = !quota.IsExceeded;
+            }
+            else
+            {
+                await LockCaQuotaAsync(ca.Id);
+                canIssue = await _quotaService.CanIssueCertificateAsync(ca.Id);
+            }
             if (!canIssue)
                 throw new ResourceConflictException(
                     $"Certificate quota exceeded for CA '{ca.Name}'. No further certificates can be issued until the quota is increased or existing certificates expire/are revoked.", ErrorCodes.QuotaExceeded);

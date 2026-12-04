@@ -84,7 +84,9 @@ export const CARD_FIELDS: Record<string, readonly string[]> = {
         'ldapAuth.enabled', 'ldapAuth.host', 'ldapAuth.port', 'ldapAuth.useSsl', 'ldapAuth.searchBaseDn', 'ldapAuth.searchFilter', 'ldapAuth.bindDn',
         'ldapAuth.bindPassword', 'ldapAuth.groupSyncEnabled', 'ldapAuth.groupSearchBaseDn', 'ldapAuth.groupSearchFilter',
     ],
-    certPolicy: ['certPolicy.enabled', 'certPolicy.minRsaKeySize', 'certPolicy.requireSans', 'certPolicy.forbiddenAlgorithms'],
+    certPolicy: [
+        'certPolicy.enabled', 'certPolicy.minRsaKeySize', 'certPolicy.requireSans', 'certPolicy.forbiddenAlgorithms', 'certPolicy.defaultKeyFamily',
+    ],
     autoRenewal: ['autoRenewal.enabled', 'autoRenewal.renewDaysBeforeExpiry', 'autoRenewal.autoApprove'],
     caLifecycle: ['caLifecycle.rootExpiryNoticeDays', 'caLifecycle.intermediateExpiryNoticeDays', 'caLifecycle.keyUsagePeriodDays'],
     certExpiryNotification: ['certExpiryNotification.enabled', 'certExpiryNotification.warningDaysBeforeExpiry'],

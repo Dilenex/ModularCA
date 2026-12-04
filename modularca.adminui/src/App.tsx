@@ -75,6 +75,7 @@ const AccountDetail = React.lazy(() =>
     import('@shared-auth/pages/AccountDetail').then((m) => ({ default: m.AccountDetail })));
 const CertInventory = React.lazy(() => import('./pages/CertInventory'));
 const Compliance = React.lazy(() => import('./pages/Compliance'));
+const PostQuantumReadiness = React.lazy(() => import('./pages/PostQuantumReadiness'));
 const Ceremonies = React.lazy(() => import('./pages/Ceremonies'));
 const SpacesAndQuotas = React.lazy(() => import('./pages/SpacesAndQuotas'));
 const SpaceDetail = React.lazy(() => import('./pages/SpaceDetail'));
@@ -299,6 +300,7 @@ const App: React.FC = () => {
                                                             {/* Vulnerabilities merged into Compliance — redirect the old path. */}
                                                             <Route path="/intel/vulnerabilities" element={<Navigate to="/intel/compliance" replace />} />
                                                             <Route path="/intel/compliance" element={<ProtectedRoute {...CA_MANAGE}><Compliance /></ProtectedRoute>} />
+                                                            <Route path="/intel/post-quantum" element={<ProtectedRoute {...CERT_VIEW}><PostQuantumReadiness /></ProtectedRoute>} />
 
                                                             {/* Monitoring */}
                                                             <Route path="/audit" element={<ProtectedRoute {...CA_AUDIT}><AuditLogs /></ProtectedRoute>} />

@@ -127,6 +127,115 @@ public class PostgresUpgradeHarnessTests
     private const string RehearsalVariable = "MODULARCA_TEST_PG_REHEARSAL";
     private const string RehearsalAuditVariable = "MODULARCA_TEST_PG_REHEARSAL_AUDIT";
 
+    /// <summary>
+    /// <c>BulkReissue</c> (0.4.7): the tables of the bulk reissue appear, empty, and nothing
+    /// else changes. The model reads and writes them; the unique index over the runs under way
+    /// lets one run at a time for a source CA and frees the CA when the run ends; the rows of a
+    /// run go with it; and the partial indexes carry the predicates the model declares.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class BulkReissue
+    {
+        /// <summary>The migration before <c>BulkReissue</c>.</summary>
+        private const string Before = "StoredKeyWrapMarker";
+        private const string Migration = "BulkReissue";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task The_tables_appear_empty_and_one_run_at_a_time_holds_a_source_ca()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                Assert.Equal("0", await TextAsync(app, "SELECT count(*)::text FROM information_schema.tables WHERE table_name IN ('BulkReissueRuns', 'BulkReissueItems')"));
+                var tablesBefore = await TextAsync(app, "SELECT count(*)::text FROM information_schema.tables WHERE table_schema = 'public'");
+                var columnsBefore = await TextAsync(app, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'");
+
+                await MigrateThroughAsync(app, Migration);
+
+                Assert.Equal((int.Parse(tablesBefore) + 2).ToString(), await TextAsync(app, "SELECT count(*)::text FROM information_schema.tables WHERE table_schema = 'public'"));
+                Assert.Equal(columnsBefore, await TextAsync(app,
+                    "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public' AND table_name NOT IN ('BulkReissueRuns', 'BulkReissueItems')"));
+                Assert.Empty(await app.BulkReissueRuns.AsNoTracking().ToListAsync());
+                Assert.Empty(await app.BulkReissueItems.AsNoTracking().ToListAsync());
+
+                // A plan and its rows, written and read through the model.
+                var sourceCa = Guid.NewGuid();
+                var first = new BulkReissueRunEntity { SourceCaId = sourceCa, TargetCaId = sourceCa, State = BulkReissueStates.Running, CreatedAt = DateTime.UtcNow, CertificatesPerMinute = 600, CreatedBy = "alice" };
+                var certificate = Guid.NewGuid();
+                app.BulkReissueRuns.Add(first);
+                app.BulkReissueItems.AddRange(
+                    new BulkReissueItemEntity { RunId = first.Id, CertificateId = certificate, Plan = BulkReissuePlanOutcomes.WouldReissue },
+                    new BulkReissueItemEntity { RunId = first.Id, CertificateId = Guid.NewGuid(), Plan = BulkReissuePlanOutcomes.Refused, PlanReason = "KeyNotAllowed", Detail = new string('x', BulkReissueItemEntity.DetailMaxLength) });
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+                var read = await app.BulkReissueRuns.AsNoTracking().Include(r => r.Items).SingleAsync();
+                Assert.Equal((BulkReissueStates.Running, 2, "{}"), (read.State, read.Items.Count, read.ParametersJson));
+                Assert.Equal(DateTimeKind.Utc, read.CreatedAt.Kind);
+
+                // A second run of the same source CA is refused by the database; one of another CA is not.
+                app.BulkReissueRuns.Add(new BulkReissueRunEntity { SourceCaId = sourceCa, TargetCaId = sourceCa, State = BulkReissueStates.Canceling, CreatedAt = DateTime.UtcNow });
+                var refused = await Assert.ThrowsAsync<DbUpdateException>(() => app.SaveChangesAsync());
+                Assert.Equal(PostgresErrorCodes.UniqueViolation, Assert.IsType<PostgresException>(refused.InnerException).SqlState);
+                app.ChangeTracker.Clear();
+                app.BulkReissueRuns.Add(new BulkReissueRunEntity { SourceCaId = Guid.NewGuid(), TargetCaId = sourceCa, State = BulkReissueStates.Running, CreatedAt = DateTime.UtcNow });
+                // Plans of the same CA that are not running are as many as asked for.
+                app.BulkReissueRuns.Add(new BulkReissueRunEntity { SourceCaId = sourceCa, TargetCaId = sourceCa, State = BulkReissueStates.Planned, CreatedAt = DateTime.UtcNow });
+                app.BulkReissueRuns.Add(new BulkReissueRunEntity { SourceCaId = sourceCa, TargetCaId = sourceCa, State = BulkReissueStates.Planning, CreatedAt = DateTime.UtcNow });
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+
+                // When the run has ended the CA is free for the next.
+                var ended = await app.BulkReissueRuns.SingleAsync(r => r.Id == first.Id);
+                ended.State = BulkReissueStates.Completed;
+                await app.SaveChangesAsync();
+                var next = await app.BulkReissueRuns.SingleAsync(r => r.SourceCaId == sourceCa && r.State == BulkReissueStates.Planned);
+                next.State = BulkReissueStates.Running;
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+
+                // One row for a certificate in a plan; the same certificate in another plan is another row.
+                await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(app,
+                    $"INSERT INTO \"BulkReissueItems\" (\"RunId\", \"CertificateId\", \"Plan\") VALUES ('{first.Id}', '{certificate}', 'WouldReissue')"));
+                await ExecAsync(app, $"INSERT INTO \"BulkReissueItems\" (\"RunId\", \"CertificateId\", \"Plan\") VALUES ('{next.Id}', '{certificate}', 'WouldReissue')");
+
+                foreach (var (table, index, predicate) in new[]
+                {
+                    ("BulkReissueRuns", "IX_BulkReissueRuns_OneActivePerSourceCa", "'Running'"),
+                    ("BulkReissueRuns", "IX_BulkReissueRuns_Work", "'Planning'"),
+                    ("BulkReissueItems", "IX_BulkReissueItems_Pending", "\"Outcome\" IS NULL"),
+                })
+                {
+                    var definition = await TextAsync(app, $"SELECT indexdef FROM pg_indexes WHERE tablename = '{table}' AND indexname = '{index}'");
+                    Assert.Contains(" WHERE ", definition);
+                    Assert.Contains(predicate, definition);
+                }
+                Assert.Contains("UNIQUE", await TextAsync(app, "SELECT indexdef FROM pg_indexes WHERE indexname = 'IX_BulkReissueRuns_OneActivePerSourceCa'"));
+
+                // The rows of a run go with the run.
+                await ExecAsync(app, $"DELETE FROM \"BulkReissueRuns\" WHERE \"Id\" = '{first.Id}'");
+                Assert.Equal(1, await app.BulkReissueItems.AsNoTracking().CountAsync());
+
+                // The migration has no SQL of its own: it writes no row.
+                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
+                var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
+                Assert.Empty(assembly.CreateMigration(type, app.Database.ProviderName!).UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
     private static readonly Guid SystemTenant = Guid.Parse("00000000-0000-0000-0000-00000000a001");
     private static readonly Guid OrgTenant = Guid.Parse("00000000-0000-0000-0000-00000000a002");
     private static readonly Guid RootCa = Guid.Parse("00000000-0000-0000-0000-00000000b001");
@@ -943,8 +1052,9 @@ public class PostgresUpgradeHarnessTests
             await CreateDatabaseAsync(server, appName);
             try
             {
-                await using var app = CreateApp(WithDatabase(server, appName));
-                await MigrateThroughAsync(app, Before);
+                await using var migrator = CreateApp(WithDatabase(server, appName));
+                await using var app = CreateAppBeforeStoredKeyWrap(WithDatabase(server, appName));
+                await MigrateThroughAsync(migrator, Before);
 
                 // A CA as an install made before the table holds it: a certificate row and the CA row that names it.
                 var material = ModularCA.Tests.TestUtils.TestCaMaterial.CreateCa("CN=Upgraded Root, O=ModularCA");
@@ -968,7 +1078,7 @@ public class PostgresUpgradeHarnessTests
                 app.ChangeTracker.Clear();
                 Assert.Equal("0", await TextAsync(app, "SELECT count(*)::text FROM information_schema.tables WHERE table_name = 'CaCertificates'"));
 
-                await MigrateThroughAsync(app, Migration);
+                await MigrateThroughAsync(migrator, Migration);
 
                 Assert.Equal("0", await TextAsync(app, "SELECT count(*)::text FROM \"CaCertificates\""));
                 Assert.Equal(certificateId, (await app.CertificateAuthorities.AsNoTracking().SingleAsync(c => c.Id == caId)).CertificateId);
@@ -976,7 +1086,7 @@ public class PostgresUpgradeHarnessTests
                 Assert.Equal(caId, ModularCA.Core.Helpers.IssuerChainResolver.OwnerOf(app, certificateId)?.CaId);
                 Assert.Equal(new[] { certificateId }, await ModularCA.Core.Helpers.IssuerChainResolver.CaCertificateIdsAsync(app, caId));
 
-                await MigrateToLatestAsync(app, "application");
+                await MigrateToLatestAsync(migrator, "application");
             }
             finally
             {
@@ -1009,8 +1119,9 @@ public class PostgresUpgradeHarnessTests
             await CreateDatabaseAsync(server, appName);
             try
             {
-                await using var app = CreateApp(WithDatabase(server, appName));
-                await MigrateThroughAsync(app, Before);
+                await using var migrator = CreateApp(WithDatabase(server, appName));
+                await using var app = CreateAppBeforeStoredKeyWrap(WithDatabase(server, appName));
+                await MigrateThroughAsync(migrator, Before);
                 app.SuppressSignerFacts = true;
 
                 // Certificates as 0.4.5 and earlier builds wrote them, and some already in the new form.
@@ -1089,11 +1200,11 @@ public class PostgresUpgradeHarnessTests
                 await app.SaveChangesAsync();
                 app.ChangeTracker.Clear();
 
-                await MigrateThroughAsync(app, Migration);
+                await MigrateThroughAsync(migrator, Migration);
                 await AssertWholeAsync();
 
                 // Run again on a database that is now in the new form: nothing is written.
-                var migration = TheMigration(app);
+                var migration = TheMigration(migrator);
                 // (A check writes no rows and reports -1; a rewrite reports the rows it wrote.)
                 foreach (var operation in migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>())
                     Assert.Equal(MigrationCheckLabels.Raises(operation.Sql) ? -1 : 0, await app.Database.ExecuteSqlRawAsync(operation.Sql));
@@ -1120,7 +1231,7 @@ public class PostgresUpgradeHarnessTests
                 Assert.Equal(ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(new Org.BouncyCastle.Math.BigInteger("2C06F", 16)),
                     await SerialAsync("Certificates", "CertificateId", ids[0]));
 
-                await MigrateToLatestAsync(app, "application");
+                await MigrateToLatestAsync(migrator, "application");
 
                 async Task AssertWholeAsync()
                 {
@@ -1165,8 +1276,9 @@ public class PostgresUpgradeHarnessTests
             await CreateDatabaseAsync(server, appName);
             try
             {
-                await using var app = CreateApp(WithDatabase(server, appName));
-                await MigrateThroughAsync(app, Before);
+                await using var migrator = CreateApp(WithDatabase(server, appName));
+                await using var app = CreateAppBeforeStoredKeyWrap(WithDatabase(server, appName));
+                await MigrateThroughAsync(migrator, Before);
                 app.SuppressSignerFacts = true;
 
                 const string issuer = "CN=Issuing CA, O=ModularCA";
@@ -1239,7 +1351,7 @@ public class PostgresUpgradeHarnessTests
                 Assert.Equal(1, await app.TrustAnchors.Where(t => t.Id == anchorTwin).ExecuteDeleteAsync());
 
                 // Nothing recorded twice any more: the same upgrade goes through, and every row is in whole octets.
-                await MigrateThroughAsync(app, Migration);
+                await MigrateThroughAsync(migrator, Migration);
                 Assert.Equal("07C1", await SerialAsync("Certificates", "CertificateId", revoked));
                 Assert.Equal("true", await TextAsync(app, $"SELECT \"Revoked\"::text FROM \"Certificates\" WHERE \"CertificateId\" = '{revoked}'"));
                 Assert.Equal("02C06F", await SerialAsync("Certificates", "CertificateId", alone));
@@ -1247,17 +1359,17 @@ public class PostgresUpgradeHarnessTests
                 Assert.Equal("05D1", await SerialAsync("RevokedSerialTombstones", "Id", tombstone));
                 Assert.Equal("0F", await SerialAsync("TrustAnchors", "Id", anchor));
 
-                await MigrateToLatestAsync(app, "application");
+                await MigrateToLatestAsync(migrator, "application");
 
                 // The upgrade as the control role runs it: refused, with the migration named and nothing committed by it.
                 async Task<string> RefusalAsync()
                 {
-                    var state = await SchemaVersionGate.ReadAsync(app);
-                    var failure = await SchemaVersionGate.ApplyPendingThroughAsync(app, state, MigrationId(app, Migration));
+                    var state = await SchemaVersionGate.ReadAsync(migrator);
+                    var failure = await SchemaVersionGate.ApplyPendingThroughAsync(migrator, state, MigrationId(migrator, Migration));
                     Assert.NotNull(failure);
-                    Assert.Equal(MigrationId(app, Migration), failure.Migration);
+                    Assert.Equal(MigrationId(migrator, Migration), failure.Migration);
                     Assert.Empty(failure.CommittedInThisRun);
-                    Assert.DoesNotContain(MigrationId(app, Migration), (await SchemaVersionGate.ReadAsync(app)).Applied);
+                    Assert.DoesNotContain(MigrationId(migrator, Migration), (await SchemaVersionGate.ReadAsync(migrator)).Applied);
                     return SchemaVersionGate.MigrationFailedMessage("application", failure.Migration, failure.Error);
                 }
 
@@ -1458,8 +1570,9 @@ public class PostgresUpgradeHarnessTests
             await CreateDatabaseAsync(server, appName);
             try
             {
-                await using var app = CreateApp(WithDatabase(server, appName));
-                await MigrateThroughAsync(app, Before);
+                await using var migrator = CreateApp(WithDatabase(server, appName));
+                await using var app = CreateAppBeforeStoredKeyWrap(WithDatabase(server, appName));
+                await MigrateThroughAsync(migrator, Before);
                 app.SuppressSignerFacts = true;
 
                 CertificateEntity Row(string name, bool isCa, bool key, bool iv, bool wrap)
@@ -1482,7 +1595,7 @@ public class PostgresUpgradeHarnessTests
                 await app.SaveChangesAsync();
                 app.ChangeTracker.Clear();
 
-                await MigrateThroughAsync(app, Migration);
+                await MigrateThroughAsync(migrator, Migration);
 
                 var after = await app.Certificates.AsNoTracking().IgnoreQueryFilters().ToDictionaryAsync(c => c.CertificateId);
                 foreach (var ca in new[] { root, partial, clear })
@@ -1496,11 +1609,146 @@ public class PostgresUpgradeHarnessTests
                 Assert.Equal(leaf.AesKeyEncryptionIv, after[leaf.CertificateId].AesKeyEncryptionIv);
                 Assert.Equal(leaf.EncryptedAesForPrivateKey, after[leaf.CertificateId].EncryptedAesForPrivateKey);
 
-                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
+                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(migrator);
                 var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
                 var update = Assert.Single(assembly.CreateMigration(type, app.Database.ProviderName!).UpOperations
                     .OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
                 Assert.Equal(0, await app.Database.ExecuteSqlRawAsync(update.Sql));
+
+                await MigrateToLatestAsync(migrator, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Needs no server: the context the earlier upgrade tests write certificate and request rows
+    /// through (<see cref="CreateAppBeforeStoredKeyWrap"/>) maps no <c>PrivateKeyWrap</c> column,
+    /// so its statements run against a schema that has none, and the real context maps it.
+    /// </summary>
+    public sealed class ModelBeforeStoredKeyWrap
+    {
+        [Fact]
+        public void The_context_of_before_the_marker_reads_and_writes_no_marker_column()
+        {
+            const string nowhere = "Host=localhost;Database=none;Username=none;Password=none";
+            using var before = CreateAppBeforeStoredKeyWrap(nowhere);
+            using var current = CreateApp(nowhere);
+
+            Assert.Null(before.Model.FindEntityType(typeof(CertificateEntity))!.FindProperty(nameof(CertificateEntity.PrivateKeyWrap)));
+            Assert.Null(before.Model.FindEntityType(typeof(CertRequestEntity))!.FindProperty(nameof(CertRequestEntity.PrivateKeyWrap)));
+            Assert.DoesNotContain("PrivateKeyWrap", before.Certificates.ToQueryString());
+            Assert.DoesNotContain("PrivateKeyWrap", before.CertificateRequests.ToQueryString());
+            Assert.Contains("\"EncryptedAesForPrivateKey\"", before.Certificates.ToQueryString());
+
+            Assert.Contains("\"PrivateKeyWrap\"", current.Certificates.ToQueryString());
+            Assert.Contains("\"PrivateKeyWrap\"", current.CertificateRequests.ToQueryString());
+            Assert.Empty(before.Database.GetMigrations());
+            Assert.Contains(current.Database.GetMigrations(), m => m.EndsWith("_StoredKeyWrapMarker", StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// <c>StoredKeyWrapMarker</c> (0.4.7): <c>Certificates</c> and <c>CertificateRequests</c> gain
+    /// a nullable <c>PrivateKeyWrap</c> and a partial index over the rows that hold a stored key
+    /// with no marker. Rows from before keep every byte of their stored key and have no marker,
+    /// which is what makes the start-time re-wrap find them; the migration itself changes no key.
+    /// A row the model marks leaves the index's set.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class StoredKeyWrapMarker
+    {
+        /// <summary>The migration before <c>StoredKeyWrapMarker</c>: where a 0.4.6 install stands.</summary>
+        private const string Before = "KeystoreEntryCount";
+        private const string Migration = "StoredKeyWrapMarker";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Rows_from_before_keep_their_stored_key_and_have_no_marker_and_the_indexes_cover_them()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+
+                // Rows as 0.4.6 holds them, written in SQL: the model has the new column and the schema here does not.
+                var stored = Guid.NewGuid();
+                var plain = Guid.NewGuid();
+                var request = Guid.NewGuid();
+                var plainRequest = Guid.NewGuid();
+                await ExecAsync(app, $"""
+                    INSERT INTO "Certificates" ("CertificateId", "SerialNumber", "SubjectDN", "Issuer", "Pem", "SubjectAlternativeNamesJson", "KeyUsagesJson",
+                                                "ExtendedKeyUsagesJson", "NotBefore", "NotAfter", "IsCA", "IsReissued", "Revoked", "CreatedAt",
+                                                "ExpiryWarningAt", "ExpiryAlertAt",
+                                                "EncryptedPrivateKey", "AesKeyEncryptionIv", "EncryptedAesForPrivateKey", "EncryptionCertSerialNumber")
+                    VALUES ('{stored}', '0A01', 'CN=stored', 'CN=Issuing', '', '[]', '[]', '[]', now(), now() + interval '30 days', false, false, false, now(),
+                            now(), now(), '\x010203', '\x040506', decode(repeat('07', 256), 'hex'), '01'),
+                           ('{plain}', '0A02', 'CN=plain', 'CN=Issuing', '', '[]', '[]', '[]', now(), now() + interval '30 days', false, false, false, now(),
+                            now(), now(), NULL, NULL, NULL, NULL);
+                    INSERT INTO "CertificateRequests" ("Id", "CSR", "Subject", "SubmittedAt", "Status", "KeyAlgorithm", "KeySize", "SignatureAlgorithm",
+                                                       "ApprovalCount", "IsInfrastructureCert",
+                                                       "EncryptedPrivateKey", "AesKeyEncryptionIv", "EncryptedAesForPrivateKey", "EncryptionCertSerialNumber")
+                    VALUES ('{request}', '-', 'CN=stored', now(), 'Pending', 'RSA', '2048', 'SHA256WITHRSA', 0, false,
+                            '\x0a0b0c', '\x0d0e0f', decode(repeat('11', 256), 'hex'), '01'),
+                           ('{plainRequest}', '-', 'CN=plain', now(), 'Pending', 'RSA', '2048', 'SHA256WITHRSA', 0, false, NULL, NULL, NULL, NULL);
+                    """);
+
+                await MigrateThroughAsync(app, Migration);
+
+                var certificate = await app.Certificates.AsNoTracking().SingleAsync(c => c.CertificateId == stored);
+                Assert.Null(certificate.PrivateKeyWrap);
+                Assert.Equal(new byte[] { 1, 2, 3 }, certificate.EncryptedPrivateKey);
+                Assert.Equal(new byte[] { 4, 5, 6 }, certificate.AesKeyEncryptionIv);
+                Assert.Equal(Enumerable.Repeat((byte)7, 256).ToArray(), certificate.EncryptedAesForPrivateKey);
+                Assert.Equal("01", certificate.EncryptionCertSerialNumber);
+                var requestRow = await app.CertificateRequests.AsNoTracking().SingleAsync(r => r.Id == request);
+                Assert.Null(requestRow.PrivateKeyWrap);
+                Assert.Equal(new byte[] { 0x0a, 0x0b, 0x0c }, requestRow.EncryptedPrivateKey);
+                Assert.Equal(Enumerable.Repeat((byte)0x11, 256).ToArray(), requestRow.EncryptedAesForPrivateKey);
+
+                // What the start-time re-wrap asks for: the rows with a stored key and no marker, and no other.
+                Assert.Equal(stored, await StoredKeyRewrap.Awaiting(app.Certificates.AsNoTracking()).Select(c => c.CertificateId).SingleAsync());
+                Assert.Equal(request, await StoredKeyRewrap.Awaiting(app.CertificateRequests.AsNoTracking()).Select(r => r.Id).SingleAsync());
+
+                // The partial indexes, with the predicate the model declares.
+                foreach (var (table, index, column) in new[]
+                {
+                    ("Certificates", "IX_Certificates_StoredKeyAwaitingRewrap", "CertificateId"),
+                    ("CertificateRequests", "IX_CertificateRequests_StoredKeyAwaitingRewrap", "Id"),
+                })
+                {
+                    var definition = await TextAsync(app, $"SELECT indexdef FROM pg_indexes WHERE tablename = '{table}' AND indexname = '{index}'");
+                    Assert.Contains($"(\"{column}\")", definition);
+                    Assert.Contains(" WHERE ", definition);
+                    Assert.Contains("\"EncryptedAesForPrivateKey\" IS NOT NULL", definition);
+                    Assert.Contains("\"PrivateKeyWrap\" IS NULL", definition);
+                }
+
+                // A marked row is written and read through the model, and is no longer awaited.
+                var tracked = await app.Certificates.SingleAsync(c => c.CertificateId == stored);
+                tracked.PrivateKeyWrap = StoredKeyWrap.Passphrase;
+                var trackedRequest = await app.CertificateRequests.SingleAsync(r => r.Id == request);
+                trackedRequest.PrivateKeyWrap = StoredKeyWrap.Passphrase;
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+                Assert.Equal("Passphrase", await TextAsync(app, $"SELECT \"PrivateKeyWrap\" FROM \"Certificates\" WHERE \"CertificateId\" = '{stored}'"));
+                Assert.Equal("Passphrase", await TextAsync(app, $"SELECT \"PrivateKeyWrap\" FROM \"CertificateRequests\" WHERE \"Id\" = '{request}'"));
+                Assert.False(await StoredKeyRewrap.Awaiting(app.Certificates.AsNoTracking()).AnyAsync());
+                Assert.False(await StoredKeyRewrap.Awaiting(app.CertificateRequests.AsNoTracking()).AnyAsync());
+
+                // The migration has no SQL of its own: it writes no row and changes no key.
+                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
+                var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
+                var migration = assembly.CreateMigration(type, app.Database.ProviderName!);
+                Assert.Empty(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
 
                 await MigrateToLatestAsync(app, "application");
             }
@@ -3674,6 +3922,26 @@ public class PostgresUpgradeHarnessTests
 
     private static ModularCADbContext CreateApp(string connectionString) =>
         new(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    /// <summary>
+    /// The application context as it was before <c>StoredKeyWrapMarker</c> (0.4.7), for a test
+    /// that writes or reads <c>Certificates</c> or <c>CertificateRequests</c> through the model
+    /// while the schema is at an earlier migration: its model has no <c>PrivateKeyWrap</c>
+    /// column on either table. It is a context type of its own, so it finds no migration: such
+    /// a test migrates with <see cref="CreateApp"/> over the same database.
+    /// </summary>
+    private static ModularCADbContext CreateAppBeforeStoredKeyWrap(string connectionString) =>
+        new AppBeforeStoredKeyWrap(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    private sealed class AppBeforeStoredKeyWrap(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<CertificateEntity>().Ignore(c => c.PrivateKeyWrap);
+            modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.PrivateKeyWrap);
+        }
+    }
 
     private static AuditDbContext CreateAudit(string connectionString) =>
         new(new DbContextOptionsBuilder<AuditDbContext>().UseNpgsql(connectionString).Options);

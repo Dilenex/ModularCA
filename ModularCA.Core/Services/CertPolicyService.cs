@@ -1,12 +1,16 @@
 using Microsoft.Extensions.Logging;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Utils;
 
 namespace ModularCA.Core.Services
 {
     /// <summary>
     /// Evaluates system-wide certificate policy rules at issuance time.
-    /// Checks key size, forbidden algorithms, validity period, SAN requirements,
-    /// and algorithm sunset rules as configured in <see cref="CertPolicyConfig"/>.
+    /// Checks key size, forbidden algorithms, SAN requirements and algorithm sunset rules as
+    /// configured in <see cref="CertPolicyConfig"/>. The algorithm rules look at the
+    /// certificate's own key and the signature on its request, never at the issuing CA's key,
+    /// and may be scoped to CA or to end-entity certificates
+    /// (<see cref="AlgorithmPolicyEvaluation"/>).
     /// </summary>
     public class CertPolicyService : ICertPolicyService
     {
@@ -38,10 +42,14 @@ namespace ModularCA.Core.Services
             if (!_config.Enabled)
                 return violations;
 
+            var algorithmFindings = AlgorithmPolicyEvaluation.Evaluate(_config, context.KeyAlgorithm, context.KeySize,
+                context.SignatureAlgorithm, context.IsCaCertificate, DateTime.UtcNow,
+                rule => _logger.LogWarning("Invalid algorithm sunset rule: \"{Rule}\". Expected \"[CA:|EndEntity:]AlgorithmSpec:YYYY-MM-DD\".", rule));
+
             CheckMinRsaKeySize(context, violations);
-            CheckForbiddenAlgorithms(context, violations);
+            AddAlgorithmFindings(algorithmFindings.Where(f => f.Rule == "ForbiddenAlgorithm"), violations);
             CheckRequireSans(context, violations);
-            CheckAlgorithmSunsetRules(context, violations);
+            AddAlgorithmFindings(algorithmFindings.Where(f => f.Rule != "ForbiddenAlgorithm"), violations);
 
             return violations;
         }
@@ -53,7 +61,7 @@ namespace ModularCA.Core.Services
         /// </summary>
         private void CheckMinRsaKeySize(CertificateIssuanceContext context, List<PolicyViolation> violations)
         {
-            if (ModularCA.Shared.Utils.KeyAlgorithmPolicy.CompositeRsaHalfBits(context.KeyAlgorithm) is int rsaHalf)
+            if (KeyAlgorithmPolicy.CompositeRsaHalfBits(context.KeyAlgorithm) is int rsaHalf)
             {
                 if (rsaHalf < _config.MinRsaKeySize)
                 {
@@ -82,20 +90,19 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
-        /// Checks whether the signature algorithm is in the forbidden algorithms list.
+        /// Adds the findings of the forbidden-algorithm list and the sunset rules
+        /// (<see cref="AlgorithmPolicyEvaluation.Evaluate"/>) as violations: a refusal as an
+        /// error, the warning in the 90 days before a sunset as a warning.
         /// </summary>
-        private void CheckForbiddenAlgorithms(CertificateIssuanceContext context, List<PolicyViolation> violations)
+        private static void AddAlgorithmFindings(IEnumerable<AlgorithmPolicyFinding> findings, List<PolicyViolation> violations)
         {
-            if (_config.ForbiddenAlgorithms == null || _config.ForbiddenAlgorithms.Count == 0)
-                return;
-
-            if (_config.ForbiddenAlgorithms.Contains(context.SignatureAlgorithm, StringComparer.OrdinalIgnoreCase))
+            foreach (var finding in findings)
             {
                 violations.Add(new PolicyViolation
                 {
-                    Rule = "ForbiddenAlgorithm",
-                    Severity = "Error",
-                    Message = $"Signature algorithm \"{context.SignatureAlgorithm}\" is forbidden by system policy."
+                    Rule = finding.Rule,
+                    Severity = finding.Blocks ? "Error" : "Warning",
+                    Message = finding.Message,
                 });
             }
         }
@@ -116,67 +123,6 @@ namespace ModularCA.Core.Services
                     Severity = "Warning",
                     Message = "Certificate has no Subject Alternative Names. SANs are recommended by policy."
                 });
-            }
-        }
-
-        /// <summary>
-        /// Checks algorithm sunset rules. Each rule has the format "AlgorithmSpec:YYYY-MM-DD".
-        /// If the current date is past the sunset date and the certificate uses the specified
-        /// algorithm, the issuance is blocked. The algorithm spec is matched against a combination
-        /// of key algorithm and key size (e.g., "RSA-2048") or just the algorithm name.
-        /// </summary>
-        private void CheckAlgorithmSunsetRules(CertificateIssuanceContext context, List<PolicyViolation> violations)
-        {
-            if (_config.AlgorithmSunsetRules == null || _config.AlgorithmSunsetRules.Count == 0)
-                return;
-
-            var now = DateTime.UtcNow;
-            var contextAlgSpec = $"{context.KeyAlgorithm}-{context.KeySize}";
-
-            foreach (var rule in _config.AlgorithmSunsetRules)
-            {
-                var colonIndex = rule.LastIndexOf(':');
-                if (colonIndex <= 0 || colonIndex >= rule.Length - 1)
-                {
-                    _logger.LogWarning("Invalid algorithm sunset rule format: \"{Rule}\". Expected \"AlgorithmSpec:YYYY-MM-DD\".", rule);
-                    continue;
-                }
-
-                var algSpec = rule.Substring(0, colonIndex).Trim();
-                var dateStr = rule.Substring(colonIndex + 1).Trim();
-
-                if (!DateTime.TryParse(dateStr, System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
-                    out var sunsetDate))
-                {
-                    _logger.LogWarning("Invalid sunset date in rule: \"{Rule}\". Expected YYYY-MM-DD format.", rule);
-                    continue;
-                }
-
-                // Match against "Algorithm-KeySize" (e.g., "RSA-2048") or just algorithm name (e.g., "RSA")
-                bool matches = string.Equals(algSpec, contextAlgSpec, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(algSpec, context.KeyAlgorithm, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(algSpec, context.SignatureAlgorithm, StringComparison.OrdinalIgnoreCase);
-
-                if (matches && now >= sunsetDate)
-                {
-                    violations.Add(new PolicyViolation
-                    {
-                        Rule = "AlgorithmSunset",
-                        Severity = "Error",
-                        Message = $"Algorithm \"{algSpec}\" has been sunset as of {sunsetDate:yyyy-MM-dd} and is no longer permitted for new certificates."
-                    });
-                }
-                else if (matches && now >= sunsetDate.AddDays(-90))
-                {
-                    // Warn 90 days before sunset
-                    violations.Add(new PolicyViolation
-                    {
-                        Rule = "AlgorithmSunsetPending",
-                        Severity = "Warning",
-                        Message = $"Algorithm \"{algSpec}\" will be sunset on {sunsetDate:yyyy-MM-dd}. Consider migrating to a stronger algorithm."
-                    });
-                }
             }
         }
     }

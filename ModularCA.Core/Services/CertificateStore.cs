@@ -46,6 +46,7 @@ public class CertificateStore(ModularCADbContext dbContext) : ICertificateStore
             AesKeyEncryptionIv = info.Iv,
             EncryptedAesForPrivateKey = info.EncryptedAesKey,
             EncryptedPrivateKey = info.EncryptedPrivateKey,
+            PrivateKeyWrap = info.PrivateKeyWrap,
             EncryptionCertSerialNumber = info.EncryptionCertSerialNumber,
             // Persist the issuing-CA FK when the issuance
             // path supplies it so CRL generation can skip the DN-based fallback

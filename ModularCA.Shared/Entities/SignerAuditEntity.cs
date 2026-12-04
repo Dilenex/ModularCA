@@ -98,8 +98,10 @@ public class SignerAuditEntity
     /// The id of the key that wrapped, or was asked to unwrap, a secret: SHA-256 over the DER
     /// SubjectPublicKeyInfo of the keystore key the wrapping key was derived from, lower-case
     /// hex, as the blob's own header names it. This is what makes a rotation legible after the
-    /// fact: the rows say which key was still in use, and for what. Null for every operation
-    /// that is about a key rather than a secret.
+    /// fact: the rows say which key was still in use, and for what. For a <c>RewrapStoredKey</c>
+    /// decision it is the same digest of the CA key the stored key's wrap is bound to, when the
+    /// signer got as far as finding it. Null for every other operation that is about a key
+    /// rather than a secret.
     /// </summary>
     [MaxLength(64)]
     public string? WrappingKeyId { get; set; }
@@ -111,8 +113,10 @@ public class SignerAuditEntity
     /// <c>valid_before</c> in Unix seconds. Principals are counted and never named, so this
     /// table does not become a directory of user names. The key id and the type are the caller's
     /// text: they are cut to a fixed length (<c>key_id_truncated</c> says when) and escaped to
-    /// ASCII, so neither can alter the object or outgrow the column. Null for every other
-    /// operation and on rows written before the column existed.
+    /// ASCII, so neither can alter the object or outgrow the column. For a <c>RewrapStoredKey</c>
+    /// decision, one JSON object naming the row whose stored key it was about (<c>holder</c>,
+    /// <c>row</c>) and, when allowed, its <c>outcome</c>; nothing of the key. Null for every
+    /// other operation and on rows written before the column existed.
     /// </summary>
     [MaxLength(SummaryMaxLength)]
     public string? Summary { get; set; }

@@ -104,7 +104,13 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// <param name="logger">Logger.</param>
     /// <param name="unlocked">Whether the keystore was decrypted; false in setup mode or after a failed load, when nothing can sign.</param>
     /// <param name="backend"><see cref="SignerHealth.Pkcs11Backend"/> when a PKCS#11 session is open, otherwise <see cref="SignerHealth.SoftwareBackend"/>.</param>
-    /// <param name="keyWrapping">The passphrase the node derives non-RSA key wraps from, for unwrapping a stored end-entity key; null when only RSA-wrapped keys can be exported.</param>
+    /// <param name="keyWrapping">
+    /// The keystore's secondary passphrase. The wrap of a stored end-entity key is derived from
+    /// it, for exporting one and for moving one off RSA-OAEP, and so is the key of a sealed
+    /// secret, together with the keystore key. Null for a signer that can only read a stored key
+    /// still wrapped with RSA-OAEP, re-wraps none, seals secrets the legacy way, under the
+    /// keystore key alone, and opens no secret sealed under the passphrase.
+    /// </param>
     /// <param name="failClosedOnAuditFailure">
     /// Whether an audit row that cannot be written refuses the operation as
     /// <see cref="SigningRefusalReason.AuditUnavailable"/> instead of logging and proceeding.
@@ -821,12 +827,15 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
     /// <inheritdoc />
     /// <remarks>
-    /// The wrapping key is derived, per blob, from the keystore key this signer designates
-    /// (<see cref="ResolveWrappingKey"/>): HKDF-SHA256 over its PKCS#8 encoding with a fresh
-    /// salt, and AES-256-GCM under the result with the blob's header as associated data. The
-    /// derived key exists only where that private key exists, which is the keystore, which is
-    /// behind the signer; a node in remote mode cannot reproduce it. The blob names the key it
-    /// was derived from, so the designation can change without re-wrapping anything.
+    /// The wrapping key is derived, per blob, from the keystore's secondary passphrase and the
+    /// keystore key this signer designates (<see cref="ResolveWrappingKey"/>), together
+    /// (<see cref="SealedSecretKey"/>): HKDF-SHA256 with a fresh salt, and AES-256-GCM under the
+    /// result with the blob's header as associated data. The blob is a version 3 envelope. The
+    /// derived key exists only where both exist, which is behind the signer; a node in remote
+    /// mode cannot reproduce it, and neither can whoever computes the keystore key from its
+    /// certificate. The blob names the key it was derived from, so the designation can change
+    /// without re-wrapping anything. A signer that has no secondary passphrase seals the legacy
+    /// way, from the keystore key alone, and says so in its log once (<see cref="SealLegacy"/>).
     /// </remarks>
     public Task<byte[]> WrapSecretAsync(SecretKind kind, byte[] secret, SigningContext context, CancellationToken cancellationToken = default)
         => WrapAsync(kind, binding: null, secret, context, cancellationToken);
@@ -857,7 +866,12 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         {
             try
             {
-                blob = Seal(kind, keyId!, material!, secret, binding);
+                var passphrase = KeyWrappingPassphrase();
+                if (passphrase == null)
+                    NoteLegacySeal();
+                blob = passphrase == null
+                    ? SealLegacy(kind, keyId!, material!, secret, binding)
+                    : Seal(kind, keyId!, material!, passphrase, secret, binding);
             }
             finally
             {
@@ -919,26 +933,9 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
                 : binding == null ? $"The wrapped {header.Kind} is bound to a place, and it was asked for without naming one."
                 : $"The wrapped {header.Kind} was wrapped for another place than the one it was read from.");
         }
-        byte[]? material = null;
         byte[]? secret = null;
         if (refusal == null)
-            (_, material, refusal) = ResolveWrappingKey(header.KeyId);
-        if (refusal == null)
-        {
-            try
-            {
-                secret = Open(header, material!);
-            }
-            catch (CryptographicException)
-            {
-                refusal = new SigningRefusedException(SigningRefusalReason.IntegrityFailure,
-                    $"The wrapped {header.Kind} does not authenticate under the key {WrappedSecretEnvelope.KeyIdText(header.KeyId)} its header names.");
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(material!);
-            }
-        }
+            (secret, refusal) = OpenEnvelope(header);
 
         if (refusal != null)
         {
@@ -1734,12 +1731,14 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     }
 
     /// <summary>
-    /// Derives the wrapping key and encrypts: HKDF-SHA256 over the keystore key's PKCS#8
-    /// encoding with a fresh 32-byte salt and the kind and key id as info, then AES-256-GCM
-    /// under it with the blob's header as associated data. The derived key is zeroed before the
-    /// blob is returned.
+    /// The legacy seal, versions 1 and 2, for a signer that has no secondary passphrase:
+    /// HKDF-SHA256 over the keystore key's PKCS#8 encoding with a fresh 32-byte salt and the
+    /// kind and key id as info, then AES-256-GCM under it with the blob's header as associated
+    /// data. The derived key is zeroed before the blob is returned. Whoever can compute the
+    /// keystore key from its certificate can derive this key; <see cref="Seal"/> is the one that
+    /// also needs the passphrase.
     /// </summary>
-    private static byte[] Seal(SecretKind kind, byte[] keyId, byte[] material, byte[] secret, string? binding)
+    private static byte[] SealLegacy(SecretKind kind, byte[] keyId, byte[] material, byte[] secret, string? binding)
     {
         var salt = RandomNumberGenerator.GetBytes(WrappedSecretEnvelope.SaltLength);
         var nonce = RandomNumberGenerator.GetBytes(WrappedSecretEnvelope.NonceLength);
@@ -1767,11 +1766,12 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     }
 
     /// <summary>
-    /// Re-derives the wrapping key from the blob's own salt and decrypts it. Throws
+    /// The legacy read path, for a version 1 or version 2 blob: re-derives the wrapping key
+    /// from the keystore key's PKCS#8 encoding and the blob's own salt, and decrypts. Throws
     /// <see cref="CryptographicException"/> when the blob does not authenticate, which is every
     /// case where the key, the header or the ciphertext is not the one that was sealed.
     /// </summary>
-    private static byte[] Open(WrappedSecretHeader header, byte[] material)
+    private static byte[] OpenLegacy(WrappedSecretHeader header, byte[] material)
     {
         var key = HKDF.DeriveKey(HashAlgorithmName.SHA256, material, 32, header.Salt,
             header.Binding == null
@@ -2004,9 +2004,11 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// The key of an end-entity certificate is not in the keystore: before re-download ended the
     /// node wrapped it under a CA's public key and stored the wrap on the certificate row. This
     /// reads that wrap, finds the CA that made it by the serial the row records (or, for rows
-    /// older than that column, the system signing CA), and unwraps it with that CA's software
-    /// key. A row with no wrap is the normal case for every certificate issued since, and is
-    /// refused with the reason that tells the holder where their key went.
+    /// older than that column, the system signing CA), and opens it the one way the row says it
+    /// is wrapped (<see cref="OpenStoredKey"/>): the passphrase-derived wrap, or, for a row the
+    /// start-time re-wrap has not reached, the wrap its CA key's type gave it. A row with no
+    /// wrap is the normal case for every certificate issued since, and is refused with the
+    /// reason that tells the holder where their key went.
     /// </summary>
     private async Task<(AsymmetricKeyParameter? Key, SigningRefusedException? Refusal)> UnwrapStoredEndEntityKeyAsync(
         CachedOwner owner, KeyRef key, CancellationToken cancellationToken)
@@ -2021,29 +2023,14 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             return (null, new SigningRefusedException(SigningRefusalReason.UnknownKey,
                 $"The signer holds no key for {key}: a key the CA generates is delivered once, in the download that carries the request, and is not kept."));
 
-        var trusted = _keystore.GetTrustedAuthorities();
-        X509Certificate? wrapper = null;
-        if (!string.IsNullOrEmpty(row.EncryptionCertSerialNumber))
-        {
-            // The row's text is normalized: one written by 0.4.5 or earlier may be in the minimal form.
-            var wrappedUnder = CertificateUtil.NormalizeSerialForLookup(row.EncryptionCertSerialNumber);
-            wrapper = trusted.FirstOrDefault(ca => CertificateUtil.FormatSerialNumber(ca.SerialNumber) == wrappedUnder);
-        }
-        wrapper ??= trusted.FirstOrDefault(ca => ca.SubjectDN.ToString().Contains("System", StringComparison.OrdinalIgnoreCase));
-        var handle = wrapper == null ? null : _keystore.GetPrivateKeyFor(wrapper);
-        if (handle == null)
-            return (null, new SigningRefusedException(SigningRefusalReason.UnknownKey,
-                $"The stored key of {key} is wrapped under a CA the signer holds no key for ({row.EncryptionCertSerialNumber ?? "unrecorded"})."));
-        if (handle is not SoftwarePrivateKeyHandle software)
-            return (null, new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
-                $"The stored key of {key} is wrapped under a CA whose key is held on a token that cannot unwrap it."));
+        var wrap = StoredWrap.Of(row);
+        var (wrapper, software, refusal) = ResolveStoredKeyWrapper(wrap, key.ToString());
+        if (refusal != null)
+            return (null, refusal);
 
         try
         {
-            var unwrapped = KeyEncryptionUtil.DecryptPrivateKey(
-                row.EncryptedAesForPrivateKey, row.AesKeyEncryptionIv, row.EncryptedPrivateKey,
-                software.PrivateKey, KeyCodec.PublicKeyOf(wrapper!), _keyWrapping?.GetPassphrase());
-            return (unwrapped, null);
+            return (OpenStoredKey(wrap, wrapper!, software!), null);
         }
         catch (Exception ex)
         {

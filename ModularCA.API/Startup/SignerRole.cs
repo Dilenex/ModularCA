@@ -197,10 +197,12 @@ public static class SignerRole
                     builder.Services.AddSingleton(hsm);
 
                 // The signer role holds the keystore passwords; the node no longer needs them.
+                // Without a keystore.yaml the passphrase may still be in the environment variable.
                 builder.Services.AddSingleton<IKeyWrappingPassphraseProvider>(
                     File.Exists(keystoreYamlPath)
                         ? new KeystoreKeyWrappingPassphraseProvider(keystoreYamlPath)
-                        : new SetupModeKeyWrappingPassphraseProvider());
+                        : KeystoreKeyWrappingPassphraseProvider.TryCreate(keystoreYamlPath) as IKeyWrappingPassphraseProvider
+                          ?? new SetupModeKeyWrappingPassphraseProvider());
                 // The journal of keystore events, for the node to read; none in the shared layout.
                 if (journal != null)
                     builder.Services.AddSingleton<ISignerEventJournal>(journal);

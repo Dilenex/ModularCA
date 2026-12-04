@@ -89,7 +89,7 @@ export default function AdminUiGuide() {
                 <div className="bg-sunken rounded p-4 data-mono leading-relaxed">
                     <strong>Overview:</strong> Dashboard, System Health<br />
                     <strong>Certificates:</strong> All Certificates, Request Certificate, Pending Requests,
-                        Cert Inventory, Compliance, Expiry Calendar<br />
+                        Cert Inventory, Compliance, Post-Quantum Readiness, Expiry Calendar<br />
                     <strong>CA Management:</strong> Authorities, Profiles, Templates, CA Distribution,
                         Trust Anchors, Protocol Config, Windows Autoenrollment<br />
                     <strong>Access &amp; Identity:</strong> Users, Groups, Roles, Enrollment, ACME<br />
@@ -443,7 +443,7 @@ export default function AdminUiGuide() {
                     <li><strong>+ New certificate authority</strong> asks for the Space, Root CA or Intermediate CA, the subject, Key Algorithm and Key Size, Validity in years (25 is filled in for a root and 10 for an intermediate), a Label, which is permanent, the Parent CA of an intermediate, a CA Certificate Profile, a Public Base URL and Name Constraints</li>
                     <li>Root CA is offered only to whoever manages the whole system</li>
                     <li>An intermediate CA is created under a root CA; a CA under an intermediate is refused</li>
-                    <li>A CA&apos;s page has CA Information, Key and Certificate Lifetime, Certificate Details, Certificate History and Renewal, Protocol Configurations, Service URLs, OCSP Responder, Infrastructure Certificate Profiles and Infrastructure Certificates</li>
+                    <li>A CA&apos;s page has CA Information, Key and Certificate Lifetime, Certificate Details, Certificate History and Renewal, Protocol Configurations, Service URLs, OCSP Responder, Infrastructure Certificate Profiles, Infrastructure Certificates and Reissue Certificates</li>
                     <li>Download PEM, in the certificate history, downloads a CA certificate</li>
                     <li>The page shows a CA as Enabled or Disabled and has no switch for it. The API changes a CA&apos;s name, label, default and enabled state with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PUT /api/v1/admin/authorities/&#123;id&#125;</code></li>
                 </ul>
@@ -539,6 +539,26 @@ export default function AdminUiGuide() {
                     algorithms of the CA certificate profile. Each refusal names the profile and the list to change.
                     A CA created before 0.4.7 also signs for a composite subject key only once its signing profile
                     lists the algorithm.
+                </p>
+                <h3 className="text-lg font-semibold text-ink mt-4 mb-2">Reissuing a CA&apos;s certificates</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    Reissue Certificates, on a CA&apos;s page, replaces the live certificates the CA issued with new ones from
+                    the same CA or from another CA of the same space that you also administer, for example a post-quantum CA
+                    set up beside a classical one. Each certificate keeps its key, subject and names and gets a new serial and
+                    validity. It needs ca.manage on the CA. Reissue certificates… opens a form: the Target CA, filters
+                    (certificate profiles, expiry dates, subject key family and algorithm), whether each replaced certificate
+                    is revoked, whether its holder gets an e-mail, and the pace. Make plan computes a plan in the background.
+                    A plan issues nothing: it lists how many certificates would be reissued, how many would be refused and
+                    why, by reason and by certificate profile.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Some certificates are left to their client: those a protocol enrolled (ACME, EST, SCEP, CMP, Windows
+                    autoenrollment), sign-in certificates, and those no account holds. A certificate issued here would not
+                    reach whoever uses them. Run asks for step-up MFA and reissues exactly what the plan would, in the
+                    background; the page shows progress and the run continues after a restart. A certificate that changed
+                    since the plan is skipped. Cancel run ends it after the certificate it is on; nothing is undone. When
+                    the run ends, the report gives the totals and Download report (CSV) lists every certificate with its
+                    outcome, reason and new serial. A plan can be run for seven days, and one run at a time works on a CA.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mt-4 mb-2">Renewing a CA certificate</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1304,6 +1324,7 @@ sshd -t && systemctl reload ssh`}</pre>
                     <li><strong>Inventory Summary</strong>, <strong>Algorithm Distribution</strong> and <strong>Expiry Forecast</strong> (within 30, 60, 90, 180 and 365 days)</li>
                     <li><strong>Findings</strong> come from the compliance scan, a scheduled job that runs once a day unless you change it under Schedules. It looks at certificates that are neither revoked nor expired</li>
                     <li>A finding is one of: a weak key or a deprecated signature algorithm (Critical); a validity that is too long, a TLS server certificate with no SANs, or a certificate in its expiry warning with no renewal request (Warning); a wildcard name (Info)</li>
+                    <li>From 0.4.7, when the Certificate Policy is enabled and has an Algorithm Sunset Rule, a certificate that stays valid after the sunset date of its algorithm gets the finding <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">OutlivesAlgorithmSunset</code> (Warning). It names the rule and the date, follows the rule when its date moves, and is resolved by the scan when no rule covers the certificate any more. With no sunset rule, nothing changes</li>
                     <li>Filter the findings by severity and type. Resolve marks one as dealt with</li>
                     <li>The thresholds are on the Compliance Scan card of the Certificates tab of Settings: Enabled, Min RSA Key Size, Warn Over Validity Days and Deprecated Algorithms. The scan reports; it never blocks issuance</li>
                     <li>The same card has Score against public TLS validity. It changes the health score shown on Cert Inventory, not the findings here</li>
@@ -1315,6 +1336,35 @@ sshd -t && systemctl reload ssh`}</pre>
                     POST /api/v1/admin/compliance/report<br />
                     POST /api/v1/admin/compliance/&#123;id&#125;/resolve<br />
                     POST /api/v1/admin/compliance/export/csv
+                </div>
+            </section>
+
+            {/* Post-Quantum Readiness */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">Post-Quantum Readiness</h2>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    Route: /admin/intel/post-quantum
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    One page that says how exposed the instance is if classical public-key cryptography
+                    (RSA, ECDSA, EdDSA) falls: what is already post-quantum, what is classical and when it
+                    expires, and what cannot move yet and why. It reports and changes nothing. Every number
+                    comes from the instance&apos;s own records, and the page follows the scope you work in.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>Four figures at the top: CAs, classical and post-quantum; live certificates, classical and post-quantum; classical certificates that expire in three years or later; and stored keys still wrapped with RSA-OAEP. A figure is amber when there is something to act on</li>
+                    <li>A certificate counts as <strong>classical</strong> when its own key or the key of the CA that signed it is classical, and as <strong>post-quantum</strong> when both are ML-DSA, SLH-DSA or Composite ML-DSA. A composite is post-quantum with a classical half, and is named by both halves</li>
+                    <li><strong>Certificate Authorities:</strong> each CA with its key, what its own certificate is signed with, when it expires and how many live certificates it has issued. The system signing CA is marked</li>
+                    <li><strong>Live Certificates by Key</strong> and <strong>by Signing Algorithm:</strong> certificates that are neither revoked nor expired, by when they expire: within 1 year, 1 to 3 years, beyond 3 years. A certificate&apos;s key algorithm is the one its request recorded; a certificate with no request on record, such as an adopted one, is listed as Not recorded</li>
+                    <li><strong>Count certificates still valid after</strong> adds a column for a date you enter. Left empty, it uses the earliest sunset date of a classical algorithm, when the Certificate Policy sets one</li>
+                    <li><strong>Algorithm Policy:</strong> the Forbidden Algorithms and the Algorithm Sunset Rules of Settings, with the live certificates that outlive each sunset. The compliance scan lists those certificates one by one as findings</li>
+                    <li><strong>Stored Private Keys</strong> and <strong>This Instance&apos;s Own Keys:</strong> the stored keys the re-wrap has not moved yet, and the system signing key, the journal checkpoint key, the Web TLS key, the signer channel and the session token key, with what rests on each. These rows describe the whole instance and are shown only to an account with instance-wide access</li>
+                    <li><strong>SSH CA Keys:</strong> by key type. Every SSH key type is classical today</li>
+                    <li><strong>Classical by Design:</strong> SCEP, ACME account keys, DPoP, passkeys, TLS key exchange, keys on an HSM and Windows autoenrollment, with why each is classical, what it waits on and whether it is in use here. TLS key exchange is not measured by this page</li>
+                    <li>The counts are taken in the database and kept for up to a minute, so a large instance can open the page as often as it likes</li>
+                </ul>
+                <div className="bg-sunken rounded p-4 data-mono">
+                    GET /api/v1/admin/post-quantum/readiness
                 </div>
             </section>
 

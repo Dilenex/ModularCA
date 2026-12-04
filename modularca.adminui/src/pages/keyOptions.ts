@@ -3,6 +3,8 @@ import {
     COMPOSITE_HIGH_COMPUTE_NOTICE, COMPOSITE_WHAT_IT_IS,
     compositeDescription, compositeDetail, compositeOptionLabel, isCompositeMlDsa, isHighComputeComposite,
 } from '@shared/compositeMlDsa';
+import { SLH_DSA_HIGH_COMPUTE_NOTICE, isHighComputeSlhDsa, isSlhDsa } from '@shared/slhDsa';
+import { type DefaultKeyFamilyName, familyOptionLabel, orderByFamily } from '@shared/keyFamily';
 
 /**
  * The key choice of the certificate request form's "Generate key pair" path. The server says
@@ -19,9 +21,12 @@ export interface KeyChoice {
 
 type KeyLike = { algorithm: string; keySize?: string | null };
 
-/** The algorithms offered, each once, in the server's order. */
-export function offeredAlgorithms(options: readonly ServerKeyOption[]): string[] {
-    return [...new Set(options.map((o) => o.algorithm))];
+/**
+ * The algorithms offered, each once: in the server's order while the instance's default key
+ * family is classical, and the post-quantum ones first once it is post-quantum.
+ */
+export function offeredAlgorithms(options: readonly ServerKeyOption[], family: DefaultKeyFamilyName = 'Classical'): string[] {
+    return orderByFamily([...new Set(options.map((o) => o.algorithm))], (a) => a, family);
 }
 
 /** The sizes or curves offered for an algorithm; empty for one that has none. */
@@ -37,11 +42,14 @@ export function findOption(options: readonly ServerKeyOption[], choice: KeyChoic
 
 /**
  * The choice to hold once the offered keys are known: the current one while it is offered,
- * else the first size of the same algorithm, else the first key offered. Null when none is.
+ * else the first size of the same algorithm, else the key the server prefers (`preferred` of
+ * `key-options`: ML-DSA-65 under the post-quantum default where the profiles accept it), else the
+ * first key offered. Null when none is.
  */
-export function settleKeyChoice(options: readonly ServerKeyOption[], current: KeyChoice | null): KeyChoice | null {
+export function settleKeyChoice(options: readonly ServerKeyOption[], current: KeyChoice | null, preferred?: KeyLike | null): KeyChoice | null {
     const kept = findOption(options, current)
         ?? (current ? options.find((o) => o.algorithm === current.algorithm) : undefined)
+        ?? (preferred ? findOption(options, { algorithm: preferred.algorithm, keySize: preferred.keySize ?? null }) : undefined)
         ?? options[0];
     return kept ? { algorithm: kept.algorithm, keySize: kept.keySize ?? null } : null;
 }
@@ -66,9 +74,14 @@ export function keyLabel(key: KeyLike): string {
     return key.keySize ? `${key.algorithm} ${key.keySize}` : key.algorithm;
 }
 
-/** An algorithm as the picker's option reads: a composite by what it is made of, any other by its name. */
-export function algorithmOptionLabel(algorithm: string): string {
-    return compositeOptionLabel(algorithm);
+/**
+ * An algorithm as the picker's option reads: a composite by what it is made of, an SLH-DSA "S"
+ * set with "(high compute)", any other by its name; and a classical one with "(classical)" once
+ * the instance's default key family is post-quantum.
+ */
+export function algorithmOptionLabel(algorithm: string, family: DefaultKeyFamilyName = 'Classical'): string {
+    const label = isSlhDsa(algorithm) && isHighComputeSlhDsa(algorithm) ? `${algorithm} (high compute)` : compositeOptionLabel(algorithm);
+    return familyOptionLabel(algorithm, label, family);
 }
 
 /** The amber warning under the picker while a composite key is chosen for a certificate. */
@@ -77,11 +90,13 @@ export const COMPOSITE_SUBJECT_KEY_WARNING =
     + 'and no browser or mainstream TLS stack does. Choose it only for clients you have tested.';
 
 /**
- * The lines under the algorithm picker for the chosen key: nothing for a classical or pure
- * post-quantum key; for a composite, its name with what it is made of, the warning, and the high
- * compute notice when its RSA half makes it slow to generate.
+ * The lines under the algorithm picker for the chosen key: nothing for a classical, ML-DSA or
+ * SLH-DSA "F" key; the high compute notice for an SLH-DSA "S" set; for a composite, its name with
+ * what it is made of, the warning, and the high compute notice when its RSA half makes it slow to
+ * generate.
  */
 export function keyChoiceHints(choice: KeyChoice | null): { tone: 'muted' | 'warn'; text: string }[] {
+    if (choice && isSlhDsa(choice.algorithm) && isHighComputeSlhDsa(choice.algorithm)) return [{ tone: 'warn', text: SLH_DSA_HIGH_COMPUTE_NOTICE }];
     if (!choice || !isCompositeMlDsa(choice.algorithm)) return [];
     const hints: { tone: 'muted' | 'warn'; text: string }[] = [
         { tone: 'muted', text: `${choice.algorithm}: ${compositeDetail(choice.algorithm)}. ${COMPOSITE_WHAT_IT_IS}` },

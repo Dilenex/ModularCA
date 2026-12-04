@@ -51,6 +51,17 @@ service Signer {
   // journal it verified; otherwise trusted is false and there is no entry. Nothing is signed or
   // written. A signer that predates it answers UNIMPLEMENTED, which the client reads as "none".
   rpc JournaledRevocations (JournaledRevocationsRequest) returns (JournaledRevocationsResponse);
+  // Added in 0.4.7. Moves a stored end-entity key, on its own row, from the RSA-OAEP wrap an
+  // early version wrote to the passphrase-derived wrap. The signer reads and writes the row;
+  // no key, wrap or passphrase crosses in either direction. A signer that predates it answers
+  // UNIMPLEMENTED, which the client reports as a refusal saying the signer must be upgraded.
+  rpc RewrapStoredKey (RewrapStoredKeyRequest) returns (RewrapStoredKeyResponse);
+  // Added in 0.4.7. Seals again, under the current derivation (envelope version 3: the keystore's
+  // secondary passphrase and the keystore key together), a secret sealed under the keystore key
+  // alone. An envelope crosses in each direction; the secret does not. The signer writes no row.
+  // A signer that predates it answers UNIMPLEMENTED, which the client reports as a refusal
+  // saying the signer must be upgraded.
+  rpc ResealSecret (ResealSecretRequest) returns (ResealSecretResponse);
 }
 
 // A reference to a stored key: the certificate id and the keystore name. An SSH CA key has no
@@ -348,6 +359,19 @@ message ExportKeyResponse {
   bytes wrapped = 1;
 }
 
+// The row that holds a stored end-entity key. holder is "Certificate" (row_id is a
+// Certificates.CertificateId) or "CertificateRequest" (row_id is a CertificateRequests.Id).
+message RewrapStoredKeyRequest {
+  string holder = 1;
+  string row_id = 2;
+  SigningContext context = 3;       // purpose StoredKeyRewrap
+}
+
+// outcome is "Rewrapped", "Confirmed" or "AlreadyCurrent". Nothing of the key is returned.
+message RewrapStoredKeyResponse {
+  string outcome = 1;
+}
+
 message ListKeysRequest {
   SigningContext context = 1;
 }
@@ -402,6 +426,22 @@ message UnwrapSecretRequest {
 
 message UnwrapSecretResponse {
   bytes secret = 1;
+}
+
+// The envelope as it is kept, and who is asking. As for an unwrap, the kind and the key are
+// read out of the envelope's own header.
+message ResealSecretRequest {
+  bytes wrapped = 1;
+  SigningContext context = 2;       // purpose SecretReseal
+  // Where the caller read the envelope from; empty for one that has no binding.
+  string binding = 3;
+}
+
+// wrapped is the envelope to keep. resealed is false when the envelope offered was already at
+// the current version, and wrapped is then that envelope. Nothing of the secret is returned.
+message ResealSecretResponse {
+  bytes wrapped = 1;
+  bool resealed = 2;
 }
 
 message HealthRequest {

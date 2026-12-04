@@ -51,7 +51,8 @@ namespace ModularCA.API.Controllers.v1.Admin
                 NotAfter = request.NotAfter ?? DateTime.UtcNow.AddDays(365),
                 SubjectDn = request.SubjectDn ?? string.Empty,
                 SubjectAlternativeNames = request.SubjectAlternativeNames ?? new List<string>(),
-                CertProfileName = request.CertProfileName ?? string.Empty
+                CertProfileName = request.CertProfileName ?? string.Empty,
+                IsCaCertificate = request.IsCaCertificate ?? false,
             };
 
             var violations = _certPolicy.Evaluate(context);
@@ -95,6 +96,9 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>The certificate profile name or ID, if applicable.</summary>
         public string? CertProfileName { get; set; }
+
+        /// <summary>Whether the certificate is a CA certificate, for the algorithm rules scoped to CA or to end-entity certificates. Defaults to false.</summary>
+        public bool? IsCaCertificate { get; set; }
     }
 
     /// <summary>

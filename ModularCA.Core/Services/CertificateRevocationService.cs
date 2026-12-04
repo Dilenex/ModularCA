@@ -98,12 +98,44 @@ namespace ModularCA.Core.Services
         private static readonly RevocationActor NoActor = new(null, "system");
 
         /// <inheritdoc />
-        public async Task<RevocationResult> RevokeCertificateAsync(
+        public Task<RevocationResult> RevokeCertificateAsync(
             Guid? certificateId,
             string? certificateSerialNumber,
             RevocationReason reason,
             DateTime? invalidityDate,
             RevocationActor actor)
+            => RevokeAsync(certificateId, certificateSerialNumber, reason, invalidityDate, actor, quiet: false);
+
+        /// <inheritdoc />
+        public Task<RevocationResult> RevokeQuietlyAsync(Guid certificateId, RevocationReason reason, RevocationActor actor)
+            => RevokeAsync(certificateId, null, reason, null, actor, quiet: true);
+
+        /// <inheritdoc />
+        public async Task<int> RegenerateCrlsOfCaAsync(Guid caId)
+        {
+            // One CRL for each key the CA has signed under: a renewed CA's certificates share one.
+            var heads = new HashSet<Guid>();
+            foreach (var caCertificateId in await IssuerChainResolver.CaCertificateIdsAsync(_db, caId))
+                heads.Add(await IssuerChainResolver.CurrentSameKeyCertificateIdAsync(_db, caCertificateId));
+            var regenerated = 0;
+            foreach (var head in heads)
+                if ((await TryRegenerateCrlOfAsync(head, $"CA {caId}")).Regenerated)
+                    regenerated++;
+            return regenerated;
+        }
+
+        /// <summary>
+        /// The revocation behind <see cref="RevokeCertificateAsync(Guid?, string?, RevocationReason, DateTime?, RevocationActor)"/>
+        /// and <see cref="RevokeQuietlyAsync"/>. When <paramref name="quiet"/>, the notification
+        /// and the CRL regeneration are left out; everything else is the same.
+        /// </summary>
+        private async Task<RevocationResult> RevokeAsync(
+            Guid? certificateId,
+            string? certificateSerialNumber,
+            RevocationReason reason,
+            DateTime? invalidityDate,
+            RevocationActor actor,
+            bool quiet)
         {
             var certEntity = await ResolveCertificateEntityAsync(certificateId, certificateSerialNumber);
 
@@ -158,10 +190,14 @@ namespace ModularCA.Core.Services
 
             MetricsService.CertsRevoked.WithLabels(certEntity.Issuer ?? "unknown", reason.ToString()).Inc();
 
-            try { await NotifyRevocationAsync(certEntity.SubjectDN, certEntity.SerialNumber, reason.ToString()); }
-            catch (Exception notifyEx) { _logger.LogWarning(notifyEx, "Revocation notification failed for cert {CertId}", certEntity.SerialNumber); }
+            long? crlNumber = null;
+            if (!quiet)
+            {
+                try { await NotifyRevocationAsync(certEntity.SubjectDN, certEntity.SerialNumber, reason.ToString()); }
+                catch (Exception notifyEx) { _logger.LogWarning(notifyEx, "Revocation notification failed for cert {CertId}", certEntity.SerialNumber); }
 
-            var crlNumber = await TryRegenerateCrlAsync(certEntity);
+                crlNumber = await TryRegenerateCrlAsync(certEntity);
+            }
             await AuditSiblingsAsync(AuditActionType.CertificateRevoked, certEntity, alsoRevoked, reason.ToString(), actor);
 
             return new RevocationResult(
@@ -381,39 +417,14 @@ namespace ModularCA.Core.Services
         /// </summary>
         private async Task<long?> TryRegenerateCrlAsync(CertificateEntity cert)
         {
+            Guid? caId;
             try
             {
-                var caId = await ResolveIssuerCaIdAsync(cert);
+                caId = await ResolveIssuerCaIdAsync(cert);
                 // The CRL is kept under the issuing CA's current certificate; a certificate issued
                 // before that CA's certificate was renewed names an earlier one.
                 if (caId is Guid named)
                     caId = await IssuerChainResolver.CurrentSameKeyCertificateIdAsync(_db, named);
-                if (caId == null)
-                {
-                    _logger.LogWarning(
-                        "Could not resolve issuing CA for cert {CertId} / serial {Serial}; skipping CRL regeneration.",
-                        cert.CertificateId, cert.SerialNumber);
-                    return null;
-                }
-
-                await _crlService.GenerateCrlAsync(caId.Value);
-
-                // If a delta config exists, regen the delta too.
-                var hasDelta = await _db.CrlConfigurations
-                    .AnyAsync(c => c.CaCertificateId == caId.Value && c.IsDelta);
-                if (hasDelta)
-                {
-                    try { await _crlService.GenerateDeltaCrlAsync(caId.Value); }
-                    catch (Exception dex) { _logger.LogWarning(dex, "Delta CRL regen failed for CA {CaId}", caId.Value); }
-                }
-
-                var latest = await _db.Crls
-                    .AsNoTracking()
-                    .Where(c => !c.IsDelta && c.Task != null && c.Task.CaCertificateId == caId.Value)
-                    .OrderByDescending(c => c.CrlNumber)
-                    .Select(c => (long?)c.CrlNumber)
-                    .FirstOrDefaultAsync();
-                return latest;
             }
             catch (Exception ex)
             {
@@ -421,6 +432,50 @@ namespace ModularCA.Core.Services
                     "Post-revocation CRL regeneration failed for cert {CertId} / serial {Serial}; CRL will be refreshed on next scheduled run.",
                     cert.CertificateId, cert.SerialNumber);
                 return null;
+            }
+            if (caId == null)
+            {
+                _logger.LogWarning(
+                    "Could not resolve issuing CA for cert {CertId} / serial {Serial}; skipping CRL regeneration.",
+                    cert.CertificateId, cert.SerialNumber);
+                return null;
+            }
+            return (await TryRegenerateCrlOfAsync(caId.Value, $"cert {cert.CertificateId} / serial {cert.SerialNumber}")).Number;
+        }
+
+        /// <summary>
+        /// Regenerates the full CRL kept under CA certificate <paramref name="caCertificateId"/>,
+        /// and the delta CRL where one is configured. Says whether it was regenerated, with the
+        /// new CRL number; a failure is logged, naming <paramref name="forWhat"/>, and not thrown.
+        /// </summary>
+        private async Task<(bool Regenerated, long? Number)> TryRegenerateCrlOfAsync(Guid caCertificateId, string forWhat)
+        {
+            try
+            {
+                await _crlService.GenerateCrlAsync(caCertificateId);
+
+                // If a delta config exists, regen the delta too.
+                var hasDelta = await _db.CrlConfigurations
+                    .AnyAsync(c => c.CaCertificateId == caCertificateId && c.IsDelta);
+                if (hasDelta)
+                {
+                    try { await _crlService.GenerateDeltaCrlAsync(caCertificateId); }
+                    catch (Exception dex) { _logger.LogWarning(dex, "Delta CRL regen failed for CA {CaId}", caCertificateId); }
+                }
+
+                var latest = await _db.Crls
+                    .AsNoTracking()
+                    .Where(c => !c.IsDelta && c.Task != null && c.Task.CaCertificateId == caCertificateId)
+                    .OrderByDescending(c => c.CrlNumber)
+                    .Select(c => (long?)c.CrlNumber)
+                    .FirstOrDefaultAsync();
+                return (true, latest);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Post-revocation CRL regeneration failed for {ForWhat}; CRL will be refreshed on next scheduled run.", forWhat);
+                return (false, null);
             }
         }
 

@@ -7,6 +7,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using ModularCA.Shared.Net;
 using ModularCA.Shared.Signing;
 using ModularCA.Signer.Identity;
 
@@ -71,7 +73,8 @@ public static class SignerServerHost
     /// and before the application is built, and must register an <see cref="ISigningService"/>.
     /// The default <c>appsettings*.json</c> sources are read once and not watched: the signer is
     /// configured from YAML, and each watch costs an inotify instance, of which a Linux user gets
-    /// 128 by default.
+    /// 128 by default. The first handshake the listener completes is written to the log once
+    /// (<see cref="TlsObservations"/>, registered here unless the caller registered one).
     /// </summary>
     public static WebApplication Build(SignerServerOptions options, Action<WebApplicationBuilder> configure)
     {
@@ -90,6 +93,7 @@ public static class SignerServerHost
             kestrel.Listen(options.ListenAddress, options.ListenPort, listen =>
             {
                 listen.Protocols = HttpProtocols.Http2;
+                listen.UseTlsHelloTap(TlsConnectionKind.Signer);
                 listen.UseHttps(https =>
                 {
                     https.ServerCertificate = options.ServerCertificate;
@@ -102,9 +106,11 @@ public static class SignerServerHost
                     https.ClientCertificateValidation = (certificate, _, _) => SpkiPin.Matches(certificate, options.PinnedClientSpki);
                     https.HandshakeTimeout = TimeSpan.FromSeconds(10);
                 });
+                listen.UseTlsObservation(TlsConnectionKind.Signer);
             });
         });
 
+        builder.Services.TryAddSingleton<TlsObservations>();
         builder.Services.AddGrpc(grpc =>
         {
             grpc.MaxReceiveMessageSize = SignerServerOptions.MaxMessageSize;

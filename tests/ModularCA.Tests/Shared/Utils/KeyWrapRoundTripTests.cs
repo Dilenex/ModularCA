@@ -49,7 +49,7 @@ public class KeyWrapRoundTripTests
 
         var recovered = KeyEncryptionUtil.DecryptPrivateKey(
             stored.EncryptedAesKey!, stored.Iv!, stored.EncryptedPrivateKey!,
-            encryptor.Private, encryptor.Public, Passphrase);
+            encryptor.Public, Passphrase);
 
         Assert.NotNull(recovered);
         Assert.True(recovered.IsPrivate);
@@ -73,7 +73,7 @@ public class KeyWrapRoundTripTests
             wrapped.iv,               // <- swapped: the 12-byte nonce where the wrapped key belongs
             wrapped.aesKeyEncrypted,  // <- swapped
             wrapped.encryptedPrivateKey,
-            encryptor.Private, encryptor.Public, Passphrase));
+            encryptor.Public, Passphrase));
     }
 
     [Fact]

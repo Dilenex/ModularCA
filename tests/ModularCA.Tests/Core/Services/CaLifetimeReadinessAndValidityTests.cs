@@ -45,7 +45,7 @@ public sealed class CaLifetimeReadinessAndValidityTests
         var certificate = SelfSigned("CN=Readiness Root", notAfter);
         var keystore = new TestKeystore((certificate, new SoftwarePrivateKeyHandle(KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256").Private)));
         var type = ApiAssembly.TypeNamed("ModularCA.API.HealthChecks.ModularCAHealthCheck");
-        var check = Activator.CreateInstance(type, null, keystore, null, null, new SystemConfig(), null, null, null)!;
+        var check = Activator.CreateInstance(type, null, keystore, null, null, new SystemConfig(), null, null, null, null)!;
         var result = type.GetMethod("CheckKeystore", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(check, null)!;
         var status = (string)result.GetType().GetField("Item1")!.GetValue(result)!;
         return (status, System.Text.Json.JsonSerializer.SerializeToElement(result.GetType().GetField("Item2")!.GetValue(result)));

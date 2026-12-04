@@ -2,11 +2,15 @@ import React, { useEffect, useState } from 'react';
 import { useAutoFocus } from '../hooks/useAutoFocus';
 import { SLH_DSA_HIGH_COMPUTE_NOTICE, isHighComputeSlhDsa } from '@shared/slhDsa';
 import {
-    COMPOSITE_CA_WARNING, COMPOSITE_FAMILY, COMPOSITE_FAMILY_LABEL, COMPOSITE_HIGH_COMPUTE_NOTICE, COMPOSITE_WHAT_IT_IS,
+    COMPOSITE_CA_WARNING, COMPOSITE_FAMILY, COMPOSITE_HIGH_COMPUTE_NOTICE, COMPOSITE_WHAT_IT_IS,
     compositeDetail, isHighComputeComposite,
 } from '@shared/compositeMlDsa';
 import {
-    ROOT_KEY_VARIANTS as keySizeOptions, defaultRootKeyVariant, rootKeyVariantLabel, rootKeyVariantOptionLabel, type KeyAlgorithm,
+    type DefaultKeyFamilyName, DEFAULT_KEY_FAMILY_HINT, DEFAULT_TO_POST_QUANTUM_LABEL, POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf,
+} from '@shared/keyFamily';
+import {
+    ROOT_KEY_VARIANTS as keySizeOptions, defaultRootKeyVariant, rootKeyFamilyOptions, rootKeyVariantLabel, rootKeyVariantOptionLabel,
+    showsConsoleCertificateWarning, withDefaultKeyFamily, type KeyAlgorithm,
 } from './rootKey';
 
 export type { KeyAlgorithm } from './rootKey';
@@ -20,6 +24,8 @@ export interface RootCaData {
     keyAlgorithm: KeyAlgorithm;
     keySize: string;
     validityYears: number;
+    /** What the instance pre-selects for keys after setup; sent as rootCa.defaultKeyFamily. */
+    defaultKeyFamily: DefaultKeyFamilyName;
 }
 
 interface RootCaConfigProps {
@@ -55,6 +61,7 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
         return () => { cancelled = true; };
     }, [setupToken]);
     const chainUnverifiable = unverifiable.some(a => a.toLowerCase() === data.keyAlgorithm.toLowerCase());
+    const defaultFamily = defaultKeyFamilyOf(data.defaultKeyFamily);
     // The org-name -> common-name auto-fill lives in App, where the wizard state lives. It ran
     // here as a mount effect, and this component unmounts whenever the step changes: revisiting
     // the step re-ran it, and its `endsWith(' Root CA')` guard matched almost any real CA name,
@@ -163,6 +170,24 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
             <div className="border-t border-line pt-6 space-y-4">
                 <h3 className="text-lg font-semibold text-ink">Key Configuration</h3>
 
+                <div>
+                    <label htmlFor="defaultPostQuantum" className="flex items-center gap-2 text-sm font-medium text-ink">
+                        <input
+                            id="defaultPostQuantum"
+                            type="checkbox"
+                            checked={defaultFamily === 'PostQuantum'}
+                            onChange={e => onChange(withDefaultKeyFamily(data, e.target.checked ? 'PostQuantum' : 'Classical'))}
+                            aria-describedby="defaultPostQuantumHint"
+                            className="h-4 w-4 rounded border-line-strong text-accent focus:ring-accent"
+                        />
+                        {DEFAULT_TO_POST_QUANTUM_LABEL}
+                    </label>
+                    <p id="defaultPostQuantumHint" className="text-xs text-ink-muted mt-1">{DEFAULT_KEY_FAMILY_HINT}</p>
+                    {showsConsoleCertificateWarning(data.keyAlgorithm, defaultFamily) && (
+                        <p id="rootConsoleCertificateWarning" role="note" className="text-xs text-warn mt-2">{POST_QUANTUM_ROOT_CONSOLE_WARNING}</p>
+                    )}
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                         <label htmlFor="keyAlg" className="block text-sm font-medium text-ink mb-1">
@@ -174,12 +199,7 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                             onChange={e => handleAlgorithmChange(e.target.value as KeyAlgorithm)}
                             className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-ink focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent"
                         >
-                            <option value="ECDSA">ECDSA (recommended)</option>
-                            <option value="RSA">RSA</option>
-                            <option value="Ed25519">Ed25519 (not trusted by browsers as a root)</option>
-                            <option value="ML-DSA">ML-DSA (FIPS 204 — Post-Quantum, no browser support)</option>
-                            <option value="SLH-DSA">SLH-DSA (FIPS 205 — Post-Quantum, no browser support)</option>
-                            <option value={COMPOSITE_FAMILY}>{COMPOSITE_FAMILY_LABEL}</option>
+                            {rootKeyFamilyOptions(defaultFamily).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                         </select>
                         {data.keyAlgorithm === COMPOSITE_FAMILY && (
                             <p id="rootCompositeWarning" role="note" className="text-xs text-warn mt-2">{COMPOSITE_CA_WARNING}</p>

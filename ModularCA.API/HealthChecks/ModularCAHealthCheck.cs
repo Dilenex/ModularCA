@@ -5,6 +5,7 @@ using ModularCA.Core.Services;
 using ModularCA.Database;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Net;
 using ModularCA.Shared.Signing;
 
 namespace ModularCA.API.HealthChecks;
@@ -24,6 +25,7 @@ public class ModularCAHealthCheck : IHealthCheck
     private readonly SystemConfig _config;
     private readonly SshKeyImportState? _sshImports;
     private readonly SignerContactState? _signerContact;
+    private readonly TlsObservations? _tls;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ModularCAHealthCheck"/> class.
@@ -36,6 +38,7 @@ public class ModularCAHealthCheck : IHealthCheck
     /// <param name="auditDb">The optional audit database context.</param>
     /// <param name="sshImports">What the last import of SSH CA key files in this process left, for the reasons shown beside keys awaiting import.</param>
     /// <param name="signerContact">Where each answer of the signer to this check is kept with its time, for readers that must not ask the signer themselves; null to keep none.</param>
+    /// <param name="tls">The first TLS handshake of each kind of connection, reported as <c>tls</c>; null to report none.</param>
     public ModularCAHealthCheck(
         ModularCADbContext db,
         IKeystoreCertificates keystore,
@@ -44,8 +47,10 @@ public class ModularCAHealthCheck : IHealthCheck
         SystemConfig config,
         AuditDbContext? auditDb = null,
         SshKeyImportState? sshImports = null,
-        SignerContactState? signerContact = null)
+        SignerContactState? signerContact = null,
+        TlsObservations? tls = null)
     {
+        _tls = tls;
         _sshImports = sshImports;
         _signerContact = signerContact;
         _db = db;
@@ -110,6 +115,30 @@ public class ModularCAHealthCheck : IHealthCheck
             data["certificates"] = new { total = totalCerts, revoked = revokedCerts };
         }
         catch (Exception ex) { Serilog.Log.Debug(ex, "Health check: failed to query certificate counts"); }
+
+        // --- Stored end-entity keys not yet on the passphrase-derived wrap ---
+        // Information only: the start-time re-wrap says why each is left. Never a reason to be unhealthy.
+        try
+        {
+            var awaitingCertificates = await StoredKeyRewrap.Awaiting(_db.Certificates.AsNoTracking()).CountAsync(ct);
+            var awaitingRequests = await StoredKeyRewrap.Awaiting(_db.CertificateRequests.AsNoTracking()).CountAsync(ct);
+            data["storedKeys"] = new { awaitingRewrap = awaitingCertificates + awaitingRequests, onCertificates = awaitingCertificates, onRequests = awaitingRequests };
+        }
+        catch (Exception ex) { Serilog.Log.Debug(ex, "Health check: failed to count stored keys awaiting re-wrap"); }
+
+        // --- Secrets still sealed under the system key alone (envelope versions 1 and 2) ---
+        // Information only: the start-time re-seal says why each is left. Never a reason to be unhealthy.
+        try
+        {
+            var (settings, cmpSecrets) = await SealedSecretReseal.CountAwaitingAsync(_db, ct);
+            data["sealedSecrets"] = new { awaitingReseal = settings + cmpSecrets, settings, cmpSecrets };
+        }
+        catch (Exception ex) { Serilog.Log.Debug(ex, "Health check: failed to count sealed secrets awaiting re-seal"); }
+
+        // --- What the first TLS handshake of each kind of connection negotiated ---
+        // Information only: a classical or unknown key exchange is never a reason to be unhealthy.
+        if (_tls != null)
+            data["tls"] = _tls.ToHealthData();
 
         if (!overallHealthy)
             return HealthCheckResult.Unhealthy("ModularCA has critical issues", data: data);

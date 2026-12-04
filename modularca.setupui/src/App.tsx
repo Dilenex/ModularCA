@@ -115,6 +115,7 @@ const initialData: WizardData = {
         keyAlgorithm: 'ECDSA',
         keySize: '384',
         validityYears: 25,
+        defaultKeyFamily: 'Classical',
     },
     admin: {
         username: 'admin',

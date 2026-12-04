@@ -27,6 +27,7 @@ export const StepUpOps = {
     AcknowledgeContinuityEvent: 'acknowledge-continuity-event',
     RevokeSelfCert: 'revoke-self-cert',
     ReissueCert: 'reissue-cert',
+    BulkReissue: 'bulk-reissue',
     ExportCert: 'export-cert',
     UpdateCertAcl: 'update-cert-acl',
     CreateUser: 'create-user',

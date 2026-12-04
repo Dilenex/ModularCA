@@ -585,14 +585,13 @@ internal static class RestoreDrillCollection
     /// <summary>The collection of <see cref="RestoreDrillOntoFreshInstallTests"/>.</summary>
     public const string FreshInstall = Prefix + "onto a fresh install";
 
-    /// <summary>The collection of <see cref="UnattendedRestoreDrillTests"/>.</summary>
-    public const string Unattended = Prefix + "with nobody at the instance";
-
     /// <summary>
-    /// The collection of <c>PostgresCompositeSetupTests</c>, which restores nothing: it installs
-    /// and starts a whole node as the drills do, on their host and server, so it runs with them.
+    /// The collection of <see cref="UnattendedRestoreDrillTests"/>, and of
+    /// <c>PostgresCompositeSetupTests</c>, which restores nothing but installs and starts a whole
+    /// node as the drills do. The two run one after the other: a fourth install beside the three
+    /// drills brought the command timeouts back.
     /// </summary>
-    public const string CompositeSetup = Prefix + "host set up with a composite root";
+    public const string Unattended = Prefix + "with nobody at the instance";
 }
 
 /// <summary>One finished run of the node: its exit status and what it wrote, line by line.</summary>

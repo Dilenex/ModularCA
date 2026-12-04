@@ -4,194 +4,293 @@ using Org.BouncyCastle.Crypto.Encodings;
 using Org.BouncyCastle.Crypto.Engines;
 using Org.BouncyCastle.Crypto.Modes;
 using Org.BouncyCastle.Crypto.Parameters;
-using Org.BouncyCastle.Pkcs;
 using Org.BouncyCastle.Security;
-using Org.BouncyCastle.X509;
 using System.Security.Cryptography;
 using ModularCA.Shared.Signing;
 
 namespace ModularCA.Shared.Utils
 {
     /// <summary>
-    /// Provides AES-GCM-based encryption and decryption of private keys using public key wrapping.
+    /// The wrap of a private key stored on a certificate or request row: the key's PKCS#8 under
+    /// AES-256-GCM with a random content key, and the content key wrapped. This version writes
+    /// one wrap of the content key, the passphrase-derived one
+    /// (<see cref="Entities.StoredKeyWrap.Passphrase"/>), whatever the type of the wrapping CA
+    /// key. The RSA-OAEP wrap that 0.2.0 and earlier wrote under an RSA CA key can only be read
+    /// and moved off (<see cref="DecryptRsaWrappedPrivateKey"/>, <see cref="RewrapRsaWrappedKey"/>);
+    /// nothing here produces one.
     /// </summary>
+    /// <remarks>
+    /// An RSA-OAEP wrap opens with the CA's private key alone, which an adversary able to break
+    /// RSA has from the CA's certificate. The passphrase-derived wrap needs the keystore's
+    /// secondary passphrase, which is in no database. Which of the two a row holds is said by
+    /// the row, never tried: no method here falls back from one to the other.
+    /// </remarks>
     public static class KeyEncryptionUtil
     {
+        private const int SaltLength = 32;
+        private const int NonceLength = 12;
+        private const int ContentKeyLength = 32;
+        private const int TagLength = 16;
+
         /// <summary>
-        /// Encrypts a private key using AES-GCM with the AES key wrapped by the given public key.
-        /// For RSA keys, wrapping uses RSA-OAEP. For non-RSA keys (ECDSA, EdDSA, PQC),
-        /// wrapping derives the key via HKDF-SHA256(ikm: passphrase, salt: random, info: publicKeyDER).
+        /// The length of a passphrase-derived wrap of the content key: the HKDF salt, the nonce,
+        /// and the content key with its tag. A blob of any other length is not one.
         /// </summary>
-        /// <param name="publicKey">The public key used for key wrapping.</param>
+        public const int PassphraseWrapLength = SaltLength + NonceLength + ContentKeyLength + TagLength;
+
+        /// <summary>
+        /// Encrypts a private key under a fresh AES-256-GCM content key and wraps that key on the
+        /// passphrase-derived path: AES-256-GCM under
+        /// HKDF-SHA256(ikm: <paramref name="passphrase"/>, salt: random, info: the DER of
+        /// <paramref name="publicKey"/>), laid out as salt, nonce, ciphertext and tag. The
+        /// wrapping key's type makes no difference; an RSA key gets the same wrap as any other.
+        /// </summary>
+        /// <param name="publicKey">The wrapping CA's public key, which the wrap is bound to.</param>
         /// <param name="privateKey">The private key to encrypt.</param>
-        /// <param name="passphrase">
-        /// Secondary passphrase bytes used as IKM for HKDF wrap key derivation (required for non-RSA keys).
-        /// </param>
+        /// <param name="passphrase">The keystore's secondary passphrase. Required.</param>
+        /// <exception cref="ArgumentException">The passphrase is null or empty.</exception>
         public static (byte[] aesKeyEncrypted, byte[] iv, byte[] encryptedPrivateKey) EncryptPrivateKey(
-        AsymmetricKeyParameter publicKey,
-        AsymmetricKeyParameter privateKey,
-        byte[]? passphrase = null)
+            AsymmetricKeyParameter publicKey,
+            AsymmetricKeyParameter privateKey,
+            byte[] passphrase)
         {
+            ArgumentNullException.ThrowIfNull(publicKey);
+            ArgumentNullException.ThrowIfNull(privateKey);
+            RequirePassphrase(passphrase);
+
             var privateKeyDer = KeyCodec.PrivateKeyInfoOf(privateKey).GetDerEncoded();
-
-            // Generate 256-bit AES key
-            var aesKey = new byte[32];
-            var rng = new SecureRandom();
-            rng.NextBytes(aesKey);
-
-            // Generate 96-bit IV for AES-GCM
-            var iv = new byte[12];
-            rng.NextBytes(iv);
-
-            // AES-GCM encrypt private key
-            var gcm = new GcmBlockCipher(new Org.BouncyCastle.Crypto.Engines.AesEngine());
-            var keyParam = new KeyParameter(aesKey);
-            var gcmParams = new AeadParameters(keyParam, 128, iv);
-
-            gcm.Init(true, gcmParams);
-            var output = new byte[gcm.GetOutputSize(privateKeyDer.Length)];
-            var len = gcm.ProcessBytes(privateKeyDer, 0, privateKeyDer.Length, output, 0);
-            gcm.DoFinal(output, len);
-
-            // Wrap AES key — algorithm-agnostic
-            byte[] encryptedAesKey;
-            if (publicKey is RsaKeyParameters rsaPubKey)
+            var aesKey = RandomNumberGenerator.GetBytes(ContentKeyLength);
+            try
             {
-                // Wrap with RSA-OAEP using SHA-256 for both OAEP hash and MGF1 hash
-                // (NIST SP 800-56B Rev. 2 / FIPS 186-5 compliant). BouncyCastle's default
-                // OaepEncoding(RsaEngine) uses SHA-1 on both, which is a deprecation target.
-                var rsa = new OaepEncoding(new RsaEngine(), new Sha256Digest(), new Sha256Digest(), null);
-                rsa.Init(true, rsaPubKey);
-                encryptedAesKey = rsa.ProcessBlock(aesKey, 0, aesKey.Length);
+                var iv = RandomNumberGenerator.GetBytes(NonceLength);
+                var gcm = new GcmBlockCipher(new AesEngine());
+                gcm.Init(true, new AeadParameters(new KeyParameter(aesKey), TagLength * 8, iv));
+                var output = new byte[gcm.GetOutputSize(privateKeyDer.Length)];
+                var len = gcm.ProcessBytes(privateKeyDer, 0, privateKeyDer.Length, output, 0);
+                gcm.DoFinal(output, len);
+
+                return (WrapContentKey(aesKey, publicKey, passphrase), iv, output);
             }
-            else
+            finally
             {
-                // For non-RSA keys (ECDSA, EdDSA, PQC), derive wrap key via HKDF-SHA256
-                if (passphrase == null || passphrase.Length == 0)
-                    throw new ArgumentException("Passphrase is required for non-RSA key wrapping.", nameof(passphrase));
-
-                var pubKeyDer = KeyCodec.SubjectPublicKeyInfoOf(publicKey).GetDerEncoded();
-
-                // Generate random 32-byte salt for HKDF
-                var hkdfSalt = new byte[32];
-                RandomNumberGenerator.Fill(hkdfSalt);
-
-                // HKDF-SHA256 key derivation:
-                //   ikm (input key material): secondary keystore passphrase
-                //   outputLength: 32 bytes (256-bit AES wrap key)
-                //   salt: random 32-byte value (stored in output blob)
-                //   info: public key DER (binds wrap key to specific recipient)
-                var wrapKey = HKDF.DeriveKey(
-                    HashAlgorithmName.SHA256,
-                    passphrase,
-                    32,
-                    hkdfSalt,
-                    pubKeyDer);
-
-                var wrapIv = new byte[12];
-                rng.NextBytes(wrapIv);
-                var wrapGcm = new GcmBlockCipher(new Org.BouncyCastle.Crypto.Engines.AesEngine());
-                wrapGcm.Init(true, new AeadParameters(new KeyParameter(wrapKey), 128, wrapIv));
-                var wrapOut = new byte[wrapGcm.GetOutputSize(aesKey.Length)];
-                var wLen = wrapGcm.ProcessBytes(aesKey, 0, aesKey.Length, wrapOut, 0);
-                wrapGcm.DoFinal(wrapOut, wLen);
-
-                // Prepend HKDF salt to the encrypted blob so decrypt can extract it
-                // Format: [32-byte HKDF salt][12-byte wrap IV][AES-GCM ciphertext+tag]
-                encryptedAesKey = hkdfSalt.Concat(wrapIv).Concat(wrapOut).ToArray();
+                CryptographicOperations.ZeroMemory(aesKey);
+                CryptographicOperations.ZeroMemory(privateKeyDer);
             }
-
-            return (encryptedAesKey, iv, output);
         }
 
         /// <summary>
-        /// Decrypts a private key from AES-GCM encrypted data using the provided decryption key.
-        /// For RSA keys, unwrapping uses RSA-OAEP. For non-RSA keys, the wrap key is derived
-        /// via HKDF-SHA256 from the passphrase, the prepended salt, and the public key DER as info.
+        /// Decrypts a private key whose content key is wrapped on the passphrase-derived path
+        /// (<see cref="Entities.StoredKeyWrap.Passphrase"/>, and every wrap an earlier version
+        /// made under a wrapping key that is not RSA). The wrapping CA's private key takes no
+        /// part. A blob that is not such a wrap, a wrong passphrase and a wrong wrapping key all
+        /// throw; none is retried as RSA-OAEP.
         /// </summary>
-        /// <param name="encryptedAesKey">The wrapped AES key blob (RSA-OAEP or salt+IV+ciphertext for non-RSA).</param>
-        /// <param name="iv">The AES-GCM IV for the private key ciphertext.</param>
-        /// <param name="encryptedPrivateKey">The AES-GCM encrypted private key bytes.</param>
-        /// <param name="decryptionKey">The private key used for unwrapping (RSA) or public key derivation (non-RSA).</param>
-        /// <param name="publicKey">Optional explicit public key for non-RSA wrap key derivation.</param>
-        /// <param name="passphrase">
-        /// Secondary passphrase bytes used as IKM for HKDF wrap key derivation (required for non-RSA keys).
-        /// </param>
+        /// <param name="encryptedAesKey">The wrapped content key: salt, nonce, ciphertext and tag.</param>
+        /// <param name="iv">The AES-GCM nonce of the private key ciphertext.</param>
+        /// <param name="encryptedPrivateKey">The AES-GCM encrypted PKCS#8.</param>
+        /// <param name="wrappingKey">The wrapping CA's public key, or its private key, whose public half is then taken.</param>
+        /// <param name="passphrase">The keystore's secondary passphrase. Required.</param>
+        /// <exception cref="ArgumentException">The passphrase is null or empty.</exception>
+        /// <exception cref="InvalidCipherTextException">The blob is not a passphrase-derived wrap, or it does not open.</exception>
         public static AsymmetricKeyParameter DecryptPrivateKey(
-    byte[] encryptedAesKey,
-    byte[] iv,
-    byte[] encryptedPrivateKey,
-    AsymmetricKeyParameter decryptionKey,
-    AsymmetricKeyParameter? publicKey = null,
-    byte[]? passphrase = null)
+            byte[] encryptedAesKey,
+            byte[] iv,
+            byte[] encryptedPrivateKey,
+            AsymmetricKeyParameter wrappingKey,
+            byte[] passphrase)
         {
-            byte[] aesKey;
-            if (decryptionKey is RsaKeyParameters && decryptionKey.IsPrivate)
+            ArgumentNullException.ThrowIfNull(wrappingKey);
+            var aesKey = UnwrapContentKey(encryptedAesKey, PublicHalf(wrappingKey), passphrase);
+            try
             {
-                // New wrap format uses RSA-OAEP-SHA256/MGF1-SHA256 (see EncryptPrivateKey).
-                // Try the new format first; on failure, fall back to the legacy RSA-OAEP-SHA1/MGF1-SHA1
-                // blobs that might exist from pre-0.2.1 bootstraps, so existing deployments can still
-                // decrypt their stored keys until they are re-wrapped.
+                return OpenContent(aesKey, iv, encryptedPrivateKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(aesKey);
+            }
+        }
+
+        /// <summary>
+        /// The legacy read path: decrypts a private key whose content key 0.2.0 or earlier
+        /// wrapped with RSA-OAEP under an RSA CA's public key. Kept for rows the start-time
+        /// re-wrap has not moved yet and for rows a restore of an old backup brings back;
+        /// nothing writes this wrap any more. OAEP with SHA-256 is tried first and OAEP with
+        /// SHA-1, which the earliest builds wrote, second: both are this one wrap, under the one
+        /// key the caller names.
+        /// </summary>
+        /// <param name="encryptedAesKey">The RSA-OAEP ciphertext of the content key.</param>
+        /// <param name="iv">The AES-GCM nonce of the private key ciphertext.</param>
+        /// <param name="encryptedPrivateKey">The AES-GCM encrypted PKCS#8.</param>
+        /// <param name="rsaPrivateKey">The wrapping CA's RSA private key.</param>
+        /// <exception cref="ArgumentException"><paramref name="rsaPrivateKey"/> is not an RSA private key.</exception>
+        /// <exception cref="InvalidCipherTextException">The blob does not open under the key.</exception>
+        public static AsymmetricKeyParameter DecryptRsaWrappedPrivateKey(
+            byte[] encryptedAesKey,
+            byte[] iv,
+            byte[] encryptedPrivateKey,
+            AsymmetricKeyParameter rsaPrivateKey)
+        {
+            var aesKey = UnwrapRsaContentKey(encryptedAesKey, rsaPrivateKey);
+            try
+            {
+                return OpenContent(aesKey, iv, encryptedPrivateKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(aesKey);
+            }
+        }
+
+        /// <summary>
+        /// Moves a content key off the legacy RSA-OAEP wrap: opens it with the CA's RSA private
+        /// key and wraps the same content key on the passphrase-derived path, bound to
+        /// <paramref name="wrappingPublicKey"/>. The private key ciphertext and its nonce are not
+        /// touched, so the stored key is the same bytes before and after. Returns the new wrap;
+        /// the caller verifies it and replaces the old one.
+        /// </summary>
+        /// <param name="rsaWrappedAesKey">The RSA-OAEP ciphertext of the content key.</param>
+        /// <param name="rsaPrivateKey">The wrapping CA's RSA private key.</param>
+        /// <param name="wrappingPublicKey">The wrapping CA's public key, which the new wrap is bound to.</param>
+        /// <param name="passphrase">The keystore's secondary passphrase. Required.</param>
+        /// <exception cref="ArgumentException">The passphrase is null or empty, or the key is not an RSA private key.</exception>
+        /// <exception cref="InvalidCipherTextException">The blob does not open under the key.</exception>
+        public static byte[] RewrapRsaWrappedKey(
+            byte[] rsaWrappedAesKey,
+            AsymmetricKeyParameter rsaPrivateKey,
+            AsymmetricKeyParameter wrappingPublicKey,
+            byte[] passphrase)
+        {
+            ArgumentNullException.ThrowIfNull(wrappingPublicKey);
+            RequirePassphrase(passphrase);
+            var aesKey = UnwrapRsaContentKey(rsaWrappedAesKey, rsaPrivateKey);
+            try
+            {
+                return WrapContentKey(aesKey, PublicHalf(wrappingPublicKey), passphrase);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(aesKey);
+            }
+        }
+
+        private static void RequirePassphrase(byte[] passphrase)
+        {
+            if (passphrase == null || passphrase.Length == 0)
+                throw new ArgumentException("The key-wrapping passphrase is required.", nameof(passphrase));
+        }
+
+        private static AsymmetricKeyParameter PublicHalf(AsymmetricKeyParameter key)
+            => key.IsPrivate ? KeyEncryptionHelper.GetPublicFromPrivate(key) : key;
+
+        /// <summary>
+        /// HKDF-SHA256 over the passphrase with the blob's salt and the wrapping public key's DER
+        /// as info, which binds the wrap to that CA.
+        /// </summary>
+        private static byte[] DeriveWrapKey(byte[] passphrase, byte[] salt, AsymmetricKeyParameter wrappingPublicKey)
+            => HKDF.DeriveKey(HashAlgorithmName.SHA256, passphrase, ContentKeyLength, salt,
+                KeyCodec.SubjectPublicKeyInfoOf(wrappingPublicKey).GetDerEncoded());
+
+        private static byte[] WrapContentKey(byte[] aesKey, AsymmetricKeyParameter wrappingPublicKey, byte[] passphrase)
+        {
+            var salt = RandomNumberGenerator.GetBytes(SaltLength);
+            var nonce = RandomNumberGenerator.GetBytes(NonceLength);
+            var wrapKey = DeriveWrapKey(passphrase, salt, wrappingPublicKey);
+            try
+            {
+                var gcm = new GcmBlockCipher(new AesEngine());
+                gcm.Init(true, new AeadParameters(new KeyParameter(wrapKey), TagLength * 8, nonce));
+                var wrapped = new byte[gcm.GetOutputSize(aesKey.Length)];
+                var len = gcm.ProcessBytes(aesKey, 0, aesKey.Length, wrapped, 0);
+                gcm.DoFinal(wrapped, len);
+
+                var blob = new byte[PassphraseWrapLength];
+                salt.CopyTo(blob, 0);
+                nonce.CopyTo(blob, SaltLength);
+                wrapped.CopyTo(blob, SaltLength + NonceLength);
+                return blob;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(wrapKey);
+            }
+        }
+
+        private static byte[] UnwrapContentKey(byte[] blob, AsymmetricKeyParameter wrappingPublicKey, byte[] passphrase)
+        {
+            ArgumentNullException.ThrowIfNull(blob);
+            RequirePassphrase(passphrase);
+            if (blob.Length != PassphraseWrapLength)
+                throw new InvalidCipherTextException("The wrapped key is not a passphrase-derived wrap.");
+
+            var wrapKey = DeriveWrapKey(passphrase, blob[..SaltLength], wrappingPublicKey);
+            try
+            {
+                var gcm = new GcmBlockCipher(new AesEngine());
+                gcm.Init(false, new AeadParameters(new KeyParameter(wrapKey), TagLength * 8, blob[SaltLength..(SaltLength + NonceLength)]));
+                var aesKey = new byte[ContentKeyLength];
+                var len = gcm.ProcessBytes(blob, SaltLength + NonceLength, ContentKeyLength + TagLength, aesKey, 0);
+                gcm.DoFinal(aesKey, len);
+                return aesKey;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(wrapKey);
+            }
+        }
+
+        private static byte[] UnwrapRsaContentKey(byte[] blob, AsymmetricKeyParameter rsaPrivateKey)
+        {
+            ArgumentNullException.ThrowIfNull(blob);
+            if (rsaPrivateKey is not RsaKeyParameters { IsPrivate: true })
+                throw new ArgumentException("An RSA-OAEP wrap opens only with an RSA private key.", nameof(rsaPrivateKey));
+
+            byte[] aesKey;
+            try
+            {
+                var rsa = new OaepEncoding(new RsaEngine(), new Sha256Digest(), new Sha256Digest(), null);
+                rsa.Init(false, rsaPrivateKey);
+                aesKey = rsa.ProcessBlock(blob, 0, blob.Length);
+            }
+            catch
+            {
                 try
                 {
-                    var rsa = new OaepEncoding(new RsaEngine(), new Sha256Digest(), new Sha256Digest(), null);
-                    rsa.Init(false, decryptionKey);
-                    aesKey = rsa.ProcessBlock(encryptedAesKey, 0, encryptedAesKey.Length);
-                }
-                catch
-                {
                     var rsaLegacy = new OaepEncoding(new RsaEngine());
-                    rsaLegacy.Init(false, decryptionKey);
-                    aesKey = rsaLegacy.ProcessBlock(encryptedAesKey, 0, encryptedAesKey.Length);
+                    rsaLegacy.Init(false, rsaPrivateKey);
+                    aesKey = rsaLegacy.ProcessBlock(blob, 0, blob.Length);
+                }
+                catch (Exception ex) when (ex is not InvalidCipherTextException)
+                {
+                    throw new InvalidCipherTextException("The RSA-OAEP wrap does not open under the key.");
                 }
             }
-            else
+            if (aesKey.Length != ContentKeyLength)
             {
-                // For non-RSA: derive wrap key via HKDF-SHA256, then unwrap AES key
-                if (passphrase == null || passphrase.Length == 0)
-                    throw new ArgumentException("Passphrase is required for non-RSA key unwrapping.", nameof(passphrase));
-
-                var pubKey = publicKey ?? KeyEncryptionHelper.GetPublicFromPrivate(decryptionKey);
-                var pubKeyDer = KeyCodec.SubjectPublicKeyInfoOf(pubKey).GetDerEncoded();
-
-                // Extract the 32-byte HKDF salt prepended during encryption
-                // Format: [32-byte HKDF salt][12-byte wrap IV][AES-GCM ciphertext+tag]
-                var hkdfSalt = encryptedAesKey[..32];
-                var wrapIv = encryptedAesKey[32..44];
-                var wrapCiphertext = encryptedAesKey[44..];
-
-                // HKDF-SHA256 key derivation (must mirror EncryptPrivateKey):
-                //   ikm (input key material): secondary keystore passphrase
-                //   outputLength: 32 bytes (256-bit AES wrap key)
-                //   salt: 32-byte value extracted from the encrypted blob
-                //   info: public key DER (binds wrap key to specific recipient)
-                var wrapKey = HKDF.DeriveKey(
-                    HashAlgorithmName.SHA256,
-                    passphrase,
-                    32,
-                    hkdfSalt,
-                    pubKeyDer);
-
-                var wrapGcm = new GcmBlockCipher(new Org.BouncyCastle.Crypto.Engines.AesEngine());
-                wrapGcm.Init(false, new AeadParameters(new KeyParameter(wrapKey), 128, wrapIv));
-                aesKey = new byte[wrapGcm.GetOutputSize(wrapCiphertext.Length)];
-                var wLen = wrapGcm.ProcessBytes(wrapCiphertext, 0, wrapCiphertext.Length, aesKey, 0);
-                wrapGcm.DoFinal(aesKey, wLen);
+                CryptographicOperations.ZeroMemory(aesKey);
+                throw new InvalidCipherTextException("The RSA-OAEP wrap does not hold a content key.");
             }
-
-            // AES-GCM decrypt private key
-            var gcm = new GcmBlockCipher(new Org.BouncyCastle.Crypto.Engines.AesEngine());
-            var keyParam = new KeyParameter(aesKey);
-            var gcmParams = new AeadParameters(keyParam, 128, iv);
-
-            gcm.Init(false, gcmParams);
-            var output = new byte[gcm.GetOutputSize(encryptedPrivateKey.Length)];
-            var len = gcm.ProcessBytes(encryptedPrivateKey, 0, encryptedPrivateKey.Length, output, 0);
-            gcm.DoFinal(output, len);
-
-            return KeyCodec.PrivateKey(output);
+            return aesKey;
         }
 
+        private static AsymmetricKeyParameter OpenContent(byte[] aesKey, byte[] iv, byte[] encryptedPrivateKey)
+        {
+            ArgumentNullException.ThrowIfNull(iv);
+            ArgumentNullException.ThrowIfNull(encryptedPrivateKey);
+            var gcm = new GcmBlockCipher(new AesEngine());
+            gcm.Init(false, new AeadParameters(new KeyParameter(aesKey), TagLength * 8, iv));
+            var output = new byte[gcm.GetOutputSize(encryptedPrivateKey.Length)];
+            try
+            {
+                var len = gcm.ProcessBytes(encryptedPrivateKey, 0, encryptedPrivateKey.Length, output, 0);
+                gcm.DoFinal(output, len);
+                return KeyCodec.PrivateKey(output);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(output);
+            }
+        }
     }
 
     /// <summary>

@@ -85,7 +85,9 @@ public static class ConfigInputRules
     /// case-insensitively: the key algorithm and size joined by a hyphen (<c>RSA-2048</c>,
     /// <c>ECDSA-P-256</c>), the key algorithm alone (<c>RSA</c>, <c>Ed25519</c>,
     /// <c>ML-DSA-65</c>), or the signature algorithm (<c>SHA1withRSA</c>); it may not be blank or
-    /// hold spaces or a colon. The date must be a real calendar date written YYYY-MM-DD.
+    /// hold spaces or a colon. A scope may stand before it, <c>CA:</c> or <c>EndEntity:</c>
+    /// (<see cref="AlgorithmRuleScopes"/>), for a rule that applies to CA certificates or to
+    /// end-entity certificates only. The date must be a real calendar date written YYYY-MM-DD.
     /// CertPolicyService skips a rule it cannot read with only a log line, so the check is made here.
     /// </summary>
     /// <param name="rule">One rule from <c>CertPolicy.AlgorithmSunsetRules</c>.</param>
@@ -95,10 +97,9 @@ public static class ConfigInputRules
         var colon = rule.LastIndexOf(':');
         if (colon <= 0 || colon >= rule.Length - 1)
             return $"Sunset rule '{rule}' must be ALGORITHM:YYYY-MM-DD, e.g. RSA-2048:2030-01-01.";
-        var alg = rule[..colon].Trim();
         var date = rule[(colon + 1)..].Trim();
-        if (alg.Length == 0 || alg.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == ':'))
-            return $"Sunset rule '{rule}': the algorithm must be one word such as RSA-2048, ECDSA-P-256 or SHA1withRSA, with no spaces or colons.";
+        if (!AlgorithmRuleScopes.TrySplit(rule[..colon], out _, out var alg) || alg.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            return $"Sunset rule '{rule}': the algorithm must be one word such as RSA-2048, ECDSA-P-256 or SHA1withRSA, with no spaces or colons. Only a scope, CA: or EndEntity:, may stand before it.";
         if (!SunsetDate.IsMatch(date)
             || !DateTime.TryParseExact(date, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out _))
@@ -118,6 +119,23 @@ public static class ConfigInputRules
         {
             if (AlgorithmSunsetRuleError(rule) is { } error)
                 return error;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Validates the forbidden-algorithm list: an entry that holds a colon must be a scope and an
+    /// algorithm, <c>CA:RSA</c> or <c>EndEntity:SHA256withRSA</c> (<see cref="AlgorithmRuleScopes"/>).
+    /// An entry with no colon is taken as it is, as it always was. Returns the first problem, or
+    /// null when all pass or the list is null (not supplied).
+    /// </summary>
+    /// <param name="entries">The entries from the request body.</param>
+    public static string? ForbiddenAlgorithmsError(IEnumerable<string?>? entries)
+    {
+        foreach (var entry in entries ?? [])
+        {
+            if (entry != null && entry.Contains(':') && !ForbiddenAlgorithmRule.TryParse(entry, out _))
+                return $"Forbidden algorithm '{entry}': a colon may only follow a scope, as in CA:RSA or EndEntity:RSA.";
         }
         return null;
     }

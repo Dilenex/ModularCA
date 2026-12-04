@@ -198,6 +198,42 @@ public class SignerJournalTests
         Assert.DoesNotContain(bench.Sandbox.Records().Skip(before), r => r.Record.Type != RecordType.Checkpoint);
     }
 
+    /// <summary>
+    /// The re-wrap of a stored key is recorded as an export and a secret wrap are: in the
+    /// signer's audit, and not in the journal, whose record type for key operations (48) is
+    /// reserved and written by no version. The journal goes on recording what it records.
+    /// </summary>
+    [Fact]
+    public async Task A_rewrap_of_a_stored_key_is_recorded_in_the_signers_audit_and_not_in_the_journal()
+    {
+        await using var bench = new Bench();
+        var ca = bench.World["ca-rsa"];
+        var scopes = TestSigner.ScopesFor(bench.World.DatabaseName);
+        var signer = new InProcessSigningService(bench.World.Keystore, scopes, new DatabaseSignerAuditSink(scopes), bench.World.Persistence,
+            NullLogger<InProcessSigningService>.Instance, keyWrapping: SignerTestWorld.KeyWrapping, journal: bench.Journal);
+        IssueLeaf(signer, ca, BigInteger.ValueOf(0x51));
+        var before = bench.Sandbox.Records().Count;
+
+        var leaf = new StoredKeyRef(StoredKeyHolder.Certificate, bench.World["leaf"].Ref.CertificateId);
+        var rewrapping = new SigningContext("journal-test", SigningPurpose.StoredKeyRewrap, null, null);
+        Assert.Equal(StoredKeyRewrapOutcome.Rewrapped, await signer.RewrapStoredKeyAsync(leaf, rewrapping));
+        await Assert.ThrowsAsync<SigningRefusedException>(
+            () => signer.RewrapStoredKeyAsync(new StoredKeyRef(StoredKeyHolder.Certificate, ca.Ref.CertificateId), rewrapping));
+        await Task.Delay(1300);
+
+        Assert.DoesNotContain(bench.Sandbox.Records().Skip(before), r => r.Record.Type != RecordType.Checkpoint);
+        Assert.DoesNotContain(bench.Sandbox.Records(), r => r.Record.Type is RecordType.ReservedKeyOperations or RecordType.ReservedSecretWrap);
+        using (var db = bench.World.OpenDb())
+        {
+            var audited = db.SignerAudit.Where(a => a.Operation == "RewrapStoredKey").OrderBy(a => a.At).ToList();
+            Assert.Equal(["allowed", "refused"], audited.Select(a => a.Outcome));
+        }
+
+        IssueLeaf(signer, ca, BigInteger.ValueOf(0x52));
+        Assert.Equal(2, bench.Records(RecordType.Certificate).Count);
+        Assert.Null(bench.Sandbox.Verify().Fault);
+    }
+
     [Fact]
     public async Task A_certificate_whose_record_cannot_be_flushed_is_not_returned()
     {

@@ -69,6 +69,18 @@ namespace ModularCA.Shared.Signing;
 /// shared secret, <see cref="SigningPurpose.Certificate"/> wraps a held private key and
 /// <see cref="SigningPurpose.Export"/> unwraps one, and nothing else wraps or unwraps anything.
 /// </item>
+/// <item>
+/// <see cref="SigningPurpose.StoredKeyRewrap"/> permits <see cref="RewrapStoredKeyAsync"/> and
+/// nothing else, and that call is permitted under no other purpose. It moves the wrap of a
+/// stored end-entity key, on its own row, from RSA-OAEP to the passphrase-derived wrap; it
+/// re-wraps no key of any other kind and returns no key material.
+/// </item>
+/// <item>
+/// <see cref="SigningPurpose.SecretReseal"/> permits <see cref="ResealSecretAsync"/> and nothing
+/// else, and that call is permitted under no other purpose. It takes a sealed secret and
+/// returns the same secret sealed under the current derivation; it wraps no new secret and
+/// returns none in the clear.
+/// </item>
 /// </list>
 /// Anything else is refused with a <see cref="SigningRefusedException"/>, and every decision,
 /// allowed or refused, is written to the signer's own audit before the call returns.
@@ -241,6 +253,53 @@ public interface ISigningService
     Task<byte[]> ExportKeyAsync(KeyRef key, ExportWrap wrap, SigningContext context, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Moves a stored end-entity key off the RSA-OAEP wrap. A version up to 0.2.0 stored a key
+    /// the CA generated on its request and certificate rows, with the AES content key wrapped
+    /// under the wrapping CA's public key: RSA-OAEP when that key is RSA. Such a wrap opens with
+    /// the CA's private key alone. The signer reads the row <paramref name="stored"/> names,
+    /// opens the wrap with the CA key it holds, wraps the same content key on the
+    /// passphrase-derived path (<c>StoredKeyWrap.Passphrase</c>, bound to the same CA public
+    /// key), checks that the new wrap opens to the same private key, and writes the new wrap and
+    /// its marker to the row in one statement that changes the row only if it still holds the
+    /// wrap that was read. The private key ciphertext is not changed. Nothing of the key, the CA
+    /// key or the passphrase leaves the signer, and the caller supplies no bytes.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The context must have purpose <see cref="SigningPurpose.StoredKeyRewrap"/> and name its
+    /// caller. Only a stored end-entity key is re-wrapped: a certificate row must classify as
+    /// <see cref="KeyKind.EndEntity"/>, and a request row must not be an infrastructure request,
+    /// must not be made under a CA certificate profile and, once issued, must have issued an
+    /// end-entity certificate. Anything else is refused as
+    /// <see cref="SigningRefusalReason.PurposeNotPermitted"/>.
+    /// </para>
+    /// <para>
+    /// A row is left exactly as it is, and the call refused, when: it holds no stored key, or the
+    /// CA that wrapped it is not one the signer holds a key for
+    /// (<see cref="SigningRefusalReason.UnknownKey"/>); the CA key is on a PKCS#11 token, which
+    /// this version does not decrypt with, the signer has no key-wrapping passphrase, or the row
+    /// names a wrap this signer does not know (<see cref="SigningRefusalReason.OperationUnsupported"/>);
+    /// the stored key is incomplete, does not open, or the row changed while it was being
+    /// re-wrapped (<see cref="SigningRefusalReason.IntegrityFailure"/>). The call can be repeated:
+    /// a row already on the passphrase-derived wrap answers
+    /// <see cref="StoredKeyRewrapOutcome.AlreadyCurrent"/> and is not written.
+    /// </para>
+    /// <para>
+    /// Every call, allowed or refused, is recorded in the signer's audit with the row it named
+    /// and, when allowed, the SHA-256 of the wrapped content key the row then holds. It is not a
+    /// signature and issues nothing, so the issuance journal has no record of it.
+    /// </para>
+    /// <para>The default refuses as a signer that predates the call does; a signer that holds keys overrides it.</para>
+    /// </remarks>
+    /// <param name="stored">The row that holds the stored key.</param>
+    /// <param name="context">Who is asking: purpose <see cref="SigningPurpose.StoredKeyRewrap"/>.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <returns>What was done to the row.</returns>
+    /// <exception cref="SigningRefusedException">As the remarks say, or the signer in use predates the call.</exception>
+    Task<StoredKeyRewrapOutcome> RewrapStoredKeyAsync(StoredKeyRef stored, SigningContext context, CancellationToken cancellationToken = default)
+        => Task.FromException<StoredKeyRewrapOutcome>(new SigningRefusedException(SigningRefusalReason.OperationUnsupported, "This signer re-wraps no stored key."));
+
+    /// <summary>
     /// Wraps a secret the node has to keep but cannot hold in the clear, so that the key which
     /// protects it lives in the keystore rather than on the node. This is not
     /// <see cref="ExportKeyAsync"/>: nothing here is a key the signer holds, and the caller names
@@ -303,6 +362,50 @@ public interface ISigningService
     /// another place.
     /// </exception>
     Task<byte[]> UnwrapBoundSecretAsync(byte[] wrapped, string binding, SigningContext context, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Seals again, under the current derivation, a secret that was sealed under a legacy one.
+    /// A version 1 or version 2 <see cref="WrappedSecretEnvelope"/> has a key derived from the
+    /// keystore key alone; the signer opens it, seals the same secret in a version 3 envelope,
+    /// whose key also needs the keystore's secondary passphrase (<see cref="SealedSecretKey"/>),
+    /// checks that the new envelope opens to the same secret, and returns the new envelope. The
+    /// secret does not leave the signer: an envelope crosses in each direction and nothing else.
+    /// The caller replaces the old envelope where it is kept; the signer writes nothing.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The context must have purpose <see cref="SigningPurpose.SecretReseal"/> and name its
+    /// caller. Only the kinds the node keeps in its database are re-sealed:
+    /// <see cref="SecretKind.CmpSharedSecret"/> and <see cref="SecretKind.SettingSecret"/>;
+    /// any other kind is refused as <see cref="SigningRefusalReason.PurposeNotPermitted"/>. The
+    /// binding is given, and checked, as for <see cref="UnwrapBoundSecretAsync"/>, and the new
+    /// envelope carries the same one.
+    /// </para>
+    /// <para>
+    /// An envelope already at the current version is returned as it came, with
+    /// <see cref="ResealedSecret.Resealed"/> false. The call is refused, and nothing returned,
+    /// when the bytes are no envelope or the signer has no secondary passphrase
+    /// (<see cref="SigningRefusalReason.OperationUnsupported"/>), when the signer does not hold
+    /// the key the envelope names (<see cref="SigningRefusalReason.UnknownKey"/>), and when the
+    /// envelope does not authenticate, was read from another place than it was sealed for, or
+    /// the new envelope did not open to the same secret
+    /// (<see cref="SigningRefusalReason.IntegrityFailure"/>).
+    /// </para>
+    /// <para>
+    /// Every call, allowed or refused, is recorded in the signer's audit with the hash of the
+    /// envelope offered and, when re-sealed, the hash of the envelope returned; never anything
+    /// of the secret.
+    /// </para>
+    /// <para>The default refuses as a signer that predates the call does; a signer that holds keys overrides it.</para>
+    /// </remarks>
+    /// <param name="wrapped">The envelope as it is kept.</param>
+    /// <param name="binding">Where the caller read the envelope from, for a kind that is bound to its place; null otherwise.</param>
+    /// <param name="context">Who is asking: purpose <see cref="SigningPurpose.SecretReseal"/>.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <returns>The envelope to keep from now on, and whether it is a new one.</returns>
+    /// <exception cref="SigningRefusedException">As the remarks say, or the signer in use predates the call.</exception>
+    Task<ResealedSecret> ResealSecretAsync(byte[] wrapped, string? binding, SigningContext context, CancellationToken cancellationToken = default)
+        => Task.FromException<ResealedSecret>(new SigningRefusedException(SigningRefusalReason.OperationUnsupported, "This signer re-seals no secret."));
 
     /// <summary>
     /// Lists the keys the signer holds, with their public halves and what kind of key each is.

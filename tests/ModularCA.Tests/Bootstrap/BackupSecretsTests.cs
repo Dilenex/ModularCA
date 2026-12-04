@@ -41,9 +41,10 @@ public sealed class BackupWrappedSecretsTests : IDisposable
         return config;
     }
 
-    private static InProcessSigningService Signer(SignerTestWorld world, bool unlocked = true) => new(
+    /// <summary>The signer of a host: with the keystore's secondary passphrase, as every unlocked signer has it, unless the test takes it away.</summary>
+    private static InProcessSigningService Signer(SignerTestWorld world, bool unlocked = true, bool withPassphrase = true) => new(
         world.Keystore, world.Scopes, new DatabaseSignerAuditSink(world.Scopes), world.Persistence,
-        NullLogger<InProcessSigningService>.Instance, unlocked: unlocked);
+        NullLogger<InProcessSigningService>.Instance, unlocked: unlocked, keyWrapping: withPassphrase ? SignerTestWorld.KeyWrapping : null);
 
     private static bool Contains(byte[] haystack, byte[] needle) => haystack.AsSpan().IndexOf(needle) >= 0;
 
@@ -99,6 +100,83 @@ public sealed class BackupWrappedSecretsTests : IDisposable
         Assert.True(File.Exists(Path.Combine(target, "dp-keys", "key-22222222-2222-2222-2222-222222222222.xml")));
         Assert.Equal(SshKey, File.ReadAllBytes(Path.Combine(target, "ssh-ca-keys", "ca1", "ssh_ca")));
         Assert.False(Directory.Exists(Path.Combine(target, BackupWrappedSecrets.PendingDirectoryName)));
+    }
+
+    /// <summary>
+    /// A new archive seals its configuration secrets under the keystore's secondary passphrase
+    /// and the system key together. It restores on a host whose signer has both, which is what
+    /// a restore has always needed to unlock the restored keystore, and stays pending, with the
+    /// reason, on one whose signer has the keystore key and no passphrase.
+    /// </summary>
+    [Fact]
+    public async Task A_new_archive_seals_its_secrets_under_the_passphrase_and_restores_where_the_signer_has_it()
+    {
+        var world = SignerTestWorld.Create();
+        var source = SourceConfig();
+        var restoreDir = Path.Combine(_root, "extracted");
+        await BackupWrappedSecrets.WrapAsync(Signer(world), source, BackupWrappedSecrets.Targets(source, null),
+            Path.Combine(restoreDir, BackupWrappedSecrets.ArchiveDirectory), "backup");
+
+        var blobs = Directory.GetFiles(Path.Combine(restoreDir, BackupWrappedSecrets.ArchiveDirectory)).Select(File.ReadAllBytes).ToList();
+        Assert.Equal(2, blobs.Count);
+        Assert.All(blobs, blob =>
+        {
+            Assert.Equal(WrappedSecretEnvelope.Version3, WrappedSecretEnvelope.VersionOf(blob));
+            // The system key alone, which opened an archive's secrets before, does not open these.
+            Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(
+                () => ModularCA.Tests.TestUtils.LegacySealedSecret.Open(blob, world["ca-rsa"].PrivateKeyPkcs8));
+        });
+
+        var target = Path.Combine(_root, "new", "config");
+        Assert.Equal(2, BackupWrappedSecrets.StagePending(restoreDir, target));
+
+        var withoutPassphrase = await BackupWrappedSecrets.ApplyPendingAsync(Signer(world, withPassphrase: false), target);
+        Assert.Empty(withoutPassphrase.Applied);
+        Assert.Equal(2, withoutPassphrase.Failed.Count);
+        Assert.All(withoutPassphrase.Failed, f => Assert.Contains("secondary passphrase", f.Reason));
+        Assert.False(Directory.Exists(Path.Combine(target, "dp-keys")));
+
+        var restored = await BackupWrappedSecrets.ApplyPendingAsync(Signer(world), target);
+        Assert.Empty(restored.Failed);
+        Assert.Equal(RingKey, File.ReadAllBytes(Path.Combine(target, "dp-keys", "key-11111111-1111-1111-1111-111111111111.xml")));
+        Assert.Equal(SshKey, File.ReadAllBytes(Path.Combine(target, "ssh-ca-keys", "ca1", "ssh_ca")));
+        Assert.False(Directory.Exists(Path.Combine(target, BackupWrappedSecrets.PendingDirectoryName)));
+    }
+
+    /// <summary>
+    /// An archive taken by a build up to 0.4.6 carries version 1 envelopes, sealed under the
+    /// system key alone. It restores on the current build as it did.
+    /// </summary>
+    [Fact]
+    public async Task An_archive_from_before_the_passphrase_derivation_still_restores()
+    {
+        var world = SignerTestWorld.Create();
+        var source = SourceConfig();
+        var restoreDir = Path.Combine(_root, "extracted");
+        // What the earlier build wrote: the same bundle, sealed the legacy way.
+        var archive = Path.Combine(restoreDir, BackupWrappedSecrets.ArchiveDirectory);
+        Directory.CreateDirectory(archive);
+        foreach (var target in new[] { "dp-keys", "ssh-ca-keys" })
+            File.WriteAllBytes(Path.Combine(archive, target + BackupWrappedSecrets.WrappedExtension),
+                ModularCA.Tests.TestUtils.LegacySealedSecret.Seal(SecretKind.BackupConfigSecret, world["ca-rsa"].Certificate, world["ca-rsa"].PrivateKeyPkcs8,
+                    BackupWrappedSecrets.Pack(Path.Combine(source, target), target)));
+        Assert.All(Directory.GetFiles(archive), blob => Assert.Equal(WrappedSecretEnvelope.Version1, WrappedSecretEnvelope.VersionOf(File.ReadAllBytes(blob))));
+
+        var config = Path.Combine(_root, "new", "config");
+        Assert.Equal(2, BackupWrappedSecrets.StagePending(restoreDir, config));
+        var result = await BackupWrappedSecrets.ApplyPendingAsync(Signer(world), config);
+
+        Assert.Empty(result.Failed);
+        Assert.Equal(new[] { "dp-keys", "ssh-ca-keys" }, result.Applied.OrderBy(t => t, StringComparer.Ordinal));
+        Assert.Equal(RingKey, File.ReadAllBytes(Path.Combine(config, "dp-keys", "key-11111111-1111-1111-1111-111111111111.xml")));
+        Assert.Equal(SshKey, File.ReadAllBytes(Path.Combine(config, "ssh-ca-keys", "ca1", "ssh_ca")));
+
+        // And what the product itself writes with no passphrase is that same legacy envelope.
+        var again = Path.Combine(_root, "again");
+        await BackupWrappedSecrets.WrapAsync(Signer(world, withPassphrase: false), source, new[] { "dp-keys" },
+            Path.Combine(again, BackupWrappedSecrets.ArchiveDirectory), "backup");
+        Assert.Equal(WrappedSecretEnvelope.Version1, WrappedSecretEnvelope.VersionOf(
+            File.ReadAllBytes(Assert.Single(Directory.GetFiles(Path.Combine(again, BackupWrappedSecrets.ArchiveDirectory))))));
     }
 
     [Fact]

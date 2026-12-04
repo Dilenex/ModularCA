@@ -324,6 +324,28 @@ public static class WireMapping
             wrap.Chain.Count == 0 ? null : wrap.Chain.Select(c => c.ToByteArray()).ToList());
     }
 
+    /// <summary>Maps a re-wrap of a stored key and its context to the wire.</summary>
+    public static RewrapStoredKeyRequest ToWire(StoredKeyRef stored, Shared.Signing.SigningContext context) => new()
+    {
+        Holder = stored.Holder.ToString(),
+        RowId = stored.RowId.ToString("D"),
+        Context = ToWire(context),
+    };
+
+    /// <summary>Reads the row a re-wrap names from the wire; an unknown holder or a row id that is no GUID is an argument error.</summary>
+    public static StoredKeyRef StoredKeyFromWire(RewrapStoredKeyRequest request)
+    {
+        if (!Enum.TryParse<StoredKeyHolder>(request.Holder, ignoreCase: false, out var holder) || !Enum.IsDefined(holder))
+            throw new ArgumentException($"'{request.Holder}' is not a table that holds stored keys.", "holder");
+        return new StoredKeyRef(holder, ToGuid(request.RowId, "row_id"));
+    }
+
+    /// <summary>Reads the outcome of a re-wrap from the wire.</summary>
+    public static StoredKeyRewrapOutcome FromWire(RewrapStoredKeyResponse response)
+        => Enum.TryParse<StoredKeyRewrapOutcome>(response.Outcome, ignoreCase: false, out var outcome) && Enum.IsDefined(outcome)
+            ? outcome
+            : throw new ArgumentException($"'{response.Outcome}' is not an outcome of a re-wrap.", "outcome");
+
     /// <summary>Maps a listed key to the wire.</summary>
     public static KeyInfo ToWire(Shared.Signing.KeyInfo info) => new()
     {

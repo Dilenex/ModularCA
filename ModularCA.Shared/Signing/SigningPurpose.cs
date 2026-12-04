@@ -93,4 +93,20 @@ public enum SigningPurpose
     /// CA's scope requires a key ceremony.
     /// </summary>
     CaCertificateRenewal,
+
+    /// <summary>
+    /// Moving a stored end-entity key off the RSA-OAEP wrap an earlier version wrote, onto the
+    /// passphrase-derived wrap (<see cref="ISigningService.RewrapStoredKeyAsync"/>). It permits
+    /// that call and nothing else: no signature, no decryption, no key management, no export and
+    /// no secret wrap. No key and no part of one is returned under it.
+    /// </summary>
+    StoredKeyRewrap,
+
+    /// <summary>
+    /// Sealing again, under the current derivation, a secret an earlier build sealed under the
+    /// keystore key alone (<see cref="ISigningService.ResealSecretAsync"/>). It permits that call
+    /// and nothing else: no signature, no decryption, no key management, no export, and neither
+    /// a wrap of a new secret nor an unwrap. No secret is returned in the clear under it.
+    /// </summary>
+    SecretReseal,
 }

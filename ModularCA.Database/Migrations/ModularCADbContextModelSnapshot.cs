@@ -434,6 +434,181 @@ namespace ModularCA.Database.Migrations
                     b.ToTable("ApiKeys");
                 });
 
+            modelBuilder.Entity("ModularCA.Shared.Entities.BulkReissueItemEntity", b =>
+                {
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CertificateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CertProfileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)");
+
+                    b.Property<Guid?>("NewCertificateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Plan")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("PlanReason")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("ProcessedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("RunId", "CertificateId");
+
+                    b.HasIndex("RunId", "CertificateId")
+                        .HasDatabaseName("IX_BulkReissueItems_Pending")
+                        .HasFilter("\"Plan\" = 'WouldReissue' AND \"Outcome\" IS NULL");
+
+                    b.ToTable("BulkReissueItems");
+                });
+
+            modelBuilder.Entity("ModularCA.Shared.Entities.BulkReissueRunEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CancelRequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CancelRequestedBy")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<int>("CertificatesPerMinute")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CrlPendingSince")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<int>("Failed")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("HeartbeatAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("LeftToClient")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("NotifyHolders")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ParametersJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("PlanCursor")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("PlanRefused")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("PlanTotalsJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("PlannedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Reissued")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("RevokeSuperseded")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("RunRefused")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RunTotalsJson")
+                        .HasColumnType("text");
+
+                    b.Property<int>("Selected")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Skipped")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("SourceCaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SpaceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("StartedBy")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<Guid?>("StartedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("TargetCaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("TargetSigningProfileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("WouldReissue")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("IX_BulkReissueRuns_Work")
+                        .HasFilter("\"State\" IN ('Planning', 'Running', 'Canceling')");
+
+                    b.HasIndex("SourceCaId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_BulkReissueRuns_OneActivePerSourceCa")
+                        .HasFilter("\"State\" IN ('Running', 'Canceling')");
+
+                    b.HasIndex("SourceCaId", "CreatedAt");
+
+                    b.ToTable("BulkReissueRuns");
+                });
+
             modelBuilder.Entity("ModularCA.Shared.Entities.CaCertificateEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -945,6 +1120,10 @@ namespace ModularCA.Database.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("PrivateKeyWrap")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<string>("RejectionReason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -1002,6 +1181,10 @@ namespace ModularCA.Database.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CertProfileId");
+
+                    b.HasIndex("Id")
+                        .HasDatabaseName("IX_CertificateRequests_StoredKeyAwaitingRewrap")
+                        .HasFilter("\"EncryptedAesForPrivateKey\" IS NOT NULL AND \"PrivateKeyWrap\" IS NULL");
 
                     b.HasIndex("IssuedCertificateId");
 
@@ -1253,6 +1436,10 @@ namespace ModularCA.Database.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("PrivateKeyWrap")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<byte[]>("RawCertificate")
                         .HasColumnType("bytea");
 
@@ -1302,6 +1489,10 @@ namespace ModularCA.Database.Migrations
                     b.HasKey("CertificateId");
 
                     b.HasIndex("CertProfileId");
+
+                    b.HasIndex("CertificateId")
+                        .HasDatabaseName("IX_Certificates_StoredKeyAwaitingRewrap")
+                        .HasFilter("\"EncryptedAesForPrivateKey\" IS NOT NULL AND \"PrivateKeyWrap\" IS NULL");
 
                     b.HasIndex("ExpiryWarningAt");
 
@@ -4495,6 +4686,17 @@ namespace ModularCA.Database.Migrations
                     b.Navigation("SigningProfile");
                 });
 
+            modelBuilder.Entity("ModularCA.Shared.Entities.BulkReissueItemEntity", b =>
+                {
+                    b.HasOne("ModularCA.Shared.Entities.BulkReissueRunEntity", "Run")
+                        .WithMany("Items")
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Run");
+                });
+
             modelBuilder.Entity("ModularCA.Shared.Entities.CaCertificateEntity", b =>
                 {
                     b.HasOne("ModularCA.Shared.Entities.CertificateEntity", "Certificate")
@@ -5258,6 +5460,11 @@ namespace ModularCA.Database.Migrations
             modelBuilder.Entity("ModularCA.Shared.Entities.AccessBadgeEntity", b =>
                 {
                     b.Navigation("Sources");
+                });
+
+            modelBuilder.Entity("ModularCA.Shared.Entities.BulkReissueRunEntity", b =>
+                {
+                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("ModularCA.Shared.Entities.CaGroupEntity", b =>

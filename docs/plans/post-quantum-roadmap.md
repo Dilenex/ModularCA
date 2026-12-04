@@ -78,6 +78,28 @@ order is under "Order of work".
 | Q0.3 | **Readiness report.** Extend the compliance scan and health score to count what is classical: CAs, live certificates by algorithm and expiry, RSA-wrapped stored keys, SSH CA keys, the system key, the web TLS key. One page in the console and one API read. | M |
 | Q0.4 | **Sizes.** ML-DSA and SLH-DSA signatures and keys are kilobytes. Check column sizes, request size limits, OCSP over GET, the CRL size on a large CA, the journal segment size and the audit row. | S |
 
+**Built (Q0.2):** the first TLS session of each kind of connection is recorded in the log, the
+health data and the readiness report, with its key-exchange group read from the ServerHello where
+the product owns the transport (the HTTPS listener, the signer channel, outgoing HTTPS). .NET
+names the group nowhere. Measured on Windows 11 with .NET 10: Schannel offers x25519, secp256r1
+and secp384r1, negotiates secp384r1, and neither offers nor accepts `X25519MLKEM768`; .NET has no
+API to choose or restrict groups. The database's group cannot be read from either side (Npgsql
+exposes no session; `pg_stat_ssl` has no group), the directory library reports nothing, and mail
+reports protocol and suite only. Linux with OpenSSL 3.5 is unmeasured: the loopback test prints
+`TLSFACT` lines for the CI log. What this means for Q2.4: requiring a post-quantum key exchange
+by observation is possible on the signer channel and the listener and would refuse every
+connection on Windows today; for the database it is not possible by observation at all, only by
+the server's or the operating system's configuration. Making the signer channel TLS 1.3 only is
+the one step that costs nothing now.
+
+**Built (Q0.3):** the readiness report is `GET /api/v1/admin/post-quantum/readiness` and the console
+page Post-Quantum Readiness. Its limits: a certificate's key algorithm is the one its request
+row records (the certificate table has no such column), so a certificate with no request row is
+"not recorded"; a post-quantum leaf under a post-quantum intermediate under a classical root
+counts as post-quantum (only the direct signer is looked at); TLS key exchange is not measured
+(Q0.2); performance on a large certificate table is unmeasured. The compliance scan raises
+`OutlivesAlgorithmSunset` where a sunset rule is set.
+
 #### Q0.1 and Q0.4 results (2026-12-03)
 
 The lane is `tests/ModularCA.Tests/PostQuantum/`: 62 tests when written, 56 passing with PostgreSQL and 6 skipped
@@ -116,6 +138,33 @@ post-quantum client certificate, and the HSM.
 | Q1.6 | **The console's own certificate under a post-quantum root.** No browser validates a chain that ends in, or passes through, an ML-DSA or SLH-DSA signature, composite included. With ML-DSA-65 as the default root, a default install's console certificate cannot be verified by any browser even after the root is installed. Needs one of: a small classical CA kept only for the console certificate, an operator-supplied certificate as the documented default, or an ACME-issued public certificate. **Open decision; blocks turning the default on, not building it.** | M |
 | Q1.5 | **Bulk reissue.** Reissue every live certificate of a CA under its new key or a new CA, by profile, with a dry run and a report. Auto-renewal already exists; this drives it on demand. | M |
 
+**Built (Q1.4, off by default, and Q1.4a):** the setting `CertPolicy.DefaultKeyFamily` (Classical
+unless set) pre-selects ML-DSA-65 for a new CA, the wizard's root and a server-generated key where
+its profile allows it; it changes no profile, CA, certificate, Web TLS key or SSH key. It stays
+off until Q1.6 is decided. The algorithm policy gained a rule scope (`CA:`, `EndEntity:`), matches
+key algorithms as well as request signatures, and applies to a new root and to a ceremony when it
+is opened; the two presets fill it. The policy does not look at the issuing CA's key, so
+"post-quantum only" stops classical keys being certified and does not stop a classical CA
+signing a post-quantum key; under it the console's Web TLS certificate and a classical CA's
+OCSP and timestamp certificates can no longer be renewed, and the console says so before the
+save. F6 is fixed: helper keys are of the CA's own parameter set (an SLH-DSA "S" CA's
+responder then signs as slowly as the CA does: the fast set of the same level is the
+alternative, not taken). The six SLH-DSA SHAKE sets are offered. For the release note: a
+forbidden entry that names a key algorithm (`RSA`), inert before, now refuses; an install whose
+infrastructure profiles predate an SLH-DSA set must add it before a CA of that set can be made.
+
+**Built (Q1.5):** bulk reissue from a CA's page: a plan (a dry run through the real issuance
+checks), then a background run of that stored plan with a per-certificate report. It keeps each
+certificate's key, so it moves certificates to another CA or, once re-key exists, to a CA's new
+key; it does not give a holder a post-quantum key. A server-side reissue reaches the holder only
+where an account holds the certificate: one enrolled over ACME, EST, SCEP, CMP or Windows
+autoenrollment, a sign-in certificate, and one with no holder account are reported as left to
+the client and not reissued. When re-key lands it needs one more filter, "issued under an
+earlier key". Found while building it and not fixed: `AutoRenewalJob` with key rotation (its
+default; the job is off by default) generates a new key and discards the private half, so the
+renewed certificate certifies a key nobody holds; a single reissue does not refuse an
+infrastructure certificate and does not check a profile's approval requirement.
+
 ### Phase 2: confidentiality
 
 | # | Item | Effort |
@@ -124,6 +173,46 @@ post-quantum client certificate, and the HSM.
 | Q2.2 | **ML-KEM certificates.** Issue end-entity certificates for ML-KEM-512/768/1024 public keys. A KEM key cannot sign its own request, so proof of possession needs another route (a challenge the holder decapsulates, or server-side key generation). | L |
 | Q2.3 | **Key delivery with ML-KEM.** Where the product returns a server-generated private key, wrap it with CMS KEMRecipientInfo (RFC 9629) when the requester has an ML-KEM key. | M |
 | Q2.4 | **Require a post-quantum key exchange** where Q0.2 shows the platform can do it: a setting that refuses a signer or database connection negotiated on a classical group. Off by default until the supported platforms all offer it. | M |
+| Q2.5 | **Secrets wrapped under a key derived from the signer's private key.** Secret settings, CMP shared secrets and the secrets inside a backup archive are sealed with AES-256-GCM under HKDF of the PKCS#8 of the pinned keystore signer key. If that key is classical, breaking it from its certificate gives the PKCS#8 and with it every such secret, from the database alone. Derive the seal from the secondary passphrase as well, and re-seal at start as Q2.1 does. Found while building Q2.1. **Built.** | M |
+
+**Built (Q2.1):** a stored key wrapped with RSA-OAEP is moved to the passphrase-derived wrap by the
+signer, at every start, in the background (`RewrapStoredKey` in the signer contract,
+`StoredKeyRewrap`, the `PrivateKeyWrap` column). Versions 0.1.0 and 0.2.0 wrote such rows, for every
+key the CA generated, on the request row (under the System Signing CA) and the certificate row
+(under the issuing CA); nothing since writes them, and nothing can now. A row that cannot be
+opened is left and counted by reason: the CA key is on a PKCS#11 token (the adapter signs and
+does not decrypt), the CA key is no longer in the keystore, the row is corrupt, or it is not an
+end-entity key. The release note must say: old backups, replicas and database copies keep the
+old wrap, and the remedy for a copy that already left is to replace those certificates; a
+restore of an older backup is moved again at the next start; in a split deployment the signer
+is upgraded first; going back to 0.4.6 means restoring the database from before the upgrade.
+
+What the passphrase-derived wrap rests on: the keystore's secondary passphrase through HKDF,
+with no work factor. Setup generates 24 random alphanumerics (about 143 bits); an operator who
+supplies a weaker one weakens every stored key.
+
+**Built (Q2.5):** a sealed secret needs the secondary passphrase and the system key together
+(envelope version 3, `SealedSecretKey`). That the old seal was open to whoever could compute a
+classical system key is shown by test: the PKCS#8 of an RSA or ECDSA key is rebuilt byte for byte
+from its private values. Secret settings and CMP shared secrets are sealed again at every start
+by the signer (`ResealSecret`); new backup archives use the new seal and old ones restore. The
+release note must say: copies made before the upgrade keep the old envelopes and re-sealing
+rotates nothing, so an install that wants its secrets out of reach of an old copy rotates the
+JWT secret, the LDAP bind password, the mail credentials, the webhook secrets and the CMP shared
+secrets after upgrading; the signer is upgraded with the node, because an older signer cannot
+read a version 3 envelope; a restore needs nothing new. The product has no command to change
+the secondary passphrase or to re-key the keystore; one changed by hand strands every sealed
+secret and every stored key.
+
+Also found, not post-quantum and not fixed: ACME external account binding keys
+(`AcmeEabKeys.HmacKey`) are stored in the clear.
+
+**Designed, not built (Q2.2, Q2.3):** `docs/plans/ml-kem-design.md`. What it found: BouncyCastle
+2.7.0 has the ML-KEM primitives and encodings but no CMS KEM recipient generator or reader (only
+the ASN.1 type), so the envelope of Q2.3 is ours to assemble; and today's key delivery sends the
+PKCS#12 and its password in the same TLS session, so a recorded session with a classical key
+exchange yields the private key, which is what Q2.3 is for. Its decisions K1 to K7 are the
+owner's.
 
 ### Phase 3: composite certificates (the main focus)
 

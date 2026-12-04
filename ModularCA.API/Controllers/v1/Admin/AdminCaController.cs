@@ -580,6 +580,22 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
+        /// The key a new CA gets when its request names none, and what the create form
+        /// pre-selects: the instance's <c>CertPolicy.DefaultKeyFamily</c> (<c>Classical</c> or
+        /// <c>PostQuantum</c>) with the key algorithm and size it stands for
+        /// (<see cref="KeyFamilyDefaults.NewCaKey"/>). Open to any signed-in administrator, since a
+        /// space administrator creates CAs and cannot read the instance's settings.
+        /// </summary>
+        [HttpGet("key-defaults")]
+        [Authorize]
+        public IActionResult GetKeyDefaults()
+        {
+            var family = ModularCA.API.Services.InstanceKeyDefault.Of(HttpContext);
+            var (keyAlgorithm, keySize) = KeyFamilyDefaults.NewCaKey(family);
+            return Ok(new { defaultKeyFamily = family.ToString(), keyAlgorithm, keySize });
+        }
+
+        /// <summary>
         /// Create an intermediate CA signed by a parent CA. Requires step-up MFA verification.
         /// Open to a space administrator: <c>ca.manage</c> held space-wide for the target space,
         /// with a parent in that space or one the caller holds <c>ca.manage</c> on. The space
@@ -587,7 +603,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// (see <see cref="CaCreationAccess"/>). A parent that is disabled, revoked or outside its
         /// validity is refused before any ceremony is opened, as is a name constraint
         /// <see cref="NameConstraintRules"/> refuses (400). The body names the new CA's scope
-        /// explicitly, a space id or scope "instance"; neither is a 400.
+        /// explicitly, a space id or scope "instance"; neither is a 400. A body that names no key
+        /// algorithm gets the instance's default key (<see cref="GetKeyDefaults"/>).
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("create-intermediate")]
@@ -597,6 +614,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         {
             await _currentUser.EnsureLoadedAsync();
             if (_currentUser.User == null) return Unauthorized();
+            request.UseDefaultKeyWhenNoneNamed(ModularCA.API.Services.InstanceKeyDefault.Of(HttpContext));
             if (ModularCA.Shared.Models.KeyCeremonyParameters.ScopeError(request.SpaceId, request.Scope) is string scopeError)
                 return BadRequest(new { error = scopeError });
 
@@ -1089,6 +1107,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         {
             await _currentUser.EnsureLoadedAsync();
             if (_currentUser.User == null) return Unauthorized();
+            request.UseDefaultKeyWhenNoneNamed(ModularCA.API.Services.InstanceKeyDefault.Of(HttpContext));
             if (ModularCA.Shared.Models.KeyCeremonyParameters.ScopeError(request.SpaceId, request.Scope) is string scopeError)
                 return BadRequest(new { error = scopeError });
 
@@ -1555,9 +1574,32 @@ namespace ModularCA.API.Controllers.v1.Admin
         [MaxLength(20)]
         public string? Scope { get; set; }
 
-        /// <summary>Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, an ML-DSA or an SLH-DSA parameter set.</summary>
+        /// <summary>
+        /// Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, an ML-DSA or an SLH-DSA parameter set,
+        /// or a Composite ML-DSA algorithm by name. Left out, it is the instance's default (<c>CertPolicy.DefaultKeyFamily</c>):
+        /// <c>ECDSA</c> with <see cref="KeySize"/> (384 when that is left out too), or <c>ML-DSA-65</c>.
+        /// </summary>
         [Required, MaxLength(50)]
-        public string KeyAlgorithm { get; set; } = "ECDSA";
+        public string KeyAlgorithm
+        {
+            get => _keyAlgorithmNamed ? _keyAlgorithm! : "ECDSA";
+            set { _keyAlgorithm = value; _keyAlgorithmNamed = true; }
+        }
+        private string? _keyAlgorithm;
+        private bool _keyAlgorithmNamed;
+
+        /// <summary>
+        /// Gives the request the instance's default CA key (<see cref="KeyFamilyDefaults.NewCaKey"/>) when it
+        /// named no key algorithm and the default is post-quantum. A request that names one, and every
+        /// request while the default is classical, is left as it is.
+        /// </summary>
+        /// <param name="family">The instance's <c>CertPolicy.DefaultKeyFamily</c>.</param>
+        public void UseDefaultKeyWhenNoneNamed(ModularCA.Shared.Models.Config.DefaultKeyFamily family)
+        {
+            if (_keyAlgorithmNamed || family != ModularCA.Shared.Models.Config.DefaultKeyFamily.PostQuantum)
+                return;
+            (KeyAlgorithm, KeySize) = KeyFamilyDefaults.NewCaKey(family);
+        }
 
         /// <summary>RSA modulus length in bits (3072, 4096, 7680 or 8192; a new CA may not have an RSA key under 3072) or ECDSA curve size (256, 384 or 521 for P-256, P-384, P-521). Ignored for EdDSA and post-quantum algorithms.</summary>
         public int KeySize { get; set; } = 384;
@@ -1630,9 +1672,32 @@ namespace ModularCA.API.Controllers.v1.Admin
         [MaxLength(20)]
         public string? Scope { get; set; }
 
-        /// <summary>Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, an ML-DSA or an SLH-DSA parameter set.</summary>
+        /// <summary>
+        /// Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, an ML-DSA or an SLH-DSA parameter set,
+        /// or a Composite ML-DSA algorithm by name. Left out, it is the instance's default (<c>CertPolicy.DefaultKeyFamily</c>):
+        /// <c>ECDSA</c> with <see cref="KeySize"/> (384 when that is left out too), or <c>ML-DSA-65</c>.
+        /// </summary>
         [Required, MaxLength(50)]
-        public string KeyAlgorithm { get; set; } = "ECDSA";
+        public string KeyAlgorithm
+        {
+            get => _keyAlgorithmNamed ? _keyAlgorithm! : "ECDSA";
+            set { _keyAlgorithm = value; _keyAlgorithmNamed = true; }
+        }
+        private string? _keyAlgorithm;
+        private bool _keyAlgorithmNamed;
+
+        /// <summary>
+        /// Gives the request the instance's default CA key (<see cref="KeyFamilyDefaults.NewCaKey"/>) when it
+        /// named no key algorithm and the default is post-quantum. A request that names one, and every
+        /// request while the default is classical, is left as it is.
+        /// </summary>
+        /// <param name="family">The instance's <c>CertPolicy.DefaultKeyFamily</c>.</param>
+        public void UseDefaultKeyWhenNoneNamed(ModularCA.Shared.Models.Config.DefaultKeyFamily family)
+        {
+            if (_keyAlgorithmNamed || family != ModularCA.Shared.Models.Config.DefaultKeyFamily.PostQuantum)
+                return;
+            (KeyAlgorithm, KeySize) = KeyFamilyDefaults.NewCaKey(family);
+        }
 
         /// <summary>RSA modulus length in bits (3072, 4096, 7680 or 8192; a new CA may not have an RSA key under 3072) or ECDSA curve size (256, 384 or 521 for P-256, P-384, P-521). Ignored for EdDSA and post-quantum algorithms.</summary>
         public int KeySize { get; set; } = 384;

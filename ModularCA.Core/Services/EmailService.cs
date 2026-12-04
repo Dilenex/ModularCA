@@ -5,6 +5,7 @@ using MailKit.Security;
 using Microsoft.Extensions.Logging;
 using MimeKit;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Net;
 
 namespace ModularCA.Core.Services;
 
@@ -23,11 +24,17 @@ public class EmailService : IEmailService
     private readonly SystemConfig _config;
     private readonly ILogger<EmailService> _logger;
     private static readonly HttpClient _httpClient = new();
+    private readonly TlsObservations? _tls;
 
-    public EmailService(SystemConfig config, ILogger<EmailService> logger)
+    /// <summary>Creates the service over the instance's email settings.</summary>
+    /// <param name="config">The settings: the mail server, the sender and how to authenticate.</param>
+    /// <param name="logger">The log.</param>
+    /// <param name="tls">Where the first mail server connection's TLS session is recorded; null to record none.</param>
+    public EmailService(SystemConfig config, ILogger<EmailService> logger, TlsObservations? tls = null)
     {
         _config = config;
         _logger = logger;
+        _tls = tls;
     }
 
     public Task SendAsync(string to, string subject, string body, bool isHtml = false)
@@ -64,6 +71,7 @@ public class EmailService : IEmailService
                 : SecureSocketOptions.Auto;
 
             await client.ConnectAsync(_config.Email.SmtpHost, _config.Email.SmtpPort, tlsOption);
+            ObserveTls(client);
 
             await AuthenticateAsync(client);
 
@@ -76,6 +84,20 @@ public class EmailService : IEmailService
         {
             _logger.LogError(ex, "Failed to send email: '{Subject}'", subject);
         }
+    }
+
+    /// <summary>
+    /// Records what the first connection to the mail server negotiated, or that it uses no TLS.
+    /// MailKit reports the protocol and the cipher suite; the key-exchange group is not exposed.
+    /// </summary>
+    private void ObserveTls(SmtpClient client)
+    {
+        if (_tls == null || _tls.IsSettled(TlsConnectionKind.Smtp))
+            return;
+        if (client.IsSecure)
+            _tls.Observe(TlsConnectionKind.Smtp, client.SslProtocol, client.SslCipherSuite, null);
+        else
+            _tls.ObserveNoTls(TlsConnectionKind.Smtp, leavesHost: !TlsObservations.IsLocalHost(_config.Email.SmtpHost));
     }
 
     private async Task AuthenticateAsync(SmtpClient client)

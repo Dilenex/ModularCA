@@ -33,17 +33,48 @@ namespace ModularCA.Shared.Signing;
 /// matches on. It is what makes rotation possible: a blob is unwrapped by the key it names, not
 /// by whichever key is current, so a new key can be designated without re-wrapping anything.
 /// </para>
+/// <para>
+/// Versions 1 and 2 are <b>legacy</b>: their key is derived from the PKCS#8 encoding of the
+/// keystore key alone, which whoever can compute that private key from its public key can
+/// rebuild. Version 3 is the one written now, wherever the signer has the keystore's secondary
+/// passphrase. Its key is derived from that passphrase and the keystore key together
+/// (<see cref="SealedSecretKey"/>), and one layout serves a secret with a binding and one without:
+/// <code>
+/// "MCAW" (4) | version 3 (1) | kind (1) | key id (32) | binding length (2, big-endian, 0 for none) | binding (UTF-8) | salt (32) | nonce (12) | ciphertext+tag
+/// </code>
+/// The associated data is everything before the salt. The version byte is what says which
+/// derivation sealed a blob: a blob is opened the one way its version names and no other.
+/// </para>
 /// </remarks>
 public static class WrappedSecretEnvelope
 {
     /// <summary>The four bytes every wrapped secret starts with.</summary>
     public static readonly byte[] Magic = "MCAW"u8.ToArray();
 
-    /// <summary>The first envelope version: no binding.</summary>
+    /// <summary>The first envelope version: no binding. Legacy: its key rests on the keystore key alone.</summary>
     public const byte Version1 = 1;
 
-    /// <summary>The envelope version that carries a binding.</summary>
+    /// <summary>The envelope version that carries a binding. Legacy: its key rests on the keystore key alone.</summary>
     public const byte Version2 = 2;
+
+    /// <summary>
+    /// The envelope version whose key is derived from the keystore's secondary passphrase and
+    /// the keystore key together (<see cref="SealedSecretKey"/>), with or without a binding.
+    /// </summary>
+    public const byte Version3 = 3;
+
+    /// <summary>The version a signer that has the secondary passphrase writes.</summary>
+    public const byte CurrentVersion = Version3;
+
+    /// <summary>Whether <paramref name="version"/> is one whose key rests on the keystore key alone.</summary>
+    public static bool IsLegacy(byte version) => version is Version1 or Version2;
+
+    /// <summary>
+    /// The version of a blob that starts as an envelope does, without reading further; null for
+    /// bytes that are too short or do not start with <see cref="Magic"/>.
+    /// </summary>
+    public static byte? VersionOf(ReadOnlySpan<byte> blob)
+        => blob.Length > 4 && blob[..4].SequenceEqual(Magic) ? blob[4] : null;
 
     /// <summary>The longest binding, in UTF-8 bytes.</summary>
     public const int MaxBindingLength = 512;
@@ -116,6 +147,52 @@ public static class WrappedSecretEnvelope
     }
 
     /// <summary>
+    /// Lays out a version 3 blob from its parts; <paramref name="binding"/> is null for a secret
+    /// kept in no named place. The caller has already derived the key from
+    /// <paramref name="salt"/> (<see cref="SealedSecretKey.Derive"/>) and encrypted under
+    /// <paramref name="nonce"/> with <see cref="SealedAssociatedData"/> as the associated data.
+    /// </summary>
+    public static byte[] BuildSealed(SecretKind kind, ReadOnlySpan<byte> keyId, string? binding, ReadOnlySpan<byte> salt,
+        ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag)
+    {
+        if (salt.Length != SaltLength) throw new ArgumentException($"A salt is {SaltLength} bytes.", nameof(salt));
+        if (nonce.Length != NonceLength) throw new ArgumentException($"A nonce is {NonceLength} bytes.", nameof(nonce));
+        if (tag.Length != TagLength) throw new ArgumentException($"A tag is {TagLength} bytes.", nameof(tag));
+
+        var aad = SealedAssociatedData(kind, keyId, binding);
+        var blob = new byte[aad.Length + SaltLength + NonceLength + ciphertext.Length + TagLength];
+        var span = blob.AsSpan();
+        aad.CopyTo(span);
+        salt.CopyTo(span[aad.Length..]);
+        nonce.CopyTo(span[(aad.Length + SaltLength)..]);
+        ciphertext.CopyTo(span[(aad.Length + SaltLength + NonceLength)..]);
+        tag.CopyTo(span[(aad.Length + SaltLength + NonceLength + ciphertext.Length)..]);
+        return blob;
+    }
+
+    /// <summary>
+    /// The associated data of a version 3 blob that has not been laid out yet: magic, version 3,
+    /// kind, key id, the binding's length in two bytes and the binding; the length is zero and
+    /// nothing follows it when <paramref name="binding"/> is null.
+    /// </summary>
+    public static byte[] SealedAssociatedData(SecretKind kind, ReadOnlySpan<byte> keyId, string? binding)
+    {
+        if (keyId.Length != KeyIdLength) throw new ArgumentException($"A key id is {KeyIdLength} bytes.", nameof(keyId));
+        if (binding != null && BindingProblem(binding) is { } problem) throw new ArgumentException(problem, nameof(binding));
+
+        var bindingBytes = binding == null ? [] : System.Text.Encoding.UTF8.GetBytes(binding);
+        var aad = new byte[HeaderLength + 2 + bindingBytes.Length];
+        Magic.CopyTo(aad.AsSpan());
+        aad[4] = Version3;
+        aad[5] = checked((byte)kind);
+        keyId.CopyTo(aad.AsSpan(6));
+        aad[HeaderLength] = (byte)(bindingBytes.Length >> 8);
+        aad[HeaderLength + 1] = (byte)bindingBytes.Length;
+        bindingBytes.CopyTo(aad.AsSpan(HeaderLength + 2));
+        return aad;
+    }
+
+    /// <summary>
     /// Why <paramref name="binding"/> cannot bind a wrapped secret, or null when it can: it has
     /// to say something, and fit in <see cref="MaxBindingLength"/> bytes of UTF-8.
     /// </summary>
@@ -139,7 +216,7 @@ public static class WrappedSecretEnvelope
         if (blob.Length < PrefixLength + TagLength) return false;
         if (!blob[..4].SequenceEqual(Magic)) return false;
         if (!Enum.IsDefined(typeof(SecretKind), (int)blob[5])) return false;
-        if (blob[4] == Version2) return TryReadVersion2(blob, out header);
+        if (blob[4] is Version2 or Version3) return TryReadWithBinding(blob, out header);
         if (blob[4] != Version1) return false;
 
         var ciphertextLength = blob.Length - PrefixLength - TagLength;
@@ -150,26 +227,35 @@ public static class WrappedSecretEnvelope
             blob[(HeaderLength + SaltLength)..PrefixLength].ToArray(),
             blob.Slice(PrefixLength, ciphertextLength).ToArray(),
             blob[(PrefixLength + ciphertextLength)..].ToArray(),
-            blob[..HeaderLength].ToArray());
+            blob[..HeaderLength].ToArray(),
+            Binding: null,
+            Version: Version1);
         return true;
     }
 
-    private static bool TryReadVersion2(ReadOnlySpan<byte> blob, out WrappedSecretHeader header)
+    /// <summary>
+    /// Reads a version 2 or a version 3 blob, which differ in one thing here: a version 2 blob
+    /// always has a binding, and a version 3 blob may have none, written as a length of zero.
+    /// </summary>
+    private static bool TryReadWithBinding(ReadOnlySpan<byte> blob, out WrappedSecretHeader header)
     {
         header = default;
+        var version = blob[4];
         if (blob.Length < HeaderLength + 2) return false;
         var bindingLength = (blob[HeaderLength] << 8) | blob[HeaderLength + 1];
-        if (bindingLength is 0 or > MaxBindingLength) return false;
+        if (bindingLength > MaxBindingLength) return false;
+        if (bindingLength == 0 && version != Version3) return false;
 
         var aadLength = HeaderLength + 2 + bindingLength;
         var prefixLength = aadLength + SaltLength + NonceLength;
         if (blob.Length < prefixLength + TagLength) return false;
 
-        string binding;
+        string? binding = null;
         try
         {
-            binding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
-                .GetString(blob.Slice(HeaderLength + 2, bindingLength));
+            if (bindingLength > 0)
+                binding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                    .GetString(blob.Slice(HeaderLength + 2, bindingLength));
         }
         catch (ArgumentException)
         {
@@ -185,7 +271,8 @@ public static class WrappedSecretEnvelope
             blob.Slice(prefixLength, ciphertextLength).ToArray(),
             blob[(prefixLength + ciphertextLength)..].ToArray(),
             blob[..aadLength].ToArray(),
-            binding);
+            binding,
+            version);
         return true;
     }
 
@@ -269,7 +356,8 @@ public static class WrappedSecretEnvelope
 /// <param name="Ciphertext">The encrypted secret, without its tag.</param>
 /// <param name="Tag">The AES-GCM authentication tag.</param>
 /// <param name="AssociatedData">The header bytes the AEAD authenticates but does not encrypt.</param>
-/// <param name="Binding">Where the blob says it is kept; null for a version 1 blob, which says nothing.</param>
+/// <param name="Binding">Where the blob says it is kept; null for a blob that says nothing: every version 1 blob, and a version 3 blob with no binding.</param>
+/// <param name="Version">The envelope version, which says how the blob's key was derived.</param>
 public readonly record struct WrappedSecretHeader(
     SecretKind Kind,
     byte[] KeyId,
@@ -278,4 +366,5 @@ public readonly record struct WrappedSecretHeader(
     byte[] Ciphertext,
     byte[] Tag,
     byte[] AssociatedData,
-    string? Binding = null);
+    string? Binding = null,
+    byte Version = WrappedSecretEnvelope.Version1);

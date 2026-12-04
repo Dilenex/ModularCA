@@ -29,12 +29,16 @@ public interface IServerKeyOptionsService
 }
 
 /// <summary>
-/// Loads the profile pair and hands it to <see cref="ServerKeyOptionsResolver"/>.
+/// Loads the profile pair and hands it to <see cref="ServerKeyOptionsResolver"/>, then names the
+/// key a form pre-selects by the instance's <c>CertPolicy.DefaultKeyFamily</c>
+/// (<see cref="ServerKeyOptionsResolver.PreferredOf"/>). With no configuration given (tests),
+/// the default is classical.
 /// </summary>
 public sealed class ServerKeyOptionsService(
     ModularCADbContext db,
     IProfileResolutionService profileResolver,
-    IssuanceValidationService validation) : IServerKeyOptionsService
+    IssuanceValidationService validation,
+    ModularCA.Shared.Models.Config.SystemConfig? systemConfig = null) : IServerKeyOptionsService
 {
     /// <inheritdoc />
     public async Task<ServerKeyOptions?> ResolveAsync(Guid signingProfileId, Guid certProfileId, CancellationToken cancellationToken = default)
@@ -61,8 +65,12 @@ public sealed class ServerKeyOptionsService(
         var effective = await profileResolver.ResolveCertProfileAsync(certProfileId);
         var extendedKeyUsages = ProfileConstraintReader.ReadList(effective.ExtendedKeyUsages);
         var names = await ProfileConstraintReader.ExtendedKeyUsageNamesAsync(db, extendedKeyUsages, cancellationToken);
-        return ServerKeyOptionsResolver.Resolve(signingProfile, certProfile, effective, validation) with
+        var family = systemConfig?.CertPolicy?.DefaultKeyFamily ?? ModularCA.Shared.Models.Config.DefaultKeyFamily.Classical;
+        var resolved = ServerKeyOptionsResolver.Resolve(signingProfile, certProfile, effective, validation);
+        return resolved with
         {
+            Preferred = ServerKeyOptionsResolver.PreferredOf(resolved.Options, family),
+            DefaultKeyFamily = family.ToString(),
             Constraints = new ProfilePairConstraints(
                 issuingCaName,
                 ProfileConstraintReader.ReadList(signingProfile.NameConstraintsPermitted),
@@ -160,8 +168,41 @@ public static class ServerKeyOptionsResolver
     }
 
     /// <summary>
-    /// Sorts <see cref="Catalog"/>, and the composites the certificate profile lists
-    /// (<see cref="CompositesListedBy"/>), into the keys the pair accepts and the keys it refuses.
+    /// The SLH-DSA parameter sets (FIPS 205) a certificate profile's key algorithms name beyond
+    /// the one in <see cref="Catalog"/>, SLH-DSA-SHA2-128F: any of the other eleven of
+    /// <see cref="KeyAlgorithmPolicy.SeededSlhDsaSets"/>, in that list's order, each with no size.
+    /// They join <see cref="Catalog"/> for that profile only, as the composites do, so a form
+    /// offers such a key exactly when the profile lists it.
+    /// </summary>
+    /// <param name="effective">The certificate profile after inheritance.</param>
+    public static IReadOnlyList<(string Algorithm, string? KeySize)> SlhDsaSetsListedBy(EffectiveCertProfile effective)
+    {
+        var listed = ProfileConstraintReader.ReadList(effective.AllowedKeyAlgorithms);
+        return KeyAlgorithmPolicy.SeededSlhDsaSets
+            .Where(set => !Catalog.Any(c => c.Algorithm == set)
+                && listed.Any(name => string.Equals(name.Trim(), set, StringComparison.OrdinalIgnoreCase)))
+            .Select(set => (set, (string?)null))
+            .ToList();
+    }
+
+    /// <summary>
+    /// The key a request form pre-selects among the accepted ones: the first, as always, or
+    /// ML-DSA-65 when the instance's default key family is post-quantum and the pair accepts it.
+    /// A pair that does not accept ML-DSA-65 keeps its first key: the default never overrides a
+    /// profile. Null when no key is accepted.
+    /// </summary>
+    /// <param name="options">The accepted keys, in catalog order.</param>
+    /// <param name="family">The instance's <c>CertPolicy.DefaultKeyFamily</c>.</param>
+    public static ServerKeyOption? PreferredOf(IReadOnlyList<ServerKeyOption> options, ModularCA.Shared.Models.Config.DefaultKeyFamily family)
+        => (family == ModularCA.Shared.Models.Config.DefaultKeyFamily.PostQuantum
+                ? options.FirstOrDefault(o => KeyFamilyDefaults.IsPostQuantumDefault(o.Algorithm))
+                : null)
+            ?? options.FirstOrDefault();
+
+    /// <summary>
+    /// Sorts <see cref="Catalog"/>, and the SLH-DSA sets and composites the certificate profile
+    /// lists (<see cref="SlhDsaSetsListedBy"/>, <see cref="CompositesListedBy"/>), into the keys
+    /// the pair accepts and the keys it refuses.
     /// </summary>
     /// <param name="signingProfile">The signing profile as stored.</param>
     /// <param name="certProfile">The certificate profile as stored; submission checks this row.</param>
@@ -175,7 +216,7 @@ public static class ServerKeyOptionsResolver
     {
         var options = new List<ServerKeyOption>();
         var refused = new List<ServerKeyRefusal>();
-        foreach (var (algorithm, keySize) in Catalog.Concat(CompositesListedBy(effective)))
+        foreach (var (algorithm, keySize) in Catalog.Concat(SlhDsaSetsListedBy(effective)).Concat(CompositesListedBy(effective)))
         {
             var reason = Refusal(algorithm, keySize, signingProfile, certProfile, effective, validation, out var signature);
             if (reason == null)

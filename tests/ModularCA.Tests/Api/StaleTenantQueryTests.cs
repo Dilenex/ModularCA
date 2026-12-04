@@ -35,6 +35,8 @@ public sealed class StaleTenantQueryTests
         { Admin + "AdminCertSignRequestController", "RetrievePendingRequests", "spaceId" },
         // Took spaceId only in 0.4.4, never tenantId; refused all the same so every spaceId binder answers alike.
         { Admin + "AdminEnrollmentTokenController", "GetActiveTokens", "spaceId" },
+        // New in 0.4.7, never took tenantId; refused all the same.
+        { Admin + "AdminPostQuantumReadinessController", "GetReadiness", "spaceId" },
         // New in 0.4.6, never took tenantId; refused all the same.
         { Admin + "AdminProtocolDefaultsController", "Get", "spaceId" },
         { Admin + "AdminProtocolDefaultsController", "Delete", "spaceId" },

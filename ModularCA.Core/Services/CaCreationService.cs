@@ -200,6 +200,31 @@ public class CaCreationService(
     }
 
     /// <summary>
+    /// Refuses a new CA key the certificate policy forbids or has sunset for CA certificates
+    /// (<see cref="AlgorithmPolicyEvaluation"/>), as issuance refuses it. An intermediate meets
+    /// the policy when its certificate is issued; a root is self-signed and meets it only here,
+    /// so a root is checked before its key is generated, and a ceremony before it is opened. A
+    /// key the key policy does not know is left to the check that names it.
+    /// </summary>
+    /// <param name="keyAlgorithm">The new CA's key algorithm.</param>
+    /// <param name="keySize">Its key size or curve size.</param>
+    /// <exception cref="ModularCA.Shared.Errors.CertificatePolicyViolationException">The policy refuses the key.</exception>
+    public void EnsureCertPolicyAdmitsCaKey(string keyAlgorithm, int keySize)
+    {
+        keyAlgorithm = ProductNameOf(keyAlgorithm);
+        if (!KeyAlgorithmPolicy.IsAllowed(keyAlgorithm, keySize))
+            return;
+        var refusals = AlgorithmPolicyEvaluation.Evaluate(systemConfig.CertPolicy, keyAlgorithm,
+                KeyAlgorithmPolicy.FormatKeySizeForProfile(keyAlgorithm, keySize),
+                KeyAlgorithmPolicy.ResolveSignatureAlgorithm(keyAlgorithm, keySize), isCaCertificate: true, DateTime.UtcNow)
+            .Where(finding => finding.Blocks)
+            .Select(finding => $"[{finding.Rule}] {finding.Message}")
+            .ToList();
+        if (refusals.Count > 0)
+            throw new ModularCA.Shared.Errors.CertificatePolicyViolationException(refusals);
+    }
+
+    /// <summary>
     /// Creates a new self-signed root CA. Generates a key pair, builds and self-signs the
     /// CA certificate, stores it in DB and keystore, creates the CertificateAuthorityEntity,
     /// seeds protocol configs, and registers the new CA in the runtime registry.
@@ -212,7 +237,8 @@ public class CaCreationService(
     /// An invalid or reserved label, or a label or name another CA of the instance has
     /// (soft-deleted CAs included), is refused before any key is generated, and so is an RSA key
     /// under 3072 bits (<see cref="CaKeyPolicy.RefusalForNewCa(string, int)"/>, an
-    /// <see cref="ArgumentException"/>).
+    /// <see cref="ArgumentException"/>) and a key the certificate policy forbids or has sunset
+    /// for CA certificates (<see cref="EnsureCertPolicyAdmitsCaKey"/>).
     /// </summary>
     public async Task<CertificateAuthorityEntity> CreateRootAsync(
         string subjectCN, string? subjectO, string? subjectOU,
@@ -225,6 +251,7 @@ public class CaCreationService(
         Guid? ceremonyId = null)
     {
         EnsureNewCaKeyAllowed(keyAlgorithm, keySize);
+        EnsureCertPolicyAdmitsCaKey(keyAlgorithm, keySize);
         return await CreateRootWithoutKeyRuleAsync(subjectCN, subjectO, subjectOU, subjectL, subjectST, subjectC,
             keyAlgorithm, keySize, validityYears, label, spaceId, publicBaseUrl,
             nameConstraintsPermittedJson, nameConstraintsExcludedJson, ceremonyId);
@@ -1914,9 +1941,10 @@ public class CaCreationService(
 
     /// <summary>
     /// The key a CA's own certificates are given, as words: the same family as the CA's key
-    /// (<c>RSA 3072</c>, <c>ECDSA P-256</c>, <c>Ed25519</c>, <c>ML-DSA-65</c> and so on). It
-    /// follows the CA and not the certificate profile. Under a Composite ML-DSA CA it is ML-DSA
-    /// of the composite's own level, not a composite key.
+    /// (<c>RSA 3072</c>, <c>ECDSA P-256</c>, <c>Ed25519</c>, <c>ML-DSA-87</c> and so on). It
+    /// follows the CA and not the certificate profile. Under an ML-DSA or SLH-DSA CA it is the
+    /// CA's own parameter set; under a Composite ML-DSA CA it is ML-DSA of the composite's own
+    /// level, not a composite key.
     /// </summary>
     public static string InfrastructureKeyFor(X509Certificate caCert)
     {
@@ -1935,10 +1963,24 @@ public class CaCreationService(
         => caKey is CompositeMlDsaPublicKey or CompositeMlDsaPrivateKey ? ResolveTsaKeyAlgorithmForParent(caKey).alg : null;
 
     /// <summary>
+    /// The key algorithm a post-quantum CA's own certificates are given, to generate the key
+    /// with, by the rule of <see cref="InfrastructureKeyFor"/>: the CA's own parameter set under
+    /// ML-DSA or SLH-DSA, ML-DSA of the composite's level under Composite ML-DSA. Null when
+    /// <paramref name="caKey"/> is classical. Setup asks this for the helper keys it makes itself.
+    /// </summary>
+    /// <param name="caKey">The CA's key, public or private.</param>
+    public static string? PostQuantumInfrastructureKeyAlgorithm(AsymmetricKeyParameter caKey)
+        => AlgorithmFamily.OfKey(caKey) is AlgorithmFamily.PostQuantum or AlgorithmFamily.Composite
+            ? ResolveTsaKeyAlgorithmForParent(caKey).alg
+            : null;
+
+    /// <summary>
     /// Choose an infrastructure key algorithm compatible with the parent CA, from the parent
     /// certificate's public key (the private key stays with the signer). For classical CAs
     /// (RSA, ECDSA, Ed25519, Ed448) the TSA gets the same family. For PQC CAs (ML-DSA, SLH-DSA)
-    /// the TSA also uses a PQC key so the time-stamp chain remains PQ-secure end-to-end.
+    /// it gets the CA's own parameter set (ML-DSA-87 under an ML-DSA-87 CA,
+    /// SLH-DSA-SHAKE-192S under an SLH-DSA-SHAKE-192S CA), so the time-stamp and OCSP chains
+    /// are as strong as the CA end to end.
     /// <para>
     /// A Composite ML-DSA CA (RFC 10073) gives its OCSP responder and its timestamp signer an
     /// ML-DSA key of the composite's own level (ML-DSA-65 under <c>MLDSA65-*</c>, and so on),
@@ -1957,8 +1999,8 @@ public class CaCreationService(
             ECPublicKeyParameters or ECPrivateKeyParameters => ("ECDSA", 256), // P-256
             Ed25519PublicKeyParameters or Ed25519PrivateKeyParameters => ("Ed25519", 0),
             Ed448PublicKeyParameters or Ed448PrivateKeyParameters => ("Ed448", 0),
-            MLDsaPublicKeyParameters or MLDsaPrivateKeyParameters => ("ML-DSA-65", 0),
-            SlhDsaPublicKeyParameters or SlhDsaPrivateKeyParameters => ("SLH-DSA-SHA2-128F", 0),
+            MLDsaPublicKeyParameters or MLDsaPrivateKeyParameters
+                or SlhDsaPublicKeyParameters or SlhDsaPrivateKeyParameters => (KeyAlgorithmPolicy.DetectKeyAlgorithm(parentKey), 0),
             // Safe default for any key type not enumerated above.
             _ => ("ECDSA", 256)
         };

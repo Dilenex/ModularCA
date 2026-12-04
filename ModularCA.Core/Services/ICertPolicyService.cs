@@ -70,5 +70,12 @@ namespace ModularCA.Core.Services
         /// their validity is governed by their cert profile and clamped to the issuing CA.
         /// </summary>
         public bool IsInfrastructureCert { get; set; } = false;
+
+        /// <summary>
+        /// Whether the certificate is a CA certificate. A forbidden algorithm or a sunset rule
+        /// scoped to CA certificates applies only when true, and one scoped to end-entity
+        /// certificates only when false.
+        /// </summary>
+        public bool IsCaCertificate { get; set; } = false;
     }
 }

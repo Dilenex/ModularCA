@@ -11,6 +11,15 @@ CA:
     C: "US"
   Algorithm: ECDSA
   KeySize: 384
+  # What the instance pre-selects for keys from then on, in the console and for a request that
+  # names no key: Classical (the default, and the key left out) or PostQuantum (ML-DSA-65). It
+  # becomes the CertPolicy.DefaultKeyFamily setting, which the console's Settings page changes.
+  # It decides the root key only when Algorithm is left out: then the root is RSA 4096 with
+  # Classical and ML-DSA-65 with PostQuantum. An Algorithm given above is used as given.
+  # With a post-quantum root, no browser can validate the console's own certificate, and on
+  # Windows certificate sign-in and mutual TLS do not complete. A classical certificate for the
+  # console has to come from somewhere else.
+  DefaultKeyFamily: Classical
   ValidityYears: 10
 
 SigningProfile:

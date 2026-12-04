@@ -111,6 +111,7 @@ public class AdminKeyCeremonyController : ControllerBase
             return BadRequest(new { error = $"Operation type '{request.OperationType}' cannot be initiated here; use its dedicated endpoint." });
         if (request.Parameters == null)
             return BadRequest(new { error = "Parameters are required for a CA-creation ceremony." });
+        request.Parameters.UseDefaultKeyWhenNoneNamed(ModularCA.API.Services.InstanceKeyDefault.Of(HttpContext));
         if (KeyCeremonyParameters.ScopeError(request.Parameters.SpaceId, request.Parameters.Scope) is string scopeError)
             return BadRequest(new { error = scopeError });
         if (ModularCA.Shared.Utils.DnComponentSanitizer.HasControlCharacter(request.Description)
@@ -185,6 +186,8 @@ public class AdminKeyCeremonyController : ControllerBase
     /// invalid or reserved label, a name constraint <see cref="ModularCA.Shared.Utils.NameConstraintRules"/> refuses,
     /// or an intermediate's key that the parent's signing profile or the CA certificate profile does not list
     /// (<see cref="CaCreationService.EnsureProfilesAdmitCaKeyAsync"/>, with the list to change as <c>remediation</c>),
+    /// or a key the certificate policy forbids or has sunset for CA certificates
+    /// (<see cref="CaCreationService.EnsureCertPolicyAdmitsCaKey"/>),
     /// 409 for a label or name another CA has, 404 for a CA certificate profile outside the new
     /// CA's scope.
     /// </summary>
@@ -204,6 +207,7 @@ public class AdminKeyCeremonyController : ControllerBase
             return new BadRequestObjectResult(new { error = ncError });
         try
         {
+            caCreation.EnsureCertPolicyAdmitsCaKey(parameters.KeyAlgorithm, parameters.KeySize);
             await caCreation.EnsureNamingAsync(parameters.SubjectCN, parameters.Label);
             if (parameters.ParentCaId is Guid parentCaId)
             {
@@ -219,6 +223,10 @@ public class AdminKeyCeremonyController : ControllerBase
         catch (ModularCA.Shared.Errors.ProfileValidationException ex)
         {
             return new BadRequestObjectResult(new { error = ex.Message, code = ex.Code, remediation = ex.Remediation });
+        }
+        catch (ModularCA.Shared.Errors.CertificatePolicyViolationException ex)
+        {
+            return new BadRequestObjectResult(new { error = ex.Message, code = ex.Code });
         }
         catch (ModularCA.Shared.Errors.ResourceConflictException ex)
         {

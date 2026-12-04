@@ -43,6 +43,7 @@ export const adminNavSections: NavSection[] = [
             { name: 'Pending Requests', path: '/certificates/requests', icon: '✉', gate: CERT_VIEW, keywords: ['csr', 'approve', 'approval'] },
             { name: 'Cert Inventory', path: '/intel/inventory', icon: '⚐', gate: CERT_VIEW, keywords: ['health summary'] },
             { name: 'Compliance', path: '/intel/compliance', icon: '☑', gate: CA_MANAGE, keywords: ['findings', 'vulnerabilities'] },
+            { name: 'Post-Quantum Readiness', path: '/intel/post-quantum', icon: '⚛', gate: CERT_VIEW, keywords: ['pqc', 'quantum', 'classical', 'ml-dsa', 'composite', 'sunset', 'readiness report'] },
             { name: 'Expiry Calendar', path: '/certificates/expiry', icon: '☒', gate: CERT_VIEW, keywords: ['renewal', 'expiring'] },
         ]
     },

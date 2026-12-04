@@ -1,8 +1,9 @@
 /**
- * Algorithm Sunset Rules (Settings › Certificate Policy) as rows of an algorithm and a date.
- * Pure, so tests/modularca.web.tests covers it.
+ * Algorithm Sunset Rules (Settings › Certificate Policy) as rows of an algorithm, the certificates
+ * it applies to and a date. Pure, so tests/modularca.web.tests covers it.
  *
- * Stored as `ALG:YYYY-MM-DD` strings. CertPolicyService splits each at its last colon and compares
+ * Stored as `[SCOPE:]ALG:YYYY-MM-DD` strings; SCOPE is `CA` or `EndEntity`, and a rule with none
+ * applies to every certificate, as every rule did before scopes existed. The server splits each at its last colon and compares
  * ALG, ignoring case, with the request's key algorithm and size joined by a hyphen (`RSA-2048`,
  * `ECDSA-P-256`), its key algorithm alone (`RSA`, `Ed25519`, `ML-DSA-65`, a Composite ML-DSA name
  * such as the ones the CA form offers), or its signature algorithm (`SHA1withRSA`). From the date on, issuance is refused; in the 90 days before, it
@@ -12,12 +13,21 @@
 import type { RowTableColumn, TableRow } from '@shared/components/rowTable';
 import { filledRows } from '@shared/components/rowTable';
 import { isCompositeMlDsa } from '@shared/compositeMlDsa';
-import { POLICY_SIGNATURE_ALGORITHMS, policyAlgorithmLabel } from './settingsLists';
+import {
+    POLICY_RULE_SCOPES, POLICY_RULE_SCOPE_ALL, POLICY_SIGNATURE_ALGORITHMS, type PolicyRuleScope,
+    policyAlgorithmLabel, scopedAlgorithm, splitScopedAlgorithm,
+} from './settingsLists';
 
 export interface SunsetRow extends TableRow {
     algorithm: string;
+    /** '' for every certificate, `CA` or `EndEntity`. */
+    scope: string;
     date: string;
 }
+
+/** A row's scope as the server reads it: anything that is not one of the two scopes is all certificates. */
+const scopeOf = (row: Pick<SunsetRow, 'scope'>): PolicyRuleScope =>
+    POLICY_RULE_SCOPES.find((s) => s.value === row.scope)?.value ?? '';
 
 /** Key algorithm and size pairs, then key algorithms, then signature algorithms, as the server names them. */
 export const SUNSET_ALGORITHM_SUGGESTIONS: readonly string[] = [
@@ -63,16 +73,22 @@ export const sunsetRuleError = (rule: string): string | null => {
     if (!rule.trim()) return 'An algorithm sunset rule is empty.';
     const colon = rule.lastIndexOf(':');
     if (colon <= 0 || colon >= rule.length - 1) return `Sunset rule "${rule}" must be ALGORITHM:YYYY-MM-DD, e.g. RSA-2048:2030-01-01.`;
-    return validateSunsetAlgorithm(rule.slice(0, colon)) ?? validateSunsetDate(rule.slice(colon + 1));
+    const head = rule.slice(0, colon);
+    return validateSunsetAlgorithm(splitScopedAlgorithm(head)?.algorithm ?? head) ?? validateSunsetDate(rule.slice(colon + 1));
 };
 
-/** Rows from the stored rules, split at the last colon as the server splits them. */
+/**
+ * Rows from the stored rules, split at the last colon as the server splits them, and what stands
+ * before it into a scope and an algorithm. A head that is not `[SCOPE:]ALG` stays whole in the
+ * algorithm cell, where its colon is marked.
+ */
 export const sunsetRowsFromList = (list: readonly string[]): SunsetRow[] =>
     list.filter((r) => r.trim()).map((rule) => {
         const colon = rule.lastIndexOf(':');
-        return colon < 0
-            ? { algorithm: rule.trim(), date: '' }
-            : { algorithm: rule.slice(0, colon).trim(), date: rule.slice(colon + 1).trim() };
+        const head = (colon < 0 ? rule : rule.slice(0, colon)).trim();
+        // A rule with no date and a scope ("CA:RSA") reads as the algorithm "CA" missing its date, as it always would have.
+        const scoped = colon < 0 ? null : splitScopedAlgorithm(head);
+        return { algorithm: scoped?.algorithm ?? head, scope: scoped?.scope ?? '', date: colon < 0 ? '' : rule.slice(colon + 1).trim() };
     });
 
 export const SUNSET_COLUMNS: readonly RowTableColumn<SunsetRow>[] = [
@@ -81,9 +97,10 @@ export const SUNSET_COLUMNS: readonly RowTableColumn<SunsetRow>[] = [
         suggestions: SUNSET_ALGORITHM_SUGGESTIONS.map((value) => ({ value, label: policyAlgorithmLabel(value) })),
         validate: (v) => validateSunsetAlgorithm(v), warn: (v) => sunsetAlgorithmWarning(v),
     },
+    { key: 'scope', label: 'Applies to', kind: 'select', width: '13rem', placeholder: POLICY_RULE_SCOPE_ALL, options: POLICY_RULE_SCOPES },
     { key: 'date', label: 'Sunset date', kind: 'date', required: true, width: '11rem', validate: (v) => validateSunsetDate(v) },
 ];
 
-/** The rules to store: `ALG:YYYY-MM-DD` per filled row. */
+/** The rules to store: `[SCOPE:]ALG:YYYY-MM-DD` per filled row. */
 export const sunsetRowsToList = (rows: readonly SunsetRow[]): string[] =>
-    filledRows(rows, SUNSET_COLUMNS).map((r) => `${r.algorithm.trim()}:${r.date.trim()}`);
+    filledRows(rows, SUNSET_COLUMNS).map((r) => `${scopedAlgorithm(scopeOf(r), r.algorithm)}:${r.date.trim()}`);

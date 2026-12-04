@@ -370,6 +370,134 @@ public sealed class RemoteSignerWireTests
         Assert.Equal(publicKey, certificate.SignatureKey);
     }
 
+    /// <summary>A signer from before 0.4.7, as the node sees one: it has no call that re-wraps a stored key and answers UNIMPLEMENTED.</summary>
+    public class SignerBeforeTheStoredKeyRewrap : DispatchProxy
+    {
+        private ISigningService _inner = null!;
+
+        /// <summary>An older signer over <paramref name="inner"/>.</summary>
+        public static ISigningService Over(ISigningService inner)
+        {
+            var proxy = Create<ISigningService, SignerBeforeTheStoredKeyRewrap>();
+            ((SignerBeforeTheStoredKeyRewrap)(object)proxy)._inner = inner;
+            return proxy;
+        }
+
+        /// <inheritdoc />
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => targetMethod!.Name == nameof(ISigningService.RewrapStoredKeyAsync)
+                ? throw new RpcException(new Status(StatusCode.Unimplemented, "Method is unimplemented."))
+                : targetMethod.Invoke(_inner, args);
+    }
+
+    [Fact]
+    public async Task A_signer_that_predates_the_stored_key_rewrap_leaves_the_row_as_it_is_and_is_named_as_one_to_upgrade()
+    {
+        var world = SignerTestWorld.Create();
+        var leaf = new StoredKeyRef(StoredKeyHolder.Certificate, world["leaf"].Ref.CertificateId);
+        var context = new SigningContext("wire-test", SigningPurpose.StoredKeyRewrap, null, null);
+        byte[] Wrapped()
+        {
+            using var db = world.OpenDb();
+            return db.Certificates.Single(c => c.CertificateId == leaf.RowId).EncryptedAesForPrivateKey!;
+        }
+        var before = Wrapped();
+        await using var older = await HostedSigner.StartAsync(SignerBeforeTheStoredKeyRewrap.Over(HostedSigner.InProcessOver(world)));
+        using var client = older.Connect();
+
+        var ex = await Assert.ThrowsAsync<SigningRefusedException>(() => client.RewrapStoredKeyAsync(leaf, context));
+
+        Assert.Equal(SigningRefusalReason.OperationUnsupported, ex.Reason);
+        Assert.Contains("predates the re-wrap of stored keys", ex.Message);
+        Assert.Contains("Upgrade the signer", ex.Message);
+        Assert.Equal(before, Wrapped());
+        Assert.Equal(0, AuditRows(world));
+        Assert.True((await client.HealthAsync()).Unlocked);
+
+        // The same node in front of a current signer has the row moved; only the outcome crosses.
+        await using var current = await HostedSigner.StartAsync(world);
+        using var upgraded = current.Connect();
+        Assert.Equal(StoredKeyRewrapOutcome.Rewrapped, await upgraded.RewrapStoredKeyAsync(leaf, context));
+        Assert.Equal(StoredKeyRewrapOutcome.AlreadyCurrent, await upgraded.RewrapStoredKeyAsync(leaf, context));
+        Assert.NotEqual(before, Wrapped());
+    }
+
+    /// <summary>A holder that is no table, or a row id that is no GUID, never reaches the signer: the wire refuses it as bad input.</summary>
+    [Fact]
+    public void A_rewrap_request_that_names_no_table_or_no_row_is_bad_input()
+    {
+        var context = ModularCA.Signer.Wire.WireMapping.ToWire(new SigningContext("wire-test", SigningPurpose.StoredKeyRewrap, null, null));
+        Assert.Throws<ArgumentException>(() => ModularCA.Signer.Wire.WireMapping.StoredKeyFromWire(
+            new ModularCA.Signer.Wire.RewrapStoredKeyRequest { Holder = "Keystores", RowId = Guid.NewGuid().ToString("D"), Context = context }));
+        Assert.Throws<ArgumentException>(() => ModularCA.Signer.Wire.WireMapping.StoredKeyFromWire(
+            new ModularCA.Signer.Wire.RewrapStoredKeyRequest { Holder = "Certificate", RowId = "not-a-row", Context = context }));
+        Assert.Throws<ArgumentException>(() => ModularCA.Signer.Wire.WireMapping.FromWire(
+            new ModularCA.Signer.Wire.RewrapStoredKeyResponse { Outcome = "Exported" }));
+
+        var id = Guid.NewGuid();
+        var wire = ModularCA.Signer.Wire.WireMapping.ToWire(new StoredKeyRef(StoredKeyHolder.CertificateRequest, id),
+            new SigningContext("wire-test", SigningPurpose.StoredKeyRewrap, null, null));
+        Assert.Equal("CertificateRequest", wire.Holder);
+        Assert.Equal(new StoredKeyRef(StoredKeyHolder.CertificateRequest, id), ModularCA.Signer.Wire.WireMapping.StoredKeyFromWire(wire));
+        Assert.Equal("StoredKeyRewrap", wire.Context.Purpose);
+    }
+
+    /// <summary>A signer from before 0.4.7, as the node sees one: it has no call that re-seals a secret and answers UNIMPLEMENTED.</summary>
+    public class SignerBeforeTheSecretReseal : DispatchProxy
+    {
+        private ISigningService _inner = null!;
+
+        /// <summary>An older signer over <paramref name="inner"/>.</summary>
+        public static ISigningService Over(ISigningService inner)
+        {
+            var proxy = Create<ISigningService, SignerBeforeTheSecretReseal>();
+            ((SignerBeforeTheSecretReseal)(object)proxy)._inner = inner;
+            return proxy;
+        }
+
+        /// <inheritdoc />
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => targetMethod!.Name == nameof(ISigningService.ResealSecretAsync)
+                ? throw new RpcException(new Status(StatusCode.Unimplemented, "Method is unimplemented."))
+                : targetMethod.Invoke(_inner, args);
+    }
+
+    /// <summary>
+    /// A node in front of a signer that predates the re-seal: the call is refused as one the
+    /// signer does not have, the legacy envelope still opens through that signer, and the same
+    /// node in front of a current signer gets the envelope back sealed under version 3.
+    /// </summary>
+    [Fact]
+    public async Task A_signer_that_predates_the_secret_reseal_still_opens_the_secret_and_is_named_as_one_to_upgrade()
+    {
+        var world = SignerTestWorld.Create();
+        var secret = "a-cmp-pbmac-shared-secret-0123456789"u8.ToArray();
+        var legacy = ModularCA.Tests.TestUtils.LegacySealedSecret.Seal(SecretKind.CmpSharedSecret,
+            world["ca-rsa"].Certificate, world["ca-rsa"].PrivateKeyPkcs8, secret);
+        var resealing = new SigningContext("wire-test", SigningPurpose.SecretReseal, null, null);
+        var cmp = new SigningContext("wire-test", SigningPurpose.Cmp, null, null);
+        await using var older = await HostedSigner.StartAsync(SignerBeforeTheSecretReseal.Over(HostedSigner.InProcessOver(world)));
+        using var client = older.Connect();
+
+        var ex = await Assert.ThrowsAsync<SigningRefusedException>(() => client.ResealSecretAsync(legacy, null, resealing));
+
+        Assert.Equal(SigningRefusalReason.OperationUnsupported, ex.Reason);
+        Assert.Contains("predates the re-seal of secrets", ex.Message);
+        Assert.Contains("Upgrade the signer", ex.Message);
+        Assert.Equal(0, AuditRows(world));
+        Assert.Equal(secret, await client.UnwrapSecretAsync(legacy, cmp));
+
+        await using var current = await HostedSigner.StartAsync(world);
+        using var upgraded = current.Connect();
+        var resealed = await upgraded.ResealSecretAsync(legacy, null, resealing);
+        Assert.True(resealed.Resealed);
+        Assert.Equal(WrappedSecretEnvelope.Version3, WrappedSecretEnvelope.VersionOf(resealed.Wrapped));
+        Assert.Equal(secret, await upgraded.UnwrapSecretAsync(resealed.Wrapped, cmp));
+        var again = await upgraded.ResealSecretAsync(resealed.Wrapped, null, resealing);
+        Assert.False(again.Resealed);
+        Assert.Equal(resealed.Wrapped, again.Wrapped);
+    }
+
     /// <summary>
     /// A signer from before the SSH keystore, as the import of a key file meets one: it has the
     /// import call, and cannot read a context whose purpose it has never heard of, which its

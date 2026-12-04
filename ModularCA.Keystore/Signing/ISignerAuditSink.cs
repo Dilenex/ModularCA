@@ -14,10 +14,10 @@ namespace ModularCA.Keystore.Signing;
 /// <param name="Algorithm">The signature algorithm, for a signature.</param>
 /// <param name="Allowed">Whether policy allowed the operation.</param>
 /// <param name="Reason">The refusal reason, or null when allowed.</param>
-/// <param name="DataHash">SHA-256 over what was signed, for a signature; for a wrap or an unwrap, over the wrapped blob, never over the secret.</param>
+/// <param name="DataHash">SHA-256 over what was signed, for a signature; for a wrap or an unwrap, over the wrapped blob, never over the secret; for a re-wrap of a stored key, over the wrapped content key its row holds.</param>
 /// <param name="SecretKind">What kind of secret a wrap or an unwrap was for, including a refused one; null for every other operation.</param>
-/// <param name="WrappingKeyId">The id of the key that wrapped, or was asked to unwrap, as the blob names it: lower-case hex. Null for every other operation.</param>
-/// <param name="Summary">What a <c>SignSsh</c> decision was asked to certify, as <see cref="SshAuditSummary"/> writes it. Null for every other operation.</param>
+/// <param name="WrappingKeyId">The id of the key that wrapped, or was asked to unwrap, as the blob names it, or of the CA key a re-wrapped stored key is bound to: lower-case hex. Null for every other operation.</param>
+/// <param name="Summary">What a <c>SignSsh</c> decision was asked to certify, as <see cref="SshAuditSummary"/> writes it, or the row a <c>RewrapStoredKey</c> decision was about. Null for every other operation.</param>
 public sealed record SignerDecision(
     DateTime At,
     string Operation,

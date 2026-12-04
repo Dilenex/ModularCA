@@ -80,8 +80,20 @@ internal sealed class SignerTestWorld
         audit ??= new ModularCA.Keystore.Signing.DatabaseSignerAuditSink(Scopes);
         var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger<ModularCA.Keystore.Signing.InProcessSigningService>.Instance;
         return Files != null
-            ? Files.Bootstrap.CreateSigner(Files.Directory, Files.YamlPath, Scopes, audit, logger, keyWrapping: null, failClosedOnAuditFailure)
-            : new ModularCA.Keystore.Signing.InProcessSigningService(Keystore, Scopes, audit, Persistence, logger, unlocked: true, failClosedOnAuditFailure: failClosedOnAuditFailure);
+            ? Files.Bootstrap.CreateSigner(Files.Directory, Files.YamlPath, Scopes, audit, logger, KeyWrapping, failClosedOnAuditFailure)
+            : new ModularCA.Keystore.Signing.InProcessSigningService(Keystore, Scopes, audit, Persistence, logger, unlocked: true,
+                keyWrapping: KeyWrapping, failClosedOnAuditFailure: failClosedOnAuditFailure);
+    }
+
+    /// <summary>The secondary passphrase every signer of a test world derives stored-key wraps from.</summary>
+    public static readonly byte[] KeyWrappingPassphrase = "signer-test-secondary-passphrase"u8.ToArray();
+
+    /// <summary>The provider of <see cref="KeyWrappingPassphrase"/>, as the signer takes it.</summary>
+    public static ModularCA.Shared.Interfaces.IKeyWrappingPassphraseProvider KeyWrapping { get; } = new FixedKeyWrapping(KeyWrappingPassphrase);
+
+    private sealed class FixedKeyWrapping(byte[] passphrase) : ModularCA.Shared.Interfaces.IKeyWrappingPassphraseProvider
+    {
+        public byte[] GetPassphrase() => passphrase;
     }
 
     /// <summary>
@@ -217,13 +229,13 @@ internal sealed class SignerTestWorld
                 db.Certificates.Add(CertificateRow(m));
 
             // The leaf's key is stored on its row the way the node stored end-entity keys before
-            // re-download ended: wrapped under the issuing CA's public key, with that CA's serial
-            // recorded so the signer can find the key that unwraps it.
+            // re-download ended: wrapped with RSA-OAEP under the issuing CA's public key, with that
+            // CA's serial recorded so the signer can find the key that unwraps it, and no wrap marker.
             var leafRow = db.Certificates.Local.Single(c => c.CertificateId == leaf.Id);
-            var wrap = KeyEncryptionUtil.EncryptPrivateKey(caRsa.KeyPair.Public, leaf.KeyPair.Private);
-            leafRow.EncryptedAesForPrivateKey = wrap.aesKeyEncrypted;
-            leafRow.AesKeyEncryptionIv = wrap.iv;
-            leafRow.EncryptedPrivateKey = wrap.encryptedPrivateKey;
+            var wrap = LegacyStoredKeyWrap.RsaOaep(caRsa.KeyPair.Public, leaf.KeyPair.Private);
+            leafRow.EncryptedAesForPrivateKey = wrap.WrappedKey;
+            leafRow.AesKeyEncryptionIv = wrap.Iv;
+            leafRow.EncryptedPrivateKey = wrap.Ciphertext;
             leafRow.EncryptionCertSerialNumber = CertificateUtil.FormatSerialNumber(caRsa.Certificate.SerialNumber);
 
             db.CertificateAuthorities.Add(new CertificateAuthorityEntity

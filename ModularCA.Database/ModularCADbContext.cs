@@ -25,6 +25,22 @@ public partial class ModularCADbContext : DbContext
     /// </summary>
     private const string XminShadowProperty = "xmin";
 
+    /// <summary>
+    /// The rows of <c>Certificates</c> and <c>CertificateRequests</c> that hold a stored key
+    /// whose wrap has no marker: what the two partial indexes cover and the start-time re-wrap
+    /// asks for.
+    /// </summary>
+    private const string StoredKeyAwaitingRewrapFilter = "\"EncryptedAesForPrivateKey\" IS NOT NULL AND \"PrivateKeyWrap\" IS NULL";
+
+    /// <summary>The bulk reissue runs that hold their source CA (<see cref="BulkReissueStates.Active"/>).</summary>
+    private const string BulkReissueActiveFilter = "\"State\" IN ('Running', 'Canceling')";
+
+    /// <summary>The bulk reissue rows a worker has something to do for: a plan to compute, a run to continue or to end.</summary>
+    private const string BulkReissueWorkFilter = "\"State\" IN ('Planning', 'Running', 'Canceling')";
+
+    /// <summary>The certificates of a bulk reissue its run has not reached yet.</summary>
+    private const string BulkReissuePendingFilter = "\"Plan\" = 'WouldReissue' AND \"Outcome\" IS NULL";
+
     /// <summary>Constructs the context over <paramref name="options"/>.</summary>
     public ModularCADbContext(DbContextOptions<ModularCADbContext> options) : base(options)
     {
@@ -204,6 +220,12 @@ public partial class ModularCADbContext : DbContext
     /// <summary>The times this instance found itself running from an earlier or copied state; the unacknowledged ones are the standing notice.</summary>
     public DbSet<InstanceContinuityEventEntity> InstanceContinuityEvents { get; set; }
 
+    /// <summary>The bulk reissues of a CA's certificates: each row is a plan and, once started, its run.</summary>
+    public DbSet<BulkReissueRunEntity> BulkReissueRuns { get; set; }
+
+    /// <summary>What a bulk reissue's plan said about each certificate and what its run did with it.</summary>
+    public DbSet<BulkReissueItemEntity> BulkReissueItems { get; set; }
+
     /// <summary>
     /// Applies the model-wide conventions that are not entity-specific.
     /// <para>
@@ -291,10 +313,20 @@ public partial class ModularCADbContext : DbContext
                   .WithMany()
                   .HasForeignKey(c => c.RequestProfileId)
                   .OnDelete(DeleteBehavior.SetNull);
+            // The stored keys the start-time re-wrap has still to look at: empty on an install
+            // that has none, so the query every start makes costs nothing.
+            entity.HasIndex(c => c.Id)
+                  .HasFilter(StoredKeyAwaitingRewrapFilter)
+                  .HasDatabaseName("IX_CertificateRequests_StoredKeyAwaitingRewrap");
         });
         modelBuilder.Entity<CertificateEntity>(c =>
         {
             c.HasIndex(c => new { c.SerialNumber, c.Issuer }).IsUnique();
+
+            // As on CertificateRequests: the rows whose stored key has no wrap marker yet.
+            c.HasIndex(c => c.CertificateId)
+                .HasFilter(StoredKeyAwaitingRewrapFilter)
+                .HasDatabaseName("IX_Certificates_StoredKeyAwaitingRewrap");
 
             // Full-column index. This was a 255-character prefix index under MySQL, because
             // SubjectDN was widened from 255 to 1024 (see CertificateEntity.SubjectDnMaxLength)
@@ -437,6 +469,32 @@ public partial class ModularCADbContext : DbContext
                   .WithMany()
                   .HasForeignKey(e => e.CertificateId)
                   .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<BulkReissueRunEntity>(entity =>
+        {
+            entity.HasIndex(e => new { e.SourceCaId, e.CreatedAt });
+            // One run at a time for a source CA, decided by the database whichever node asks.
+            entity.HasIndex(e => e.SourceCaId)
+                  .IsUnique()
+                  .HasFilter(BulkReissueActiveFilter)
+                  .HasDatabaseName("IX_BulkReissueRuns_OneActivePerSourceCa");
+            // What the worker looks for at every poll: empty unless a plan or a run is under way.
+            entity.HasIndex(e => e.CreatedAt)
+                  .HasFilter(BulkReissueWorkFilter)
+                  .HasDatabaseName("IX_BulkReissueRuns_Work");
+        });
+        modelBuilder.Entity<BulkReissueItemEntity>(entity =>
+        {
+            entity.HasKey(e => new { e.RunId, e.CertificateId });
+            entity.HasOne(e => e.Run)
+                  .WithMany(r => r.Items)
+                  .HasForeignKey(e => e.RunId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            // The rows a run has still to reach, in the order it reaches them.
+            entity.HasIndex(e => new { e.RunId, e.CertificateId })
+                  .HasFilter(BulkReissuePendingFilter)
+                  .HasDatabaseName("IX_BulkReissueItems_Pending");
         });
 
         modelBuilder.Entity<InstanceContinuityEventEntity>().HasIndex(e => e.AcknowledgedAt);
