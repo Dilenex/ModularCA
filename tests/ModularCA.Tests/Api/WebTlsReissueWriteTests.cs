@@ -64,7 +64,8 @@ public sealed class WebTlsReissueWriteTests
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var result = targetMethod!.Invoke(_inner, args);
-            if (targetMethod.Name == nameof(ICertificateIssuanceService.IssueCertificateAsync) && result is Task<IssuanceResult> issuing)
+            if (targetMethod.Name is nameof(ICertificateIssuanceService.IssueCertificateAsync) or nameof(ICertificateIssuanceService.IssueWebTlsCertificateAsync)
+                && result is Task<IssuanceResult> issuing)
                 return Swap(issuing);
             return result;
         }
@@ -214,5 +215,34 @@ public sealed class WebTlsReissueWriteTests
         Assert.Equal(configBefore, Hash(w.ConfigYamlPath));
         Assert.Equal(["api-tls.pfx", "api-tls.pfx.bak", "config.yaml"], w.ConfigFiles());
         Assert.Equal(earlierFile, File.ReadAllBytes(w.PfxPath + ".bak"));
+    }
+
+    /// <summary>
+    /// A scheduled renewal of an ML-DSA console certificate keeps its parameter set, and goes into
+    /// service only where this server presents it in a test handshake. Where it cannot (as on the
+    /// Windows host this was written on), the renewal fails, which the job logs and notifies, and
+    /// the file and the certificate in service are as they were.
+    /// </summary>
+    [Fact]
+    public async Task A_scheduled_renewal_keeps_an_ml_dsa_key_and_puts_it_in_service_only_where_it_can_be_presented()
+    {
+        using var w = await WebTlsWorld.CreateAsync("ML-DSA-65", 0);
+        var earlierFile = File.ReadAllBytes(w.PfxPath);
+        var serving = w.ServingSerial;
+
+        await w.RenewalJob().RunAsync(CancellationToken.None);
+
+        var renewal = w.World.Db.CertificateRequests.OrderByDescending(r => r.SubmittedAt).First();
+        Assert.Equal("ML-DSA-65", renewal.KeyAlgorithm);
+        if (w.ServingSerial == serving)
+        {
+            Assert.Equal(earlierFile, File.ReadAllBytes(w.PfxPath));
+            Assert.Equal(["api-tls.pfx", "config.yaml"], w.ConfigFiles());
+        }
+        else
+        {
+            Assert.True(ModularCA.Core.Services.WebTlsCertificateFile.HasPostQuantumKey(w.Provider.GetCertificate()!));
+            Assert.Equal(earlierFile, File.ReadAllBytes(w.PfxPath + ".bak"));
+        }
     }
 }

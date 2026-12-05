@@ -760,7 +760,11 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// (<c>BootstrapCertCreator.EnsureWebTlsSansSupported</c>), as is a request that does not
     /// answer <c>admin.multipleAdministrators</c>: false starts key ceremonies off for the
     /// instance and the first space and allows self-approval, true starts ceremonies on and
-    /// self-approval off.
+    /// self-approval off. With <c>pqcOnly</c> true, what PQC Only refuses (an explicit classical
+    /// default key family, a root key that is not post-quantum, a Web TLS key that is neither
+    /// post-quantum nor RSA or ECDSA, SCEP or MSAE turned on) is refused with 400 and its
+    /// <c>MCA-POL</c> code before any setup work, and a root key left out is ML-DSA-65
+    /// (<see cref="ModularCA.Bootstrap.PqcOnlySetup.PrepareSetupRequest"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("initialize")]
@@ -797,14 +801,18 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
             try
             {
                 ModularCA.Bootstrap.BootstrapCertCreator.EnsureRootLabelUsable(request.RootCa.CommonName);
+                // PQC Only: its refusals, then its defaults (a root key left out is ML-DSA-65).
+                if (request.PqcOnly)
+                    ModularCA.Bootstrap.BootstrapInputSections.EnsureSetupSectionsPresent(request);
+                ModularCA.Bootstrap.PqcOnlySetup.PrepareSetupRequest(request);
                 // A new CA's RSA key is at least 3072 bits; refused before anything is built.
                 ModularCA.Bootstrap.BootstrapCertCreator.EnsureRootKeyAcceptable(
                     request.RootCa.Algorithm,
                     ModularCA.Shared.Models.Setup.SetupKeySizeParser.ParseToInt(request.RootCa.Algorithm, request.RootCa.KeySize));
             }
-            catch (ModularCA.Shared.Errors.ConfigurationValidationException ex)
+            catch (ModularCA.Shared.Errors.RequestValidationException ex)
             {
-                return BadRequest(new { error = ex.Message });
+                return BadRequest(new { error = string.IsNullOrEmpty(ex.Remediation) ? ex.Message : $"{ex.Message} {ex.Remediation}", code = ex.Code });
             }
 
             // Check the administrator password against the policy BEFORE any destructive setup

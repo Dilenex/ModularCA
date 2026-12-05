@@ -64,11 +64,14 @@ namespace ModularCA.Core.Services
         /// (<see cref="EnsureUsagesInCatalogAsync"/>, <see cref="ErrorCodes.CertProfileUsageNotInCatalog"/>).
         /// An end-entity profile whose key usages, after inheritance, leave every key it allows
         /// nothing it can perform is refused (<see cref="CertProfileKeyUsageCheck"/>,
-        /// <see cref="ErrorCodes.KeyUsageUnusableForKey"/>).
+        /// <see cref="ErrorCodes.KeyUsageUnusableForKey"/>). In a scope in PQC Only mode, a classical
+        /// key or signature algorithm, or an empty key list on a profile that inherits nothing, is
+        /// refused (<see cref="PqcOnly.PqcOnlyProfileRule"/>, <see cref="ErrorCodes.PqcOnlyProfileClassical"/>).
         /// </summary>
         public async Task<CertProfileDto> CreateAsync(CreateCertProfileRequest request, Guid? spaceId = null, Func<Guid?, Guid?, bool>? parentAllowed = null)
         {
             await EnsureParentAllowedAsync(request.InheritsFromId, null, spaceId, request.CertificateAuthorityId, parentAllowed);
+            await EnsurePqcOnlyAdmitsAsync(request, null, spaceId);
             EnsureExpiryWarningsValid(request);
             await EnsureUsagesInCatalogAsync(request, null);
             var profile = new CertProfileEntity
@@ -114,7 +117,10 @@ namespace ModularCA.Core.Services
         /// <see cref="ErrorCodes.CertProfileUsageNotInCatalog"/>). An update that would leave the
         /// key usages, after inheritance, with nothing any key the profile allows can perform is
         /// refused (<see cref="EnsureKeyUsagesUsableAsync"/>, <see cref="ErrorCodes.KeyUsageUnusableForKey"/>);
-        /// a profile stored that way is refused until its usages or its keys are changed.
+        /// a profile stored that way is refused until its usages or its keys are changed. In a scope in
+        /// PQC Only mode, an update that adds a classical key or signature algorithm, or that binds a
+        /// profile with classical entries to a CA of such a scope, is refused
+        /// (<see cref="PqcOnly.PqcOnlyProfileRule"/>, <see cref="ErrorCodes.PqcOnlyProfileClassical"/>).
         /// </summary>
         /// <returns>How many certificates had their expiry warning instants re-computed.</returns>
         public async Task<int> UpdateAsync(Guid id, UpdateCertProfileRequest request, Func<Guid?, Guid?, bool>? parentAllowed = null)
@@ -124,6 +130,7 @@ namespace ModularCA.Core.Services
             if (request.InheritsFromId != profile.InheritsFromId || request.CertificateAuthorityId != profile.CertificateAuthorityId)
                 await EnsureParentAllowedAsync(request.InheritsFromId, id, profile.SpaceId, request.CertificateAuthorityId, parentAllowed);
             await EnsureUsesSurviveAsync(profile, request);
+            await EnsurePqcOnlyAdmitsAsync(request, profile, profile.SpaceId);
             EnsureExpiryWarningsValid(request);
             await EnsureUsagesInCatalogAsync(request, profile);
             await EnsureKeyUsagesUsableAsync(profile, request);
@@ -220,6 +227,26 @@ namespace ModularCA.Core.Services
             };
             if (await CertProfileKeyUsageCheck.RefusalAsync(_db, changed) is { } unusable)
                 throw unusable;
+        }
+
+        /// <summary>
+        /// Applies the PQC Only save rule (<see cref="PqcOnly.PqcOnlyProfileRule"/>) to a create
+        /// (<paramref name="existing"/> null) or an update. A profile whose owning scope changes (it
+        /// is bound to a CA of another scope) is judged as new to the scope it moves into, every
+        /// classical entry counting as added. A profile that inherits is not refused for an empty key
+        /// list: its keys are its parent's.
+        /// </summary>
+        private async Task EnsurePqcOnlyAdmitsAsync(CreateCertProfileRequest request, CertProfileEntity? existing, Guid? spaceId)
+        {
+            var rule = new PqcOnly.PqcOnlyProfileRule(_db);
+            var owner = await rule.CertProfileOwnerAsync(request.CertificateAuthorityId, spaceId);
+            var stays = existing != null && await rule.CertProfileOwnerAsync(existing.CertificateAuthorityId, existing.SpaceId) == owner;
+            var inherits = request.InheritanceEnabled && request.InheritsFromId != null;
+            await rule.EnsureSaveAsync("certificate profile", request.Name, owner, isNew: existing == null && !inherits,
+            [
+                new("key algorithms", stays ? existing!.AllowedKeyAlgorithms : null, request.AllowedKeyAlgorithms),
+                new("signature algorithms", stays ? existing!.AllowedSignatureAlgorithms : null, request.AllowedSignatureAlgorithms),
+            ]);
         }
 
         /// <summary>Copies the expiry warning settings of <paramref name="request"/> onto <paramref name="profile"/>, blank windows as null.</summary>

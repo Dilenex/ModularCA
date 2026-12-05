@@ -16,11 +16,26 @@ CA:
   # becomes the CertPolicy.DefaultKeyFamily setting, which the console's Settings page changes.
   # It decides the root key only when Algorithm is left out: then the root is RSA 4096 with
   # Classical and ML-DSA-65 with PostQuantum. An Algorithm given above is used as given.
-  # With a post-quantum root, no browser can validate the console's own certificate, and on
-  # Windows certificate sign-in and mutual TLS do not complete. A classical certificate for the
-  # console has to come from somewhere else.
+  # With a post-quantum root, few browsers can open the console: Edge on Windows 11 did under an
+  # ML-DSA root, Firefox did not, and SLH-DSA and composite roots are untested. On Windows,
+  # certificate sign-in and mutual TLS do not complete.
   DefaultKeyFamily: Classical
   ValidityYears: 10
+  # PQC Only for the whole instance from setup on: every CA must have a post-quantum key under
+  # post-quantum CAs, and every certificate a post-quantum key. SecurityPolicy.PqcOnlySince is set
+  # to the time the bootstrap begins, and the profiles setup makes list post-quantum algorithms only
+  # (ML-DSA, SLH-DSA, Composite ML-DSA), except that the Web TLS profile and the root's signing
+  # profile keep RSA and ECDSA for the console certificate. An "Encryption (ML-KEM)" certificate
+  # profile and an "Encryption Key (ML-KEM)" request profile are added for encryption keys. SCEP is
+  # not set up and MSAE starts off.
+  # With it, leave Algorithm out for an ML-DSA-65 root (or name ML-DSA, SLH-DSA or a composite) and
+  # DefaultKeyFamily out (it is then PostQuantum). These are refused before anything is changed:
+  # DefaultKeyFamily: Classical, a classical Algorithm, Features.SCEP or Features.MSAE set to true,
+  # and an HttpsApi.KeyAlgorithm that is neither ML-DSA nor RSA or ECDSA. A console certificate with
+  # an RSA or ECDSA key is the mode's one exception; one with an ML-DSA key needs none. The
+  # console's Settings can turn the mode off later, through a ceremony unless a system
+  # super-administrator does it.
+  # PqcOnly: true
 
 SigningProfile:
   Name: "default"
@@ -109,3 +124,10 @@ HttpsApi:
     - "IP:::1"
   Port: 8443
   ValidityDays: 397
+  # The key of the console's own certificate, issued at the first start: ECDSA (KeySize 256, 384 or
+  # 521), RSA (2048 to 8192) or ML-DSA-44, ML-DSA-65 or ML-DSA-87. Left out, it is ECDSA P-256.
+  # Only some browsers open the console over an ML-DSA certificate: Edge on Windows 11 was seen to,
+  # Firefox was not. If locked out, move config/api-tls.pfx aside on the host and restart for an
+  # ECDSA certificate.
+  # KeyAlgorithm: ECDSA
+  # KeySize: 256

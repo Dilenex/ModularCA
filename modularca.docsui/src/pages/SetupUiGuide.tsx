@@ -180,9 +180,10 @@ export default function SetupUiGuide() {
                     <li><strong>Validity Period (years):</strong> Root CA certificate lifetime (default: 25 years)</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
-                    The step warns beside Ed25519, ML-DSA and SLH-DSA that browsers do not accept such a
-                    root, and beside Composite ML-DSA that it is experimental and that no browser or mainstream TLS
-                    stack validates it. Where this server&apos;s platform cannot check a certificate chain signed with
+                    The step warns beside Ed25519 that browsers do not accept such a root, beside ML-DSA that
+                    few browsers do (Edge on Windows 11 was seen to, Firefox was not), beside SLH-DSA that no
+                    browser has been tested with one, and beside Composite ML-DSA that it is experimental and has
+                    not been tested in any browser. Where this server&apos;s platform cannot check a certificate chain signed with
                     the chosen algorithm, it also says that certificate sign-in and mTLS will refuse every
                     certificate issued under that root. On Windows that is the case for Ed25519. Neither
                     warning stops the wizard.
@@ -213,16 +214,39 @@ export default function SetupUiGuide() {
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Under a composite root the system signing CA, the root&apos;s OCSP responder and its timestamp signer get ML-DSA keys of the composite&apos;s level (ML-DSA-65 under MLDSA65), not composite keys</li>
                     <li>Under any root whose key is not RSA, a composite with an RSA half included, the root CA starts with SCEP off. SCEP has no post-quantum path; use EST or CMP</li>
-                    <li>The instance&apos;s own web certificate is issued by this root at the first start (see Step 7), so the choice made here decides whether browsers accept the console&apos;s certificate</li>
+                    <li>The instance&apos;s own web certificate is issued by this root at the first start (see Step 7), so the choice made here decides which browsers accept the console&apos;s certificate</li>
                 </ul>
-                <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r">
+                <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
                     <p className="text-ink text-sm">
-                        <span className="font-semibold">Warning:</span> No browser and no mainstream TLS stack
-                        validates a certificate chain under an ML-DSA, SLH-DSA or composite root, and a client that
-                        does not know the composite algorithm cannot check the certificate at all. Choose such a
+                        <span className="font-semibold">Warning:</span> Few browsers validate a chain under an
+                        ML-DSA root, and none has been tested with an SLH-DSA or composite root. Choose such a
                         root only for a test instance or for clients you have tested.
                     </p>
                 </div>
+                <h3 className="text-lg font-semibold text-ink mb-2">PQC Only for the whole instance</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    New in 0.4.7. The first box under Key Configuration puts the whole instance in PQC Only
+                    mode from setup on: every CA must have a post-quantum key under post-quantum CAs, and
+                    certificates must have post-quantum keys (ML-DSA, SLH-DSA, Composite ML-DSA, and ML-KEM for
+                    an encryption certificate). Ticking it ticks &ldquo;Default to post-quantum keys&rdquo; and
+                    locks it, selects ML-DSA-65 for the root, and leaves only ML-DSA, SLH-DSA and Composite
+                    ML-DSA in the Key Algorithm list. It is sent as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">pqcOnly</code>, and the review shows it.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>The instance is in the mode from the moment setup begins, before the root is made, so every certificate setup makes falls in it</li>
+                    <li>The profiles setup makes list only ML-DSA, SLH-DSA and Composite ML-DSA, with no key sizes. Two keep RSA and ECDSA, for the console certificate alone: the Web TLS Certificate Profile and the root&apos;s signing profile</li>
+                    <li>An encryption certificate profile, &ldquo;Encryption (ML-KEM)&rdquo; (keyEncipherment, emailProtection, ML-KEM-768 and ML-KEM-1024, at most a year), and a request profile, &ldquo;Encryption Key (ML-KEM)&rdquo;, that defaults to it, for the console and the API</li>
+                    <li>SCEP is not set up (no request profile, no protocol row for the root) and Windows autoenrollment starts off: the Security step greys both out</li>
+                    <li>The system signing CA and the root&apos;s OCSP responder and timestamp signer get the root&apos;s algorithm, ML-DSA of the composite&apos;s level under a composite root, so they are post-quantum as well</li>
+                    <li>SSH CAs sign nothing while the whole instance is in the mode, and none can be created</li>
+                    <li>The mode can be turned off later in the admin console, in Settings, through a ceremony unless a system super-administrator does it</li>
+                </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    The server refuses what the mode refuses, with an <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MCA-POL</code> code,
+                    before any setup work: an explicit <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">rootCa.defaultKeyFamily</code> of
+                    Classical and a root key that is not post-quantum (MCA-POL-002), a console key that is
+                    neither post-quantum nor RSA or ECDSA (MCA-POL-002), and SCEP or MSAE turned on (MCA-POL-004).
+                </p>
             </section>
 
             {/* Step 4: Admin */}
@@ -282,7 +306,9 @@ export default function SetupUiGuide() {
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     These switches are for the whole instance. SCEP runs only on a CA whose key is RSA, so
-                    with any other root key the root CA starts with SCEP off, whatever is ticked here.
+                    with any other root key the root CA starts with SCEP off, whatever is ticked here. With
+                    PQC Only chosen in Step 3, SCEP and MSAE cannot be ticked: SCEP is not set up, and MSAE
+                    starts off and can be turned on later in the CA&apos;s protocol settings.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     Ticking ACME asks one more question: <strong>Will ACME clients be on a private
@@ -372,27 +398,47 @@ export default function SetupUiGuide() {
                     <li><strong>SLH-DSA (FIPS 205):</strong> 128f, 128s, 192f, 192s, 256f, 256s (post-quantum)</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
-                    Choose ECDSA or RSA unless you are testing. Post-quantum web TLS may not be supported
-                    yet: most browsers and clients refuse an ML-DSA or SLH-DSA server certificate, and some
-                    hosts cannot load an Ed25519 or SLH-DSA key, so the console may be unreachable. The wizard
-                    warns when one is chosen. After setup, a reissue or renewal of this certificate uses
-                    ECDSA or RSA only.
+                    Choose ECDSA or RSA for a console every browser must open. Only some browsers open the
+                    console over an ML-DSA certificate: Edge on Windows 11 was seen to, Firefox was not (see the
+                    Overview for the versions). No browser has been tested with an SLH-DSA server certificate, and
+                    some hosts cannot load an Ed25519 or SLH-DSA key, so the console may be unreachable. The wizard
+                    warns when one of these is chosen. After setup, a reissue may choose ECDSA, RSA or ML-DSA; a
+                    scheduled renewal keeps an RSA, ECDSA or ML-DSA key and replaces any other with ECDSA P-256.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Locked out over an ML-DSA console certificate: on the host, move{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/api-tls.pfx</code> aside and
+                    restart. The instance starts on a temporary certificate and issues a replacement with an ECDSA
+                    P-256 key, with the subject, names and lifetime of the last console certificate. A replacement
+                    issued at start never keeps an ML-DSA key.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     The step looks only at this certificate&apos;s own key. It does not look at the root CA&apos;s
                     algorithm and gives no warning about it. The certificate is issued by the root CA at the first
                     start, so under an ML-DSA, SLH-DSA or Composite ML-DSA root its chain is post-quantum whatever
-                    key is chosen here, and browsers will not accept it. Until it is issued the instance serves a
+                    key is chosen here, and only some browsers accept it. Until it is issued the instance serves a
                     temporary self-signed certificate. For a post-quantum chain the instance also tests whether this
-                    server&apos;s TLS stack can present the certificate; where it cannot, the certificate is not put in
-                    service, the temporary one stays, and the server log says why.
+                    server&apos;s TLS stack can present the certificate, and for a post-quantum key it presents it once
+                    in a test handshake over loopback; where either fails, the certificate is not put in service,
+                    the temporary one stays, and the server log says why.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     On Windows, as measured on Windows 11 (Schannel, .NET 10), a TLS handshake fails inside the
                     operating system&apos;s TLS stack when the peer&apos;s certificate is signed by an ML-DSA or
-                    composite CA. Linux is unmeasured. For a console that browsers accept, choose an RSA or ECDSA
-                    root in Step 3; a composite root can be created afterwards in the admin console.
+                    composite CA. On Linux an instance served its console over an ML-DSA chain (see the
+                    Overview); mutual TLS and certificate sign-in there are unmeasured. For a console that every
+                    browser accepts, choose an RSA or ECDSA root in Step 3; a composite root can be created afterwards in the admin console.
                 </p>
+                <h3 className="text-lg font-semibold text-ink mb-2">Under PQC Only</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    With PQC Only chosen in Step 3, the step says in one notice what the mode makes of the key
+                    chosen, and the review repeats it. The certificate is issued at the first start with that key either way.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>ECDSA or RSA:</strong> the mode&apos;s one named exception. The certificate is issued and listed as the exception in the readiness report</li>
+                    <li><strong>ML-DSA or SLH-DSA:</strong> inside the mode; it needs no exception and is judged like any other certificate. The browser warnings above still apply</li>
+                    <li><strong>Ed25519:</strong> neither, so the mode would refuse to issue it: the step does not go on, and the server refuses it with MCA-POL-002. Without the mode it is issued as before</li>
+                </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">Validity</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Validity (days):</strong> Certificate lifetime (default: 397 — CA/Browser Forum maximum for publicly-trusted TLS)</li>
@@ -423,7 +469,7 @@ export default function SetupUiGuide() {
                     <li>The system signing CA is created: a self-signed root of its own, which signs the instance&apos;s keystore files and is not part of the CA hierarchy</li>
                     <li>The Web TLS certificate is issued by the root CA, at the first start after setup</li>
                     <li>Administrator account is created</li>
-                    <li>The first space, the system groups and the instance CA policy are initialized</li>
+                    <li>The first space, the system groups and the instance CA policy are initialized; with PQC Only, the instance policy is in the mode since setup began</li>
                     <li>Configuration files are written (db.yaml, config.yaml, bootstrap.yaml)</li>
                     <li>Cleartext passwords are scrubbed from browser memory</li>
                     <li>Setup is sealed and the system redirects to the Admin UI login</li>

@@ -144,8 +144,8 @@ public class AdminWebTlsController(
     /// Reissues the running Web TLS certificate with operator-supplied subject-DN and SAN
     /// overrides. The override fields are merged into a new subject DN string; a new key and
     /// request are made with <see cref="ICsrService"/>'s <c>GenerateInfrastructureCsrAsync</c>
-    /// and issued with <see cref="ICertificateIssuanceService"/>'s <c>IssueCertificateAsync</c>,
-    /// under the certificate profile of the certificate in service and the signing profile the
+    /// and issued with <see cref="ICertificateIssuanceService"/>'s <c>IssueWebTlsCertificateAsync</c>,
+    /// which carries the one named PQC Only exemption (decision D4), under the certificate profile of the certificate in service and the signing profile the
     /// request names (or that certificate's). On success the new
     /// certificate is written to <c>config/api-tls.pfx</c> and hot-swapped into
     /// <see cref="ApiCertificateProvider"/>: new TLS connections are served with it at once and no
@@ -156,13 +156,15 @@ public class AdminWebTlsController(
     /// <see cref="AuditActionType.CertificateReissued"/> record on both the success and failure
     /// branches so SIEM can correlate Web TLS reissue attempts regardless of outcome. A SAN that
     /// is not <c>DNS:</c> or <c>IP:</c> is a 400: the infrastructure CSR builder would drop it.
-    /// A key that is not RSA or ECDSA (<see cref="WebTlsKeyPolicy"/>) is a 400 too, before
-    /// anything is generated: no browser accepts a post-quantum server certificate, so a
-    /// successful reissue with ML-DSA or SLH-DSA would lock every administrator out.
+    /// A key that is not RSA, ECDSA or ML-DSA (<see cref="WebTlsKeyPolicy"/>) is a 400 too, before
+    /// anything is generated: SLH-DSA and Composite ML-DSA have not been tested in any browser,
+    /// and EdDSA is refused by browsers and the server. An ML-DSA key is issued under its
+    /// parameter set name; only some browsers can open the console over it, which the console
+    /// warns about before the request is sent.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// What the request is checked against. Here: SANs are DNS or IP, and the key is RSA or ECDSA.
+    /// What the request is checked against. Here: SANs are DNS or IP, and the key is RSA, ECDSA or ML-DSA.
     /// When the request is made: the system key policy, the signing profile's allowed key
     /// algorithms, and the certificate profile's allowed key sizes and signature algorithms. At
     /// issuance: the same key checks again, the certificate profile's maximum validity and its
@@ -181,8 +183,10 @@ public class AdminWebTlsController(
     /// <para>
     /// The key pair is generated here, by <see cref="ICsrService"/>'s <c>GenerateInfrastructureCsrAsync</c>,
     /// so the PKCS#12 file is built from the key in memory. It is built, loaded from those bytes
-    /// and checked (it is the issued certificate, it has its private key, the key signs, and the
-    /// certificate chains to its issuing CA) before anything is written
+    /// and checked (it is the issued certificate, it has its private key, the key signs, the
+    /// certificate chains to its issuing CA, and, for a post-quantum key or chain, this server's
+    /// TLS stack can present it, in a test handshake over loopback for an ML-DSA key) before
+    /// anything is written
     /// (<see cref="WebTlsCertificateFile.Prepare"/>). Only then is it written to a temporary file
     /// beside <c>api-tls.pfx</c> and renamed over it, and passed to
     /// <see cref="ApiCertificateProvider.SetCertificate(System.Security.Cryptography.X509Certificates.X509Certificate2, System.Net.Security.SslStreamCertificateContext?)"/>, which the HTTPS listener reads for each
@@ -276,11 +280,13 @@ public class AdminWebTlsController(
         }
         var validityDays = request.ValidityDays ?? 397;
         var keyAlgorithm = request.KeyAlgorithm ?? "ECDSA";
-        var keySize = request.KeySize > 0 ? request.KeySize : 256;
-        // This is the console's own server certificate: RSA and ECDSA only. A post-quantum key
-        // used to be issued and put in service when the API named its parameter set.
+        // ML-DSA has no size; 256 is the ECDSA default only.
+        var keySize = request.KeySize > 0 ? request.KeySize : WebTlsKeyPolicy.MlDsaParameterSet(keyAlgorithm, 0) != null ? 0 : 256;
         if (WebTlsKeyPolicy.Refusal(keyAlgorithm, keySize) is { } keyRefusal)
             return BadRequest(new { error = keyRefusal });
+        // The signing profile lists ML-DSA by parameter set, not by family name.
+        if (WebTlsKeyPolicy.MlDsaParameterSet(keyAlgorithm, keySize) is { } parameterSet)
+            keyAlgorithm = parameterSet;
 
         try
         {
@@ -293,7 +299,7 @@ public class AdminWebTlsController(
             // Issue the cert through the standard pipeline
             var notBefore = DateTime.UtcNow;
             var notAfter = notBefore.AddDays(validityDays);
-            var result = await _issuance.IssueCertificateAsync(csrId, notBefore, notAfter);
+            var result = await _issuance.IssueWebTlsCertificateAsync(csrId, notBefore, notAfter);
 
             // Parse the issued cert for PFX export
             var issuedCert = ModularCA.Shared.Utils.CertificateUtil.ParseFromPem(result.Pem);
@@ -323,7 +329,7 @@ public class AdminWebTlsController(
 
             // Revoke the previous cert as Superseded now that the replacement is live.
             // Unlike the generic ReissueCertificateAsync flow (which auto-revokes), the Web TLS
-            // path issues a fresh CSR + keypair via GenerateInfrastructureCsrAsync + IssueCertificateAsync
+            // path issues a fresh CSR + keypair via GenerateInfrastructureCsrAsync + IssueWebTlsCertificateAsync
             // because the algorithm/size can change and the in-memory keypair is needed to build the
             // PFX. That bypasses the auto-revoke, so we trigger it explicitly here. Wrapped in
             // try/catch because a CRL-regen failure shouldn't roll back a successful hot-swap —
@@ -667,11 +673,12 @@ public class ReissueWebTlsRequest
     public Guid? SigningProfileId { get; set; }
 
     /// <summary>
-    /// Key algorithm for the new key pair: <c>ECDSA</c> or <c>RSA</c>. Default: ECDSA. Any other,
-    /// ML-DSA and SLH-DSA included, is refused with a 400 (<see cref="WebTlsKeyPolicy"/>).
+    /// Key algorithm for the new key pair: <c>ECDSA</c>, <c>RSA</c>, or an ML-DSA parameter set
+    /// (<c>ML-DSA-44</c>, <c>ML-DSA-65</c>, <c>ML-DSA-87</c>). Default: ECDSA. Any other, SLH-DSA,
+    /// Composite ML-DSA and EdDSA included, is refused with a 400 (<see cref="WebTlsKeyPolicy"/>).
     /// </summary>
     public string KeyAlgorithm { get; set; } = "ECDSA";
 
-    /// <summary>Key size in bits: 256, 384 or 521 for ECDSA; 2048, 3072, 4096, 7680 or 8192 for RSA. Default: 256.</summary>
+    /// <summary>Key size in bits: 256, 384 or 521 for ECDSA; 2048, 3072, 4096, 7680 or 8192 for RSA; ignored for an ML-DSA parameter set. Default: 256.</summary>
     public int KeySize { get; set; } = 256;
 }

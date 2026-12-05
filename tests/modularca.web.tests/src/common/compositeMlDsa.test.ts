@@ -122,8 +122,9 @@ describe('the warning beside a selected composite', () => {
         expect(words).toBeLessThanOrEqual(40);
     });
 
-    it('says it is experimental and that clients do not validate it', () => {
+    it('says it is experimental and that no browser has been tested with it', () => {
         expect(COMPOSITE_CA_WARNING).toContain('experimental');
-        expect(COMPOSITE_CA_WARNING).toContain('No browser or mainstream TLS stack validates it');
+        expect(COMPOSITE_CA_WARNING).toContain('It has not been tested in any browser');
+        expect(COMPOSITE_CA_WARNING).not.toContain('No browser');
     });
 });

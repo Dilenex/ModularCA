@@ -12,6 +12,20 @@ public class CertRequestEntity
     [Required]
     public string CSR { get; set; } = string.Empty; // PEM-encoded string or raw base64
 
+    /// <summary>
+    /// The DER SubjectPublicKeyInfo of the key the request asks to certify, for a request that
+    /// holds no PKCS#10 (an ML-KEM key, which cannot sign one); <see cref="CSR"/> is then empty.
+    /// Null on every other row. Read through <c>CertificateRequestKey.Read</c>, never directly.
+    /// </summary>
+    public byte[]? SubjectPublicKeyInfo { get; set; }
+
+    /// <summary>
+    /// How possession of the key in <see cref="SubjectPublicKeyInfo"/> was established: one of the
+    /// <see cref="RequestKeyProof"/> values, or null on a row that holds a PKCS#10 or a CMP key.
+    /// </summary>
+    [MaxLength(RequestKeyProof.MaxLength)]
+    public string? ProofOfPossession { get; set; }
+
     [Required]
     [MaxLength(1024)]
     public string Subject { get; set; } = string.Empty; // Extracted from CSR

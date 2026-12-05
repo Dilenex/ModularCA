@@ -1,5 +1,6 @@
 using ModularCA.Shared.Errors;
 using ModularCA.Shared.Signing.Composite;
+using ModularCA.Shared.Signing.Kem;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -15,6 +16,7 @@ namespace ModularCA.Shared.Utils;
 ///   <item>RSA: every usage. The key signs, and it enciphers.</item>
 ///   <item>ECDSA: not <c>keyEncipherment</c> or <c>dataEncipherment</c> (RFC 5480 §3). It can agree a key, so <c>keyAgreement</c> stays.</item>
 ///   <item>Ed25519, Ed448, ML-DSA, SLH-DSA, Composite ML-DSA: signature keys only, so not <c>keyAgreement</c> either (RFC 8410 §5 for the first two, RFC 10073 for the last).</item>
+///   <item>ML-KEM: <c>keyEncipherment</c> and nothing else (RFC 9935 §5). A profile that does not list it is refused for such a key, and so is one whose extended usages say the key authenticates by signing (<see cref="EnsureExtendedUsagesFitKey"/>).</item>
 /// </list>
 /// The bits are left out of the certificate, not refused: the profile is the same for every key
 /// its policy allows, and the key decides which of its usages apply. A request whose profile
@@ -30,11 +32,44 @@ public static class SubjectKeyUsageRules
     /// <summary>The usages only a key that can encipher may carry.</summary>
     public const int EnciphermentMask = KeyUsage.KeyEncipherment | KeyUsage.DataEncipherment;
 
+    /// <summary>The one usage an ML-KEM key may carry (RFC 9935 §5).</summary>
+    public const int KeyEstablishmentUsage = KeyUsage.KeyEncipherment;
+
+    /// <summary>Every <see cref="KeyUsage"/> bit RFC 5280 §4.2.1.3 defines.</summary>
+    public const int AllUsages = KeyUsage.DigitalSignature | KeyUsage.NonRepudiation | KeyUsage.KeyEncipherment
+        | KeyUsage.DataEncipherment | KeyUsage.KeyAgreement | KeyUsage.KeyCertSign | KeyUsage.CrlSign
+        | KeyUsage.EncipherOnly | KeyUsage.DecipherOnly;
+
+    /// <summary>The usages an ML-KEM key cannot perform: every bit but <see cref="KeyEstablishmentUsage"/>.</summary>
+    public const int KeyEstablishmentUnusableMask = AllUsages & ~KeyEstablishmentUsage;
+
+    /// <summary>
+    /// The extended key usages that say a key authenticates by signing, by OID with the name a
+    /// refusal gives them. A certificate over an ML-KEM key may carry none of them: the key
+    /// cannot sign a TLS handshake, code, a timestamp, an OCSP response, a document, or a
+    /// Kerberos or IKE exchange. emailProtection and deployment-specific usages are not here.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> SigningExtendedUsages = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["1.3.6.1.5.5.7.3.1"] = "serverAuth",
+        ["1.3.6.1.5.5.7.3.2"] = "clientAuth",
+        ["1.3.6.1.5.5.7.3.3"] = "codeSigning",
+        ["1.3.6.1.5.5.7.3.8"] = "timeStamping",
+        ["1.3.6.1.5.5.7.3.9"] = "OCSPSigning",
+        ["1.3.6.1.5.5.7.3.17"] = "ipsecIKE",
+        ["1.3.6.1.5.5.7.3.36"] = "documentSigning",
+        ["1.3.6.1.5.2.3.4"] = "pkinitClientAuth",
+        ["1.3.6.1.5.2.3.5"] = "pkinitKDC",
+        ["1.3.6.1.4.1.311.20.2.2"] = "smartcardLogon",
+        ["1.3.6.1.4.1.311.10.3.12"] = "Microsoft documentSigning",
+    };
+
     /// <summary>The usages <paramref name="subjectPublicKey"/> cannot perform, as <see cref="KeyUsage"/> bits; 0 for an RSA key.</summary>
     public static int UnusableMask(AsymmetricKeyParameter subjectPublicKey) => subjectPublicKey switch
     {
         RsaKeyParameters => 0,
         ECPublicKeyParameters => EnciphermentMask,
+        MLKemPublicKeyParameters => KeyEstablishmentUnusableMask,
         _ => EnciphermentMask | KeyUsage.KeyAgreement,
     };
 
@@ -48,11 +83,16 @@ public static class SubjectKeyUsageRules
     /// <param name="keyUsageFlags">The bits resolved from the profile.</param>
     /// <param name="requestedNames">The usage names the bits were resolved from, quoted in a refusal.</param>
     /// <param name="removed">The bits left out; 0 when none were.</param>
-    /// <exception cref="ConfigurationValidationException">The profile's usages leave the key none it can perform.</exception>
+    /// <exception cref="ConfigurationValidationException">
+    /// The profile's usages leave the key none it can perform; for an ML-KEM key, the profile does
+    /// not list keyEncipherment, even when it lists no usage at all.
+    /// </exception>
     public static int ForSubjectKey(
         bool isCa, AsymmetricKeyParameter subjectPublicKey, int keyUsageFlags, IEnumerable<string> requestedNames, out int removed)
     {
         removed = 0;
+        if (!isCa && subjectPublicKey is MLKemPublicKeyParameters mlKem && (keyUsageFlags & KeyEstablishmentUsage) == 0)
+            throw KeyEstablishmentWithoutKeyEnciphermentRefusal(MlKem.NameOf(mlKem), requestedNames);
         if (isCa || keyUsageFlags == 0)
             return keyUsageFlags;
 
@@ -78,6 +118,8 @@ public static class SubjectKeyUsageRules
     public static int? UnusableMaskForAlgorithm(string? algorithm)
     {
         var name = algorithm?.Trim().ToUpperInvariant() ?? string.Empty;
+        if (MlKem.IsMlKem(name))
+            return KeyEstablishmentUnusableMask;
         if (CompositeMlDsaAlgorithm.FindByName(name) is not null)
             return EnciphermentMask | KeyUsage.KeyAgreement;
         if (name == "RSA")
@@ -139,6 +181,70 @@ public static class SubjectKeyUsageRules
             + "Every certificate issued from it would be refused.",
             ErrorCodes.KeyUsageUnusableForKey,
             "Add digitalSignature to the certificate profile's key usages, or allow RSA keys.");
+    }
+
+    /// <summary>
+    /// Refuses a certificate over an ML-KEM key whose extended key usages include one of
+    /// <see cref="SigningExtendedUsages"/>: such a certificate would say the key authenticates by
+    /// signing, which it cannot. No-op for a CA certificate (refused over an ML-KEM key by
+    /// <see cref="CaCertificateRules.EnsureCaKeyCanSign"/>) and for any other key.
+    /// </summary>
+    /// <param name="isCa">Whether the certificate being built is a CA.</param>
+    /// <param name="subjectPublicKey">The key the certificate certifies.</param>
+    /// <param name="extendedOids">The extended key usage OIDs the certificate would carry.</param>
+    /// <exception cref="ConfigurationValidationException">An ML-KEM key with a signing extended usage.</exception>
+    public static void EnsureExtendedUsagesFitKey(bool isCa, AsymmetricKeyParameter subjectPublicKey, IEnumerable<string> extendedOids)
+    {
+        if (isCa || subjectPublicKey is not MLKemPublicKeyParameters mlKem)
+            return;
+        if (KeyEstablishmentExtendedUsageRefusal(MlKem.NameOf(mlKem), extendedOids) is { } refusal)
+            throw refusal;
+    }
+
+    /// <summary>
+    /// Why a certificate profile cannot issue a certificate over an ML-KEM key, as the profile
+    /// save, the key options of a request form and the request itself say it, or null when it
+    /// can: its key usages must include keyEncipherment, and its extended key usages must include
+    /// none of <see cref="SigningExtendedUsages"/>.
+    /// </summary>
+    /// <param name="algorithm">The ML-KEM parameter set, or the family name, as the refusal names it.</param>
+    /// <param name="keyUsageFlags">The profile's key usages after inheritance, as <see cref="KeyUsage"/> bits.</param>
+    /// <param name="keyUsageNames">The usage names the bits were resolved from, quoted in the refusal.</param>
+    /// <param name="extendedOids">The profile's extended key usages, as OIDs.</param>
+    public static ConfigurationValidationException? KeyEstablishmentProfileRefusal(
+        string algorithm, int keyUsageFlags, IEnumerable<string> keyUsageNames, IEnumerable<string> extendedOids)
+    {
+        if ((keyUsageFlags & KeyEstablishmentUsage) == 0)
+            return KeyEstablishmentWithoutKeyEnciphermentRefusal(algorithm, keyUsageNames);
+        return KeyEstablishmentExtendedUsageRefusal(algorithm, extendedOids);
+    }
+
+    private static ConfigurationValidationException KeyEstablishmentWithoutKeyEnciphermentRefusal(string algorithm, IEnumerable<string> keyUsageNames)
+    {
+        var names = keyUsageNames.ToList();
+        return new ConfigurationValidationException(
+            $"An {algorithm} key can only encipher keys (RFC 9935), and the certificate profile's key usages ("
+            + (names.Count == 0 ? "none" : string.Join(", ", names)) + ") do not include keyEncipherment.",
+            ErrorCodes.KeyUsageUnusableForKey,
+            "Add keyEncipherment to the certificate profile's key usages. The certificate will carry it and no other key usage.");
+    }
+
+    private static ConfigurationValidationException? KeyEstablishmentExtendedUsageRefusal(string algorithm, IEnumerable<string> extendedOids)
+    {
+        var signing = extendedOids
+            .Select(oid => oid.Trim())
+            .Where(SigningExtendedUsages.ContainsKey)
+            .Distinct(StringComparer.Ordinal)
+            .Select(oid => $"{SigningExtendedUsages[oid]} ({oid})")
+            .ToList();
+        if (signing.Count == 0)
+            return null;
+        return new ConfigurationValidationException(
+            $"An {algorithm} key cannot sign, so its certificate cannot carry an extended key usage that authenticates by signing: "
+            + string.Join(", ", signing) + ".",
+            ErrorCodes.KeyUsageUnusableForKey,
+            "Remove " + string.Join(", ", signing) + " from the certificate profile's extended key usages. "
+            + "An ML-KEM certificate is for encryption, such as emailProtection; it cannot be used for TLS, sign-in or signing.");
     }
 
     private static string DescribeKey(AsymmetricKeyParameter key) => key switch

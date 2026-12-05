@@ -11,6 +11,8 @@ import ConfirmModal from '../components/ConfirmModal';
 import { TypedEntryListEditor } from '@shared/components/TypedEntryListEditor';
 import { type TypedEntry, entriesFromList, entriesToList, hasTypedEntryProblems } from '@shared/components/typedEntryList';
 import { INFRA_SAN_TYPES } from '@shared/generalNames';
+import { ML_DSA_CONSOLE_KEY_WARNING } from '@shared/keyFamily';
+import { WEB_TLS_KEY_HINT, defaultKeySizeOf, formKeyOf, requestKeyAlgorithm } from './webTlsKey';
 
 interface WebTlsCertStatusResponse {
     serialNumber: string;
@@ -70,14 +72,6 @@ const emptyForm: ReissueFormState = {
     keyAlgorithm: 'ECDSA',
     keySize: '256',
 };
-
-/**
- * Why the key list is short. The server refuses any other key for this certificate with a 400
- * (WebTlsKeyPolicy), the post-quantum ones included.
- */
-const WEB_TLS_KEY_HINT =
-    "Only RSA and ECDSA are offered. This is the console's own server certificate, and browsers accept no other "
-    + 'key type on it, so a post-quantum or Ed25519 key would lock every administrator out.';
 
 /* ─── Current Certificate Card ─── */
 const CurrentCertCard: React.FC<{
@@ -231,14 +225,8 @@ const ReissueCard: React.FC<{
     // Initialize form from loaded current cert
     useEffect(() => {
         if (status) {
-            // Prefer the actual key size from the issuing CSR record. Fall back to a
-            // sensible per-algorithm default only when the backend didn't supply one
-            // (legacy data or non-DB-backed cert).
-            // The form offers RSA and ECDSA only (see WEB_TLS_KEY_HINT). A certificate with any
-            // other key starts the form on ECDSA P-256.
-            const keyAlgorithm = status.keyAlgorithm === 'RSA' ? 'RSA' : 'ECDSA';
-            const offered = status.keyAlgorithm === keyAlgorithm;
-            const fallbackKeySize = keyAlgorithm === 'RSA' ? '2048' : '256';
+            // The key of the certificate in service, as its request row records it (formKeyOf).
+            const { keyAlgorithm, keySize } = formKeyOf(status.keyAlgorithm, status.keySize);
             setForm({
                 commonName: status.commonName ?? '',
                 organization: status.organization ?? '',
@@ -250,7 +238,7 @@ const ReissueCard: React.FC<{
                 validityDays: 397,
                 signingProfileId: status.signingProfileId ?? '',
                 keyAlgorithm,
-                keySize: (offered && normalizeKeySize(status.keySize)) || fallbackKeySize,
+                keySize,
             });
         }
     }, [status]);
@@ -290,7 +278,7 @@ const ReissueCard: React.FC<{
                 sans: entriesToList(form.sans).length > 0 ? entriesToList(form.sans) : undefined,
                 validityDays: form.validityDays || undefined,
                 signingProfileId: form.signingProfileId || undefined,
-                keyAlgorithm: form.keyAlgorithm,
+                keyAlgorithm: requestKeyAlgorithm(form.keyAlgorithm, form.keySize),
                 keySize,
             };
             const result = await apiPostWithMfa<any>(
@@ -431,14 +419,14 @@ const ReissueCard: React.FC<{
                         value={form.keyAlgorithm}
                         onChange={(e) => {
                             const algo = e.target.value;
-                            const defaultSize = algo === 'RSA' ? '2048' : '256';
-                            setForm({ ...form, keyAlgorithm: algo, keySize: defaultSize });
+                            setForm({ ...form, keyAlgorithm: algo, keySize: defaultKeySizeOf(algo) });
                         }}
                         disabled={submitting || loading}
                         className={inputCls}
                     >
                         <option value="ECDSA">ECDSA</option>
                         <option value="RSA">RSA</option>
+                        <option value="ML-DSA">ML-DSA</option>
                     </select>
                     <p className="mt-1 text-xs text-ink-muted">{WEB_TLS_KEY_HINT}</p>
                 </div>
@@ -458,6 +446,12 @@ const ReissueCard: React.FC<{
                                 <option value="7680">7680 (high compute)</option>
                                 <option value="8192">8192 (high compute)</option>
                             </>
+                        ) : form.keyAlgorithm === 'ML-DSA' ? (
+                            <>
+                                <option value="44">ML-DSA-44</option>
+                                <option value="65">ML-DSA-65</option>
+                                <option value="87">ML-DSA-87</option>
+                            </>
                         ) : (
                             <>
                                 <option value="256">P-256</option>
@@ -473,6 +467,9 @@ const ReissueCard: React.FC<{
                     )}
                 </div>
             </div>
+            {form.keyAlgorithm === 'ML-DSA' && (
+                <FieldHint id="webtls-mldsa-warning" tone="warn">{ML_DSA_CONSOLE_KEY_WARNING}</FieldHint>
+            )}
 
             <div>
                 <label className={labelCls}>Signing Profile (Issuing CA)</label>
@@ -511,6 +508,7 @@ const ReissueCard: React.FC<{
                 message={<>
                     <p>A new key pair is generated, the running certificate is swapped at once, and the current one is revoked as Superseded and stops validating.</p>
                     {!consoleHostCovered && <p className="mt-2 text-warn font-medium">The name you are connected as, {consoleHost}, is not among the requested names. You will lose access to this console.</p>}
+                    {form.keyAlgorithm === 'ML-DSA' && <p className="mt-2 text-warn">{ML_DSA_CONSOLE_KEY_WARNING}</p>}
                 </>}
                 confirmLabel={consoleHostCovered ? 'Reissue' : 'Reissue anyway'}
                 loading={submitting}
@@ -522,21 +520,6 @@ const ReissueCard: React.FC<{
 };
 
 /* ─── Web TLS Management Page ─── */
-/**
- * Maps a stored key-size string onto the vocabulary of the Key Size select.
- *
- * CSR records store ECDSA sizes as curve names — KeyAlgorithmPolicy.FormatKeySizeForProfile
- * turns 384 into "P-384" — but the select's options are the bare numbers. Loading a P-384
- * certificate therefore left the select with no matching option, and submit computed
- * parseInt("P-384") = NaN, fell through `|| 256`, and silently reissued the site's TLS
- * certificate with a WEAKER key than the one it replaced.
- */
-function normalizeKeySize(stored: string | null | undefined): string {
-    if (!stored) return '';
-    const curve = stored.match(/^P-(\d+)$/i);
-    return curve ? curve[1] : stored;
-}
-
 const WebTlsManagement: React.FC = () => {
     const [status, setStatus] = useState<WebTlsCertStatusResponse | null>(null);
     const [loading, setLoading] = useState(true);

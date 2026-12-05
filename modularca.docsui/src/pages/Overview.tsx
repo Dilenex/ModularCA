@@ -133,22 +133,32 @@ export default function Overview() {
                         with it verifies only when both halves do.
                     </p>
                     <Notice tone="warn">
-                        No browser and no mainstream TLS stack validates a certificate chain signed with ML-DSA,
-                        SLH-DSA or a composite. A client that does not know the composite algorithm cannot check
-                        the certificate at all.
+                        Few browsers validate a certificate chain signed with ML-DSA, and none has been tested
+                        with SLH-DSA or a composite. A client that does not know the composite algorithm cannot
+                        check the certificate at all.
                     </Notice>
+                    <p>
+                        Seen to work in December 2026: Edge 158 on Windows 11 build 26300.9974 opened the console
+                        of a 0.4.7 test build on Linux whose root is ML-DSA-87 and whose console certificate has an
+                        ML-DSA-65 key, with the root in the Windows root store. Firefox 161 failed the handshake
+                        with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SSL_ERROR_NO_CYPHER_OVERLAP</code>,
+                        with or without the root imported. Chrome, Safari, phones and released Windows builds have not
+                        been tested.
+                    </p>
                     <ul className="list-disc pl-5 space-y-2">
                         <li>
                             <Ui>What works under such a CA:</Ui> issuing certificates, revocation lists, OCSP, and
                             enrollment over ACME, EST and CMP. A client reaches those over the instance&apos;s own
-                            web certificate, which should stay under a CA with a classical chain.
+                            web certificate; under a post-quantum chain only some browsers open it, so a console
+                            that every browser must open stays under a CA with a classical chain.
                         </li>
                         <li>
-                            <Ui>What does not:</Ui> browser trust; SCEP, which needs a CA whose key is RSA; Windows
+                            <Ui>What does not, or is not known to:</Ui> browser trust beyond the one browser seen to work above; SCEP, which needs a CA whose key is RSA; Windows
                             autoenrollment with a composite key; and, on Windows as measured (Windows 11, Schannel,
                             .NET 10), any TLS handshake that presents a certificate signed by an ML-DSA or composite
-                            CA, so mutual TLS, certificate sign-in and EST with a client certificate. Linux is
-                            unmeasured.
+                            CA, so mutual TLS, certificate sign-in and EST with a client certificate. On Linux the
+                            console was served over an ML-DSA chain, as above; mutual TLS and certificate sign-in there
+                            are unmeasured.
                         </li>
                     </ul>
                     <p>

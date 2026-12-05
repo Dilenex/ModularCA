@@ -43,6 +43,23 @@ namespace ModularCA.Shared.Interfaces
             X509Certificate caCert, KeyRef caKey, SigningContext caSigningContext, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Issues the instance's console (Web TLS) certificate from its infrastructure request. It is
+        /// the one certificate PQC Only mode exempts by name (decision D4), while its key is RSA or
+        /// ECDSA; with an ML-DSA key it is judged like any certificate. Only the paths that provision, reissue and renew
+        /// the Web TLS certificate call this; every other issuance calls
+        /// <see cref="IssueCertificateAsync(Guid, DateTime?, DateTime?, ValidityCeilingEnforcement, CancellationToken)"/>.
+        /// The default implementation is that method, with no exemption, so an implementation that
+        /// does not know the mode exempts nothing.
+        /// </summary>
+        /// <param name="csrId">The Web TLS certificate's infrastructure request.</param>
+        /// <param name="notBefore">Optional explicit start.</param>
+        /// <param name="notAfter">Optional explicit expiry.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        Task<IssuanceResult> IssueWebTlsCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
+            CancellationToken cancellationToken = default)
+            => IssueCertificateAsync(csrId, notBefore, notAfter, cancellationToken: cancellationToken);
+
+        /// <summary>
         /// Issues a CA certificate — one whose profile carries <c>IsCaProfile</c>, producing
         /// <c>cA=TRUE</c> basic constraints and a key that can sign further certificates.
         /// </summary>
@@ -61,6 +78,21 @@ namespace ModularCA.Shared.Interfaces
         /// </remarks>
         Task<IssuanceResult> IssueCaCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
             CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// <see cref="IssueCaCertificateAsync(Guid, DateTime?, DateTime?, CancellationToken)"/> for the
+        /// certificate of a CA that will belong to <paramref name="subjectSpaceId"/> (null for an
+        /// instance CA), which may be another scope than the issuing CA's: PQC Only mode is judged in
+        /// both. The default implementation ignores the scope.
+        /// </summary>
+        /// <param name="csrId">The new CA's request.</param>
+        /// <param name="notBefore">Optional explicit start.</param>
+        /// <param name="notAfter">Optional explicit expiry.</param>
+        /// <param name="subjectSpaceId">The new CA's space; null for an instance CA.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        Task<IssuanceResult> IssueCaCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter, Guid? subjectSpaceId,
+            CancellationToken cancellationToken = default)
+            => IssueCaCertificateAsync(csrId, notBefore, notAfter, cancellationToken);
 
         /// <summary>
         /// Reissues a certificate by certificate ID, serial number, or CSR ID. Optional

@@ -415,8 +415,8 @@ export default function CertIssuanceFlow() {
                 </p>
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
                     <p className="text-ink text-sm">
-                        <span className="font-semibold">Warning:</span> No browser and no mainstream TLS stack
-                        validates a certificate chain signed with ML-DSA, SLH-DSA or a composite. A client that does
+                        <span className="font-semibold">Warning:</span> Few browsers validate a certificate chain
+                        signed with ML-DSA, and none has been tested with SLH-DSA or a composite. A client that does
                         not know the composite algorithm cannot check the certificate at all: RFC 10073 gives no
                         backward compatibility.
                     </p>

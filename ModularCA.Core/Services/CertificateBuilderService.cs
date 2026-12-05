@@ -115,7 +115,9 @@ namespace ModularCA.Core.Services
         /// signer does not hold yet: CA creation issues the infrastructure certificates of a new
         /// root before the root is registered, and passes a factory over the key it just
         /// generated. It goes away when CA creation generates keys inside the signer; every other
-        /// caller uses the <see cref="KeyRef"/> overload.
+        /// caller uses the <see cref="KeyRef"/> overload. A CA certificate over an ML-KEM key, an
+        /// ML-KEM certificate whose profile lacks keyEncipherment, and one with an extended usage
+        /// that authenticates by signing are refused before anything is signed.
         /// </summary>
         /// <param name="serialNumber">The serial number for the new certificate.</param>
         /// <param name="issuerCert">The issuing CA certificate.</param>
@@ -208,6 +210,8 @@ namespace ModularCA.Core.Services
             // a non-compliant intermediate nobody notices for a year. Shared with the bootstrap
             // self-signed path so both builders enforce one rule set.
             CaCertificateRules.EnsureKeyUsagesPermitted(isCa, usageFlags, standardOids);
+            CaCertificateRules.EnsureCaKeyCanSign(isCa, subjectPublicKey);
+            SubjectKeyUsageRules.EnsureExtendedUsagesFitKey(isCa, subjectPublicKey, extendedOids);
 
             // An end-entity certificate says only what its key can do. The profile's list is the
             // same for every key its policy allows, and the seeded profiles name keyEncipherment,

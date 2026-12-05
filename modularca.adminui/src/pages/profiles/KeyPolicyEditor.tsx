@@ -2,12 +2,15 @@ import React from 'react';
 import { labelClass, inputClassNarrow } from '@shared/components/forms';
 import { CheckboxRow, ProblemList, checkboxInputClass, radioInputClass, type FieldProblem } from '@shared/components/CheckboxList';
 import { parseListField } from './profileFormCore';
+import { ML_KEM_PURPOSE } from '@shared/mlKem';
 import {
     KEY_FAMILIES, PRESETS, RSA_PSS_DEFAULT, RSA_SIGNATURE_GRID,
     type KeyFamily, type KeyPolicyLists, type KeyPolicyState,
     applyPreset, describePolicy, hashLabel, parentAllows, problems as findProblems, setAlgorithms, setFamily, setMode, setSignature, setSize,
     COMPOSITE_PROFILE_WARNING, familyNote, highComputeNotice, sizeLabel, variantLabel, type KeyPolicyDescription,
 } from './keyPolicy';
+import { PQC_ONLY_CANNOT_ADD, PQC_ONLY_NOT_USED, combineCeilings, pqcOnlyCeiling, pqcOptionState } from '../pqcOnly';
+import { presetsForPqcOnly } from '../policyPresets';
 
 export interface ParentKeyPolicy {
     name: string;
@@ -32,7 +35,9 @@ const toFieldProblems = (list: { tone: FieldProblem['tone']; message: string }[]
 /// <summary>
 /// Edits a profile's key algorithms, key sizes and signature algorithms as one set of key families.
 /// With <c>scope="algorithms"</c> it edits only the algorithm list, for a signing profile. A parent
-/// profile's effective lists disable what the parent does not allow.
+/// profile's effective lists disable what the parent does not allow. With <c>pqcOnly</c>, the
+/// profile belongs to a scope in PQC Only mode: a classical algorithm or signature it does not
+/// already store cannot be added, and one it stores is kept and marked as not used.
 /// </summary>
 export const KeyPolicyEditor: React.FC<{
     value: KeyPolicyState;
@@ -41,11 +46,19 @@ export const KeyPolicyEditor: React.FC<{
     parent?: ParentKeyPolicy | null;
     legend?: string;
     id?: string;
-}> = ({ value: s, onChange, scope = 'full', parent, legend, id = 'key-policy' }) => {
+    /** Set when the profile's scope is in PQC Only mode: the lists the profile stores now (empty for a new profile, or one moving into the scope). */
+    pqcOnly?: { stored: KeyPolicyLists } | null;
+}> = ({ value: s, onChange, scope = 'full', parent, legend, id = 'key-policy', pqcOnly }) => {
     const full = scope === 'full';
-    const parentLists = parent?.lists ?? null;
-    const notAllowed = parent ? `Not allowed by the parent profile “${parent.name}”.` : undefined;
+    const pqcCeiling = pqcOnly ? pqcOnlyCeiling(pqcOnly.stored) : null;
+    const parentLists = combineCeilings(parent?.lists ?? null, pqcCeiling);
+    const parentNotAllowed = parent ? `Not allowed by the parent profile “${parent.name}”.` : undefined;
     const allowed = (dim: keyof KeyPolicyLists, v: string) => parentAllows(parentLists, dim, v);
+    const reasonFor = (dim: keyof KeyPolicyLists, v: string) =>
+        pqcCeiling && !parentAllows(pqcCeiling, dim, v) ? PQC_ONLY_CANNOT_ADD : parentNotAllowed;
+    const notAllowed = parentNotAllowed ?? (pqcCeiling ? PQC_ONLY_CANNOT_ADD : undefined);
+    const marked = (dim: keyof KeyPolicyLists, v: string, label: string) =>
+        pqcOnly && pqcOptionState(true, pqcOnly.stored[dim], v) === 'unused' ? `${label} (${PQC_ONLY_NOT_USED})` : label;
 
     const all = findProblems(s, { parent: parentLists, scope });
     const general = all.filter((p) => !p.family);
@@ -67,7 +80,7 @@ export const KeyPolicyEditor: React.FC<{
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
                         {fam.algorithms.map((a) => (
                             <CheckboxRow key={a} checked={s.algorithms.includes(a) && allowed('algorithms', a)}
-                                option={{ value: a, label: fam.experimental ? variantLabel(fam, a) : a, disabled: !allowed('algorithms', a), disabledReason: notAllowed }}
+                                option={{ value: a, label: marked('algorithms', a, fam.experimental ? variantLabel(fam, a) : a), disabled: !allowed('algorithms', a), disabledReason: reasonFor('algorithms', a) }}
                                 onChange={(v) => onChange(setAlgorithms(s, [a], v, parentLists))} />
                         ))}
                     </div>
@@ -81,6 +94,7 @@ export const KeyPolicyEditor: React.FC<{
         const famProblems = all.filter((p) => p.family === fam.id);
         const famProblemsId = `${id}-${fam.id}-problems`;
         const famEnabled = fam.algorithms.some((a) => allowed('algorithms', a));
+        const famReason = reasonFor('algorithms', fam.algorithms[0]) ?? notAllowed;
         const multi = fam.algorithms.length > 1;
         const on = ticked.length > 0;
         const variantText = fam.variantLabels || multi ? fam.algorithms.map((a) => variantLabel(fam, a)).join(' / ') : '';
@@ -88,15 +102,16 @@ export const KeyPolicyEditor: React.FC<{
         return (
             <fieldset key={fam.id} className="min-w-0 rounded border border-line bg-raised px-3 py-2" aria-describedby={famProblems.length ? famProblemsId : undefined}>
                 <legend className="px-1">
-                    <label className={`flex items-center gap-2 ${famEnabled ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`} title={famEnabled ? undefined : notAllowed}>
+                    <label className={`flex items-center gap-2 ${famEnabled ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`} title={famEnabled ? undefined : famReason}>
                         <TriCheckbox checked={on} mixed={on && ticked.length < fam.algorithms.filter((a) => allowed('algorithms', a)).length}
                             disabled={!famEnabled} onChange={(v) => onChange(setFamily(s, fam.id, v, parentLists))} />
                         <span className="text-sm font-medium text-ink">{fam.label}</span>
                         {variantText && !(on && multi) && !fam.experimental && <span className="text-xs text-ink-muted">{variantText}</span>}
                         {familyNote(fam) && <span className="text-xs text-ink-muted">({familyNote(fam)})</span>}
-                        {!famEnabled && <span className="sr-only">{notAllowed}</span>}
+                        {!famEnabled && <span className="sr-only">{famReason}</span>}
                     </label>
                 </legend>
+                {fam.keyEstablishment && <p className="pl-6 text-xs text-ink-muted">{ML_KEM_PURPOSE}</p>}
                 {on && (
                     <div className="mt-1 space-y-2 pl-6">
                         {multi && (
@@ -105,7 +120,7 @@ export const KeyPolicyEditor: React.FC<{
                                 <div className="flex flex-wrap gap-x-4 gap-y-1">
                                     {fam.algorithms.map((a) => (
                                         <CheckboxRow key={a} checked={s.algorithms.includes(a) && allowed('algorithms', a)}
-                                            option={{ value: a, label: variantLabel(fam, a), disabled: !allowed('algorithms', a), disabledReason: notAllowed }}
+                                            option={{ value: a, label: marked('algorithms', a, variantLabel(fam, a)), disabled: !allowed('algorithms', a), disabledReason: reasonFor('algorithms', a) }}
                                             onChange={(v) => onChange(setAlgorithms(s, [a], v, parentLists))} />
                                     ))}
                                 </div>
@@ -119,7 +134,7 @@ export const KeyPolicyEditor: React.FC<{
                                 <div className="ml-20 flex flex-wrap gap-x-4 gap-y-1">
                                     {fam.sizes.map((v) => (
                                         <CheckboxRow key={v} checked={s.sizes.includes(v) && allowed('sizes', v)}
-                                            option={{ value: v, label: sizeLabel(v), disabled: !allowed('sizes', v), disabledReason: notAllowed }}
+                                            option={{ value: v, label: sizeLabel(v), disabled: !allowed('sizes', v), disabledReason: reasonFor('sizes', v) }}
                                             onChange={(c) => onChange(setSize(s, v, c, parentLists))} />
                                     ))}
                                 </div>
@@ -143,7 +158,7 @@ export const KeyPolicyEditor: React.FC<{
                                                     <th scope="row" className="pr-2 text-left font-normal text-ink">{r.hash}</th>
                                                     {[r.pss, r.pkcs1].map((sig) => (
                                                         <td key={sig} className="px-2 py-0.5">
-                                                            <label className={`flex items-center gap-1.5 ${allowed('signatures', sig) ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`} title={allowed('signatures', sig) ? sig : notAllowed}>
+                                                            <label className={`flex items-center gap-1.5 ${allowed('signatures', sig) ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`} title={allowed('signatures', sig) ? marked('signatures', sig, sig) : reasonFor('signatures', sig)}>
                                                                 <input type="checkbox" className={checkboxInputClass} checked={s.signatures.includes(sig) && allowed('signatures', sig)}
                                                                     disabled={!allowed('signatures', sig)} onChange={(e) => onChange(setSignature(s, sig, e.target.checked, parentLists))} />
                                                                 <span className="sr-only">{r.hash} {sig === r.pss ? 'PSS' : 'PKCS#1 v1.5'}{sig === RSA_PSS_DEFAULT ? ', the server default' : ''}</span>
@@ -158,7 +173,7 @@ export const KeyPolicyEditor: React.FC<{
                                     <div className="ml-20 flex flex-wrap gap-x-4 gap-y-1">
                                         {fam.signatures.map((sig) => (
                                             <CheckboxRow key={sig} checked={s.signatures.includes(sig) && allowed('signatures', sig)}
-                                                option={{ value: sig, label: hashLabel(sig), disabled: !allowed('signatures', sig), disabledReason: notAllowed }}
+                                                option={{ value: sig, label: marked('signatures', sig, hashLabel(sig)), disabled: !allowed('signatures', sig), disabledReason: reasonFor('signatures', sig) }}
                                                 onChange={(c) => onChange(setSignature(s, sig, c, parentLists))} />
                                         ))}
                                     </div>
@@ -198,7 +213,7 @@ export const KeyPolicyEditor: React.FC<{
                                 if (p) onChange(applyPreset(s, p, parentLists));
                             }}>
                             <option value="">Choose…</option>
-                            {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                            {presetsForPqcOnly(PRESETS, !!pqcOnly).map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
                         </select>
                         <span id={`${id}-preset-hint`} className="text-xs text-ink-muted">Replaces the ticks below; they stay editable.</span>
                     </div>

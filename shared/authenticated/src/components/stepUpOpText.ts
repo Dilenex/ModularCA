@@ -128,6 +128,7 @@ const TEXT: Record<string, string> = {
     'enable-space': 'Enable a space',
     'disable-space': 'Disable a space',
     'update-space-settings': "Change a space's settings",
+    'change-pqc-only': 'Turn PQC Only on or off',
 };
 
 /** The sentence for an operation id, or the id itself when none is known. */

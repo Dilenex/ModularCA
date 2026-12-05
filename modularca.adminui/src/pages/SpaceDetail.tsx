@@ -12,6 +12,7 @@ import ConfirmModal from '../components/ConfirmModal';
 import { DetailPage, DetailSection } from '../components/DetailPage';
 import { SpaceUserQuorumSection, SpaceQ, QuorumData } from '../components/UserQuorumPanel';
 import KerberosRealmsPanel from '../components/KerberosRealmsPanel';
+import { PqcOnlyCard } from '../components/PqcOnlyCard';
 import { Space, CaQuotaRow, formatDate, numInput } from './SpacesAndQuotas';
 import { labelClass as labelCls, FieldHint } from '@shared/components/forms';
 import { StepUpOps } from '@shared/generated';
@@ -252,6 +253,8 @@ const SpaceDetail: React.FC = () => {
                         </div>
                     )}
                 </DetailSection>
+
+                <PqcOnlyCard spaceId={t.id} />
 
                 <div id={KEY_CEREMONIES_ANCHOR} className="scroll-mt-4">
                     <DetailSection title="Key Ceremonies">

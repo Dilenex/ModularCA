@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ALL_ALGORITHMS, ALL_SIGNATURES, ALL_SIZES, KEY_FAMILIES, PRESETS,
+    ALL_ALGORITHMS, ALL_SIGNATURES, ALL_SIZES, KEY_FAMILIES, PRESETS, UNRESTRICTED_ALGORITHMS,
     type KeyPolicyLists, type KeyPolicyState,
     applyPreset, blockingProblems, fromEditorState, parentAllows, problems, removeExtra, setAlgorithms, setFamily,
     setMode, setSignature, setSize, toEditorState, describePolicy,
@@ -44,7 +44,9 @@ const OLD_SEED_SIGNATURES = SEED_046_SIGNATURES.filter((g) => !g.startsWith('SLH
 
 describe('key policy catalog', () => {
     it('matches the server seed lists name for name and in order', () => {
-        expect(ALL_ALGORITHMS).toEqual(SEED_ALGORITHMS);
+        // ML-KEM is offered after the seeded algorithms and seeded nowhere (MlKem.Names on the server).
+        expect(ALL_ALGORITHMS).toEqual([...SEED_ALGORITHMS, 'ML-KEM-512', 'ML-KEM-768', 'ML-KEM-1024']);
+        expect(UNRESTRICTED_ALGORITHMS).toEqual(SEED_ALGORITHMS);
         expect(ALL_SIZES).toEqual(SEED_SIZES);
         expect(ALL_SIGNATURES).toEqual(SEED_SIGNATURES);
     });
@@ -311,9 +313,9 @@ describe('key policy: read-only description', () => {
         const d = describePolicy(lists(['RSA', 'ECDSA', 'Ed25519'], ['3072', '4096', 'P-256', 'P-384'],
             ['SHA256withRSA', 'SHA256withRSAandMGF1', 'SHA384withRSAandMGF1', 'SHA256withECDSA', 'SHA384withECDSA', 'Ed25519']));
         expect(d.families).toEqual([
-            { family: 'RSA', postQuantum: false, experimental: false, variants: [], sizes: { noun: 'Sizes', values: ['3072', '4096'] }, signatures: ['SHA-256 (PSS, PKCS#1)', 'SHA-384 (PSS)'] },
-            { family: 'ECDSA', postQuantum: false, experimental: false, variants: [], sizes: { noun: 'Curves', values: ['P-256', 'P-384'] }, signatures: ['SHA-256', 'SHA-384'] },
-            { family: 'EdDSA', postQuantum: false, experimental: false, variants: ['Ed25519'], sizes: null, signatures: null },
+            { family: 'RSA', postQuantum: false, experimental: false, keyEstablishment: false, variants: [], sizes: { noun: 'Sizes', values: ['3072', '4096'] }, signatures: ['SHA-256 (PSS, PKCS#1)', 'SHA-384 (PSS)'] },
+            { family: 'ECDSA', postQuantum: false, experimental: false, keyEstablishment: false, variants: [], sizes: { noun: 'Curves', values: ['P-256', 'P-384'] }, signatures: ['SHA-256', 'SHA-384'] },
+            { family: 'EdDSA', postQuantum: false, experimental: false, keyEstablishment: false, variants: ['Ed25519'], sizes: null, signatures: null },
         ]);
     });
 
@@ -416,13 +418,13 @@ describe('key policy: Composite ML-DSA', () => {
         const d = describePolicy(lists(['ECDSA', 'MLDSA65-ECDSA-P384-SHA512', OTHER, 'DSA'], ['P-256'], ['SHA256withECDSA', 'MLDSA65-ECDSA-P384-SHA512', OTHER]));
         expect(d.families.map((f) => f.family)).toEqual(['ECDSA', 'Composite ML-DSA']);
         expect(d.families[1]).toEqual({
-            family: 'Composite ML-DSA', postQuantum: true, experimental: true,
+            family: 'Composite ML-DSA', postQuantum: true, experimental: true, keyEstablishment: false,
             variants: ['ML-DSA-65 with ECDSA P-384', 'ML-DSA-87 with Ed448'], sizes: null, signatures: null,
         });
         expect(d.extras).toEqual(['DSA']);
 
         const only = describePolicy({ algorithms: [OTHER] }, 'algorithms');
-        expect(only.families).toEqual([{ family: 'Composite ML-DSA', postQuantum: true, experimental: true, variants: ['ML-DSA-87 with Ed448'], sizes: null, signatures: null }]);
+        expect(only.families).toEqual([{ family: 'Composite ML-DSA', postQuantum: true, experimental: true, keyEstablishment: false, variants: ['ML-DSA-87 with Ed448'], sizes: null, signatures: null }]);
         expect(only.extras).toEqual([]);
     });
 

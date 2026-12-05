@@ -104,7 +104,9 @@ public class PolicySyncService : IPolicySyncService
     /// OID catalog does not hold, or with <c>anyExtendedKeyUsage</c>, is skipped with an error
     /// naming the usage (<see cref="UsageProblemAsync"/>); the other entries are synced. So is an
     /// end-entity profile whose key usages would leave every key it allows nothing it can perform
-    /// (<see cref="KeyUsageProblemAsync"/>, <c>MCA-CFG-024</c>).
+    /// (<see cref="KeyUsageProblemAsync"/>, <c>MCA-CFG-024</c>). So is an entry that PQC Only's
+    /// save rule refuses in a scope in the mode (<see cref="PqcOnlyProblemAsync"/>, <c>MCA-POL-006</c>):
+    /// one that adds a classical key or signature algorithm, or creates a profile with no key algorithm.
     /// </summary>
     private async Task<PolicySyncResult> SyncCertProfilesAsync(string yamlContent)
     {
@@ -183,6 +185,12 @@ public class PolicySyncService : IPolicySyncService
                         result.Errors.Add($"Cert profile '{yamlProfile.Name}' was not synced: {keyUsageProblem}");
                         continue;
                     }
+                    if (await PqcOnlyProblemAsync("certificate profile", entity.Name, null, isNew: true,
+                            [new("key algorithms", null, entity.AllowedKeyAlgorithms), new("signature algorithms", null, entity.AllowedSignatureAlgorithms)]) is string pqcOnlyProblem)
+                    {
+                        result.Errors.Add($"Cert profile '{yamlProfile.Name}' was not synced: {pqcOnlyProblem}");
+                        continue;
+                    }
                     _db.CertProfiles.Add(entity);
                     result.Created++;
                     _logger.LogInformation("Creating cert profile: {Name}", yamlProfile.Name);
@@ -220,6 +228,13 @@ public class PolicySyncService : IPolicySyncService
                     if (await KeyUsageProblemAsync(changed) is string keyUsageProblem)
                     {
                         result.Errors.Add($"Cert profile '{existing.Name}' was not updated: {keyUsageProblem}");
+                        continue;
+                    }
+                    if (await PqcOnlyProblemAsync("certificate profile", existing.Name, existing.SpaceId, isNew: false,
+                            [new("key algorithms", existing.AllowedKeyAlgorithms, changed.AllowedKeyAlgorithms),
+                             new("signature algorithms", existing.AllowedSignatureAlgorithms, yamlProfile.AllowedSignatureAlgorithms ?? "[]")]) is string pqcOnlyProblem)
+                    {
+                        result.Errors.Add($"Cert profile '{existing.Name}' was not updated: {pqcOnlyProblem}");
                         continue;
                     }
 
@@ -296,6 +311,33 @@ public class PolicySyncService : IPolicySyncService
             : null;
     }
 
+    /// <summary>
+    /// Why PQC Only refuses what the file would save, or null: the save rule the console's profile
+    /// saves apply (<see cref="PqcOnly.PqcOnlyProfileRule.EnsureSaveAsync"/>), with its message,
+    /// its remediation and its code (<c>MCA-POL-006</c>) appended so the sync's error can be looked
+    /// up like the API's. A profile is owned by <paramref name="ownerSpaceId"/> (null: the
+    /// instance); the sync never moves a profile between scopes, so an update is judged against
+    /// what the profile already lists, and a classical entry it keeps is not refused.
+    /// </summary>
+    /// <param name="profileKind">"certificate profile" or "signing profile".</param>
+    /// <param name="name">The profile's name.</param>
+    /// <param name="ownerSpaceId">The scope that owns the profile.</param>
+    /// <param name="isNew">Whether the file creates the profile.</param>
+    /// <param name="lists">The key algorithm list first, then any other algorithm list, before and after.</param>
+    private async Task<string?> PqcOnlyProblemAsync(string profileKind, string name, Guid? ownerSpaceId, bool isNew,
+        IReadOnlyList<PqcOnly.PqcOnlyProfileRule.AlgorithmList> lists)
+    {
+        try
+        {
+            await new PqcOnly.PqcOnlyProfileRule(_db).EnsureSaveAsync(profileKind, name, ownerSpaceId, isNew, lists);
+            return null;
+        }
+        catch (ConfigurationValidationException refusal) when (refusal.Code == ErrorCodes.PqcOnlyProfileClassical)
+        {
+            return $"{refusal.Message} {refusal.Remediation} ({refusal.Code})";
+        }
+    }
+
     /// <summary>Every expiry warning setting of a certificate profile, windows blank as null.</summary>
     private sealed record ExpiryValues(int? WarningPercent, string? WarningMaxWindow, int? AlertPercent, string? AlertMaxWindow,
         bool NeverWarn, bool OverridesParent)
@@ -340,7 +382,10 @@ public class PolicySyncService : IPolicySyncService
     /// Parses and synchronizes signing profile definitions from YAML content. A profile whose
     /// name constraints <see cref="NameConstraintRules"/> refuses, or whose policy OIDs
     /// <see cref="CertificatePolicyRules"/> refuses, is skipped with an error. YAML carries no
-    /// policy qualifiers, so a synced profile keeps the ones it has.
+    /// policy qualifiers, so a synced profile keeps the ones it has. An update that adds a classical
+    /// key algorithm to a profile owned by a scope in PQC Only mode (the scope of the CA it issues
+    /// from) is skipped with the save rule's error (<see cref="PqcOnlyProblemAsync"/>,
+    /// <c>MCA-POL-006</c>). A profile the file creates issues from no CA, so no scope owns it.
     /// </summary>
     private async Task<PolicySyncResult> SyncSigningProfilesAsync(string yamlContent)
     {
@@ -414,6 +459,14 @@ public class PolicySyncService : IPolicySyncService
                 }
                 else if (HasSigningProfileChanged(existing, yamlProfile))
                 {
+                    var rule = new PqcOnly.PqcOnlyProfileRule(_db);
+                    if (rule.SigningProfileOwner(existing.IssuerId) is (true, var owner)
+                        && await PqcOnlyProblemAsync("signing profile", existing.Name, owner, isNew: false,
+                            [new("key algorithms", existing.AllowedAlgorithms, yamlProfile.AllowedAlgorithms ?? "[]")]) is string pqcOnlyProblem)
+                    {
+                        result.Errors.Add($"Signing profile '{existing.Name}' not synced: {pqcOnlyProblem}");
+                        continue;
+                    }
                     existing.Description = yamlProfile.Description ?? string.Empty;
                     existing.AllowedAlgorithms = yamlProfile.AllowedAlgorithms ?? "[]";
                     existing.AllowedEKUs = yamlProfile.AllowedEKUs ?? "[]";

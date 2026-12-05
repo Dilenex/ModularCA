@@ -36,6 +36,7 @@ import { actionButton } from '@shared/components/actionButtons';
 import { hsmCardView } from './settingsHsm';
 import { caLifecycleBody, caLifecycleProblem, caLifecycleSummary } from './caLifecycle';
 import { InstanceModeCard } from '../components/InstanceModeCard';
+import { PqcOnlyCard } from '../components/PqcOnlyCard';
 import {
     NIST_PASSWORD_PRESET, NIST_PRESET_SUMMARY, RECOMMENDED_SESSION_HOURS, hoursPhrase, refreshTokenRule, sessionMaximumAdvice,
     type PasswordPolicyGuidance,
@@ -1553,6 +1554,9 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             {/* ================================================================ */}
             {tab === 'Certificates' && (
                 <>
+                    {/* PQC Only for the whole instance: state, preview and switch. */}
+                    <PqcOnlyCard spaceId={null} />
+
                     {/* Certificate Policy */}
                     <div className={cardClass}>
                         <SectionHeader fields={CARD_FIELDS.certPolicy} title="Certificate Policy" expanded={expanded === 'certPolicy'} onToggle={() => toggle('certPolicy')}

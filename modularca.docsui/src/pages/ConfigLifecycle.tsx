@@ -366,6 +366,9 @@ CA:
   Algorithm: ECDSA
   KeySize: 384
   ValidityYears: 10
+  # PQC Only for the whole instance from setup on. With it, leave Algorithm
+  # out (an ML-DSA-65 root) or name ML-DSA, SLH-DSA or a composite.
+  # PqcOnly: true
 
 SigningProfile:
   Name: "default"
@@ -380,6 +383,9 @@ HttpsApi:
   SANs: ["DNS:localhost", "IP:127.0.0.1"]
   Port: 8443
   HttpPort: 8080
+  # The console certificate's key: ECDSA (the default, P-256), RSA or ML-DSA-44/65/87.
+  # KeyAlgorithm: ECDSA
+  # KeySize: 256
 
 Features:
   # ACME/EST/SCEP/CMP default to false so a first run does not expose
@@ -422,6 +428,36 @@ Acme:
                     name under <code>SANs</code> that is not <code>localhost</code>, or{' '}
                     <code>localhost</code> when there is none, which only works from the host itself. A
                     name the SANs do not cover is added to the web certificate.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    <code>CA.PqcOnly</code> (new in 0.4.7) is the unattended form of the wizard&apos;s
+                    &ldquo;PQC Only for the whole instance&rdquo;. <code>true</code> puts the whole instance in
+                    PQC Only mode from the start: <code>SecurityPolicy.PqcOnlySince</code> is the time the
+                    bootstrap began, before the root was made. <code>CA.DefaultKeyFamily</code> left out is
+                    then <code>PostQuantum</code> and <code>CA.Algorithm</code> left out is ML-DSA-65. Refused
+                    before anything is changed, with an <code>MCA-POL</code> code: <code>DefaultKeyFamily:
+                    Classical</code>, a root key that is not ML-DSA, SLH-DSA or Composite ML-DSA
+                    (<code>MCA-POL-002</code>), an <code>HttpsApi.KeyAlgorithm</code> that is neither
+                    post-quantum nor RSA or ECDSA (<code>MCA-POL-002</code>), and <code>Features.SCEP</code>{' '}
+                    or <code>Features.MSAE</code> set to <code>true</code> (<code>MCA-POL-004</code>). The
+                    profiles setup makes list only ML-DSA, SLH-DSA and Composite ML-DSA, with no key sizes,
+                    except two that the console certificate is issued under: the Web TLS Certificate Profile
+                    and the root&apos;s signing profile keep RSA and ECDSA, the keys of the mode&apos;s one
+                    exception. The root&apos;s signing profile also lists ML-KEM-768 and ML-KEM-1024, for the
+                    certificate profile &ldquo;Encryption (ML-KEM)&rdquo; (keyEncipherment, emailProtection, at
+                    most a year) and the request profile &ldquo;Encryption Key (ML-KEM)&rdquo; that defaults to
+                    it, for the console and the API. No SCEP request profile or SCEP protocol row is made,
+                    and MSAE&apos;s row for the root starts off. The system signing CA and the root&apos;s
+                    OCSP responder and timestamp signer get the root&apos;s algorithm (ML-DSA of the
+                    composite&apos;s level under a composite root), as without the mode.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    <code>HttpsApi.KeyAlgorithm</code> and <code>HttpsApi.KeySize</code> (new in 0.4.7) name
+                    the key of the console certificate the first start issues: ECDSA (256, 384 or 521),
+                    RSA (2048 to 8192) or ML-DSA-44, ML-DSA-65 or ML-DSA-87, the keys a reissue may choose.
+                    Another key is refused before anything is changed. Left out, the first start issues
+                    ECDSA P-256, as before. Under PQC Only an RSA or ECDSA console certificate is the one
+                    named exception; one with an ML-DSA key needs none.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     <code>Acme.AllowPrivateAddressValidation</code> is the unattended form of the

@@ -1340,6 +1340,8 @@ builder.Services.AddScoped<ICertPolicyService, CertPolicyService>();
 builder.Services.AddScoped<IQuotaService, QuotaService>();
 builder.Services.AddScoped<ISpacePolicyChangeService, SpacePolicyChangeService>();
 builder.Services.AddScoped<IEffectivePolicyResolver, EffectivePolicyResolver>();
+builder.Services.AddScoped(sp => new ModularCA.Core.Services.PqcOnly.PqcOnlyImpactService(
+    sp.GetRequiredService<ModularCADbContext>(), sp.GetRequiredService<IEffectivePolicyResolver>(), sp.GetService<SystemConfig>()));
 builder.Services.AddScoped<ModularCA.Auth.Authorization.IControlledUserCeremonyService, ModularCA.Auth.Authorization.ControlledUserCeremonyService>();
 builder.Services.AddScoped<ICertificateIssuanceService, CertificateIssuanceService>();
 builder.Services.AddScoped<ICertificateAccessService, CertificateAccessService>();
@@ -2073,6 +2075,9 @@ builder.Services.AddScoped<ModularCA.Auth.Services.ILdapAuthService, ModularCA.A
 builder.Services.AddScoped<ICtSubmissionService, CtSubmissionService>();
 builder.Services.AddScoped<ICertificateExportService, CertificateExportService>();
 builder.Services.AddScoped<IHeldKeyService, HeldKeyService>();
+builder.Services.AddSingleton<KemPossessionChallenge>(sp => new KemPossessionChallenge(
+    sp.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(),
+    sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<KemPossessionChallenge>>()));
 builder.Services.AddScoped<ITimestampService, TimestampService>();
 builder.Services.AddScoped<ISshRequestRights, ModularCA.Auth.Authorization.SshRequestRights>();
 builder.Services.AddScoped<ISshLoginNameService, SshLoginNameService>();

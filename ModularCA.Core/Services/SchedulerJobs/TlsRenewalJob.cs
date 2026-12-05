@@ -207,14 +207,21 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
     /// stored as a curve name such as <c>P-384</c>); the public key of
     /// <paramref name="currentCert"/> (RSA modulus length, NIST curve, EdDSA type, or ML-DSA or
     /// SLH-DSA parameter set); and only when neither gives a pair that
-    /// <see cref="KeyAlgorithmPolicy.IsAllowed(string, int)"/> accepts and the Web TLS certificate
-    /// may have (<see cref="WebTlsKeyPolicy.IsAllowed"/>: RSA or ECDSA),
-    /// <see cref="DefaultKeyAlgorithm"/> with <see cref="DefaultKeySize"/>. So a post-quantum key
-    /// is never chosen, whatever the row or the certificate says: no browser accepts one on a
-    /// server certificate. Nothing is guessed from a size that does not parse.
+    /// <see cref="KeyAlgorithmPolicy.IsAllowed(string, int)"/> accepts and the certificate may
+    /// keep, <see cref="DefaultKeyAlgorithm"/> with <see cref="DefaultKeySize"/>. It may keep a
+    /// classical key (<see cref="WebTlsKeyPolicy.IsClassical"/>: RSA or ECDSA) and, when
+    /// <paramref name="keepMlDsa"/> is true, an ML-DSA key, returned as its parameter set
+    /// (<see cref="WebTlsKeyPolicy.MlDsaParameterSet"/>, <c>ML-DSA-65</c>) with the size as read.
+    /// A post-quantum key is never chosen when neither the row nor the certificate has one: the
+    /// default is classical. An SLH-DSA, Composite ML-DSA or EdDSA key is replaced by the default.
+    /// Nothing is guessed from a size that does not parse.
     /// </summary>
+    /// <param name="storedAlgorithm">The key algorithm on the current certificate's request row.</param>
+    /// <param name="storedKeySize">The key size on that row.</param>
+    /// <param name="currentCert">The current certificate.</param>
+    /// <param name="keepMlDsa">Whether an ML-DSA key is kept: true for the scheduled renewal, false for the replacement at start after a restore.</param>
     internal static (string Algorithm, int Size, RenewalKeySource Source) ResolveRenewalKey(
-        string? storedAlgorithm, string? storedKeySize, X509Certificate2? currentCert)
+        string? storedAlgorithm, string? storedKeySize, X509Certificate2? currentCert, bool keepMlDsa = true)
     {
         if (!string.IsNullOrWhiteSpace(storedAlgorithm))
         {
@@ -238,8 +245,8 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
             var sizeRead = (sizeText.Length == 0 && !isEcdsa && !isRsa)
                 || int.TryParse(sizeText, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out size);
-            if (sizeRead && KeyAlgorithmPolicy.IsAllowed(algorithm, size) && WebTlsKeyPolicy.IsAllowed(algorithm, size))
-                return (algorithm, size, RenewalKeySource.StoredRequest);
+            if (sizeRead && KeyAlgorithmPolicy.IsAllowed(algorithm, size) && Kept(algorithm, size, keepMlDsa) is { } kept)
+                return (kept.Algorithm, kept.Size, RenewalKeySource.StoredRequest);
         }
 
         if (currentCert != null)
@@ -261,8 +268,8 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
                 if (fromCert is var (certAlgorithm, certSize)
                     && KeyAlgorithmPolicy.IsAllowedPublicKey(publicKey, out _)
                     && KeyAlgorithmPolicy.IsAllowed(certAlgorithm, certSize)
-                    && WebTlsKeyPolicy.IsAllowed(certAlgorithm, certSize))
-                    return (certAlgorithm, certSize, RenewalKeySource.Certificate);
+                    && Kept(certAlgorithm, certSize, keepMlDsa) is { } kept)
+                    return (kept.Algorithm, kept.Size, RenewalKeySource.Certificate);
             }
             catch (Exception ex) when (ex is Org.BouncyCastle.Security.Certificates.CertificateException
                 or IOException or ArgumentException or InvalidOperationException)
@@ -275,13 +282,30 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
     }
 
     /// <summary>
+    /// The key <see cref="ResolveRenewalKey"/> keeps for <paramref name="algorithm"/> with
+    /// <paramref name="size"/>: the pair itself for a classical key; the parameter set and the
+    /// size for an ML-DSA key when <paramref name="keepMlDsa"/> is true; null for any other.
+    /// </summary>
+    private static (string Algorithm, int Size)? Kept(string algorithm, int size, bool keepMlDsa)
+    {
+        if (WebTlsKeyPolicy.IsClassical(algorithm, size))
+            return (algorithm, size);
+        if (keepMlDsa && WebTlsKeyPolicy.MlDsaParameterSet(algorithm, size) is { } parameterSet)
+            return (parameterSet, size);
+        return null;
+    }
+
+    /// <summary>
     /// Renews the Web TLS certificate through the standard CSR → profile validation →
     /// CertificateIssuanceService pipeline. Reuses the subject DN and SANs from the current
     /// certificate's row (DNS and IP only, as every Web TLS path requires; another type refuses
     /// the renewal rather than being dropped) and the key algorithm and size
     /// <see cref="ResolveRenewalKey"/> reads from the current certificate, not a fixed ECDSA
     /// P-256. A key type the profiles no longer allow fails the renewal, which is notified, rather
-    /// than being replaced by another; a post-quantum or EdDSA key is replaced by the default, with a warning.
+    /// than being replaced by another; an ML-DSA key is kept, and an SLH-DSA, Composite ML-DSA or
+    /// EdDSA key is replaced by the default, with a warning. A renewed certificate this server
+    /// cannot present in a test handshake (<see cref="WebTlsCertificateFile.ServerContextFor"/>)
+    /// is not put in service, and the failure is notified.
     /// After issuance the certificate is checked and written through
     /// <see cref="WebTlsCertificateFile"/>, and put in service.
     /// </summary>
@@ -331,16 +355,16 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
         var renewalKey = ResolveRenewalKey(currentRequest?.KeyAlgorithm, currentRequest?.KeySize, currentCert);
         if (renewalKey.Source == RenewalKeySource.Default)
             _logger.LogWarning(
-                "TLS renewal: the key type of the current certificate (SN={Serial}) could not be read, or is not one a Web TLS certificate may have (RSA or ECDSA); using {Algorithm} {Size}",
+                "TLS renewal: the key type of the current certificate (SN={Serial}) could not be read, or is not one a Web TLS certificate may keep (RSA, ECDSA or ML-DSA); using {Algorithm} {Size}",
                 currentSerial, renewalKey.Algorithm, renewalKey.Size);
         var (csrId, keyPair) = await _csrService.GenerateInfrastructureCsrAsync(
             subjectDn, renewalKey.Algorithm, renewalKey.Size, certProfileId, dbCert.SigningProfileId.Value, sans);
 
-        // Issue through the standard pipeline — CA is in the keystore at renewal time
-        // Named argument: the space validity-ceiling enforcement mode now sits ahead of the token,
-        // and the default (always shorten) is what a scheduled renewal must have. A refusal here
-        // would let a space setting quietly stop the CA renewing its own TLS certificate.
-        var result = await _issuanceService.IssueCertificateAsync(csrId, null, null, cancellationToken: cancellationToken);
+        // Issue through the standard pipeline — CA is in the keystore at renewal time. The Web TLS
+        // issuance always shortens to the space ceiling, as a scheduled renewal must (a refusal would
+        // let a space setting quietly stop the CA renewing its own TLS certificate), and carries the
+        // one named PQC Only exemption (decision D4).
+        var result = await _issuanceService.IssueWebTlsCertificateAsync(csrId, null, null, cancellationToken);
 
         if (result.Warnings.Count > 0)
             foreach (var w in result.Warnings)

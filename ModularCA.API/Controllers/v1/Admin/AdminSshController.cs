@@ -139,7 +139,8 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// <c>spaceId</c> is 400, since an SSH CA cannot belong to a space. The derived label is
     /// checked first, ceremony or not: a control character in the name or key type, or an invalid
     /// or reserved label, is 400; a label or name another CA has (or takes while this one is saved)
-    /// is 409. A signer that is locked, or cannot hold SSH CA keys, is 503 with the reason.
+    /// is 409. While the instance is in PQC Only mode it is 400 <c>MCA-POL-005</c>, before any
+    /// ceremony is opened. A signer that is locked, or cannot hold SSH CA keys, is 503 with the reason.
     /// Both <c>isUserCa</c> and <c>isHostCa</c> are accepted, so a key may sign both types. When
     /// <c>maxValidityHours</c> is omitted it is 24 for a key that signs user certificates and
     /// 8760 for a host-only key (<see cref="SshCaKeyDefaults"/>).
@@ -175,6 +176,12 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
         {
             CaLabelRules.Validate(sshLabel, paramName: nameof(request.Name));
             await CaLabelRules.EnsureUniqueAsync(db, sshLabel, request.Name);
+            // PQC Only for the whole instance (decision D7): refused before a ceremony is opened.
+            await new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(db).EnsureSshAsync("No SSH CA was created");
+        }
+        catch (ModularCA.Shared.Errors.CertificatePolicyViolationException ex)
+        {
+            return BadRequest(new { error = ex.Message, code = ex.Code });
         }
         catch (ArgumentException ex)
         {

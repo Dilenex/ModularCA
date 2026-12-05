@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModularCA.Core.Helpers;
+using ModularCA.Core.Services.PqcOnly;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Errors;
@@ -69,6 +70,11 @@ public sealed record CaRenewalResult(CertificateAuthorityEntity Ca, CertificateE
 /// CA, the end of validity and the ceremony, and nothing of a request, so a scheduled trigger
 /// can call it as the controller does; none is registered.
 /// </para>
+/// <para>
+/// <b>PQC Only.</b> In a scope in the mode (the CA's or its parent's), a CA whose key is not
+/// post-quantum, or whose parent's chain is not, is not renewed (decision D5); the system signing
+/// CA is outside the mode (D6). See <see cref="PqcOnlyGuard.EnsureCaRenewalAsync"/>.
+/// </para>
 /// </remarks>
 public sealed class CaCertificateRenewalService(
     ModularCADbContext db,
@@ -80,6 +86,9 @@ public sealed class CaCertificateRenewalService(
     ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null)
 {
     private const string SignerCaller = nameof(CaCertificateRenewalService);
+
+    /// <summary>The PQC Only guard over this service's database context.</summary>
+    private readonly PqcOnlyGuard pqcOnly = new(db);
 
     /// <summary>The longest validity a renewal may ask for, in years.</summary>
     public const int MaxValidityYears = 50;
@@ -96,6 +105,7 @@ public sealed class CaCertificateRenewalService(
     /// or the new certificate would not end after the current one (for an intermediate, because
     /// its parent's certificate ends first: renew the parent before it).
     /// </exception>
+    /// <exception cref="CertificatePolicyViolationException">PQC Only mode refuses the renewal (<see cref="PqcOnlyGuard.EnsureCaRenewalAsync"/>).</exception>
     /// <param name="caId">The CA.</param>
     /// <param name="validityYears">The validity asked for, in years from <paramref name="now"/>.</param>
     /// <param name="now">The instant the renewal is worked out at.</param>
@@ -113,6 +123,7 @@ public sealed class CaCertificateRenewalService(
             throw new ConfigurationValidationException($"The validity of a renewed CA certificate is from 1 to {MaxValidityYears} years; {validityYears} was asked for.");
         var requested = Seconds(now.AddYears(validityYears));
         var plan = await LoadAsync(caId, requested, now, mayNameParentIn, ct);
+        await pqcOnly.EnsureCaRenewalAsync(plan.Ca, plan.CurrentRow, plan.Parent, plan.ParentRow, ct);
         if (plan.ShortenedToParent)
             logger.LogInformation("Renewal of CA {CaId}: the validity asked for runs past the parent's certificate and is shortened to {NotAfter:O}.", caId, plan.NotAfter);
         return plan;
@@ -130,6 +141,7 @@ public sealed class CaCertificateRenewalService(
     /// <param name="ct">Cancellation token.</param>
     /// <param name="mayNameParentIn">As for <see cref="PlanAsync"/>: whether a refusal may name the parent CA, by the parent's space; null never names it.</param>
     /// <exception cref="SigningRefusedException">The signer refused: the key, the certificate offered or the ceremony is not what a renewal needs.</exception>
+    /// <exception cref="CertificatePolicyViolationException">PQC Only mode refuses the renewal, judged again here so a mode turned on after the plan is caught.</exception>
     public async Task<CaRenewalResult> RenewAsync(Guid caId, DateTime notAfter, Guid? ceremonyId, string? actor, CancellationToken ct = default,
         Func<Guid?, bool>? mayNameParentIn = null)
     {
@@ -137,6 +149,7 @@ public sealed class CaCertificateRenewalService(
 
         var now = DateTime.UtcNow;
         var plan = await LoadAsync(caId, Seconds(DateTime.SpecifyKind(notAfter, DateTimeKind.Utc)), now, mayNameParentIn, ct);
+        await pqcOnly.EnsureCaRenewalAsync(plan.Ca, plan.CurrentRow, plan.Parent, plan.ParentRow, ct);
         if (plan.ShortenedToParent)
             throw new ConfigurationValidationException(
                 $"The renewed certificate would end at {notAfter:yyyy-MM-dd}, after the certificate of its {ParentPhrase(plan.Parent!, mayNameParentIn)} ({plan.ParentCertificate!.NotAfter:yyyy-MM-dd}). Renew the parent first, or ask for a shorter validity.");

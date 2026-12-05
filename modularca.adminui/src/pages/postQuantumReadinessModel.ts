@@ -1,12 +1,14 @@
 /**
  * The Post-Quantum Readiness page as data: the report GET /api/v1/admin/post-quantum/readiness
- * returns (schema version 1), and everything the page says about it. Pure, so
- * tests/modularca.web.tests covers it.
+ * returns (schema version 2, which added the PQC Only group), and everything the page says about
+ * it. Pure, so tests/modularca.web.tests covers it.
  *
  * Color is status only. A family is a neutral tag; amber marks the one thing to act on, a
- * classical key or certificate that is long-lived. Nothing on the page is red: it is a report.
+ * classical key or certificate that is long-lived. The one red is C14, a certificate that breaks
+ * PQC Only mode, which should never happen.
  */
 import { compositeDescription } from '@shared/compositeMlDsa';
+import { PQC_ONLY_N11, pqcOnlyDate } from './pqcOnly';
 
 export type Family = 'classical' | 'postQuantum' | 'composite' | 'symmetric' | 'unknown';
 
@@ -99,6 +101,61 @@ export interface SshKeyType {
     enabled: number;
 }
 
+/** A CA PQC Only mode stops: it issues nothing new in its scope. */
+export interface PqcOnlyStoppedCa {
+    caId: string;
+    name: string;
+    stopped: 'classicalKey' | 'classicalChain';
+    key: string;
+    classicalAbove: string | null;
+    enabled: boolean;
+    notAfter: string;
+    liveCertificates: number;
+    lastExpiry: string | null;
+    ocspResponderNotAfter: string | null;
+}
+
+/** An unresolved breach finding of the compliance scan. */
+export interface PqcOnlyBreachItem {
+    certificateId: string;
+    serialNumber: string;
+    subject: string;
+    detectedAt: string;
+    description: string;
+}
+
+/** PQC Only mode for the instance (spaceId null) or one space. */
+export interface PqcOnlyScope {
+    spaceId: string | null;
+    name: string;
+    on: boolean;
+    since: string | null;
+    source: 'instance' | 'space' | 'both' | null;
+    stoppedCaCount: number;
+    stoppedCas: PqcOnlyStoppedCa[];
+    classicalBeforeMode: number;
+    classicalBeforeModeLastExpiry: string | null;
+    breaches: number;
+    breachItems: PqcOnlyBreachItem[];
+}
+
+/** The report's PQC Only group (schema version 2). */
+export interface PqcOnlyGroup {
+    basis: string;
+    anyOn: boolean;
+    scopes: PqcOnlyScope[];
+    consoleCertificate: {
+        certificateId: string;
+        serialNumber: string;
+        subject: string;
+        key: string;
+        caName: string | null;
+        notAfter: string;
+        issuedInMode: boolean;
+    } | null;
+    breachScan: { basis: string; enabled: boolean; lastRunAt: string | null };
+}
+
 export interface ReadinessReport {
     schemaVersion: number;
     generatedAt: string;
@@ -143,6 +200,8 @@ export interface ReadinessReport {
         earliestClassicalSunset: string | null;
         certificatesOutlivingClassicalSunset: number | null;
     };
+    /** Absent from a server older than schema version 2. */
+    pqcOnly?: PqcOnlyGroup;
 }
 
 /** The page's own sentences, in one place so their length and wording are tested. */
@@ -186,6 +245,18 @@ export const TEXT = {
         title: 'SSH CA Keys',
         says: 'SSH CA keys by key type. Every type the product offers is classical; no post-quantum SSH key type exists in it yet.',
         empty: 'No SSH CA keys in this scope',
+    },
+    pqcOnly: {
+        title: 'PQC Only',
+        says: 'Where PQC Only mode is on, the CAs it stops, the classical certificates issued before it, and any certificate that breaks it.',
+        /** N13, notice (cyan). */
+        n13: 'PQC Only covers CA keys and certificates. TLS key exchange, ACME account keys, DPoP, passkeys and the signer channel are classical by protocol and are reported separately below.',
+        /** N11, notice (cyan), beside the console certificate. */
+        n11: PQC_ONLY_N11,
+        stoppedTitle: 'CAs PQC Only Stops',
+        stoppedEmpty: 'No CA in a PQC Only scope is stopped',
+        breachTitle: 'Breaches',
+        breachEmpty: 'No breach found',
     },
     protocols: {
         title: 'Classical by Design',
@@ -432,4 +503,72 @@ export function policyRuleLabels(rule: Pick<PolicyRule, 'kind' | 'date' | 'inEff
         date: rule.kind === 'forbidden' ? 'Now' : formatDay(rule.date),
         inEffect: rule.inEffect ? 'Yes' : 'No',
     };
+}
+
+/** A scope as the PQC Only table names it. */
+export const pqcOnlyScopeName = (scope: Pick<PqcOnlyScope, 'spaceId' | 'name'>): string => (scope.spaceId ? scope.name : 'Instance');
+
+/** Whether a scope is in the mode and since when, with where the mode comes from for a space. */
+export function pqcOnlyScopeState(scope: Pick<PqcOnlyScope, 'spaceId' | 'on' | 'since' | 'source'>): string {
+    if (!scope.on || !scope.since) return 'Off';
+    const from = scope.spaceId && scope.source === 'instance' ? ' (instance)' : scope.spaceId && scope.source === 'both' ? ' (space and instance)' : '';
+    return `On since ${pqcOnlyDate(scope.since)}${from}`;
+}
+
+/** C14, critical (red): certificates of a scope that break the mode. */
+export function pqcOnlyC14(count: number, scope: Pick<PqcOnlyScope, 'spaceId' | 'name'>): string {
+    const where = scope.spaceId ? `space '${scope.name}'` : 'the instance';
+    return count === 1
+        ? `1 certificate issued in ${where} since PQC Only was turned on is not post-quantum. This should not happen: report it, and revoke it unless you know why it exists.`
+        : `${formatCount(count)} certificates issued in ${where} since PQC Only was turned on are not post-quantum. This should not happen: report it, and revoke them unless you know why they exist.`;
+}
+
+/** One C14 per scope in the mode with breaches, in the report's order. */
+export function pqcOnlyBreachNotices(group: PqcOnlyGroup | null | undefined): { key: string; text: string }[] {
+    return (group?.scopes ?? [])
+        .filter((s) => s.on && s.breaches > 0)
+        .map((s) => ({ key: s.spaceId ?? 'instance', text: pqcOnlyC14(s.breaches, s) }));
+}
+
+/** Why a CA stops, as its row says it. */
+export function pqcOnlyStoppedReason(ca: Pick<PqcOnlyStoppedCa, 'stopped' | 'classicalAbove'>): string {
+    if (ca.stopped === 'classicalKey') return 'Classical key';
+    return ca.classicalAbove ? `Under a classical CA (${ca.classicalAbove})` : 'Under a classical CA';
+}
+
+/** A stopped CA with the scope it belongs to, for the one table that lists them all. */
+export interface PqcOnlyStoppedRow extends PqcOnlyStoppedCa { scope: string }
+
+/** Every stopped CA of the scopes in the mode, each with its scope's name. */
+export function pqcOnlyStoppedRows(group: PqcOnlyGroup | null | undefined): PqcOnlyStoppedRow[] {
+    return (group?.scopes ?? []).filter((s) => s.on).flatMap((s) => s.stoppedCas.map((ca) => ({ ...ca, scope: pqcOnlyScopeName(s) })));
+}
+
+/** A breach with the scope it was counted in. */
+export interface PqcOnlyBreachRow extends PqcOnlyBreachItem { scope: string; key: string }
+
+/** Every breach of the scopes in the mode, each with its scope's name. */
+export function pqcOnlyBreachRows(group: PqcOnlyGroup | null | undefined): PqcOnlyBreachRow[] {
+    return (group?.scopes ?? []).filter((s) => s.on).flatMap((s) =>
+        s.breachItems.map((b) => ({ ...b, scope: pqcOnlyScopeName(s), key: `${s.spaceId ?? 'instance'}-${b.certificateId}` })));
+}
+
+/** The classical certificates issued before the mode, as the scope table's cell says them. */
+export function pqcOnlyBeforeModeText(scope: Pick<PqcOnlyScope, 'on' | 'classicalBeforeMode' | 'classicalBeforeModeLastExpiry'>): string {
+    if (!scope.on) return '—';
+    if (scope.classicalBeforeMode === 0) return 'None';
+    return `${formatCount(scope.classicalBeforeMode)}, the last expiring ${formatDay(scope.classicalBeforeModeLastExpiry)}`;
+}
+
+/** One sentence on where the breach counts come from. */
+export function pqcOnlyBreachScanSentence(scan: PqcOnlyGroup['breachScan']): string {
+    if (!scan.enabled) return 'The compliance scan is switched off, so breaches are not looked for. Turn it on in Settings.';
+    if (!scan.lastRunAt) return 'Breaches are found by the compliance scan, which has not run yet.';
+    return `Breaches are found by the compliance scan, last run ${formatDay(scan.lastRunAt)}.`;
+}
+
+/** The console certificate's line under N11. */
+export function pqcOnlyConsoleCertificateText(certificate: NonNullable<PqcOnlyGroup['consoleCertificate']>): string {
+    const ca = certificate.caName ? ` from ${certificate.caName}` : '';
+    return `${certificate.subject}: ${certificate.key}${ca}, expires ${formatDay(certificate.notAfter)}.`;
 }

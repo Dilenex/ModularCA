@@ -3,7 +3,7 @@ import type { ApiEndpoint } from '../../types';
 const AUTH = 'Authorize (ca.manage on the CA in the path)';
 const BEARER = { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' };
 const VIEW = '{ id, sourceCaId, sourceCaName, targetCaId, targetCaName, targetSigningProfileId, targetSigningProfileName, filters, revokeSuperseded, notifyHolders, certificatesPerMinute, state, selected, wouldReissue, refused, leftToClient, reissued, runRefused, skipped, failed, remaining, planTotals, runTotals, createdAt, createdBy, plannedAt, runnableUntil, startedAt, startedBy, cancelRequestedBy, heartbeatAt, finishedAt, error }';
-const REASONS = 'Reasons are a closed set. Refused: RequiresApproval, KeyNotAllowed, AlgorithmPolicy, NameConstraints, DifferentSpace, ProfileNotAtTarget, RequestProfile, CaOrInfrastructure, NoStoredRequest, Quota, ProfileUseDenied, Retired, TargetCaUnusable, Other. Left to the client: EnrolledByProtocol, SignInCredential, NoHolderAccount. Skipped by a run: Revoked, Expired, AlreadyReissued. Run only: PredecessorNotRevoked, Error.';
+const REASONS = 'Reasons are a closed set. Refused: RequiresApproval, KeyNotAllowed, AlgorithmPolicy, NameConstraints, PqcOnly, DifferentSpace, ProfileNotAtTarget, RequestProfile, CaOrInfrastructure, NoStoredRequest, Quota, ProfileUseDenied, Retired, TargetCaUnusable, Other. Left to the client: EnrolledByProtocol, SignInCredential, NoHolderAccount. Skipped by a run: Revoked, Expired, AlreadyReissued. Run only: PredecessorNotRevoked, Error.';
 
 export const adminBulkReissue: ApiEndpoint[] = [
     {

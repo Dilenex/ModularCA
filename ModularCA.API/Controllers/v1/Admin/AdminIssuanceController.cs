@@ -313,6 +313,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// the private key on the request under Data Protection. The request is approved and
         /// issued from the Requests page; the certificate and key are then downloaded together as
         /// PKCS#12 from <c>POST /api/v1/admin/requests/{id}/pkcs12</c>, which deletes the held key.
+        /// For an ML-KEM key (<c>ML-KEM-512</c>, <c>ML-KEM-768</c>, <c>ML-KEM-1024</c>), which cannot
+        /// sign a CSR, the request holds the public key instead
+        /// (<see cref="ICsrService.GenerateKeyEstablishmentRequestAsync"/>) and <c>csr</c> is null.
         /// </summary>
         /// <param name="req">The request body containing subject, SANs, key algorithm, profiles, and validity dates.</param>
         /// <returns>The request id, the CSR, and whether the key is held.</returns>
@@ -349,6 +352,28 @@ namespace ModularCA.API.Controllers.v1.Admin
                 return BadRequest(new { error = "A request profile is required: name the one this request is made under as requestProfileId." });
             req.Subject = await new RequestProfileEnforcement(_dbContext, HttpContext.RequestServices.GetRequiredService<IProfileResolutionService>())
                 .SettleKeyRequestAsync(requestProfileId, req.CertProfileId, req.SigningProfileId, selfService: false, req.Subject, req.Sans);
+
+            // An ML-KEM key cannot sign a CSR: its request holds the public key instead.
+            if (KeyAlgorithmPolicy.IsKeyEstablishmentOnly(req.KeyAlgorithm))
+            {
+                var kemSubjectDn = BuildSubjectDn(req.Subject);
+                if (string.IsNullOrWhiteSpace(kemSubjectDn))
+                    return BadRequest(new { error = "Subject DN must contain at least one field." });
+                var kemRequestId = await _csrService.GenerateKeyEstablishmentRequestAsync(
+                    KeyEstablishmentRequestOf(req, kemSubjectDn, requestProfileId, withValidity: true), _currentUser.User.Id);
+                await _audit.LogAsync(AuditActionType.CsrSubmitted, _currentUser.User.Id, _currentUser.User.Username,
+                    "CertificateRequest", kemRequestId.ToString(),
+                    new { Source = "ServerKeyGen", KeyAlgorithm = req.KeyAlgorithm, KeySize = (string?)null, KeyHeld = true },
+                    HttpContext.Connection.RemoteIpAddress?.ToString());
+                return Ok(new
+                {
+                    requestId = kemRequestId,
+                    keyHeld = true,
+                    certificateIssued = false,
+                    csr = (string?)null,
+                    message = KeyEstablishmentSubmittedMessage,
+                });
+            }
 
             // Determine the signature algorithm from the key algorithm
             var signatureAlgorithm = ResolveSignatureAlgorithm(req.KeyAlgorithm, req.KeySize);
@@ -449,6 +474,35 @@ namespace ModularCA.API.Controllers.v1.Admin
                 csr = csrPem,
                 message = "Certificate request submitted with a server-generated key pair. The CA holds the private key until the certificate is issued; approve and issue from the Requests page, then download the certificate and key as one .pfx from the request."
             });
+        }
+
+        /// <summary>What the admin issue-with-key answers for an ML-KEM key, which no CSR is made for.</summary>
+        internal const string KeyEstablishmentSubmittedMessage =
+            "Certificate request submitted with a server-generated ML-KEM key pair. An ML-KEM key cannot sign, so no CSR was made. "
+            + "The CA holds the private key until the certificate is issued; approve and issue from the Requests page, then download "
+            + "the certificate and key as one .pfx from the request.";
+
+        /// <summary>
+        /// The request for an ML-KEM key that <paramref name="req"/> describes: the subject as
+        /// <paramref name="subjectDn"/> with the fields kept as overrides, and the names as
+        /// <c>TYPE:value</c> entries kept as overrides too, as the request with a CSR keeps them.
+        /// </summary>
+        internal static KeyEstablishmentRequest KeyEstablishmentRequestOf(IssueWithKeyRequest req, string subjectDn, Guid requestProfileId, bool withValidity)
+        {
+            var sans = (req.Sans ?? []).Where(s => !string.IsNullOrWhiteSpace(s.Value)).ToList();
+            return new KeyEstablishmentRequest
+            {
+                SubjectDn = subjectDn,
+                SubjectAlternativeNames = sans.Select(s => ModularCA.Core.Helpers.SanOverrideJson.Format(s.Type ?? string.Empty, s.Value)).ToList(),
+                SubjectOverrides = req.Subject,
+                SanOverrides = sans.Select(s => new SanOverride { Type = s.Type, Value = s.Value }).ToList(),
+                KeyAlgorithm = req.KeyAlgorithm,
+                CertProfileId = req.CertProfileId,
+                SigningProfileId = req.SigningProfileId,
+                RequestProfileId = requestProfileId,
+                RequestedNotBefore = withValidity ? req.NotBefore : null,
+                RequestedNotAfter = withValidity ? req.NotAfter : null,
+            };
         }
 
         /// <summary>

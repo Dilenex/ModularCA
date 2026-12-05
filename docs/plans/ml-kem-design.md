@@ -347,9 +347,12 @@ RFC example.
 
 - K1: agreed. Console and API first (slices 0 to 3), CMP next, EST serverkeygen optional; ACME,
   SCEP, Windows autoenrollment, cert-manager and the public page refuse an ML-KEM key.
-- K2: not as recommended. The owner's words: "We should add a 'PQC ready' mode that changes the
-  seeds to ML-KEM." What that mode is and what it seeds is being settled with the owner; until
-  then nothing seeds ML-KEM.
+- K2: nothing seeds ML-KEM by default. In its place the owner asked for a mode, **PQC Only**:
+  "which forces future CA certificates and configurations to abide by pqc algorithms. Enabled per
+  space or overall instance. Then an org can have a classical encryption CA in non-PQC mode within
+  a space and another space with guaranteed-to-be PQC compliant CA and leaf certs." That mode is
+  its own item (roadmap Q1.7) with its own design; what it seeds, an encryption profile for
+  ML-KEM included, is decided there.
 - K3: agreed. A delivery recipient is a holder-generated, account-held ML-KEM-768 or 1024
   certificate of this instance.
 - K4: agreed. ML-KEM-512 certificates are issued; it is refused as a delivery recipient.

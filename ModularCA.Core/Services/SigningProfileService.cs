@@ -67,10 +67,13 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// Creates a new signing profile entity and its allowed cert profile links. The returned
-        /// profile names the CA it issues from (<see cref="FillIssuingCaAsync"/>).
+        /// profile names the CA it issues from (<see cref="FillIssuingCaAsync"/>). For a CA in a
+        /// scope in PQC Only mode, a classical key algorithm or an empty list is refused
+        /// (<see cref="PqcOnly.PqcOnlyProfileRule"/>, <see cref="Shared.Errors.ErrorCodes.PqcOnlyProfileClassical"/>).
         /// </summary>
         public async Task<SigningProfileDto> CreateAsync(CreateSigningProfileRequest r)
         {
+            await EnsurePqcOnlyAdmitsAsync(r.Name, r.IssuerId, r.AllowedAlgorithms, null);
             var entity = new SigningProfileEntity
             {
                 Name = r.Name,
@@ -104,12 +107,16 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
-        /// Updates an existing signing profile and replaces its allowed cert profile links.
+        /// Updates an existing signing profile and replaces its allowed cert profile links. For a CA
+        /// in a scope in PQC Only mode, an update that adds a classical key algorithm, or that moves a
+        /// profile with classical entries to such a CA, is refused
+        /// (<see cref="PqcOnly.PqcOnlyProfileRule"/>, <see cref="Shared.Errors.ErrorCodes.PqcOnlyProfileClassical"/>).
         /// </summary>
         public async Task UpdateAsync(Guid id, UpdateSigningProfileRequest r)
         {
             var entity = await _db.SigningProfiles.FindAsync(id);
             if (entity == null) throw new KeyNotFoundException("Signing profile not found.");
+            await EnsurePqcOnlyAdmitsAsync(r.Name, r.IssuerId, r.AllowedAlgorithms, entity);
 
             entity.Name = r.Name;
             entity.Description = r.Description;
@@ -130,6 +137,22 @@ namespace ModularCA.Core.Services
 
             await _db.SaveChangesAsync();
             await SetAllowedCertProfilesAsync(id, r.AllowedCertProfileIds);
+        }
+
+        /// <summary>
+        /// Applies the PQC Only save rule to a create (<paramref name="existing"/> null) or an update
+        /// of a signing profile issuing from <paramref name="issuerId"/>. A profile that moves to a
+        /// CA of another scope is judged as new to it. A profile no CA owns is not judged.
+        /// </summary>
+        private async Task EnsurePqcOnlyAdmitsAsync(string name, Guid? issuerId, string? allowedAlgorithms, SigningProfileEntity? existing)
+        {
+            var rule = new PqcOnly.PqcOnlyProfileRule(_db);
+            var (owned, owner) = rule.SigningProfileOwner(issuerId);
+            if (!owned)
+                return;
+            var stays = existing != null && rule.SigningProfileOwner(existing.IssuerId) == (true, owner);
+            await rule.EnsureSaveAsync("signing profile", name, owner, isNew: existing == null,
+                [new("key algorithms", stays ? existing!.AllowedAlgorithms : null, allowedAlgorithms)]);
         }
 
         /// <summary>

@@ -47,6 +47,11 @@ public interface ISpacePolicyChangeService
     /// <param name="userQuorumIncluded">When true, the space's controlled-user approval quorum is changed to <paramref name="proposedUserQuorum"/> on execution.</param>
     /// <param name="proposedUserQuorum">Proposed space user-approval quorum (null = inherit System). Only applied when <paramref name="userQuorumIncluded"/> is true.</param>
     /// <param name="caUserQuorums">Per-CA user-approval quorum changes (CaId + ProposedQuorum); current values are snapshotted here for the drift guard.</param>
+    /// <param name="pqcOnlyOff">
+    /// When true, the ceremony turns PQC Only mode off for the scope on execution; the scope's own
+    /// start of the mode is snapshotted for the drift guard. Fails with
+    /// <see cref="InvalidOperationException"/> when the scope's own flag is not on.
+    /// </param>
     Task<Guid> InitiateChangeAsync(
         Guid? spaceId,
         bool? proposedRequireKeyCeremony,
@@ -55,7 +60,8 @@ public interface ISpacePolicyChangeService
         string initiatorUsername,
         bool userQuorumIncluded = false,
         int? proposedUserQuorum = null,
-        IReadOnlyList<ModularCA.Shared.Models.CaUserQuorumChange>? caUserQuorums = null);
+        IReadOnlyList<ModularCA.Shared.Models.CaUserQuorumChange>? caUserQuorums = null,
+        bool pqcOnlyOff = false);
 
     /// <summary>
     /// Throws <see cref="ModularCA.Shared.Errors.CeremonyQuorumUnreachableException"/> when a
@@ -71,7 +77,10 @@ public interface ISpacePolicyChangeService
     /// the scope still exists and that the snapshotted <c>Current*</c> values still
     /// match before mutating. Called by the ceremony Execute endpoint after quorum is
     /// reached. On success, marks the ceremony Executed and returns the before/after
-    /// values for the calling controller to emit as audit detail.
+    /// values for the calling controller to emit as audit detail. A ceremony that turns PQC Only
+    /// off is refused (<see cref="ModularCA.Shared.Errors.ResourceConflictException"/>) when the
+    /// scope's start of the mode has changed since initiation, or, for a space, when the instance
+    /// is in the mode (<see cref="ModularCA.Shared.Errors.ErrorCodes.PqcOnlyInheritedFromInstance"/>).
     /// </summary>
     /// <param name="ceremonyId">The approved ceremony.</param>
     Task<SpacePolicyChangeAppliedResult> ApplyApprovedChangeAsync(Guid ceremonyId);
@@ -80,10 +89,13 @@ public interface ISpacePolicyChangeService
 /// <summary>
 /// Result of a successful policy-change execution — carries before/after values so the
 /// controller can emit them in the audit entry. <c>SpaceId</c> is null for the instance.
+/// <c>PqcOnlyEndedSince</c> is the start of the PQC Only period the ceremony ended, or null when it
+/// did not touch the mode.
 /// </summary>
 public record SpacePolicyChangeAppliedResult(
     Guid? SpaceId,
     bool BeforeRequireKeyCeremony,
     int BeforeCeremonyRequiredApprovals,
     bool AfterRequireKeyCeremony,
-    int AfterCeremonyRequiredApprovals);
+    int AfterCeremonyRequiredApprovals,
+    DateTime? PqcOnlyEndedSince = null);

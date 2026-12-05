@@ -1,4 +1,5 @@
 import React from 'react';
+import { PQC_ONLY_MSAE_NOTE, PQC_ONLY_SCEP_NOTE } from './pqcOnlySetup';
 
 export interface SecurityData {
     enableCrl: boolean;
@@ -20,6 +21,8 @@ export interface SecurityData {
 
 interface SecurityFeaturesProps {
     data: SecurityData;
+    /** Whether PQC Only was chosen on the root CA step: SCEP and MSAE are then off and cannot be turned on. */
+    pqcOnly?: boolean;
     onChange: (data: SecurityData) => void;
 }
 
@@ -56,7 +59,9 @@ const acmeNetworkChoices: { value: boolean; title: string; description: string }
 /// Security and features configuration step for the setup wizard.
 /// Includes protocol toggles, backup settings, WebAuthn configuration, and security parameters.
 /// </summary>
-const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, onChange }) => {
+const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, pqcOnly = false, onChange }) => {
+    const pqcOnlyNote = (key: FeatureToggle['key']): string | null =>
+        !pqcOnly ? null : key === 'enableScep' ? PQC_ONLY_SCEP_NOTE : key === 'enableMsae' ? PQC_ONLY_MSAE_NOTE : null;
     return (
         <div className="space-y-6">
             <div>
@@ -77,14 +82,16 @@ const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, onChange }) =
                             <div className="pt-0.5">
                                 <input
                                     type="checkbox"
-                                    checked={data[feature.key] as boolean}
+                                    checked={pqcOnlyNote(feature.key) ? false : data[feature.key] as boolean}
+                                    disabled={pqcOnlyNote(feature.key) !== null}
                                     onChange={e => onChange({ ...data, [feature.key]: e.target.checked })}
-                                    className="w-4 h-4 text-accent-ink bg-raised border-line-strong rounded focus:ring-accent"
+                                    className="w-4 h-4 text-accent-ink bg-raised border-line-strong rounded focus:ring-accent disabled:opacity-60"
                                 />
                             </div>
                             <div className="flex-1 min-w-0">
                                 <span className="text-sm font-medium text-ink">{feature.acronym}</span>
                                 <p className="text-xs text-ink-muted mt-0.5">{feature.description}</p>
+                                {pqcOnlyNote(feature.key) && <p className="text-xs text-ink-muted mt-0.5">{pqcOnlyNote(feature.key)}</p>}
                             </div>
                         </label>
                         {feature.key === 'enableAcme' && data.enableAcme && (

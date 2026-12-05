@@ -1,6 +1,7 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModularCA.Core.Authorization;
+using ModularCA.Core.Services.PqcOnly;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
@@ -91,7 +92,11 @@ public class SshCaService : ISshCaService
         _audit = audit;
         _logger = logger;
         _loginNames = loginNames;
+        _pqcOnly = new PqcOnlyGuard(db);
     }
+
+    /// <summary>The PQC Only guard: under the instance's own mode no SSH CA is created and none signs (decision D7).</summary>
+    private readonly PqcOnlyGuard _pqcOnly;
 
     /// <summary>
     /// Creates an SSH CA whose key the signer generates and holds. The SSH CA and its groups are
@@ -99,7 +104,9 @@ public class SshCaService : ISshCaService
     /// valid and not reserved, and its label and name unused by any CA of the instance,
     /// soft-deleted ones included; otherwise nothing is generated. The key's advisory review
     /// date is set two years ahead for a key that signs user certificates and five for a
-    /// host-only key (<see cref="SshCaKeyDefaults"/>), and is in the audit entry.
+    /// host-only key (<see cref="SshCaKeyDefaults"/>), and is in the audit entry. While the
+    /// instance is in PQC Only mode no SSH CA is created (<see cref="PqcOnlyGuard.EnsureSshAsync"/>):
+    /// no post-quantum SSH key type exists.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -131,6 +138,7 @@ public class SshCaService : ISshCaService
         CaLabelRules.Validate(caLabel, paramName: nameof(name));
         await CaLabelRules.EnsureUniqueAsync(_db, caLabel, name);
         var algorithm = AlgorithmOf(keyType, keySize);
+        await _pqcOnly.EnsureSshAsync("No SSH CA was created");
 
         try
         {
@@ -557,7 +565,8 @@ public class SshCaService : ISshCaService
     /// while that user may request from the SSH CA, holds a user certificate to the login names
     /// its subject holds, picks a serial no certificate of the CA key has, and
     /// asks the signer for the certificate under an <see cref="SigningPurpose.SshCertificate"/>
-    /// context naming the SSH CA at instance scope.
+    /// context naming the SSH CA at instance scope. Nothing is signed while the instance is in PQC
+    /// Only mode (<see cref="PqcOnlyGuard.EnsureSshAsync"/>).
     /// </summary>
     /// <remarks>
     /// The principals and the options reach the signer exactly as given: nothing is rewritten on
@@ -571,6 +580,7 @@ public class SshCaService : ISshCaService
     private async Task<SshCertificateEntity> SignAsync(Guid caKeyId, string publicKey, SshCertificateSubject? certificateFor, List<string> principals,
         int? validityHours, int? profileMaxValidityHours, List<string>? extensions, SshCertificateType type, SshCaActor? actor)
     {
+        await _pqcOnly.EnsureSshAsync("No SSH certificate was signed");
         var subject = ParseSubjectKey(publicKey);
         principals ??= [];
         var typeName = type == SshCertificateType.Host ? SshCertificateRequest.HostType : SshCertificateRequest.UserType;

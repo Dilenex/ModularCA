@@ -99,15 +99,41 @@ export default function UserUiGuide() {
                     </p>
                     <p className="text-ink leading-relaxed">
                         A certificate with a post-quantum or composite key, or one issued by a CA with such a key, is
-                        checked only by software that knows the algorithm, and no browser or mainstream TLS stack does.
+                        checked only by software that knows the algorithm: few browsers check an ML-DSA one, and none
+                        has been tested with SLH-DSA or a composite.
                         Windows autoenrollment refuses a request for a composite key, and SCEP is served only by a
                         CA whose key is RSA. Ask for a composite key only for software you have tested. A post-quantum or composite key the server generated arrives in a
                         PKCS#12 file written with PBES2, AES-256 and an HMAC-SHA-256 MAC, not the older 3DES form, so
                         the program that imports it must read that form.
                     </p>
                 </div>
+                <div className="border-l-4 border-accent bg-accent-soft p-4 rounded-r mb-3">
+                    <h3 className="text-lg font-semibold text-accent-ink mb-2">Your own ML-KEM key</h3>
+                    <p className="text-ink leading-relaxed mb-2">
+                        An ML-KEM key (FIPS 203) only encrypts keys; it cannot sign, so it cannot sign a CSR. Where the
+                        certificate profile offers ML-KEM, <Ui>I Have an ML-KEM Key</Ui> requests a certificate for a key you
+                        made yourself, so its private key never reaches the CA. You prove you hold it with a challenge
+                        that is specific to ModularCA (no standard defines one outside CMP): paste the public key, the
+                        CA encapsulates a secret to it, and you answer with an HMAC under that secret. With OpenSSL 3.5
+                        or later, in a POSIX shell:
+                    </p>
+                    <pre className="bg-sunken rounded p-3 data-mono text-xs overflow-x-auto mb-2">{`openssl genpkey -algorithm ML-KEM-768 -out mlkem-key.pem
+openssl pkey -in mlkem-key.pem -pubout -out mlkem-pub.pem
+# paste mlkem-pub.pem, get the challenge, save challenge.bin and token.txt, then:
+openssl pkeyutl -decap -inkey mlkem-key.pem -in challenge.bin -out secret.bin
+openssl dgst -sha256 -mac HMAC -macopt hexkey:$(od -An -v -tx1 secret.bin | tr -d ' \\n') token.txt
+rm secret.bin`}</pre>
+                    <p className="text-ink leading-relaxed">
+                        Paste the 64 hexadecimal characters after <code>=</code> as the proof and submit within ten
+                        minutes. A challenge is accepted once. The request is approved and issued like any other; there
+                        is no .pfx, because the CA never had the private key: download the certificate from My
+                        Certificates.
+                    </p>
+                </div>
                 <div className="bg-sunken rounded p-4 data-mono">
                     POST /api/v1/user/requests<br />
+                    POST /api/v1/user/requests/kem/challenge<br />
+                    POST /api/v1/user/requests/kem<br />
                     GET /api/v1/user/request-profiles<br />
                     GET /api/v1/user/signing-profiles
                 </div>
@@ -167,9 +193,36 @@ export default function UserUiGuide() {
                     <li>A request is canceled by an operator; this page has no cancel action</li>
                     <li>For a request whose key the server generated: whether the key is held by the CA, ready to download or already delivered, and the one .pfx download once the certificate is issued</li>
                 </ul>
+                <div className="border-l-4 border-accent bg-accent-soft p-4 rounded-r mb-3">
+                    <h3 className="text-lg font-semibold text-accent-ink mb-2">Taking the key encrypted to your ML-KEM certificate</h3>
+                    <p className="text-ink leading-relaxed mb-2">
+                        Instead of the .pfx, <Ui>Encrypt to my ML-KEM certificate</Ui> delivers the key encrypted to one of
+                        your own ML-KEM-768 or ML-KEM-1024 certificates, one you requested with your own key (see
+                        Request Certificate). No password travels with the file, so a recording of the session does not
+                        give the key away. It is the same one delivery: after either form, the CA no longer holds the key.
+                        The file holds the private key only; download the certificate and its chain as usual.
+                    </p>
+                    <p className="text-ink leading-relaxed mb-2">
+                        Few tools open this yet (OpenSSL 3.5 does not), so here is the structure, for an opener of your own:
+                    </p>
+                    <ul className="list-disc list-inside space-y-1 text-ink mb-2">
+                        <li>A DER ContentInfo of type AuthEnvelopedData (RFC 5083, 1.2.840.113549.1.9.16.1.23), version 0, with one recipient: <code>ori [4]</code> of type id-ori-kem (1.2.840.113549.1.9.16.13.3) holding a KEMRecipientInfo (RFC 9629)</li>
+                        <li>The KEMRecipientInfo: version 0; rid <code>[0]</code>, your certificate&apos;s subject key identifier; kem, your certificate&apos;s ML-KEM identifier; kemct, the ML-KEM ciphertext; kdf HKDF with SHA-256 (1.2.840.113549.1.9.16.3.28); kekLength 32; no ukm; wrap AES-256 key wrap (2.16.840.1.101.3.4.1.45); encryptedKey, 40 bytes</li>
+                        <li>Decapsulate kemct with your private key to the 32-byte shared secret. The key-encryption key is HKDF-SHA-256 with an empty salt over the secret, 32 bytes long, its info the DER of <code>SEQUENCE &#123; AlgorithmIdentifier(AES-256 key wrap), INTEGER 32 &#125;</code> (RFC 9629 CMSORIforKEMOtherInfo). Unwrap encryptedKey with it (RFC 3394) to the 32-byte content key</li>
+                        <li>The encrypted content: type id-ct-KP-aKeyPackage (2.16.840.1.101.2.1.2.78.5), AES-256-GCM with a 12-byte nonce and a 16-byte tag (RFC 5084); the tag is the message&apos;s mac. The authenticated attributes carry the content type; the additional authenticated data is their DER encoded as a SET OF (tag 0x31, not the <code>[1]</code> they are stored under)</li>
+                        <li>The plaintext is an RFC 5958 asymmetric key package with one OneAsymmetricKey: a PKCS#8 private key, which PEM-encoded is a <code>-----BEGIN PRIVATE KEY-----</code> file</li>
+                    </ul>
+                    <p className="text-ink leading-relaxed">
+                        ModularCA checks its own reader against the worked example of RFC 9936 Appendix C, which uses
+                        ML-KEM-512, AES-128 key wrap and AES-128-GCM; a key is never delivered that way: ML-KEM-512 is
+                        not accepted as a recipient.
+                    </p>
+                </div>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/user/requests<br />
-                    POST /api/v1/user/requests/&#123;id&#125;/pkcs12
+                    POST /api/v1/user/requests/&#123;id&#125;/pkcs12<br />
+                    POST /api/v1/user/requests/&#123;id&#125;/key-cms<br />
+                    GET /api/v1/user/requests/kem-recipients
                 </div>
             </section>
 

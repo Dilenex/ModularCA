@@ -65,14 +65,21 @@ public sealed partial class InProcessSigningService
     /// <see cref="SigningRefusalReason.EvidenceRequired"/>).
     /// </para>
     /// <para>
-    /// Last, the ceremony (<see cref="JudgeRenewalCeremonyAsync"/>): where the scope of the CA
+    /// Then PQC Only mode (<see cref="JudgePqcOnlyRenewalAsync"/>). Last, the ceremony
+    /// (<see cref="JudgeRenewalCeremonyAsync"/>): where the scope of the CA
     /// being renewed requires a key ceremony, the context must name an approved
     /// <c>RenewCaCertificate</c> ceremony for that CA, and the certificate must end exactly when
     /// that ceremony says.
     /// </para>
     /// </remarks>
+    /// <param name="owner">The signing CA key's classification.</param>
+    /// <param name="key">The signing CA key's reference, whose certificate's path PQC Only judges.</param>
+    /// <param name="algorithm">The algorithm the request signs with.</param>
+    /// <param name="data">The TBSCertificate.</param>
+    /// <param name="context">The context of the request.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     private async Task<SigningRefusedException?> JudgeCaCertificateRenewalAsync(
-        CachedOwner owner, SignatureAlgorithm algorithm, byte[] data, SigningContext context, CancellationToken cancellationToken)
+        CachedOwner owner, KeyRef key, SignatureAlgorithm algorithm, byte[] data, SigningContext context, CancellationToken cancellationToken)
     {
         var tbs = SignedDataTypes.TbsCertificate(data);
         if (tbs == null)
@@ -185,7 +192,8 @@ public sealed partial class InProcessSigningService
                     $"The renewed certificate would be valid from {notBefore:O} to {notAfter:O}, outside its parent's validity ({parentNotBefore:O} to {parentNotAfter:O}).");
         }
 
-        return await JudgeRenewalCeremonyAsync(db, renewed, notAfter, context, cancellationToken);
+        return await JudgePqcOnlyRenewalAsync(db, owner, key, renewed, current, cancellationToken)
+            ?? await JudgeRenewalCeremonyAsync(db, renewed, notAfter, context, cancellationToken);
     }
 
     /// <summary>

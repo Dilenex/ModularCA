@@ -12,14 +12,33 @@ namespace ModularCA.Tests.Architecture;
 /// signature, when a composite key or a composite signature reaches it. A call that goes around
 /// the helpers works for every key the author tried and fails for a composite CA in production.
 /// This test reads the source tree and fails on such a call, naming the helper to use instead.
+/// The ML-KEM primitives (encapsulation, decapsulation, key generation and the CMS KEM recipient)
+/// are reached only through <c>ModularCA.Shared/Signing/Kem/</c>, so a KEM key is generated and
+/// used in one place.
 /// </summary>
 public class KeyAndSignatureSeamGuardTests
 {
-    /// <summary>One direct BouncyCastle call the product does not make, and what to call instead.</summary>
-    private sealed record Rule(string Name, Regex Pattern, string UseInstead);
+    /// <summary>
+    /// One direct BouncyCastle call the product does not make, and what to call instead. A rule
+    /// with <paramref name="AllowedUnder"/> is not a finding in the files under that folder.
+    /// </summary>
+    private sealed record Rule(string Name, Regex Pattern, string UseInstead, string? AllowedUnder = null);
+
+    /// <summary>Where the ML-KEM primitives may be called: the one folder that wraps them.</summary>
+    private const string KemFolder = "ModularCA.Shared/Signing/Kem/";
 
     private static readonly Rule[] Rules =
     [
+        new("MLKemEncapsulator", new Regex(@"(?<![A-Za-z0-9_])MLKemEncapsulator(?![A-Za-z0-9_])"),
+            "MlKem.Encapsulate(publicKey)", KemFolder),
+        new("MLKemDecapsulator", new Regex(@"(?<![A-Za-z0-9_])MLKemDecapsulator(?![A-Za-z0-9_])"),
+            "MlKem.Decapsulate(privateKey, ciphertext)", KemFolder),
+        new("MLKemKeyPairGenerator", new Regex(@"(?<![A-Za-z0-9_])MLKemKeyPairGenerator(?![A-Za-z0-9_])"),
+            "MlKem.GenerateKeyPair(name) or KeyAlgorithmPolicy.GenerateSubjectKeyPair(algorithm, size)", KemFolder),
+        new("KemUtilities", new Regex(@"(?<![A-Za-z0-9_])KemUtilities(?![A-Za-z0-9_])"),
+            "MlKem in ModularCA.Shared/Signing/Kem", KemFolder),
+        new("KemRecipientInfo", new Regex(@"(?<![A-Za-z0-9_])KemRecipientInfo(?![A-Za-z0-9_])"),
+            "CmsKemEnvelope.Seal or CmsKemEnvelope.Open in ModularCA.Shared/Signing/Kem", KemFolder),
         new("GetPublicKey", new Regex(@"\.GetPublicKey\(\)"),
             "KeyCodec.PublicKeyOf(certificate) or KeyCodec.PublicKeyOf(request)"),
         // The four factories are found by name alone, so a call broken over two lines
@@ -172,6 +191,9 @@ public class KeyAndSignatureSeamGuardTests
         new("ModularCA.Shared/Signing/Pkcs12Codec.cs",
             "SlhDsaPrivateKeyParameters slhDsa => slhDsa.GetPublicKey(),",
             "the public half of an SLH-DSA private key"),
+        new("ModularCA.Shared/Signing/Pkcs12Codec.cs",
+            "MLKemPrivateKeyParameters mlKem => mlKem.GetPublicKey(),",
+            "the public half of an ML-KEM private key"),
         new("ModularCA.Shared/Signing/Composite/CompositeMlDsaPrivateKey.cs",
             "mlDsaKey.GetPublicKey(),",
             "the public half of the ML-DSA component, inside the composite library"),
@@ -248,6 +270,8 @@ public class KeyAndSignatureSeamGuardTests
             {
                 foreach (var rule in Broken(lines[i]))
                 {
+                    if (rule.AllowedUnder != null && relative.StartsWith(rule.AllowedUnder, StringComparison.Ordinal))
+                        continue;
                     var allowed = Allowed.FirstOrDefault(a => a.File == relative && a.Line == lines[i].Trim());
                     if (allowed != null)
                         used.Add(allowed);
@@ -279,7 +303,36 @@ public class KeyAndSignatureSeamGuardTests
         foreach (var file in Allowed.Select(a => a.File).Distinct())
             Assert.Contains(file, sources);
         Assert.DoesNotContain(sources, s => s.StartsWith("tests/", StringComparison.Ordinal));
+        // The folder the ML-KEM rules allow holds the wrapper, which really calls the primitives.
+        var mlKem = Path.Combine(RepoRoot(), KemFolder, "MlKem.cs");
+        Assert.Contains(KemFolder + "MlKem.cs", sources);
+        var wrapper = File.ReadAllText(mlKem);
+        foreach (var rule in Rules.Where(r => r.AllowedUnder == KemFolder && r.Name is "MLKemEncapsulator" or "MLKemDecapsulator" or "MLKemKeyPairGenerator"))
+            Assert.Matches(rule.Pattern, wrapper);
     }
+
+    [Theory]
+    [InlineData("var encapsulator = new MLKemEncapsulator(publicKey.Parameters);", "MLKemEncapsulator")]
+    [InlineData("var decapsulator = new MLKemDecapsulator(parameters);", "MLKemDecapsulator")]
+    [InlineData("var generator = new MLKemKeyPairGenerator();", "MLKemKeyPairGenerator")]
+    [InlineData("KemUtilities.TryGetEncapsulator(oid, out var encapsulator);", "KemUtilities")]
+    [InlineData("var recipient = new KemRecipientInfo(rid, kem, kemct, kdf, kekLength, ukm, wrap, encryptedKey);", "KemRecipientInfo")]
+    [InlineData("var recipient = Org.BouncyCastle.Asn1.Cms.KemRecipientInfo.GetInstance(obj);", "KemRecipientInfo")]
+    public void A_direct_ml_kem_call_is_found_outside_the_kem_folder(string line, string rule)
+    {
+        var broken = Assert.Single(Broken(line), r => r.Name == rule);
+        Assert.Equal(KemFolder, broken.AllowedUnder);
+        Assert.DoesNotMatch("^" + Regex.Escape(broken.AllowedUnder!), "ModularCA.Core/Services/CsrService.cs");
+        Assert.StartsWith(broken.AllowedUnder!, KemFolder + "MlKem.cs", StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("var (ciphertext, secret) = MlKem.Encapsulate(publicKey);")]
+    [InlineData("var keyPair = KeyAlgorithmPolicy.GenerateSubjectKeyPair(algorithm, size);")]
+    [InlineData("if (publicKey is MLKemPublicKeyParameters mlKem)")]
+    [InlineData("var myMLKemEncapsulatorWrapper = Wrap(x);")]
+    public void A_call_through_the_kem_wrapper_is_not(string line)
+        => Assert.DoesNotContain(Broken(line), r => r.AllowedUnder == KemFolder);
 
     [Theory]
     [InlineData("var key = certificate.GetPublicKey();", "GetPublicKey")]

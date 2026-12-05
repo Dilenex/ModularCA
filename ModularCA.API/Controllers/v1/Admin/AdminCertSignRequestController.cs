@@ -159,6 +159,54 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
+    /// The other form of the one delivery: the held key encrypted, as CMS AuthEnvelopedData
+    /// (<c>application/cms</c>), to an ML-KEM-768 or ML-KEM-1024 certificate the calling
+    /// operator's own account holds and proved by challenge. Gated exactly as
+    /// <see cref="DownloadPkcs12"/>: CaOperator on the request's CA, manage rights on the issued
+    /// certificate, step-up MFA. The held key is deleted in the same save; 400 with the reason
+    /// when the recipient certificate is refused (<see cref="KemRecipientResolver"/>).
+    /// </summary>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
+    [HttpPost("{id:guid}/key-cms")]
+    [Authorize(Policy = "CaOperator")]
+    [RequireStepUp(StepUpOps.ExportCert, "id")]
+    public async Task<IActionResult> DownloadKeyCms(Guid id, [FromBody] HeldKeyCmsRequest request)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+
+        var csr = await _db.CertificateRequests.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id);
+        if (csr == null)
+            return NotFound(new { error = "Certificate request not found" });
+
+        var fence = await EnforceSpaceFenceAsync(csr.SigningProfileId, Capabilities.CertRevoke);
+        if (fence != null) return fence;
+
+        if (csr.IssuedCertificateId is { } certId && !_certificateAccessEvaluator.CanManageCertificate(_currentUser.User.Id, certId))
+            return NotFound(new { error = "Certificate request not found" });
+
+        var delivery = await _heldKeys.DeliverToRecipientAsync(id, request.RecipientSerial,
+            new HeldKeyRequester(_currentUser.User.Id, _currentUser.User.Username, HttpContext.Connection.RemoteIpAddress?.ToString(), MustOwnRequest: false));
+        return HeldKeyDeliveryResults.ToResult(this, delivery);
+    }
+
+    /// <summary>
+    /// The calling operator's own certificates a held key may be encrypted to
+    /// (<see cref="KemRecipientResolver.EligibleAsync"/>). Own rows only: the recipient of a
+    /// delivery is always the caller's own certificate.
+    /// </summary>
+    [HttpGet("kem-recipients")]
+    [Authorize(Policy = "CaOperator")]
+    public async Task<IActionResult> GetKemRecipients()
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+        return Ok(await new KemRecipientResolver(_db).EligibleAsync(_currentUser.User.Id, HttpContext.RequestAborted));
+    }
+
+    /// <summary>
     /// Parses a PEM-encoded CSR and returns structured data including subject DN components,
     /// SANs, key information, requested extensions, and signature validation status.
     /// This is a read-only operation that does not store anything.

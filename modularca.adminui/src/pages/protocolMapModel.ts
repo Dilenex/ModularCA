@@ -17,6 +17,7 @@
  */
 
 /** A reason the server gives for a protocol that cannot serve a request on a CA. */
+import { PQC_ONLY_MSAE_ADVISORY } from './protocolAdvisories';
 export interface RowBlocker {
     reason: string;
     message: string;
@@ -82,7 +83,7 @@ export function toMapCa(ca: any, fresh?: any[] | null): MapCa {
             .filter((row) => row && typeof row.protocol === 'string')
             .map((row) => {
                 const blockers: RowBlocker[] = Array.isArray(row.advisories)
-                    ? row.advisories.filter((a: any) => a && typeof a.reason === 'string' && typeof a.message === 'string')
+                    ? row.advisories.filter((a: any) => a && typeof a.reason === 'string' && typeof a.message === 'string' && a.reason !== PQC_ONLY_MSAE_ADVISORY)
                         .map((a: any) => ({ reason: a.reason, message: a.message }))
                     : [];
                 return { protocol: row.protocol.toUpperCase(), enabled: row.enabled === true, ...(blockers.length > 0 ? { blockers } : {}) };

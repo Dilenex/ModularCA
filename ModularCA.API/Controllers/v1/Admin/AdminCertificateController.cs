@@ -340,6 +340,7 @@ public class AdminCertificateController(
             else if (pubKey is MLDsaPublicKeyParameters mlDsa) { algo = mlDsa.Parameters.Name; }
             else if (pubKey is SlhDsaPublicKeyParameters slhDsa) { algo = slhDsa.Parameters.Name; }
             else if (pubKey is ModularCA.Shared.Signing.Composite.CompositeMlDsaPublicKey composite) { algo = composite.Algorithm.ProductName; }
+            else if (pubKey is MLKemPublicKeyParameters mlKem) { algo = ModularCA.Shared.Signing.Kem.MlKem.NameOf(mlKem); }
             return (algo, size, CertificateUtil.SignatureAlgorithmNameOf(bcCert) ?? string.Empty);
         }
         catch
@@ -959,7 +960,6 @@ public class AdminCertificateController(
         {
             Subject = subjectDn,
             SubjectAlternativeNames = sanJson,
-            CSR = originalRequest?.CSR ?? string.Empty,
             KeyAlgorithm = keyAlgorithm,
             KeySize = keySize,
             SignatureAlgorithm = signatureAlgorithm,
@@ -970,6 +970,8 @@ public class AdminCertificateController(
             RequestorUserId = _currentUser.User.Id,
             RenewalOfCertificateId = certEntity.CertificateId
         };
+        // The same key again: the CSR, or the public key of an ML-KEM request.
+        CertificateRequestKey.CarryTo(originalRequest, renewalRequest);
         CertificateRequestLineage.CarryForward(originalRequest, renewalRequest, reusesCsr: true);
         renewalRequest.Status = await new RequestProfileEnforcement(_dbContext,
             HttpContext.RequestServices.GetRequiredService<IProfileResolutionService>()).InitialStatusAsync(renewalRequest.RequestProfileId);

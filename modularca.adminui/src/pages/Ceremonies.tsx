@@ -5,6 +5,7 @@ import { InlineNotice } from '@shared/components/InlineNotice';
 import { Drawer } from '@shared/components/Drawer';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { CEREMONIES_PATH, ceremonyPath } from './ceremonyLinks';
+import { pqcOnlyDate } from './pqcOnly';
 import { USERS_PATH, stuckCeremonyNotice } from './ceremonyRefusal';
 import { apiGet, apiPostWithMfa, apiDeleteWithMfa } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
@@ -241,6 +242,11 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
                         const pA = params.proposedCeremonyRequiredApprovals ?? params.ProposedCeremonyRequiredApprovals;
                         const cA = params.currentCeremonyRequiredApprovals ?? params.CurrentCeremonyRequiredApprovals;
                         return (pA === null || pA === undefined) ? null : <DetailField label="Required Approvals" value={`${cA} → ${pA}`} />;
+                    })()}
+                    {(() => {
+                        const off = params.pqcOnlyOff ?? params.PqcOnlyOff;
+                        const since = off?.currentSince ?? off?.CurrentSince;
+                        return off ? <DetailField label="PQC Only" value={`on since ${pqcOnlyDate(since)} → off`} /> : null;
                     })()}
                 </div>
             )}

@@ -132,6 +132,7 @@ public class AdminProtocolConfigController(
             _db, rows.Where(c => c.CertProfile != null).Select(c => c.CertProfile!).DistinctBy(p => p.Id).ToList());
         var caValidity = ProtocolRunnability.ValidityOf(ca.Certificate);
         var now = DateTime.UtcNow;
+        var (pqcOnlyScope, pqcOnlyCaStops) = await PqcOnlyFactsAsync(ca);
 
         // What each protocol can do, from the protocol itself; see CapabilitiesOf.
         return Ok(rows.Select(c => new
@@ -164,7 +165,7 @@ public class AdminProtocolConfigController(
                 Capabilities = CapabilitiesOf(c.Protocol),
                 Advisories = ProtocolRunnability.Blockers(
                     ProtocolRunFacts.Of(ca, c, c.SigningProfile?.IssuerId, servedInstanceWide: true, keyAlgorithm, caValidity,
-                        c.Protocol == "OCSP" ? ocspProblem : null), now),
+                        c.Protocol == "OCSP" ? ocspProblem : null) with { PqcOnlyScope = pqcOnlyScope, PqcOnlyCaStops = pqcOnlyCaStops }, now),
             }));
     }
 
@@ -176,7 +177,10 @@ public class AdminProtocolConfigController(
     /// certificate profile (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.WhyInfrastructureAsync"/>,
     /// code <c>MCA-CFG-025</c>), unless the row already names it and the request switches the protocol off.
     /// <c>enabled</c> left out keeps the stored switch, and a protocol with no configuration yet
-    /// stays off; an explicit <c>false</c> turns it off. Requires step-up MFA verification via the
+    /// stays off; an explicit <c>false</c> turns it off. While the CA's scope is in PQC Only mode,
+    /// turning SCEP on is refused (400, <c>MCA-POL-004</c>): it enrolls RSA keys only. Turning MSAE on
+    /// there is allowed, and the answer's <c>advisories</c> says that Windows clients' classical keys
+    /// are refused; ACME, EST and CMP are unchanged. Requires step-up MFA verification via the
     /// X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -214,6 +218,20 @@ public class AdminProtocolConfigController(
                 normalizedProtocol, ProtocolCompatibility.KeyAlgorithmOf(ca.Certificate));
             if (refusal != null)
                 return BadRequest(new { error = refusal });
+        }
+
+        var advisories = new List<string>();
+        if (request.Enabled == true && normalizedProtocol is "SCEP" or "MSAE"
+            && await new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(_db).InModeAsync([ca.SpaceId]) is { Found: true } mode)
+        {
+            if (normalizedProtocol == "SCEP")
+                return BadRequest(new
+                {
+                    error = $"SCEP was not turned on for CA '{ca.Label ?? ca.Name}': PQC Only is on for {mode.Describe()}, and SCEP enrolls RSA keys only, "
+                        + "so every request would be refused. Enroll with ACME, EST or CMP and a post-quantum key instead.",
+                    code = ModularCA.Shared.Errors.ErrorCodes.PqcOnlyProtocolUnavailable,
+                });
+            advisories.Add(ProtocolRunnability.PqcOnlyMsaeAdvisory(mode.Describe()));
         }
 
         if (request.SigningProfileId is Guid signingProfileId)
@@ -336,7 +354,23 @@ public class AdminProtocolConfigController(
             Enabled = config.IsEnabled,
             config.SigningProfileId,
             config.CertProfileId,
+            Advisories = advisories,
         });
+    }
+
+    /// <summary>
+    /// The PQC Only facts of <paramref name="ca"/> for <see cref="ProtocolRunFacts"/>: its scope as a
+    /// message names it when the scope is in the mode (null otherwise), and whether its key or a
+    /// CA above it is classical. A CA whose space no longer exists is not described as in the mode
+    /// here; issuance from it still fails closed.
+    /// </summary>
+    private async Task<(string? Scope, bool CaStops)> PqcOnlyFactsAsync(ModularCA.Shared.Entities.CertificateAuthorityEntity ca)
+    {
+        var guard = new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(_db);
+        if (await guard.InModeAsync([ca.SpaceId]) is not { Found: true } mode)
+            return (null, false);
+        var stops = ca.Certificate == null || await guard.ChainFindingAsync(ca.Certificate) is not null;
+        return (mode.Describe(), stops);
     }
 
     /// <summary>

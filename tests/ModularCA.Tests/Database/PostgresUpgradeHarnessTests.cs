@@ -1436,7 +1436,13 @@ public class PostgresUpgradeHarnessTests
                 app.SuppressSignerFacts = true;
 
                 var space = Guid.NewGuid();
-                app.Spaces.Add(new SpaceEntity { Id = space, Name = "Acme", Slug = "acme" });
+                // Written through the model of before PqcOnlyMode: the schema here has no PqcOnlySince column.
+                await using (var older = CreateAppBeforePqcOnlyMode(WithDatabase(server, appName)))
+                {
+                    older.SuppressSignerFacts = true;
+                    older.Spaces.Add(new SpaceEntity { Id = space, Name = "Acme", Slug = "acme" });
+                    await older.SaveChangesAsync();
+                }
                 Guid Account(string name, ModularCA.Shared.Enums.PasswordSource source)
                 {
                     var id = Guid.NewGuid();
@@ -1650,6 +1656,210 @@ public class PostgresUpgradeHarnessTests
             Assert.Empty(before.Database.GetMigrations());
             Assert.Contains(current.Database.GetMigrations(), m => m.EndsWith("_StoredKeyWrapMarker", StringComparison.Ordinal));
         }
+
+        /// <summary>
+        /// The two columns of <c>RequestSubjectPublicKey</c>: neither context of before maps them, so a
+        /// test that reads request rows at an earlier schema reads none of them; the real one does.
+        /// </summary>
+        [Fact]
+        public void The_contexts_of_before_the_request_key_columns_read_and_write_neither_column()
+        {
+            const string nowhere = "Host=localhost;Database=none;Username=none;Password=none";
+            using var beforeWrap = CreateAppBeforeStoredKeyWrap(nowhere);
+            using var beforeKey = CreateAppBeforeRequestSubjectPublicKey(nowhere);
+            using var current = CreateApp(nowhere);
+
+            foreach (var before in new[] { beforeWrap, beforeKey })
+            {
+                var request = before.Model.FindEntityType(typeof(CertRequestEntity))!;
+                Assert.Null(request.FindProperty(nameof(CertRequestEntity.SubjectPublicKeyInfo)));
+                Assert.Null(request.FindProperty(nameof(CertRequestEntity.ProofOfPossession)));
+                Assert.DoesNotContain("SubjectPublicKeyInfo", before.CertificateRequests.ToQueryString());
+                Assert.DoesNotContain("ProofOfPossession", before.CertificateRequests.ToQueryString());
+                Assert.Empty(before.Database.GetMigrations());
+            }
+            Assert.Contains("\"PrivateKeyWrap\"", beforeKey.CertificateRequests.ToQueryString());
+            Assert.Contains("\"SubjectPublicKeyInfo\"", current.CertificateRequests.ToQueryString());
+            Assert.Contains("\"ProofOfPossession\"", current.CertificateRequests.ToQueryString());
+            Assert.Contains(current.Database.GetMigrations(), m => m.EndsWith("_RequestSubjectPublicKey", StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// <c>RequestSubjectPublicKey</c> (0.4.7): <c>CertificateRequests</c> gains a nullable
+    /// <c>SubjectPublicKeyInfo</c> (bytea) and a nullable <c>ProofOfPossession</c> (32 characters),
+    /// and nothing else changes. Rows from before (a PKCS#10, a CMP marker, an empty request) keep
+    /// every byte and read with both columns null, each as the one reader of a request's key reads
+    /// it; a request for an ML-KEM key is written and read through the model.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class RequestSubjectPublicKey
+    {
+        /// <summary>The migration before <c>RequestSubjectPublicKey</c>.</summary>
+        private const string Before = "BulkReissue";
+        private const string Migration = "RequestSubjectPublicKey";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Rows_from_before_read_as_before_and_a_request_for_an_ml_kem_key_is_written_and_read()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                Assert.Equal("0", await TextAsync(app,
+                    "SELECT count(*)::text FROM information_schema.columns WHERE table_name = 'CertificateRequests' AND column_name IN ('SubjectPublicKeyInfo', 'ProofOfPossession')"));
+                var columnsBefore = await TextAsync(app, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'");
+
+                // Rows as 0.4.7 before this migration holds them, written in SQL: the model has the new columns and the schema here does not.
+                var pkcs10 = Guid.NewGuid();
+                var cmp = Guid.NewGuid();
+                var empty = Guid.NewGuid();
+                const string cmpMarker = "-----CMP-PUBKEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END CMP-PUBKEY-----";
+                await ExecAsync(app, $"""
+                    INSERT INTO "CertificateRequests" ("Id", "CSR", "Subject", "SubmittedAt", "Status", "KeyAlgorithm", "KeySize", "SignatureAlgorithm",
+                                                       "ApprovalCount", "IsInfrastructureCert")
+                    VALUES ('{pkcs10}', '-----BEGIN CERTIFICATE REQUEST-----', 'CN=pkcs10', now(), 'Issued', 'ECDSA', 'P-256', 'SHA256withECDSA', 0, false),
+                           ('{cmp}', '{cmpMarker}', 'CN=cmp', now(), 'Issued', 'ECDSA', 'P-256', 'SHA256withECDSA', 0, false),
+                           ('{empty}', '', 'CN=empty', now(), 'Pending', 'RSA', '2048', 'SHA256WITHRSA', 0, false);
+                    """);
+
+                await MigrateThroughAsync(app, Migration);
+
+                Assert.Equal((int.Parse(columnsBefore) + 2).ToString(), await TextAsync(app,
+                    "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'"));
+                Assert.Equal("bytea YES", await TextAsync(app,
+                    "SELECT data_type || ' ' || is_nullable FROM information_schema.columns WHERE table_name = 'CertificateRequests' AND column_name = 'SubjectPublicKeyInfo'"));
+                Assert.Equal("character varying 32 YES", await TextAsync(app,
+                    "SELECT data_type || ' ' || character_maximum_length || ' ' || is_nullable FROM information_schema.columns WHERE table_name = 'CertificateRequests' AND column_name = 'ProofOfPossession'"));
+
+                var rows = await app.CertificateRequests.AsNoTracking().ToDictionaryAsync(r => r.Id);
+                Assert.All(rows.Values, r => Assert.Null(r.SubjectPublicKeyInfo));
+                Assert.All(rows.Values, r => Assert.Null(r.ProofOfPossession));
+                Assert.Equal("-----BEGIN CERTIFICATE REQUEST-----", rows[pkcs10].CSR);
+                Assert.Equal(cmpMarker, rows[cmp].CSR);
+                Assert.Equal(CertificateRequestKeyKind.Pkcs10, CertificateRequestKey.Read(rows[pkcs10]).Kind);
+                Assert.Equal(CertificateRequestKeyKind.LegacyCmp, CertificateRequestKey.Read(rows[cmp]).Kind);
+                Assert.Equal(CertificateRequestKeyKind.None, CertificateRequestKey.Read(rows[empty]).Kind);
+
+                // A request for an ML-KEM key, through the model.
+                var spki = ModularCA.Shared.Signing.KeyCodec.SubjectPublicKeyInfoOf(
+                    ModularCA.Shared.Signing.Kem.MlKem.GenerateKeyPair("ML-KEM-768").Public).GetDerEncoded();
+                var kem = new CertRequestEntity
+                {
+                    CSR = string.Empty, Subject = "CN=kem", Status = "Pending", KeyAlgorithm = "ML-KEM-768", KeySize = "", SignatureAlgorithm = "",
+                    SubjectPublicKeyInfo = spki, ProofOfPossession = RequestKeyProof.ServerGenerated,
+                };
+                app.CertificateRequests.Add(kem);
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+                var read = await app.CertificateRequests.AsNoTracking().SingleAsync(r => r.Id == kem.Id);
+                Assert.Equal(spki, read.SubjectPublicKeyInfo);
+                Assert.Equal(RequestKeyProof.ServerGenerated, read.ProofOfPossession);
+                Assert.Equal(CertificateRequestKeyKind.PublicKey, CertificateRequestKey.Read(read).Kind);
+
+                // The migration has no SQL of its own: it writes no row.
+                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
+                var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
+                Assert.Empty(assembly.CreateMigration(type, app.Database.ProviderName!).UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>PqcOnlyMode</c> (0.4.7): <c>Spaces</c> and <c>SecurityPolicy</c> each gain a nullable
+    /// <c>PqcOnlySince</c> (timestamp with time zone), and nothing else changes. Rows from before
+    /// read with the mode off; a start written through the model reads back as the same UTC
+    /// instant, and the resolver merges the instance's start into a space's.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class PqcOnlyMode
+    {
+        /// <summary>The migration before <c>PqcOnlyMode</c>.</summary>
+        private const string Before = "RequestSubjectPublicKey";
+        private const string Migration = "PqcOnlyMode";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Rows_from_before_read_with_the_mode_off_and_a_start_is_written_and_merged()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                Assert.Equal("0", await TextAsync(app,
+                    "SELECT count(*)::text FROM information_schema.columns WHERE column_name = 'PqcOnlySince'"));
+                var columnsBefore = await TextAsync(app, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'");
+
+                // A space and the instance's policy row as the schema before holds them.
+                var space = Guid.NewGuid();
+                await using (var older = CreateAppBeforePqcOnlyMode(WithDatabase(server, appName)))
+                {
+                    older.SuppressSignerFacts = true;
+                    older.Spaces.Add(new SpaceEntity { Id = space, Name = "Acme", Slug = "acme", MaxValidityDays = 397 });
+                    older.SecurityPolicies.Add(new SecurityPolicyEntity { CeremonyRequiredApprovals = 3 });
+                    await older.SaveChangesAsync();
+                }
+
+                await MigrateThroughAsync(app, Migration);
+
+                Assert.Equal((int.Parse(columnsBefore) + 2).ToString(), await TextAsync(app,
+                    "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'"));
+                foreach (var table in new[] { "Spaces", "SecurityPolicy" })
+                    Assert.Equal("timestamp with time zone YES", await TextAsync(app,
+                        $"SELECT data_type || ' ' || is_nullable FROM information_schema.columns WHERE table_name = '{table}' AND column_name = 'PqcOnlySince'"));
+
+                var spaceRow = await app.Spaces.AsNoTracking().SingleAsync(s => s.Id == space);
+                var policyRow = await app.SecurityPolicies.AsNoTracking().SingleAsync();
+                Assert.Null(spaceRow.PqcOnlySince);
+                Assert.Null(policyRow.PqcOnlySince);
+                Assert.Equal((397, 3), (spaceRow.MaxValidityDays, policyRow.CeremonyRequiredApprovals));
+                var resolver = new EffectivePolicyResolver(app);
+                Assert.Null((await resolver.ResolveAsync(space)).PqcOnlySince);
+                Assert.Null((await resolver.ResolveAsync(null)).PqcOnlySource);
+
+                // Turned on for the instance, then for the space a day later: the space reads the earlier start.
+                var instanceStart = new DateTime(2026, 12, 4, 10, 0, 0, DateTimeKind.Utc);
+                var tracked = await app.SecurityPolicies.SingleAsync();
+                tracked.PqcOnlySince = instanceStart;
+                var trackedSpace = await app.Spaces.SingleAsync(s => s.Id == space);
+                trackedSpace.PqcOnlySince = instanceStart.AddDays(1);
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+                var read = await app.Spaces.AsNoTracking().SingleAsync(s => s.Id == space);
+                Assert.Equal(instanceStart.AddDays(1), read.PqcOnlySince);
+                Assert.Equal(DateTimeKind.Utc, read.PqcOnlySince!.Value.Kind);
+                var merged = await new EffectivePolicyResolver(app).ResolveAsync(space);
+                Assert.Equal((instanceStart, EffectivePolicy.PqcOnlyBoth), (merged.PqcOnlySince, merged.PqcOnlySource));
+
+                // The migration has no SQL of its own: it writes no row.
+                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
+                var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
+                Assert.Empty(assembly.CreateMigration(type, app.Database.ProviderName!).UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
     }
 
     /// <summary>
@@ -1677,6 +1887,9 @@ public class PostgresUpgradeHarnessTests
             try
             {
                 await using var app = CreateApp(WithDatabase(server, appName));
+                // The request rows are read through the model of before RequestSubjectPublicKey, the
+                // schema this test stops at; the certificate rows have no later column.
+                await using var requests = CreateAppBeforeRequestSubjectPublicKey(WithDatabase(server, appName));
                 await MigrateThroughAsync(app, Before);
 
                 // Rows as 0.4.6 holds them, written in SQL: the model has the new column and the schema here does not.
@@ -1709,14 +1922,14 @@ public class PostgresUpgradeHarnessTests
                 Assert.Equal(new byte[] { 4, 5, 6 }, certificate.AesKeyEncryptionIv);
                 Assert.Equal(Enumerable.Repeat((byte)7, 256).ToArray(), certificate.EncryptedAesForPrivateKey);
                 Assert.Equal("01", certificate.EncryptionCertSerialNumber);
-                var requestRow = await app.CertificateRequests.AsNoTracking().SingleAsync(r => r.Id == request);
+                var requestRow = await requests.CertificateRequests.AsNoTracking().SingleAsync(r => r.Id == request);
                 Assert.Null(requestRow.PrivateKeyWrap);
                 Assert.Equal(new byte[] { 0x0a, 0x0b, 0x0c }, requestRow.EncryptedPrivateKey);
                 Assert.Equal(Enumerable.Repeat((byte)0x11, 256).ToArray(), requestRow.EncryptedAesForPrivateKey);
 
                 // What the start-time re-wrap asks for: the rows with a stored key and no marker, and no other.
                 Assert.Equal(stored, await StoredKeyRewrap.Awaiting(app.Certificates.AsNoTracking()).Select(c => c.CertificateId).SingleAsync());
-                Assert.Equal(request, await StoredKeyRewrap.Awaiting(app.CertificateRequests.AsNoTracking()).Select(r => r.Id).SingleAsync());
+                Assert.Equal(request, await StoredKeyRewrap.Awaiting(requests.CertificateRequests.AsNoTracking()).Select(r => r.Id).SingleAsync());
 
                 // The partial indexes, with the predicate the model declares.
                 foreach (var (table, index, column) in new[]
@@ -1735,14 +1948,16 @@ public class PostgresUpgradeHarnessTests
                 // A marked row is written and read through the model, and is no longer awaited.
                 var tracked = await app.Certificates.SingleAsync(c => c.CertificateId == stored);
                 tracked.PrivateKeyWrap = StoredKeyWrap.Passphrase;
-                var trackedRequest = await app.CertificateRequests.SingleAsync(r => r.Id == request);
+                var trackedRequest = await requests.CertificateRequests.SingleAsync(r => r.Id == request);
                 trackedRequest.PrivateKeyWrap = StoredKeyWrap.Passphrase;
                 await app.SaveChangesAsync();
+                await requests.SaveChangesAsync();
                 app.ChangeTracker.Clear();
+                requests.ChangeTracker.Clear();
                 Assert.Equal("Passphrase", await TextAsync(app, $"SELECT \"PrivateKeyWrap\" FROM \"Certificates\" WHERE \"CertificateId\" = '{stored}'"));
                 Assert.Equal("Passphrase", await TextAsync(app, $"SELECT \"PrivateKeyWrap\" FROM \"CertificateRequests\" WHERE \"Id\" = '{request}'"));
                 Assert.False(await StoredKeyRewrap.Awaiting(app.Certificates.AsNoTracking()).AnyAsync());
-                Assert.False(await StoredKeyRewrap.Awaiting(app.CertificateRequests.AsNoTracking()).AnyAsync());
+                Assert.False(await StoredKeyRewrap.Awaiting(requests.CertificateRequests.AsNoTracking()).AnyAsync());
 
                 // The migration has no SQL of its own: it writes no row and changes no key.
                 var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
@@ -1877,7 +2092,15 @@ public class PostgresUpgradeHarnessTests
             + "\"HistoryCount\" || '|' || coalesce(\"DictionaryPath\", '-') || '|' || \"DictionaryIsHashed\" || '|' || \"UseBundledBlocklist\" FROM \"PasswordPolicy\"";
 
         /// <summary>Runs <paramref name="act"/> over a database migrated to 0.4.4 and seeded with <paramref name="seedSql"/>.</summary>
-        private static async Task UpgradeAsync(string seedSql, Func<ModularCADbContext, Task> act)
+        private static Task UpgradeAsync(string seedSql, Func<ModularCADbContext, Task> act)
+            => UpgradeAsync(seedSql, (app, _) => act(app));
+
+        /// <summary>
+        /// As the other overload, for an <paramref name="act"/> that writes rows through the model:
+        /// it is also given the database's connection string, to open a context whose model fits
+        /// the schema at this migration.
+        /// </summary>
+        private static async Task UpgradeAsync(string seedSql, Func<ModularCADbContext, string, Task> act)
         {
             var server = Environment.GetEnvironmentVariable(ServerVariable)!;
             var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
@@ -1888,7 +2111,7 @@ public class PostgresUpgradeHarnessTests
                 await MigrateThroughAsync(app, Before);
                 if (seedSql.Length > 0) await ExecAsync(app, seedSql);
                 await MigrateThroughAsync(app, Migration);
-                await act(app);
+                await act(app, WithDatabase(server, appName));
                 await MigrateToLatestAsync(app, "application");
             }
             finally
@@ -1913,9 +2136,10 @@ public class PostgresUpgradeHarnessTests
                     "SELECT count(*) FROM information_schema.columns WHERE table_name = 'SecurityPolicy' AND column_name = 'MaxSessionLifetimeDays'"));
                 Assert.Equal("7|20|45|3|banner", await TextAsync(app,
                     "SELECT \"MaxFailedLoginAttempts\" || '|' || \"LockoutMinutes\" || '|' || \"SessionIdleTimeoutMinutes\" || '|' || \"MaxConcurrentSessions\" || '|' || \"LoginBanner\" FROM \"SecurityPolicy\""));
-                var stored = await app.SecurityPolicies.AsNoTracking().SingleAsync();
-                Assert.Equal(336, stored.MaxSessionLifetimeHours);
-                Assert.Equal(TimeSpan.FromDays(14), TimeSpan.FromHours(stored.MaxSessionLifetimeHours));
+                // One column, projected: the schema here has no PqcOnlySince column for the whole row to read.
+                var storedHours = await app.SecurityPolicies.AsNoTracking().Select(p => p.MaxSessionLifetimeHours).SingleAsync();
+                Assert.Equal(336, storedHours);
+                Assert.Equal(TimeSpan.FromDays(14), TimeSpan.FromHours(storedHours));
             });
         }
 
@@ -1974,13 +2198,17 @@ public class PostgresUpgradeHarnessTests
         [RequiresEnvironmentFact(ServerVariable)]
         public async Task A_new_install_is_seeded_with_the_new_defaults()
         {
-            await UpgradeAsync("", async app =>
+            await UpgradeAsync("", async (app, connectionString) =>
             {
                 Assert.Equal(0, await ScalarAsync(app, "SELECT count(*) FROM \"SecurityPolicy\""));
                 Assert.Equal(0, await ScalarAsync(app, "SELECT count(*) FROM \"PasswordPolicy\""));
 
-                ModularCA.Bootstrap.BootstrapProfileSeeder.SeedSecurityPolicy(app);
-                ModularCA.Bootstrap.BootstrapProfileSeeder.SeedPasswordPolicy(app);
+                // Seeded through the model of before PqcOnlyMode: the schema here has no PqcOnlySince column.
+                await using (var older = CreateAppBeforePqcOnlyMode(connectionString))
+                {
+                    ModularCA.Bootstrap.BootstrapProfileSeeder.SeedSecurityPolicy(older);
+                    ModularCA.Bootstrap.BootstrapProfileSeeder.SeedPasswordPolicy(older);
+                }
 
                 Assert.Equal(12, await ScalarAsync(app, "SELECT \"MaxSessionLifetimeHours\" FROM \"SecurityPolicy\""));
                 Assert.Equal(30, await ScalarAsync(app, "SELECT \"SessionIdleTimeoutMinutes\" FROM \"SecurityPolicy\""));
@@ -3927,8 +4155,9 @@ public class PostgresUpgradeHarnessTests
     /// The application context as it was before <c>StoredKeyWrapMarker</c> (0.4.7), for a test
     /// that writes or reads <c>Certificates</c> or <c>CertificateRequests</c> through the model
     /// while the schema is at an earlier migration: its model has no <c>PrivateKeyWrap</c>
-    /// column on either table. It is a context type of its own, so it finds no migration: such
-    /// a test migrates with <see cref="CreateApp"/> over the same database.
+    /// column on either table, and none of the later <c>RequestSubjectPublicKey</c> columns. It is
+    /// a context type of its own, so it finds no migration: such a test migrates with
+    /// <see cref="CreateApp"/> over the same database.
     /// </summary>
     private static ModularCADbContext CreateAppBeforeStoredKeyWrap(string connectionString) =>
         new AppBeforeStoredKeyWrap(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
@@ -3940,6 +4169,60 @@ public class PostgresUpgradeHarnessTests
             base.OnModelCreating(modelBuilder);
             modelBuilder.Entity<CertificateEntity>().Ignore(c => c.PrivateKeyWrap);
             modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.PrivateKeyWrap);
+            AppBeforeRequestSubjectPublicKey.IgnoreRequestKeyColumns(modelBuilder);
+            AppBeforePqcOnlyMode.IgnorePqcOnlyColumns(modelBuilder);
+        }
+    }
+
+    /// <summary>
+    /// The application context as it was before <c>RequestSubjectPublicKey</c> (0.4.7), for a
+    /// test that writes or reads <c>CertificateRequests</c> through the model while the schema is
+    /// at <c>StoredKeyWrapMarker</c> or <c>BulkReissue</c>: its model has no
+    /// <c>SubjectPublicKeyInfo</c> or <c>ProofOfPossession</c> column. A context type of its own,
+    /// as <see cref="CreateAppBeforeStoredKeyWrap"/> is.
+    /// </summary>
+    private static ModularCADbContext CreateAppBeforeRequestSubjectPublicKey(string connectionString) =>
+        new AppBeforeRequestSubjectPublicKey(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    private sealed class AppBeforeRequestSubjectPublicKey(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
+    {
+        /// <summary>Leaves the two columns of <c>RequestSubjectPublicKey</c> out of a model.</summary>
+        public static void IgnoreRequestKeyColumns(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.SubjectPublicKeyInfo);
+            modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.ProofOfPossession);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            IgnoreRequestKeyColumns(modelBuilder);
+            AppBeforePqcOnlyMode.IgnorePqcOnlyColumns(modelBuilder);
+        }
+    }
+
+    /// <summary>
+    /// The application context as it was before <c>PqcOnlyMode</c> (0.4.7), for a test that
+    /// writes or reads <c>Spaces</c> or <c>SecurityPolicy</c> through the model while the schema
+    /// is at an earlier migration: its model has no <c>PqcOnlySince</c> column on either table.
+    /// A context type of its own, as <see cref="CreateAppBeforeStoredKeyWrap"/> is.
+    /// </summary>
+    private static ModularCADbContext CreateAppBeforePqcOnlyMode(string connectionString) =>
+        new AppBeforePqcOnlyMode(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    private sealed class AppBeforePqcOnlyMode(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
+    {
+        /// <summary>Leaves the two columns of <c>PqcOnlyMode</c> out of a model.</summary>
+        public static void IgnorePqcOnlyColumns(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<SpaceEntity>().Ignore(s => s.PqcOnlySince);
+            modelBuilder.Entity<SecurityPolicyEntity>().Ignore(p => p.PqcOnlySince);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            IgnorePqcOnlyColumns(modelBuilder);
         }
     }
 

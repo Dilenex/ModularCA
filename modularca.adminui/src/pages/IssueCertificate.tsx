@@ -24,6 +24,8 @@ const ADMIN_ENDPOINTS: CertificateRequestEndpoints = {
     validateAgainstProfile: '/api/v1/admin/requests/validate-against-profile',
     requestWithKey: '/api/v1/admin/certificates/issue-with-key',
     pkcs12: (requestId) => `/api/v1/admin/requests/${encodeURIComponent(requestId)}/pkcs12`,
+    keyCms: (requestId) => `/api/v1/admin/requests/${encodeURIComponent(requestId)}/key-cms`,
+    kemRecipients: '/api/v1/admin/requests/kem-recipients',
     upload: '/api/v1/admin/requests/upload',
     validityCeiling: (signingProfileId, certProfileId) =>
         `/api/v1/admin/certificates/validity-ceiling?signingProfileId=${encodeURIComponent(signingProfileId)}`

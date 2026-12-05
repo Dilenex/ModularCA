@@ -27,6 +27,8 @@ public class CeremonyParametersFixtureTests
         { F.SpacePolicyChange, F.Writers.SpacePolicyChange() },
         { F.InstancePolicyChange, F.Writers.InstancePolicyChange() },
         { F.CaUserQuorumChange, F.Writers.CaUserQuorumChange() },
+        { F.SpacePqcOnlyOff, F.Writers.SpacePqcOnlyOff() },
+        { F.InstancePqcOnlyOff, F.Writers.InstancePqcOnlyOff() },
     };
 
     [Theory]
@@ -166,6 +168,8 @@ public class CeremonyParametersFixtureTests
         { "SpacePolicyChange", F.SpacePolicyChange, F.SpaceA },
         { "SpacePolicyChange", F.CaUserQuorumChange, F.SpaceA },
         { "InstancePolicyChange", F.InstancePolicyChange, null },
+        { "SpacePolicyChange", F.SpacePqcOnlyOff, F.SpaceA },
+        { "InstancePolicyChange", F.InstancePqcOnlyOff, null },
     };
 
     /// <summary><see cref="KeyCeremonyService.InitiateAsync"/> refuses a legacy shape and records no ceremony.</summary>
@@ -257,5 +261,39 @@ public class CeremonyParametersFixtureTests
             Assert.Equal(approvals, (await check.Spaces.SingleAsync()).CeremonyRequiredApprovals);
             Assert.Equal(expected.CurrentCeremonyRequiredApprovals, (await check.SecurityPolicies.SingleAsync()).CeremonyRequiredApprovals);
         }
+    }
+
+    /// <summary>
+    /// A stored PQC Only turn-off applies to the scope its parameters name: the scope's own start
+    /// is cleared and the result names the start that ended; the other scope keeps its start.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_stored_pqc_only_turn_off_ends_the_mode_of_the_scope_it_names(bool space)
+    {
+        var name = $"fixture-{Guid.NewGuid():N}";
+        using var db = InMemoryDbContextFactory.Create(name);
+        var fixture = space ? F.SpacePqcOnlyOff : F.InstancePqcOnlyOff;
+        db.SecurityPolicies.Add(new SecurityPolicyEntity { RequireKeyCeremony = true, CeremonyRequiredApprovals = 2, PqcOnlySince = space ? null : F.PqcOnlySince });
+        db.Spaces.Add(new SpaceEntity { Id = F.SpaceA, Name = "Acme", Slug = "acme", RequireKeyCeremony = true, CeremonyRequiredApprovals = 2, PqcOnlySince = F.PqcOnlySince });
+        var type = space ? CeremonyType.SpacePolicyChange : CeremonyType.InstancePolicyChange;
+        var ceremony = new KeyCeremonyEntity
+        {
+            OperationType = type.ToString(), CeremonyType = type, Status = "Approved",
+            ParametersJson = fixture, ExpiresAt = DateTime.UtcNow.AddHours(1),
+        };
+        db.KeyCeremonies.Add(ceremony);
+        await db.SaveChangesAsync();
+        var changes = new SpacePolicyChangeService(db, new KeyCeremonyService(db, new RecordingAuditService(), quorumGuard: new OpenQuorumGuard()),
+            NullLogger<SpacePolicyChangeService>.Instance);
+
+        var result = await changes.ApplyApprovedChangeAsync(ceremony.Id);
+
+        Assert.Equal(F.PqcOnlySince, result.PqcOnlyEndedSince);
+        using var check = InMemoryDbContextFactory.Create(name);
+        Assert.Null(space ? (await check.Spaces.SingleAsync()).PqcOnlySince : (await check.SecurityPolicies.SingleAsync()).PqcOnlySince);
+        if (!space)
+            Assert.Equal(F.PqcOnlySince, (await check.Spaces.SingleAsync()).PqcOnlySince);
     }
 }

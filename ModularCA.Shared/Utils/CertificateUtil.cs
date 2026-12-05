@@ -266,8 +266,11 @@ public static class CertificateUtil
             Org.BouncyCastle.Crypto.Parameters.MLDsaPublicKeyParameters mlDsa => mlDsa.Parameters.Name,
             Org.BouncyCastle.Crypto.Parameters.SlhDsaPublicKeyParameters slhDsa => slhDsa.Parameters.Name,
             CompositeMlDsaPublicKey composite => composite.Algorithm.ProductName,
+            Org.BouncyCastle.Crypto.Parameters.MLKemPublicKeyParameters mlKem => ModularCA.Shared.Signing.Kem.MlKem.NameOf(mlKem),
             _ => "Unknown"
         };
+        if (KeyAlgorithmPolicy.IsKeyEstablishmentOnly(pubKey))
+            errors.Add(CsrKeyCannotSignMessage(response.KeyAlgorithm));
 
         if (pubKey is Org.BouncyCastle.Crypto.Parameters.RsaKeyParameters rsa)
             response.KeySize = rsa.Modulus.BitLength.ToString();
@@ -365,7 +368,8 @@ public static class CertificateUtil
     /// </summary>
     /// <param name="pem">The PKCS#10 as PEM.</param>
     /// <exception cref="ModularCA.Shared.Errors.InvalidRequestException">
-    /// The request cannot be read (<see cref="ModularCA.Shared.Errors.ErrorCodes.CsrUnreadable"/>) or is not signed by
+    /// The request cannot be read (<see cref="ModularCA.Shared.Errors.ErrorCodes.CsrUnreadable"/>), asks to certify a
+    /// key that cannot sign (<see cref="ModularCA.Shared.Errors.ErrorCodes.CsrKeyCannotSign"/>), or is not signed by
     /// its own key (<see cref="ModularCA.Shared.Errors.ErrorCodes.CsrSignatureInvalid"/>).
     /// </exception>
     public static ParsedCsrInfo ParseSignedCsr(string pem)
@@ -377,6 +381,10 @@ public static class CertificateUtil
             parsed = ParseCsr(pem);
             using var reader = new StringReader(pem);
             request = new PemReader(reader).ReadObject() as Pkcs10CertificationRequest;
+        }
+        catch (ModularCA.Shared.Errors.InvalidRequestException ex) when (ex.Code == ModularCA.Shared.Errors.ErrorCodes.CsrKeyCannotSign)
+        {
+            throw;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -399,6 +407,25 @@ public static class CertificateUtil
         return parsed;
     }
 
+    /// <summary>
+    /// The refusal of a PKCS#10 over a key that cannot sign (<see cref="ModularCA.Shared.Errors.ErrorCodes.CsrKeyCannotSign"/>),
+    /// naming the key and the route an ML-KEM certificate is requested by.
+    /// </summary>
+    /// <param name="algorithm">The key, as <see cref="KeyAlgorithmPolicy.DetectKeyAlgorithm"/> names it.</param>
+    public static string CsrKeyCannotSignMessage(string algorithm)
+        => $"The CSR asks to certify an {algorithm} key. An ML-KEM key cannot sign, so a CSR cannot prove possession of it. "
+           + "Request an ML-KEM certificate from the console or the API with a key the CA generates.";
+
+    /// <summary>
+    /// Reads a PKCS#10 request as PEM: its subject, its key algorithm and size, its signature
+    /// algorithm and the names it asks for. Its signature is not checked here
+    /// (<see cref="ParseSignedCsr"/> checks it). A request over an ML-KEM key is refused: that key
+    /// cannot sign, so no PKCS#10 can prove possession of it, on any path.
+    /// </summary>
+    /// <param name="pem">The PKCS#10 as PEM.</param>
+    /// <exception cref="ModularCA.Shared.Errors.InvalidRequestException">
+    /// The request asks to certify an ML-KEM key (<see cref="ModularCA.Shared.Errors.ErrorCodes.CsrKeyCannotSign"/>).
+    /// </exception>
     public static ParsedCsrInfo ParseCsr(string pem)
     {
         using var sr = new StringReader(pem);
@@ -413,6 +440,9 @@ public static class CertificateUtil
 
         // Key Algorithm & Size
         var pubKey = KeyCodec.PublicKey(info.SubjectPublicKeyInfo);
+        if (pubKey is Org.BouncyCastle.Crypto.Parameters.MLKemPublicKeyParameters mlKem)
+            throw new ModularCA.Shared.Errors.InvalidRequestException(
+                CsrKeyCannotSignMessage(ModularCA.Shared.Signing.Kem.MlKem.NameOf(mlKem)), ModularCA.Shared.Errors.ErrorCodes.CsrKeyCannotSign);
         string keyAlgorithm = pubKey switch
         {
             Org.BouncyCastle.Crypto.Parameters.RsaKeyParameters => "RSA",

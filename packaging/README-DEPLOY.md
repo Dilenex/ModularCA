@@ -230,6 +230,33 @@ To check schema ownership read-only at any time, as the service user and never a
 
 It exits 0 when both databases are sound and 3 when not, and prints what it found and the repair.
 
+### Upgrading to 0.4.7
+
+0.4.7 adds four migrations: `StoredKeyWrapMarker`, `BulkReissue`, `RequestSubjectPublicKey` and
+`PqcOnlyMode`. None rewrites existing rows. At the first start, in the background, stored private
+keys wrapped with RSA-OAEP are moved to the passphrase-derived wrap, and the instance's sealed
+secrets are resealed in a form that needs the keystore's secondary passphrase as well as the
+system key. 0.4.6 cannot read the new seal, so going back means restoring the backup: take it
+first.
+
+1. **Algorithm policy.** A forbidden entry now matches key algorithms as well as signature
+   algorithms, and a new root or a key ceremony for one is held to the policy. Read the policy
+   before the upgrade if it forbids an algorithm a CA still uses.
+2. **Post-quantum chains** are validated in managed code on every platform. A TLS handshake
+   that presents a certificate signed with ML-DSA, SLH-DSA or a composite still depends on the
+   platform's TLS library, which may not accept it.
+3. **After the upgrade, read Post-Quantum Readiness** in the console: it lists what on the
+   instance is still classical.
+4. **Split installs: upgrade the signer first.** The signer gains a refusal reason for PQC Only
+   that an older node reports as a permission error.
+5. **The console certificate may have an ML-DSA key.** Only some browsers open the console over
+   one. If a reissue leaves no browser able to open it, move `config/api-tls.pfx` aside on the
+   host and restart: the instance issues an ECDSA replacement (HTTPS mode SelfIssued only).
+6. **PQC Only is off after an upgrade.** Turning it on, for the instance or a space, is under
+   Settings; read its preview first, since classical CAs in scope stop issuing.
+
+The changelog lists the rest.
+
 ### Upgrading to 0.4.6
 
 0.4.6 adds five migrations: `SerialNumbersInWholeOctets`, `GroupMemberOrigin`,

@@ -181,6 +181,20 @@ namespace ModularCA.Shared.Utils
             /// profile may enforce a shorter ceiling.
             /// </summary>
             public int ValidityDays { get; set; } = 397;
+
+            /// <summary>
+            /// The key algorithm of the Web TLS certificate the first start issues: <c>ECDSA</c>,
+            /// <c>RSA</c>, or <c>ML-DSA-44</c>, <c>ML-DSA-65</c> or <c>ML-DSA-87</c>, the keys the
+            /// console's own certificate may have. Null (the key is absent) leaves the choice to the
+            /// first start, which issues ECDSA P-256, as before this key existed.
+            /// </summary>
+            public string? KeyAlgorithm { get; set; }
+
+            /// <summary>
+            /// The size of <see cref="KeyAlgorithm"/>: bits for RSA (2048 when absent), the curve
+            /// size for ECDSA (256 when absent); not read for ML-DSA.
+            /// </summary>
+            public int? KeySize { get; set; }
         }
 
         /// <summary>The root CA of an unattended bootstrap.</summary>
@@ -212,9 +226,30 @@ namespace ModularCA.Shared.Utils
             /// What the instance pre-selects for keys from then on, written to
             /// <c>CertPolicy.DefaultKeyFamily</c>: <c>Classical</c> (the default, and the key
             /// being absent) or <c>PostQuantum</c>. It decides the root key only when
-            /// <see cref="Algorithm"/> is left out.
+            /// <see cref="Algorithm"/> is left out. With <see cref="PqcOnly"/> the key being absent
+            /// is <c>PostQuantum</c>, so the root key left out is ML-DSA-65.
             /// </summary>
-            public ModularCA.Shared.Models.Config.DefaultKeyFamily DefaultKeyFamily { get; set; } = ModularCA.Shared.Models.Config.DefaultKeyFamily.Classical;
+            public ModularCA.Shared.Models.Config.DefaultKeyFamily DefaultKeyFamily
+            {
+                get => _defaultKeyFamily ?? (PqcOnly ? ModularCA.Shared.Models.Config.DefaultKeyFamily.PostQuantum : ModularCA.Shared.Models.Config.DefaultKeyFamily.Classical);
+                set => _defaultKeyFamily = value;
+            }
+            private ModularCA.Shared.Models.Config.DefaultKeyFamily? _defaultKeyFamily;
+
+            /// <summary>Whether the file named <see cref="DefaultKeyFamily"/> rather than leaving it to its default.</summary>
+            [YamlIgnore]
+            public bool DefaultKeyFamilyGiven => _defaultKeyFamily != null;
+
+            /// <summary>
+            /// Whether the instance starts in PQC Only mode (<c>CA.PqcOnly</c>):
+            /// <c>SecurityPolicy.PqcOnlySince</c> is set to the time the bootstrap began, and the
+            /// seeded lists are post-quantum. With it, an explicit <c>DefaultKeyFamily: Classical</c>,
+            /// a root key that is not post-quantum, an <c>HttpsApi.KeyAlgorithm</c> that is neither
+            /// post-quantum nor RSA or ECDSA, and <c>Features.SCEP</c> or <c>Features.MSAE</c> set
+            /// to true are refused before anything is changed. False (the default, and the key
+            /// being absent) changes nothing.
+            /// </summary>
+            public bool PqcOnly { get; set; }
 
             public int ValidityYears { get; set; } = 10;
             public CaSubjectConfig Subject { get; set; } = new();

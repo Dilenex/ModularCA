@@ -8,7 +8,7 @@ namespace ModularCA.Shared.Utils;
 /// <summary>
 /// Sorts a public-key algorithm into the family the post-quantum readiness report counts it
 /// under, on the assumption of <c>docs/plans/post-quantum-roadmap.md</c>: RSA, ECDSA, EdDSA and
-/// DSA are <see cref="Classical"/>; ML-DSA (FIPS 204) and SLH-DSA (FIPS 205) are
+/// DSA are <see cref="Classical"/>; ML-DSA (FIPS 204), SLH-DSA (FIPS 205) and ML-KEM (FIPS 203) are
 /// <see cref="PostQuantum"/>; a Composite ML-DSA algorithm (RFC 10073) is <see cref="Composite"/>,
 /// post-quantum with a classical half. A name this does not know is <see cref="Unknown"/>: it is
 /// never taken for post-quantum.
@@ -18,7 +18,7 @@ public static class AlgorithmFamily
     /// <summary>RSA, ECDSA, Ed25519, Ed448 or DSA.</summary>
     public const string Classical = "classical";
 
-    /// <summary>ML-DSA or SLH-DSA.</summary>
+    /// <summary>ML-DSA, SLH-DSA or ML-KEM.</summary>
     public const string PostQuantum = "postQuantum";
 
     /// <summary>Composite ML-DSA: an ML-DSA half and a classical half, both of which must verify.</summary>
@@ -33,8 +33,8 @@ public static class AlgorithmFamily
     /// <summary>
     /// The family of an algorithm by name, ignoring case: a key algorithm as a request row or
     /// <see cref="KeyAlgorithmPolicy.DetectKeyAlgorithm"/> names it (<c>RSA</c>, <c>ECDSA</c>,
-    /// <c>ML-DSA-65</c>, <c>MLDSA65-ECDSA-P384-SHA512</c>), a key algorithm with a size as a sunset
-    /// rule names it (<c>RSA-2048</c>, <c>ECDSA-P-256</c>), or a signature algorithm
+    /// <c>ML-DSA-65</c>, <c>ML-KEM-768</c>, <c>MLDSA65-ECDSA-P384-SHA512</c>), a key algorithm with a
+    /// size as a sunset rule names it (<c>RSA-2048</c>, <c>ECDSA-P-256</c>), or a signature algorithm
     /// (<c>SHA256withRSA</c>, <c>SHA384withECDSA</c>).
     /// </summary>
     /// <param name="algorithm">The name, or null.</param>
@@ -48,6 +48,7 @@ public static class AlgorithmFamily
 
         var upper = name.ToUpperInvariant();
         if (upper.StartsWith("ML-DSA", StringComparison.Ordinal) || upper.StartsWith("SLH-DSA", StringComparison.Ordinal)
+            || upper.StartsWith("ML-KEM", StringComparison.Ordinal)
             || upper is "DILITHIUM" or "SPHINCSPLUS")
             return PostQuantum;
 

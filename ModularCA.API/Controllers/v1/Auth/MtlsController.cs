@@ -11,6 +11,7 @@ using ModularCA.Auth.Utils;
 using ModularCA.Auth.Models;
 using ModularCA.Core.Helpers;
 using ModularCA.Core.Services;
+using ModularCA.Core.Services.PqcOnly;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
@@ -169,6 +170,8 @@ public class MtlsController : ControllerBase
     /// Returns 401 when unauthenticated, 403 on MFA step-up or CA authorization failures,
     /// 404 when the user or the CA certificate does not exist, and 409 when the CA
     /// exists but its signing key is currently unavailable (keystore state prevents signing).
+    /// A CA in a PQC Only scope issues no sign-in certificate, whose key is always RSA 2048: 400
+    /// <c>MCA-POL-002</c> before any key is generated (<see cref="PqcOnlyGuard.EnsureSignInCredentialAsync"/>).
     /// </summary>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -206,6 +209,8 @@ public class MtlsController : ControllerBase
         var caCertEntity = await _db.Certificates.FirstOrDefaultAsync(c => c.CertificateId == targetCa.CertificateId);
         if (caCertEntity == null || caCertEntity.RawCertificate == null)
             return NotFound(new { error = "CA certificate not found in certificate store" });
+
+        await new PqcOnlyGuard(_db).EnsureSignInCredentialAsync(targetCa, HttpContext?.RequestAborted ?? CancellationToken.None);
 
         var caCertParser = new X509CertificateParser();
         var caCert = caCertParser.ReadCertificate(caCertEntity.RawCertificate);

@@ -122,13 +122,14 @@ public class ErrorCodeCatalogTests
             "MCA-CFG-010", "MCA-CFG-011", "MCA-CFG-012", "MCA-CFG-013", "MCA-CFG-014",
             "MCA-CFG-015", "MCA-CFG-016", "MCA-CFG-017", "MCA-CFG-018", "MCA-CFG-019",
             "MCA-CFG-020", "MCA-CFG-021", "MCA-CFG-022", "MCA-CFG-023", "MCA-CFG-024",
-            "MCA-CFG-025", "MCA-CFG-026", "MCA-CFG-027",
+            "MCA-CFG-025", "MCA-CFG-026", "MCA-CFG-027", "MCA-CFG-028", "MCA-CFG-029",
             "MCA-ISS-000", "MCA-ISS-001", "MCA-ISS-002", "MCA-ISS-003",
             "MCA-LIC-000", "MCA-LIC-001", "MCA-LIC-002", "MCA-LIC-003",
-            "MCA-POL-000", "MCA-POL-001",
+            "MCA-POL-000", "MCA-POL-001", "MCA-POL-002", "MCA-POL-003", "MCA-POL-004",
+            "MCA-POL-005", "MCA-POL-006",
             "MCA-PRF-000", "MCA-PRF-001", "MCA-PRF-002",
             "MCA-REQ-000", "MCA-REQ-001", "MCA-REQ-002", "MCA-REQ-003", "MCA-REQ-004",
-            "MCA-REQ-005",
+            "MCA-REQ-005", "MCA-REQ-006", "MCA-REQ-007",
             "MCA-RES-000", "MCA-RES-001", "MCA-RES-002", "MCA-RES-003", "MCA-RES-004",
             "MCA-RES-005", "MCA-RES-006", "MCA-RES-007", "MCA-RES-008", "MCA-RES-009",
             "MCA-RES-010", "MCA-RES-011", "MCA-RES-012",
@@ -149,6 +150,20 @@ public class ErrorCodeCatalogTests
         Assert.Equal(["MCA-CFG-011", "MCA-CFG-017"], ErrorCodes.Retired);
         Assert.All(ErrorCodes.Retired, code => Assert.Contains(code, ErrorCodes.All));
         Assert.Equal("MCA-CFG-017", ErrorCodes.MultipleOrganizationsDisabled);
+    }
+
+    [Fact]
+    public void The_pqc_only_codes_have_the_numbers_the_design_gives_them_after_the_bulk_reissue_codes()
+    {
+        // The design numbered the configuration codes 028 and 030; 029 went to a code decision D4
+        // dropped, so the two take the next free numbers.
+        Assert.Equal("MCA-POL-002", ErrorCodes.PqcOnlyKeyNotPostQuantum);
+        Assert.Equal("MCA-POL-003", ErrorCodes.PqcOnlyChainNotPostQuantum);
+        Assert.Equal("MCA-POL-004", ErrorCodes.PqcOnlyProtocolUnavailable);
+        Assert.Equal("MCA-POL-005", ErrorCodes.PqcOnlySshUnavailable);
+        Assert.Equal("MCA-POL-006", ErrorCodes.PqcOnlyProfileClassical);
+        Assert.Equal("MCA-CFG-028", ErrorCodes.PqcOnlyInheritedFromInstance);
+        Assert.Equal("MCA-CFG-029", ErrorCodes.PqcOnlyImpactNotAcknowledged);
     }
 
     [Fact]

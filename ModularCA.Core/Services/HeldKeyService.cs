@@ -7,7 +7,9 @@ using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Kem;
 using ModularCA.Shared.Utils;
+using Org.BouncyCastle.Asn1.Pkcs;
 using Org.BouncyCastle.Crypto;
 
 namespace ModularCA.Core.Services;
@@ -32,18 +34,23 @@ public enum HeldKeyDeliveryOutcome
 
     /// <summary>The password is too short to protect the file.</summary>
     InvalidPassword,
+
+    /// <summary>The recipient certificate is not one the key may be encrypted to; the detail says why (<see cref="KemRecipientResolver"/>).</summary>
+    RecipientRefused,
 }
 
 /// <summary>
-/// The result of <see cref="IHeldKeyService.DeliverAsync"/>: the PKCS#12 and its file name when
-/// <see cref="Outcome"/> is <see cref="HeldKeyDeliveryOutcome.Delivered"/>, otherwise a sentence
-/// the caller can show for why not.
+/// The result of <see cref="IHeldKeyService.DeliverAsync"/> and
+/// <see cref="IHeldKeyService.DeliverToRecipientAsync"/>: the PKCS#12, or the CMS encrypted to the
+/// recipient, and a file name when <see cref="Outcome"/> is
+/// <see cref="HeldKeyDeliveryOutcome.Delivered"/>; otherwise a sentence the caller can show for why not.
 /// </summary>
 /// <param name="Outcome">How the delivery ended.</param>
-/// <param name="Pkcs12">The PKCS#12 bytes, when delivered.</param>
+/// <param name="Pkcs12">The PKCS#12 bytes, when delivered as PKCS#12.</param>
 /// <param name="FileName">A file name for the download, from the certificate's common name.</param>
 /// <param name="Detail">Why the delivery did not happen, for the caller to relay.</param>
-public sealed record HeldKeyDelivery(HeldKeyDeliveryOutcome Outcome, byte[]? Pkcs12 = null, string? FileName = null, string? Detail = null);
+/// <param name="Cms">The CMS AuthEnvelopedData bytes, when delivered encrypted to an ML-KEM certificate.</param>
+public sealed record HeldKeyDelivery(HeldKeyDeliveryOutcome Outcome, byte[]? Pkcs12 = null, string? FileName = null, string? Detail = null, byte[]? Cms = null);
 
 /// <summary>Who is asking for a delivery, for the audit row and for ownership.</summary>
 /// <param name="UserId">The caller's user id.</param>
@@ -59,7 +66,8 @@ public sealed record HeldKeyRequester(Guid UserId, string Username, string? Sour
 /// <summary>
 /// Short custody of a private key the CA generated for a certificate request: wrapped on the
 /// request row until the certificate exists and the holder downloads certificate and key as
-/// one PKCS#12, then deleted. The key never enters the keystore or the signer.
+/// one PKCS#12, or the key alone encrypted to their own ML-KEM certificate, once; then deleted.
+/// The key never enters the keystore or the signer.
 /// </summary>
 public interface IHeldKeyService
 {
@@ -80,6 +88,19 @@ public interface IHeldKeyService
     /// <see cref="Pkcs12Codec.Write"/>, which gives a post-quantum key its modern form.
     /// </summary>
     Task<HeldKeyDelivery> DeliverAsync(Guid requestId, string password, HeldKeyRequester requester);
+
+    /// <summary>
+    /// The other form of the one delivery: the held key, as an RFC 5958 asymmetric key package,
+    /// encrypted to the requester's own ML-KEM certificate <paramref name="recipientSerial"/>
+    /// (<see cref="ModularCA.Shared.Signing.Kem.CmsKemEnvelope.Seal"/>), so it never travels under
+    /// a password sent in the same session. The certificate and chain are not inside. The same
+    /// refusals, in the same order, as <see cref="DeliverAsync"/>, then the recipient's
+    /// (<see cref="KemRecipientResolver"/>, for the requester's account); the same one-time delete
+    /// and stamp in one save under the row's concurrency token, so this and a PKCS#12 delivery
+    /// that race end with one file; the same audit action, with the delivery form and the
+    /// recipient serial.
+    /// </summary>
+    Task<HeldKeyDelivery> DeliverToRecipientAsync(Guid requestId, string recipientSerial, HeldKeyRequester requester);
 
     /// <summary>
     /// Deletes the held key from <paramref name="request"/> in memory, undelivered; the caller
@@ -236,6 +257,81 @@ public sealed class HeldKeyService : IHeldKeyService
         var fileName = CertificateUtil.ParseCnFromPem(cert.Pem);
         return new HeldKeyDelivery(HeldKeyDeliveryOutcome.Delivered, pkcs12,
             $"{(string.IsNullOrWhiteSpace(fileName) ? cert.SerialNumber : fileName)}.pfx");
+    }
+
+    /// <summary>The delivery form the audit record names for a key encrypted to an ML-KEM certificate.</summary>
+    public const string CmsKemDeliveryForm = "CmsKemRecipient";
+
+    /// <inheritdoc />
+    public async Task<HeldKeyDelivery> DeliverToRecipientAsync(Guid requestId, string recipientSerial, HeldKeyRequester requester)
+    {
+        ArgumentNullException.ThrowIfNull(requester);
+
+        // The same refusals, in the same order, as DeliverAsync.
+        var request = await _db.CertificateRequests
+            .Include(r => r.IssuedCertificate!).ThenInclude(c => c.SigningProfile)
+            .FirstOrDefaultAsync(r => r.Id == requestId);
+        if (request == null || (requester.MustOwnRequest && request.RequestorUserId != requester.UserId))
+            return new HeldKeyDelivery(HeldKeyDeliveryOutcome.NotFound, Detail: "Certificate request not found.");
+        if (request.HeldKeyDeliveredAt is { } deliveredAt)
+            return new HeldKeyDelivery(HeldKeyDeliveryOutcome.AlreadyDelivered, Detail: AlreadyDeliveredDetail(deliveredAt));
+        if (request.HeldPrivateKey == null)
+            return new HeldKeyDelivery(HeldKeyDeliveryOutcome.NoKeyHeld, Detail: NoKeyHeldDetail);
+        var cert = request.IssuedCertificate;
+        if (request.IssuedCertificateId == null || cert == null)
+            return new HeldKeyDelivery(HeldKeyDeliveryOutcome.NotIssued, Detail: NotIssuedDetail);
+
+        // The recipient is the caller's own: an operator delivering a request's key names a
+        // certificate their own account holds, as a requester does.
+        var resolution = await new KemRecipientResolver(_db, _time).ResolveAsync(requester.UserId, recipientSerial);
+        if (resolution.Recipient is not { } recipient)
+            return new HeldKeyDelivery(HeldKeyDeliveryOutcome.RecipientRefused, Detail: resolution.Refusal);
+
+        byte[] cms;
+        var der = ProtectorFor(request.Id).Unprotect(request.HeldPrivateKey);
+        byte[] package = [];
+        try
+        {
+            package = CmsKemEnvelope.AsymmetricKeyPackage(PrivateKeyInfo.GetInstance(der));
+            cms = CmsKemEnvelope.Seal(recipient.Certificate, package, CmsKemEnvelope.AsymmetricKeyPackageOid);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(der);
+            CryptographicOperations.ZeroMemory(package);
+        }
+
+        // As DeliverAsync: the delete and the stamp are one save under the row's concurrency
+        // token, so this and a PKCS#12 delivery racing for the same key end with one file.
+        var now = _time.GetUtcNow().UtcDateTime;
+        request.HeldPrivateKey = null;
+        request.HeldKeyDeliveredAt = now;
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return new HeldKeyDelivery(HeldKeyDeliveryOutcome.AlreadyDelivered, Detail: AlreadyDeliveredDetail(now));
+        }
+
+        var issuers = await IssuerChainResolver.ResolveAsync(_db, cert, includeChain: false);
+        await _audit.LogAsync(AuditActionType.HeldKeyDelivered, requester.UserId, requester.Username,
+            "CertificateRequest", request.Id.ToString(),
+            new
+            {
+                CertificateSerial = cert.SerialNumber,
+                Algorithm = request.HeldPrivateKeyAlgorithm,
+                DeliveryForm = CmsKemDeliveryForm,
+                RecipientSerial = recipient.Entity.SerialNumber,
+                RecipientAlgorithm = recipient.Algorithm,
+            },
+            requester.SourceIp,
+            certificateAuthorityId: issuers.CaId, spaceId: issuers.SpaceId);
+
+        var fileName = CertificateUtil.ParseCnFromPem(cert.Pem);
+        return new HeldKeyDelivery(HeldKeyDeliveryOutcome.Delivered,
+            FileName: $"{(string.IsNullOrWhiteSpace(fileName) ? cert.SerialNumber : fileName)}-key.p7m", Cms: cms);
     }
 
     /// <inheritdoc />

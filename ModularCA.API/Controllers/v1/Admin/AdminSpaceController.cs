@@ -48,7 +48,9 @@ public partial class AdminSpaceController(
     private readonly IControlledUserCeremonyService _controlledUserSvc = controlledUserSvc;
 
     /// <summary>
-    /// Lists all spaces with summary counts for CAs, users, and certificates.
+    /// Lists all spaces with summary counts for CAs, users, and certificates, and each space's PQC
+    /// Only state: <c>pqcOnlySince</c>, the start of its mode with the instance's merged in (null
+    /// while it is off), and <c>pqcOnlySource</c> (<c>instance</c>, <c>space</c> or <c>both</c>).
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> GetAll()
@@ -59,6 +61,7 @@ public partial class AdminSpaceController(
             .ToListAsync();
 
         var spaceIds = spaces.Select(t => t.Id).ToList();
+        var instancePqcOnlySince = await _db.SecurityPolicies.AsNoTracking().Select(p => p.PqcOnlySince).FirstOrDefaultAsync();
 
         // CA counts per space
         var caCounts = await _db.CertificateAuthorities
@@ -87,12 +90,15 @@ public partial class AdminSpaceController(
             t.RequireKeyCeremony,
             t.CeremonyRequiredApprovals,
             CaCount = caCounts.GetValueOrDefault(t.Id, 0),
-            UserCount = userCounts.GetValueOrDefault(t.Id, 0)
+            UserCount = userCounts.GetValueOrDefault(t.Id, 0),
+            PqcOnlySince = EffectivePolicy.ForSpace(t, instancePqcOnlySince).PqcOnlySince,
+            PqcOnlySource = EffectivePolicy.ForSpace(t, instancePqcOnlySince).PqcOnlySource,
         }));
     }
 
     /// <summary>
-    /// Returns detailed information about a space including CA count, user count, and certificate count.
+    /// Returns detailed information about a space including CA count, user count, and certificate
+    /// count, and its PQC Only state as <see cref="GetAll"/> gives it.
     /// </summary>
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id)
@@ -122,6 +128,8 @@ public partial class AdminSpaceController(
                             where ca.SpaceId == id && ca.CertificateId != history.CertificateId
                             select history.Id).CountAsync();
 
+        var pqcOnly = EffectivePolicy.ForSpace(space,
+            await _db.SecurityPolicies.AsNoTracking().Select(p => p.PqcOnlySince).FirstOrDefaultAsync());
         return Ok(new
         {
             space.Id,
@@ -136,14 +144,18 @@ public partial class AdminSpaceController(
             space.CeremonyRequiredApprovals,
             CaCount = caCount,
             UserCount = userCount,
-            CertificateCount = certCount
+            CertificateCount = certCount,
+            pqcOnly.PqcOnlySince,
+            pqcOnly.PqcOnlySource,
         });
     }
 
     /// <summary>
     /// Creates a new space. The slug is auto-generated from the name if not provided. Spaces are
     /// not counted, limited or licensed: an instance may have any number of them, and the response
-    /// carries no license hint. The slug <c>system</c> is reserved for instance CAs' groups.
+    /// carries no license hint. The slug <c>system</c> is reserved for instance CAs' groups. With
+    /// <see cref="CreateSpaceRequest.PqcOnly"/>, the space is created in PQC Only mode, from its
+    /// creation; no preview is asked, since the space is empty, and <c>PqcOnlyTurnedOn</c> is audited.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
@@ -179,7 +191,8 @@ public partial class AdminSpaceController(
             MaxValidityDays = request.MaxValidityDays ?? 0,
             // Shorten unless the caller asks otherwise: a new space behaves exactly as every
             // space did before this setting existed.
-            ValidityCeilingBehavior = request.ValidityCeilingBehavior ?? ValidityCeilingBehavior.Shorten
+            ValidityCeilingBehavior = request.ValidityCeilingBehavior ?? ValidityCeilingBehavior.Shorten,
+            PqcOnlySince = request.PqcOnly ? DateTime.UtcNow : null,
         };
 
         _db.Spaces.Add(space);
@@ -219,8 +232,13 @@ public partial class AdminSpaceController(
 
         await _audit.LogAsync(AuditActionType.SpaceCreated, _currentUser.User?.Id, _currentUser.User?.Username,
             "Space", space.Id.ToString(),
-            new { space.Name, space.Slug },
+            request.PqcOnly ? new { space.Name, space.Slug, PqcOnly = true } : new { space.Name, space.Slug },
             HttpContext.Connection.RemoteIpAddress?.ToString());
+        if (space.PqcOnlySince is DateTime since)
+            await _audit.LogAsync(AuditActionType.PqcOnlyTurnedOn, _currentUser.User?.Id, _currentUser.User?.Username,
+                "Space", space.Id.ToString(),
+                new { Scope = $"space '{space.Name}'", SpaceId = space.Id, Since = since, AtCreation = true },
+                HttpContext.Connection.RemoteIpAddress?.ToString(), spaceId: space.Id);
 
         return CreatedAtAction(nameof(GetById), new { id = space.Id }, new
         {
@@ -234,6 +252,7 @@ public partial class AdminSpaceController(
             space.ValidityCeilingBehavior,
             space.RequireKeyCeremony,
             space.CeremonyRequiredApprovals,
+            space.PqcOnlySince,
         });
     }
 
@@ -748,6 +767,13 @@ public class CreateSpaceRequest
     /// own request. See SpaceEntity.ValidityCeilingBehavior.
     /// </summary>
     public ValidityCeilingBehavior? ValidityCeilingBehavior { get; set; }
+
+    /// <summary>
+    /// Create the space already in PQC Only mode: its CAs must be post-quantum and sit under
+    /// post-quantum CAs, and it issues only post-quantum certificates. No impact preview is asked,
+    /// since a new space has nothing to stop. Turning it off later needs a ceremony.
+    /// </summary>
+    public bool PqcOnly { get; set; }
 }
 
 /// <summary>

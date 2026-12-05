@@ -120,6 +120,7 @@ export const StepUpOps = {
     EnableSpace: 'enable-space',
     DisableSpace: 'disable-space',
     UpdateSpaceSettings: 'update-space-settings',
+    ChangePqcOnly: 'change-pqc-only',
     RestartAuditChain: 'restart-audit-chain',
     ManageTrustAnchor: 'manage-trust-anchor',
     RevokeSshCert: 'revoke-ssh-cert',

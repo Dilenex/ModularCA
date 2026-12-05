@@ -164,6 +164,37 @@ public sealed class WebTlsCertificateFileTests : IDisposable
         Assert.Empty(Files());
     }
 
+    /// <summary>
+    /// An ML-DSA console certificate under a classical root, as a reissue, a renewal or the first
+    /// provisioning prepares it: it is put in service only with a context made for it and only
+    /// after this server presented it in a test handshake over loopback
+    /// (<see cref="WebTlsCertificateFile.ServerContextFor"/>). Where the platform cannot load the
+    /// key or the test handshake fails, Prepare refuses with nothing written; on the Windows host
+    /// this was written on, the key loaded and the test handshake failed.
+    /// </summary>
+    [Theory]
+    [InlineData("ML-DSA-44")]
+    [InlineData("ML-DSA-65")]
+    [InlineData("ML-DSA-87")]
+    public void An_ml_dsa_certificate_is_prepared_only_where_this_server_can_present_it(string algorithm)
+    {
+        var leaf = Make("console.test", Root, ca: false, algorithm, 0);
+
+        try
+        {
+            var prepared = WebTlsCertificateFile.Prepare(leaf.Certificate, leaf.Keys.Private, [Root.Certificate], "pw");
+            Assert.True(prepared.Certificate.HasPrivateKey);
+            Assert.NotNull(prepared.ServerContext);
+        }
+        catch (WebTlsCertificateFileException refused)
+        {
+            Assert.Contains("nothing was written", refused.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.True(refused.Message.Contains("cannot present it", StringComparison.Ordinal)
+                || refused.Message.Contains("do not load on this server", StringComparison.Ordinal), refused.Message);
+        }
+        Assert.Empty(Files());
+    }
+
     // ── The password ────────────────────────────────────────────────────────────────────────
 
     [Fact]

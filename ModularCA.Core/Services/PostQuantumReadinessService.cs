@@ -3,7 +3,9 @@ using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using ModularCA.Core.Helpers;
+using ModularCA.Core.Services.PqcOnly;
 using ModularCA.Database;
+using ModularCA.Shared.Entities;
 using ModularCA.Shared.Models.Config;
 using ModularCA.Shared.Net;
 using ModularCA.Shared.Signing;
@@ -175,6 +177,14 @@ internal sealed class LiveCertificateGroup
 /// certificates, however many there are. The rest read the CA rows, the CA certificates, small
 /// tables and the two partial indexes of the stored-key re-wrap. A report is kept for
 /// <see cref="PostQuantumReadinessCache.Lifetime"/> per scope, and one is built at a time.
+/// </para>
+/// <para>
+/// The PQC Only group (<see cref="ReadinessPqcOnlyGroup"/>) reads the scopes' starts, walks the
+/// recorded chain of each CA of a scope in the mode, and for each such scope counts the live
+/// certificates of its stopped CAs and those issued before the mode in two more aggregates. It
+/// parses no end-entity certificate: its breaches are the unresolved findings of the last
+/// compliance scan, which parses them (<see cref="PqcOnlyBreachScan"/>). With no scope in the
+/// mode it costs two small queries and the console certificate's.
 /// </para>
 /// </remarks>
 public sealed class PostQuantumReadinessService
@@ -502,6 +512,10 @@ public sealed class PostQuantumReadinessService
                     .OrderByDescending(t => t.Count).ThenBy(t => t.Algorithm, StringComparer.Ordinal)
                     .ToList(),
             },
+            PqcOnly = await PqcOnlyAsync(scope, narrowed,
+                visibleCas.Select(ca => new PqcCa(ca.Id, ca.Name, ca.Label, ca.SpaceId, ca.IsEnabled, ca.CertificateId)).ToList(),
+                allCas.Where(ca => !ca.IsSshCa).Select(ca => new PqcCa(ca.Id, ca.Name, ca.Label, ca.SpaceId, ca.IsEnabled, ca.CertificateId)).ToList(),
+                caCertificates, owners, now, ct),
             Protocols = await ProtocolsAsync(scope, visibleCaIds,
                 visibleCas.Count(ca => ca.KeyStorageType == Pkcs11Storage) + sshKeys.Count(k => k.KeyStorage == Pkcs11Storage), ct),
             AlgorithmPolicy = new ReadinessPolicyGroup
@@ -576,6 +590,232 @@ public sealed class PostQuantumReadinessService
                };
     }
 
+    /// <summary>A CA as the PQC Only group reads it.</summary>
+    private sealed record PqcCa(Guid Id, string Name, string? Label, Guid? SpaceId, bool Enabled, Guid? CertificateId);
+
+    /// <summary>The live end-entity certificates of one issuing CA certificate whose request rows record one key algorithm.</summary>
+    private sealed class IssuedBeforeGroup
+    {
+        public Guid? IssuerCertificateId { get; set; }
+        public string? KeyAlgorithm { get; set; }
+        public int Count { get; set; }
+        public DateTime Last { get; set; }
+    }
+
+    /// <summary>
+    /// The PQC Only group: the instance, then the spaces in view (every live space for a caller
+    /// who sees the whole instance; otherwise the spaces of the CAs in view and the one asked
+    /// for). For a scope in the mode: its CAs in view that the mode stops, judged from the key of
+    /// each one's certificate and the walk of its recorded chain (<see cref="PqcOnlyGuard.ChainFindingAsync"/>);
+    /// the live certificates issued before the mode that it would not issue now; and the
+    /// unresolved <see cref="PqcOnlyBreachScan.FindingType"/> findings of certificates whose
+    /// issuing CA or own CA is in the scope and in view. The system signing CA is outside the
+    /// mode (D6) and is not listed.
+    /// </summary>
+    private async Task<ReadinessPqcOnlyGroup> PqcOnlyAsync(PostQuantumReadinessScope scope, bool narrowed, List<PqcCa> visibleCas, List<PqcCa> allCas,
+        Dictionary<Guid, CertificateFacts> caCertificates, Dictionary<Guid, IssuerChainResolver.CaOwner> owners, DateTime now, CancellationToken ct)
+    {
+        var instanceSince = await _db.SecurityPolicies.AsNoTracking().Select(p => p.PqcOnlySince).FirstOrDefaultAsync(ct);
+        var spaces = await _db.Spaces.AsNoTracking().ToListAsync(ct);
+        var visibleSpaceIds = visibleCas.Where(ca => ca.SpaceId != null).Select(ca => ca.SpaceId!.Value).ToHashSet();
+        if (scope.SpaceId is Guid asked)
+            visibleSpaceIds.Add(asked);
+        var policies = new List<EffectivePolicy> { EffectivePolicy.ForInstance(new SecurityPolicyEntity { PqcOnlySince = instanceSince }) };
+        policies.AddRange(spaces.Where(s => !narrowed || visibleSpaceIds.Contains(s.Id))
+            .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(s => EffectivePolicy.ForSpace(s, instanceSince)));
+        var onSince = policies.Where(p => p.IsPqcOnly).ToDictionary(p => p.SpaceId ?? Guid.Empty, p => p.PqcOnlySince!.Value);
+        DateTime? SinceOf(Guid? spaceId) => onSince.TryGetValue(spaceId ?? Guid.Empty, out var since) ? since : null;
+
+        bool OutsideMode(PqcCa ca) => string.Equals(ca.Label, SystemSigningCaLabel, StringComparison.OrdinalIgnoreCase) || ca.CertificateId == null;
+        var inMode = visibleCas.Where(ca => !OutsideMode(ca) && SinceOf(ca.SpaceId) != null).ToList();
+        var certificateIdsOf = owners.GroupBy(o => o.Value.CaId).ToDictionary(g => g.Key, g => g.Select(o => o.Key).ToHashSet());
+        foreach (var ca in inMode)
+        {
+            if (!certificateIdsOf.TryGetValue(ca.Id, out var ids))
+                certificateIdsOf[ca.Id] = ids = [];
+            ids.Add(ca.CertificateId!.Value);
+        }
+
+        // The CAs the mode stops, by the key of the current certificate and the walk of the recorded chain.
+        var guard = new PqcOnlyGuard(_db);
+        var rows = inMode.Count == 0 ? new Dictionary<Guid, CertificateEntity>()
+            : await _db.Certificates.AsNoTracking()
+                .Where(c => inMode.Select(ca => ca.CertificateId!.Value).Contains(c.CertificateId))
+                .ToDictionaryAsync(c => c.CertificateId, ct);
+        var stopped = new List<(PqcCa Ca, string Stopped, string Key, string? Above, DateTime NotAfter)>();
+        foreach (var ca in inMode)
+        {
+            var facts = caCertificates.GetValueOrDefault(ca.CertificateId!.Value);
+            var row = rows.GetValueOrDefault(ca.CertificateId!.Value);
+            var notAfter = facts?.NotAfter ?? row?.NotAfter ?? DateTime.MinValue;
+            if (facts == null || !PqcOnlyPolicy.IsPostQuantum(facts.PublicKey))
+            {
+                stopped.Add((ca, ReadinessPqcOnlyStoppedCa.ClassicalKey, facts?.Algorithm ?? "a certificate that could not be read", null, notAfter));
+                continue;
+            }
+            if (row != null && await guard.ChainFindingAsync(row, ct) is { } chain)
+                stopped.Add((ca, ReadinessPqcOnlyStoppedCa.ClassicalChain, facts.Algorithm, chain.Certificate.SubjectDN, notAfter));
+        }
+        var stoppedIds = stopped.Select(s => s.Ca.Id).ToHashSet();
+
+        // Their live certificates and responders.
+        var stoppedCertificates = stopped.SelectMany(s => certificateIdsOf[s.Ca.Id]).Distinct().ToList();
+        var liveByIssuer = stoppedCertificates.Count == 0 ? []
+            : await _db.Certificates.AsNoTracking()
+                .Where(c => !c.IsCA && !c.Revoked && c.NotAfter >= now && c.IssuerCertificateId != null && stoppedCertificates.Contains(c.IssuerCertificateId.Value))
+                .GroupBy(c => c.IssuerCertificateId)
+                .Select(g => new { Issuer = g.Key, Count = g.Count(), Last = g.Max(c => c.NotAfter) })
+                .ToListAsync(ct);
+        var stoppedCaIds = stoppedIds.ToList();
+        var responders = stoppedCaIds.Count == 0 ? []
+            : await (from ca in _db.CertificateAuthorities.AsNoTracking()
+                     join responder in _db.Certificates.AsNoTracking() on ca.OcspResponderCertificateId equals responder.CertificateId
+                     where stoppedCaIds.Contains(ca.Id)
+                     select new { ca.Id, responder.NotAfter }).ToListAsync(ct);
+
+        // The live certificates of each scope issued before its start that the mode would not issue now.
+        var before = new Dictionary<Guid, (int Count, DateTime? Last)>();
+        foreach (var (spaceKey, since) in onSince)
+        {
+            Guid? spaceId = spaceKey == Guid.Empty ? null : spaceKey;
+            var cas = inMode.Where(ca => ca.SpaceId == spaceId).ToList();
+            var issuers = cas.SelectMany(ca => certificateIdsOf[ca.Id]).Distinct().ToList();
+            if (issuers.Count == 0)
+                continue;
+            var stoppedIssuers = cas.Where(ca => stoppedIds.Contains(ca.Id)).SelectMany(ca => certificateIdsOf[ca.Id]).ToHashSet();
+            var groups = await IssuedBefore(_db, now, since, issuers).ToListAsync(ct);
+            var classical = groups.Where(g => (g.IssuerCertificateId is Guid issuer && stoppedIssuers.Contains(issuer)) || !PqcOnlyPolicy.IsPostQuantum(g.KeyAlgorithm)).ToList();
+            before[spaceKey] = (classical.Sum(g => g.Count), classical.Count == 0 ? null : classical.Max(g => g.Last));
+        }
+
+        // The breaches the last compliance scan found, in the scopes of the CAs in view.
+        var visibleIds = visibleCas.Select(ca => ca.Id).ToHashSet();
+        var breaches = await (from finding in _db.CertComplianceFindings.AsNoTracking()
+                              join certificate in _db.Certificates.AsNoTracking() on finding.CertificateId equals certificate.CertificateId
+                              where !finding.IsResolved && finding.Type == PqcOnlyBreachScan.FindingType
+                              orderby finding.DetectedAt
+                              select new { finding.DetectedAt, finding.Description, certificate.CertificateId, certificate.IssuerCertificateId, certificate.SerialNumber, certificate.SubjectDN })
+            .ToListAsync(ct);
+        var breachesOf = new Dictionary<Guid, List<ReadinessPqcOnlyBreach>>();
+        foreach (var breach in breaches)
+        {
+            var inScopes = new HashSet<Guid>();
+            foreach (var id in new[] { breach.IssuerCertificateId, breach.CertificateId })
+                if (id is Guid certificateId && owners.TryGetValue(certificateId, out var owner) && visibleIds.Contains(owner.CaId) && SinceOf(owner.SpaceId) != null)
+                    inScopes.Add(owner.SpaceId ?? Guid.Empty);
+            foreach (var spaceKey in inScopes)
+            {
+                if (!breachesOf.TryGetValue(spaceKey, out var list))
+                    breachesOf[spaceKey] = list = [];
+                list.Add(new ReadinessPqcOnlyBreach
+                {
+                    CertificateId = breach.CertificateId, SerialNumber = breach.SerialNumber, Subject = breach.SubjectDN,
+                    DetectedAt = breach.DetectedAt, Description = breach.Description,
+                });
+            }
+        }
+
+        var lastScan = await _db.SchedulerJobStates.AsNoTracking().Where(s => s.JobName == "Compliance").Select(s => s.LastRunUtc).FirstOrDefaultAsync(ct);
+        var scopes = policies.Select(p =>
+        {
+            var key = p.SpaceId ?? Guid.Empty;
+            var mine = stopped.Where(s => s.Ca.SpaceId == p.SpaceId)
+                .OrderBy(s => s.Stopped == ReadinessPqcOnlyStoppedCa.ClassicalKey ? 0 : 1).ThenBy(s => s.Ca.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var found = breachesOf.GetValueOrDefault(key) ?? [];
+            var (classicalBefore, lastBefore) = before.GetValueOrDefault(key);
+            return new ReadinessPqcOnlyScope
+            {
+                SpaceId = p.SpaceId, Name = p.SpaceId == null ? EffectivePolicy.InstanceScope : p.Scope, On = p.IsPqcOnly, Since = p.PqcOnlySince,
+                Source = p.PqcOnlySource, StoppedCaCount = mine.Count,
+                StoppedCas = mine.Take(ReadinessPqcOnlyScope.ItemLimit).Select(s =>
+                {
+                    var issued = certificateIdsOf[s.Ca.Id];
+                    var live = liveByIssuer.Where(l => l.Issuer is Guid issuer && issued.Contains(issuer)).ToList();
+                    return new ReadinessPqcOnlyStoppedCa
+                    {
+                        CaId = s.Ca.Id, Name = s.Ca.Name, Stopped = s.Stopped, Key = s.Key, ClassicalAbove = s.Above, Enabled = s.Ca.Enabled,
+                        NotAfter = s.NotAfter, LiveCertificates = live.Sum(l => l.Count), LastExpiry = live.Count == 0 ? null : live.Max(l => l.Last),
+                        OcspResponderNotAfter = responders.Where(r => r.Id == s.Ca.Id).Select(r => (DateTime?)r.NotAfter).FirstOrDefault(),
+                    };
+                }).ToList(),
+                ClassicalBeforeMode = classicalBefore, ClassicalBeforeModeLastExpiry = lastBefore,
+                Breaches = found.Count, BreachItems = found.Take(ReadinessPqcOnlyScope.ItemLimit).ToList(),
+            };
+        }).ToList();
+
+        return new ReadinessPqcOnlyGroup
+        {
+            Basis = "PQC Only mode for the instance and each space in view: whether it is on, the start of its current period, and where it comes from. "
+                + "For a scope in the mode, the CAs it stops, by the key of each one's current certificate and by the walk of its recorded chain to the root; "
+                + "their live end-entity certificates; and the live end-entity certificates issued before the start whose request records a key that is not post-quantum, or whose CA stops. "
+                + "The system signing CA is outside the mode.",
+            AnyOn = policies.Any(p => p.IsPqcOnly),
+            Scopes = scopes,
+            ConsoleCertificate = scope.InstanceWide ? await ConsoleCertificateAsync(allCas, owners, SinceOf, ct) : null,
+            BreachScan = new ReadinessPqcOnlyBreachScan
+            {
+                Basis = "A breach is a certificate in a scope in the mode, issued at or after its start, whose key, signature or recorded path is not post-quantum, "
+                    + "read from the certificates themselves. The compliance scan finds them among the live certificates and raises a critical alert; "
+                    + "the counts here are its unresolved findings, as of its last run.",
+                Enabled = _config.ComplianceScan.Enabled,
+                LastRunAt = lastScan,
+            },
+        };
+    }
+
+    /// <summary>
+    /// The console's current Web TLS certificate: the newest unrevoked certificate under the Web
+    /// TLS certificate profile, with its key read from it, and whether its CA is in the mode.
+    /// </summary>
+    private async Task<ReadinessPqcOnlyConsoleCertificate?> ConsoleCertificateAsync(List<PqcCa> cas,
+        Dictionary<Guid, IssuerChainResolver.CaOwner> owners, Func<Guid?, DateTime?> sinceOf, CancellationToken ct)
+    {
+        var current = await _db.Certificates.AsNoTracking()
+            .Where(c => !c.IsCA && !c.Revoked && c.CertProfile != null && c.CertProfile.Name == SystemCertProfiles.WebTls)
+            .OrderByDescending(c => c.NotBefore)
+            .FirstOrDefaultAsync(ct);
+        if (current == null)
+            return null;
+        var owner = current.IssuerCertificateId is Guid issuer ? owners.GetValueOrDefault(issuer) : null;
+        return new ReadinessPqcOnlyConsoleCertificate
+        {
+            CertificateId = current.CertificateId, SerialNumber = current.SerialNumber, Subject = current.SubjectDN,
+            Key = Facts(current.RawCertificate, current.Pem)?.Algorithm ?? "a certificate that could not be read",
+            CaName = owner == null ? null : cas.FirstOrDefault(ca => ca.Id == owner.CaId)?.Name,
+            NotAfter = current.NotAfter,
+            IssuedInMode = owner != null && sinceOf(owner.SpaceId) != null,
+        };
+    }
+
+    /// <summary>
+    /// The live end-entity certificates of <paramref name="issuerCertificateIds"/> created before
+    /// <paramref name="since"/>, grouped by issuing certificate and by the key algorithm of the
+    /// request row that names each one (one line per certificate, as <see cref="LiveCertificateGroups"/> reduces them).
+    /// </summary>
+    private static IQueryable<IssuedBeforeGroup> IssuedBefore(ModularCADbContext db, DateTime now, DateTime since, List<Guid> issuerCertificateIds)
+    {
+        var live = db.Certificates.AsNoTracking()
+            .Where(c => !c.IsCA && !c.Revoked && c.NotAfter >= now && c.CreatedAt < since
+                && c.IssuerCertificateId != null && issuerCertificateIds.Contains(c.IssuerCertificateId.Value));
+        var recorded = db.CertificateRequests.AsNoTracking()
+            .Where(r => r.IssuedCertificateId != null)
+            .GroupBy(r => r.IssuedCertificateId)
+            .Select(r => new { CertificateId = r.Key, KeyAlgorithm = r.Max(x => x.KeyAlgorithm) });
+        return from certificate in live
+               join request in recorded on (Guid?)certificate.CertificateId equals request.CertificateId into requests
+               from request in requests.DefaultIfEmpty()
+               group certificate by new { certificate.IssuerCertificateId, KeyAlgorithm = (string?)request!.KeyAlgorithm } into g
+               select new IssuedBeforeGroup
+               {
+                   IssuerCertificateId = g.Key.IssuerCertificateId,
+                   KeyAlgorithm = g.Key.KeyAlgorithm,
+                   Count = g.Count(),
+                   Last = g.Max(c => c.NotAfter),
+               };
+    }
+
     /// <summary>How a certificate counts in the summary, from the family of its key and of the algorithm that signed it.</summary>
     internal static string Exposure(string subjectKeyFamily, string signedByFamily)
     {
@@ -587,7 +827,8 @@ public sealed class PostQuantumReadinessService
 
     /// <summary>
     /// A recorded key algorithm as a table names it: one spelling for each algorithm however a
-    /// request row wrote it, and <see cref="ReadinessAlgorithmCounts.NotRecorded"/> for none.
+    /// request row wrote it (an ML-DSA, SLH-DSA or ML-KEM set in upper case), and
+    /// <see cref="ReadinessAlgorithmCounts.NotRecorded"/> for none.
     /// </summary>
     internal static string KeyAlgorithmName(string? recorded)
     {
@@ -606,7 +847,8 @@ public sealed class PostQuantumReadinessService
             "DSA" => "DSA",
             "DILITHIUM" => "ML-DSA",
             "SPHINCSPLUS" => "SLH-DSA",
-            _ => upper.StartsWith("ML-DSA", StringComparison.Ordinal) || upper.StartsWith("SLH-DSA", StringComparison.Ordinal) ? upper : name,
+            _ => upper.StartsWith("ML-DSA", StringComparison.Ordinal) || upper.StartsWith("SLH-DSA", StringComparison.Ordinal)
+                || upper.StartsWith("ML-KEM", StringComparison.Ordinal) ? upper : name,
         };
     }
 
@@ -695,7 +937,7 @@ public sealed class PostQuantumReadinessService
                     Key = "webTlsKey", Algorithm = webTls?.Algorithm, Family = webTls?.Family ?? AlgorithmFamily.Unknown,
                     SignedByAlgorithm = webTls?.SignedByAlgorithm, SignedByFamily = webTls?.SignedByFamily, NotAfter = webTls?.NotAfter,
                     InUse = webTls != null, Source = "certificate",
-                    RestsOnIt = "The certificate browsers and API clients verify. It stays RSA or ECDSA while browsers accept nothing else (roadmap Q5.2).",
+                    RestsOnIt = "The certificate browsers and API clients verify. It may be RSA, ECDSA or ML-DSA; only some browsers open the console over an ML-DSA one (roadmap Q1.6).",
                 },
                 new ReadinessInstanceKey
                 {

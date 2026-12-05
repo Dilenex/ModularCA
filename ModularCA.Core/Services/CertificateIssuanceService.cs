@@ -7,6 +7,7 @@ using ModularCA.Shared.Entities;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models;
 using ModularCA.Shared.Signing;
+using ModularCA.Shared.Signing.Kem;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.X509;
@@ -24,6 +25,7 @@ using ModularCA.Shared.Enums;
 using System.Text;
 using System.Text.Json;
 using ModularCA.Core.Helpers;
+using ModularCA.Core.Services.PqcOnly;
 
 namespace ModularCA.Core.Services
 {
@@ -51,6 +53,7 @@ namespace ModularCA.Core.Services
         private readonly ICertificateAccessService _certificateAccessService;
         private readonly ICertificateRevocationService _revocation;
         private readonly ILogger<CertificateIssuanceService> _logger;
+        private readonly PqcOnlyGuard _pqcOnly;
 
         /// <summary>
         /// Initializes a new instance of <see cref="CertificateIssuanceService"/>.
@@ -99,6 +102,7 @@ namespace ModularCA.Core.Services
             _certificateAccessService = certificateAccessService;
             _revocation = revocation;
             _logger = logger;
+            _pqcOnly = new PqcOnlyGuard(db, _policies);
         }
 
         /// <summary>
@@ -115,6 +119,20 @@ namespace ModularCA.Core.Services
             ValidityCeilingEnforcement ceilingEnforcement = ValidityCeilingEnforcement.AlwaysShorten,
             CancellationToken cancellationToken = default)
             => IssueCertificateInternalAsync(csrId, notBefore, notAfter, null, allowCaProfile: false, ceilingEnforcement, cancellationToken);
+
+        /// <summary>
+        /// Issues the console's Web TLS certificate as <see cref="IssueCertificateAsync(Guid, DateTime?, DateTime?, ValidityCeilingEnforcement, CancellationToken)"/>
+        /// does, carrying <see cref="PqcOnlyExemption.WebTls"/> to the PQC Only guard: in a PQC Only
+        /// scope the certificate keeps its RSA or ECDSA key (decision D4) when the request is an
+        /// infrastructure request under the Web TLS certificate profile
+        /// (<see cref="PqcOnlyGuard.AdmitsWebTlsExemption"/>). Any other request issued here, a
+        /// console certificate with an ML-DSA key included, is judged by the mode in full.
+        /// </summary>
+        /// <inheritdoc />
+        public Task<IssuanceResult> IssueWebTlsCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
+            CancellationToken cancellationToken = default)
+            => IssueCertificateInternalAsync(csrId, notBefore, notAfter, null, allowCaProfile: false, ValidityCeilingEnforcement.AlwaysShorten,
+                cancellationToken, PqcOnlyExemption.WebTls);
 
         /// <inheritdoc />
         public Task<IssuanceResult> IssueCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
@@ -136,10 +154,39 @@ namespace ModularCA.Core.Services
             => IssueCertificateInternalAsync(csrId, notBefore, notAfter, null, allowCaProfile: true, ValidityCeilingEnforcement.AlwaysShorten, cancellationToken);
 
         /// <summary>
+        /// <see cref="IssueCaCertificateAsync(Guid, DateTime?, DateTime?, CancellationToken)"/> for a CA
+        /// of the scope <paramref name="subjectSpaceId"/> names (null for an instance CA): the PQC Only
+        /// guard asks that scope as well as the issuing CA's.
+        /// </summary>
+        /// <inheritdoc />
+        public Task<IssuanceResult> IssueCaCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter, Guid? subjectSpaceId,
+            CancellationToken cancellationToken = default)
+            => IssueCertificateInternalAsync(csrId, notBefore, notAfter, null, allowCaProfile: true, ValidityCeilingEnforcement.AlwaysShorten,
+                cancellationToken, forCaInScope: [subjectSpaceId]);
+
+        /// <summary>
         /// The issuing CA as the CA creation seam names it: the certificate, the signer's
         /// reference to its key and the context the signature is asked under.
         /// </summary>
         private sealed record PreResolvedCa(X509Certificate Certificate, KeyRef Key, SigningContext Context);
+
+        /// <summary>
+        /// What the PQC Only guard is told of a request besides its issuer and key: the exemption
+        /// the entry point claims, the scope of the CA a CA certificate is for, and whether the
+        /// request is an infrastructure request under which certificate profile.
+        /// </summary>
+        private sealed record PqcOnlyFacts(PqcOnlyExemption Exemption, Guid?[]? ForCaInScope, bool IsInfrastructureRequest, string CertProfileName)
+        {
+            /// <summary>
+            /// The guard's question for a certificate signed by the CA whose row is
+            /// <paramref name="issuerRow"/>: its scope is <paramref name="issuer"/>'s, or, at the CA
+            /// creation seam where the row is not committed, <paramref name="seamSpaceId"/>.
+            /// </summary>
+            public PqcOnlyIssuance For(CertificateEntity issuerRow, CertificateAuthorityEntity? issuer, Guid? seamSpaceId,
+                X509Certificate issuerCertificate, AsymmetricKeyParameter subjectKey)
+                => new(issuerRow, issuer != null ? issuer.SpaceId : seamSpaceId, issuer?.Name ?? issuerCertificate.SubjectDN.ToString(),
+                    ForCaInScope, subjectKey, Exemption, IsInfrastructureRequest, CertProfileName);
+        }
 
         /// <summary>
         /// Issues the CSR's certificate. A leaf profile outside the issuing CA's scope is refused
@@ -154,7 +201,10 @@ namespace ModularCA.Core.Services
         /// (<see cref="IssuanceValidationService.SetupAllowedExtendedOids"/>). The profile's
         /// maximum validity is measured from the requested notBefore when one is given
         /// (<see cref="IssuanceValidationService.MaximumNotAfter"/>), so a backdated start cannot
-        /// lengthen the certificate.
+        /// lengthen the certificate. The key is read through <see cref="CertificateRequestKey"/>:
+        /// a PKCS#10 verified against its own key, a CMP request's key, or the public key of a
+        /// request for an ML-KEM key (<see cref="KeyEstablishmentKeyOf"/>), whose subject is the
+        /// one the row records.
         /// </summary>
         /// <param name="allowCaProfile">
         /// Whether a cert profile carrying <c>IsCaProfile</c> may be used. False on every public
@@ -171,12 +221,19 @@ namespace ModularCA.Core.Services
         /// over-reaching validity. Every path through this method passes it explicitly rather than
         /// relying on a default, so that adding an entry point forces the question to be answered.
         /// </param>
+        /// <param name="pqcOnlyExemption">
+        /// The named PQC Only exemption the entry point claims: <see cref="PqcOnlyExemption.WebTls"/>
+        /// from <see cref="IssueWebTlsCertificateAsync"/> alone, none from every other.
+        /// </param>
+        /// <param name="forCaInScope">For a CA certificate whose CA's scope is known, that scope; see <see cref="PqcOnlyIssuance.ForCaInScope"/>.</param>
         private async Task<IssuanceResult> IssueCertificateInternalAsync(
             Guid csrId, DateTime? notBefore, DateTime? notAfter,
             PreResolvedCa? preResolvedCa,
             bool allowCaProfile,
             ValidityCeilingEnforcement ceilingEnforcement,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            PqcOnlyExemption pqcOnlyExemption = PqcOnlyExemption.None,
+            Guid?[]? forCaInScope = null)
         {
             var issuanceDiagnostics = new List<Diagnostic>();
 
@@ -214,11 +271,14 @@ namespace ModularCA.Core.Services
             if (csrEntity.SigningProfile == null)
                 throw new ConfigurationValidationException("No signing profile associated with CSR");
 
-            if (string.IsNullOrWhiteSpace(csrEntity.CSR))
+            var requestKey = CertificateRequestKey.Read(csrEntity);
+            if (!requestKey.HasKey)
                 throw new InvalidRequestException("CSR field is empty", ErrorCodes.CsrEmpty);
 
-            // CMP requests store a SubjectPublicKeyInfo DER instead of a PKCS#10 CSR
-            bool isCmpRequest = csrEntity.CSR.Contains("-----CMP-PUBKEY-----");
+            // CMP requests store a SubjectPublicKeyInfo DER instead of a PKCS#10 CSR, and so does a
+            // request for an ML-KEM key, in a column of its own with how its possession was proved.
+            bool isCmpRequest = requestKey.Kind == CertificateRequestKeyKind.LegacyCmp;
+            bool isPublicKeyRequest = requestKey.Kind == CertificateRequestKeyKind.PublicKey;
             Pkcs10CertificationRequest? csr = null;
             AsymmetricKeyParameter? publicKeyOverride = null;
 
@@ -236,21 +296,20 @@ namespace ModularCA.Core.Services
                 //
                 // DO NOT add a code path that ingests CMP requests elsewhere without
                 // routing them through CmpService.ProcessSingleCertRequestAsync.
-                var lines = csrEntity.CSR.Split('\n');
-                var b64 = lines.Length >= 2 ? lines[1].Trim() : "";
-                var pubKeyDer = Convert.FromBase64String(b64);
-                publicKeyOverride = KeyCodec.PublicKey(pubKeyDer);
+                publicKeyOverride = requestKey.PublicKey();
                 _logger.LogDebug(
                     "CMP issuance request {CsrId}: trusting upstream POP verification from CmpService.",
                     csrEntity.Id);
             }
+            else if (isPublicKeyRequest)
+            {
+                publicKeyOverride = KeyEstablishmentKeyOf(requestKey, csrEntity);
+            }
             else
             {
-                var csrParser = new CsrParserService();
-                csr = csrParser.ParseFromPem(csrEntity.CSR);
+                csr = requestKey.Pkcs10();
 
-                if (!SignatureVerification.VerifyRequest(csr))
-                    throw new InvalidRequestException("CSR signature verification failed", ErrorCodes.CsrSignatureInvalid);
+                EnsureRequestSignedByItsKey(csr);
             }
 
             if (csrEntity.CertProfileId == null)
@@ -432,7 +491,9 @@ namespace ModularCA.Core.Services
             var subjectPublicKey = publicKeyOverride ?? KeyCodec.PublicKeyOf(csr!);
             var subjectDn = isCmpRequest
                 ? new X509Name(SanitizeCmpSubject(csrEntity.Subject))
-                : _builder.ResolveSubjectDn(csr!, csrEntity);
+                : isPublicKeyRequest
+                    ? new X509Name(csrEntity.Subject)
+                    : _builder.ResolveSubjectDn(csr!, csrEntity);
 
             // Apply subject DN overrides if present
             subjectDn = ApplySubjectOverrides(subjectDn, csrEntity.SubjectOverrides);
@@ -481,7 +542,9 @@ namespace ModularCA.Core.Services
                 effectiveSans, csrEntity.SigningProfile,
                 effectiveCertProfile.IsCaProfile,
                 effectiveCertProfile.AllowWildcard,
-                RequestedExtension.FromJson(csrEntity.AdditionalExtensions), origin);
+                RequestedExtension.FromJson(csrEntity.AdditionalExtensions),
+                new PqcOnlyFacts(pqcOnlyExemption, forCaInScope, csrEntity.IsInfrastructureCert, effectiveCertProfile.Name),
+                origin);
 
             // Stored cert.Pem is leaf-only. Chain endpoints rebuild the issuer chain on demand.
             var certPem = EncodeCertPem(issuedCert);
@@ -640,7 +703,12 @@ namespace ModularCA.Core.Services
             return ReissueCoreAsync(certificateId, null, null, null, null, null, null, ValidityCeilingEnforcement.AlwaysShorten, options);
         }
 
-        /// <summary>The reissue behind <see cref="ReissueCertificateAsync"/> and <see cref="ReissueAsync"/>.</summary>
+        /// <summary>
+        /// The reissue behind <see cref="ReissueCertificateAsync"/> and <see cref="ReissueAsync"/>.
+        /// The key is read through <see cref="CertificateRequestKey"/>: a stored PKCS#10, or the
+        /// stored public key of a request for an ML-KEM key, which the link row carries on. A CMP
+        /// request's key is refused, as it always was, by the PKCS#10 parse.
+        /// </summary>
         private async Task<ReissueOutcome> ReissueCoreAsync(Guid? certId, string? certSN, Guid? csrId, DateTime? notBefore, DateTime? notAfter, string? newSubjectDn, List<string>? newSans,
             ValidityCeilingEnforcement ceilingEnforcement, ReissueOptions options)
         {
@@ -740,7 +808,10 @@ namespace ModularCA.Core.Services
                 signingProfile = await _db.SigningProfiles.FirstOrDefaultAsync(p => p.Id == options.TargetSigningProfileId)
                     ?? throw new ConfigurationValidationException("The signing profile to reissue under no longer exists.", ErrorCodes.ReissueTargetUnusable);
 
-            if (string.IsNullOrWhiteSpace(csrEntity.CSR))
+            // The key the replacement certifies: the stored PKCS#10's, or for an ML-KEM key the
+            // stored public key. A CMP request's key is refused here as before, by the PKCS#10 parse.
+            var reissueKey = CertificateRequestKey.Read(csrEntity);
+            if (!reissueKey.HasKey)
                 throw new InvalidRequestException("CSR field is empty");
 
             // Reissue has no CA-creation caller — CaCreationService issues, it never reissues — so
@@ -820,11 +891,18 @@ namespace ModularCA.Core.Services
                 throw new ConfigurationValidationException($"Reissue is only allowed for revoked certificates with reasons:" +
                     $" {string.Join(", ", allowedReissueReasons)} (or naturally expired).\nIn the event of a key compromise, create a new CSR.", ErrorCodes.ReissueReasonNotPermitted);
 
-            var csrParser = new CsrParserService();
-            var csr = csrParser.ParseFromPem(csrEntity.CSR);
-
-            if (!SignatureVerification.VerifyRequest(csr))
-                throw new InvalidRequestException("CSR signature verification failed");
+            Pkcs10CertificationRequest? csr = null;
+            AsymmetricKeyParameter reissuePublicKey;
+            if (reissueKey.Kind == CertificateRequestKeyKind.PublicKey)
+            {
+                reissuePublicKey = KeyEstablishmentKeyOf(reissueKey, csrEntity);
+            }
+            else
+            {
+                csr = reissueKey.Pkcs10();
+                EnsureRequestSignedByItsKey(csr, signatureInvalidCode: null);
+                reissuePublicKey = KeyCodec.PublicKeyOf(csr);
+            }
 
             // CLM-007: When the previous certificate was revoked for KeyCompromise (or
             // CACompromise), the old key MUST NOT be reused — the whole point of a
@@ -841,7 +919,7 @@ namespace ModularCA.Core.Services
             if (string.Equals(prevCert.RevocationReason, nameof(RevocationReason.KeyCompromise), StringComparison.OrdinalIgnoreCase)
                 || string.Equals(prevCert.RevocationReason, nameof(RevocationReason.CACompromise), StringComparison.OrdinalIgnoreCase))
             {
-                if (ReusesCompromisedKey(prevCert, csr, out var compareError))
+                if (ReusesCompromisedKey(prevCert, reissuePublicKey, out var compareError))
                 {
                     if (compareError != null)
                         _logger.LogWarning(compareError,
@@ -865,7 +943,7 @@ namespace ModularCA.Core.Services
             if (!_validation.ValidityDurationMeetsMinimum(notBefore, notAfter, effectiveCertProfile))
                 throw new Exception($"Reissued certificate validity duration is shorter than the profile's minimum ({effectiveCertProfile.ValidityPeriodMin ?? "not set"}). Extend NotAfter or use a different profile.");
 
-            EnsureKeyAllowedBySystemPolicy(KeyCodec.PublicKeyOf(csr));
+            EnsureKeyAllowedBySystemPolicy(reissuePublicKey);
             _validation.ValidateAgainstCertProfile(csrEntity.KeyAlgorithm, csrEntity.KeySize, csrEntity.SignatureAlgorithm, effectiveCertProfile);
             _validation.ValidateAgainstSigningProfile(csrEntity.KeyAlgorithm, csrEntity.SignatureAlgorithm, signingProfile);
 
@@ -970,7 +1048,8 @@ namespace ModularCA.Core.Services
             }
 
             // Apply subject DN overrides if present
-            var reissueSubjectDn = ApplySubjectOverrides(_builder.ResolveSubjectDn(csr, csrEntity), csrEntity.SubjectOverrides);
+            var reissueSubjectDn = ApplySubjectOverrides(
+                csr != null ? _builder.ResolveSubjectDn(csr, csrEntity) : new X509Name(csrEntity.Subject), csrEntity.SubjectOverrides);
 
             // Apply SAN overrides if present
             var reissueEffectiveSans = ApplySanOverrides(csrEntity.SubjectAlternativeNames, csrEntity.SanOverrides);
@@ -1001,6 +1080,10 @@ namespace ModularCA.Core.Services
             // signing is the only ordering that cannot produce that outcome.
             EnsureSubjectDnIsStorable(reissueSubjectDn);
 
+            // PQC Only, judged here as well as where the certificate is signed, so a dry run sees the refusal a run would.
+            var reissuePqcOnly = new PqcOnlyFacts(PqcOnlyExemption.None, null, csrEntity.IsInfrastructureCert, effectiveCertProfile.Name);
+            await _pqcOnly.EnsureIssuanceAsync(reissuePqcOnly.For(refCACert, reissueCaEntity, null, caMatch, reissuePublicKey));
+
             // Every check that can refuse has been made. A dry run ends here, with nothing signed or written.
             if (options.DryRun)
                 return new ReissueOutcome(null, null, null, issuanceDiagnostics);
@@ -1013,12 +1096,12 @@ namespace ModularCA.Core.Services
 
             // Build and sign the certificate
             var issuedCert = await BuildSignedAsync(
-                serialNumber, caMatch, refCACert, reissueCaEntity, null, reissueSubjectDn, KeyCodec.PublicKeyOf(csr),
+                serialNumber, caMatch, refCACert, reissueCaEntity, null, reissueSubjectDn, reissuePublicKey,
                 validFrom, validTo, standardOids, extendedOids,
                 reissueEffectiveSans, signingProfile,
                 effectiveCertProfile.IsCaProfile,
                 effectiveCertProfile.AllowWildcard,
-                RequestedExtension.FromJson(csrEntity.AdditionalExtensions), origin);
+                RequestedExtension.FromJson(csrEntity.AdditionalExtensions), reissuePqcOnly, origin);
 
             // Stored cert.Pem is leaf-only. Chain endpoints rebuild the issuer chain on demand.
             var certPem = EncodeCertPem(issuedCert);
@@ -1071,6 +1154,7 @@ namespace ModularCA.Core.Services
                     SubmittedAt = DateTime.UtcNow,
                     RenewalOfCertificateId = prevCert.CertificateId,
                 };
+                CertificateRequestKey.CarryTo(csrEntity, reissueCsr);
                 CertificateRequestLineage.CarryForward(csrEntity, reissueCsr, reusesCsr: true);
                 _db.CertificateRequests.Add(reissueCsr);
                 await _db.SaveChangesAsync();
@@ -1237,6 +1321,19 @@ namespace ModularCA.Core.Services
         /// <param name="error">Why the comparison could not be made, or null when it was.</param>
         /// <returns>True when the key is reused, or when that cannot be ruled out.</returns>
         internal static bool ReusesCompromisedKey(CertificateEntity compromised, Pkcs10CertificationRequest csr, out Exception? error)
+            => ReusesCompromisedKey(compromised, () => KeyCodec.PublicKeyOf(csr), out error);
+
+        /// <summary>
+        /// <see cref="ReusesCompromisedKey(CertificateEntity, Pkcs10CertificationRequest, out Exception?)"/>
+        /// for a request whose key is held without a PKCS#10 (an ML-KEM key), failing closed the same way.
+        /// </summary>
+        /// <param name="compromised">The predecessor, revoked for KeyCompromise or CACompromise.</param>
+        /// <param name="publicKey">The key the reissue would certify.</param>
+        /// <param name="error">Why the comparison could not be made, or null when it was.</param>
+        internal static bool ReusesCompromisedKey(CertificateEntity compromised, AsymmetricKeyParameter publicKey, out Exception? error)
+            => ReusesCompromisedKey(compromised, () => publicKey, out error);
+
+        private static bool ReusesCompromisedKey(CertificateEntity compromised, Func<AsymmetricKeyParameter> requestKey, out Exception? error)
         {
             error = null;
             try
@@ -1244,7 +1341,7 @@ namespace ModularCA.Core.Services
                 var prevBcCert = new X509CertificateParser().ReadCertificate(compromised.RawCertificate)
                     ?? throw new InvalidDataException("The compromised certificate could not be read.");
                 var oldPubKeyDer = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(prevBcCert)).GetEncoded();
-                var newPubKeyDer = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(csr)).GetEncoded();
+                var newPubKeyDer = KeyCodec.SubjectPublicKeyInfoOf(requestKey()).GetEncoded();
                 return oldPubKeyDer.AsSpan().SequenceEqual(newPubKeyDer);
             }
             catch (Exception e)
@@ -1252,6 +1349,53 @@ namespace ModularCA.Core.Services
                 error = e;
                 return true;
             }
+        }
+
+        /// <summary>
+        /// Refuses a stored PKCS#10 that is not signed by the key it asks to certify: with
+        /// <see cref="ErrorCodes.CsrKeyCannotSign"/> when that key cannot sign at all (ML-KEM), and
+        /// otherwise with <paramref name="signatureInvalidCode"/>.
+        /// </summary>
+        /// <param name="csr">The request.</param>
+        /// <param name="signatureInvalidCode">The code of a signature that does not verify; null for the unclassified one.</param>
+        /// <exception cref="InvalidRequestException">The request does not verify.</exception>
+        internal static void EnsureRequestSignedByItsKey(Pkcs10CertificationRequest csr, string? signatureInvalidCode = ErrorCodes.CsrSignatureInvalid)
+        {
+            if (SignatureVerification.AsksToCertifyKeyThatCannotSign(csr))
+                throw new InvalidRequestException(
+                    CertificateUtil.CsrKeyCannotSignMessage(MlKem.NameOfOid(csr.GetCertificationRequestInfo().SubjectPublicKeyInfo.Algorithm.Algorithm.Id)!),
+                    ErrorCodes.CsrKeyCannotSign);
+            if (!SignatureVerification.VerifyRequest(csr))
+                throw new InvalidRequestException("CSR signature verification failed", signatureInvalidCode);
+        }
+
+        /// <summary>
+        /// The key of a request that holds a public key and no PKCS#10, once the row's account of it
+        /// holds up: possession proved in a way this version accepts (the CA generated the key,
+        /// <see cref="RequestKeyProof.ServerGenerated"/>, or the holder answered the decapsulation
+        /// challenge, <see cref="RequestKeyProof.KemChallenge"/>; nothing else), the key one that
+        /// cannot sign (ML-KEM; a signature key proves possession with a PKCS#10), and the key the
+        /// algorithm the row records. Read for issuance and reissue alike.
+        /// </summary>
+        /// <param name="requestKey">The row's key, as <see cref="CertificateRequestKey.Read"/> gave it.</param>
+        /// <param name="request">The row.</param>
+        /// <exception cref="InvalidRequestException">The row's account of its key does not hold up.</exception>
+        internal static AsymmetricKeyParameter KeyEstablishmentKeyOf(CertificateRequestKey requestKey, CertRequestEntity request)
+        {
+            if (requestKey.Proof is not (RequestKeyProof.ServerGenerated or RequestKeyProof.KemChallenge))
+                throw new InvalidRequestException(
+                    $"The request's key has no proof of possession this version accepts (recorded: {requestKey.Proof ?? "none"}).",
+                    ErrorCodes.CsrSignatureInvalid);
+            var publicKey = requestKey.PublicKey();
+            if (!KeyAlgorithmPolicy.IsKeyEstablishmentOnly(publicKey))
+                throw new InvalidRequestException(
+                    "A request without a PKCS#10 is for an ML-KEM key only; a key that can sign proves possession with a PKCS#10.",
+                    ErrorCodes.CsrSignatureInvalid);
+            if (!string.Equals(KeyAlgorithmPolicy.DetectKeyAlgorithm(publicKey), request.KeyAlgorithm, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidRequestException(
+                    $"The request records {request.KeyAlgorithm} and holds an {KeyAlgorithmPolicy.DetectKeyAlgorithm(publicKey)} key.",
+                    ErrorCodes.CsrSignatureInvalid);
+            return publicKey;
         }
 
         /// <summary>
@@ -1857,6 +2001,9 @@ namespace ModularCA.Core.Services
         /// lookup used to raise; a policy refusal is a wiring bug and surfaces as itself.
         /// <paramref name="origin"/> rides the context to the signer, which writes it into the
         /// certificate's journal record; a context the caller supplied keeps what it carries.
+        /// Its first act is the PQC Only guard (<see cref="PqcOnlyGuard.EnsureIssuanceAsync"/>), with
+        /// what <paramref name="pqcOnly"/> says of the request: every certificate this service signs
+        /// is judged here.
         /// </summary>
         private async Task<X509Certificate> BuildSignedAsync(
             BigInteger serialNumber, X509Certificate caMatch, CertificateEntity refCACert,
@@ -1864,8 +2011,10 @@ namespace ModularCA.Core.Services
             X509Name subjectDn, AsymmetricKeyParameter subjectPublicKey,
             DateTime validFrom, DateTime validTo, List<string> standardOids, List<string> extendedOids,
             string? sans, SigningProfileEntity signingProfile, bool isCa, bool allowWildcardSans,
-            IReadOnlyList<RequestedExtension>? additionalExtensions, IssuanceOrigin? origin = null)
+            IReadOnlyList<RequestedExtension>? additionalExtensions, PqcOnlyFacts pqcOnly, IssuanceOrigin? origin = null)
         {
+            await _pqcOnly.EnsureIssuanceAsync(pqcOnly.For(refCACert, caEntity, preResolvedCa?.Context.SpaceId, caMatch, subjectPublicKey));
+
             KeyRef caKey;
             SigningContext context;
             if (preResolvedCa != null)

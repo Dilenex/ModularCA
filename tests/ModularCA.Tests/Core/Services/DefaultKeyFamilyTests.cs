@@ -173,7 +173,8 @@ public class DefaultKeyFamilyTests
         var text = File.ReadAllText(path);
         Assert.Contains("DefaultKeyFamily: Classical", text);
         Assert.Contains("PostQuantum (ML-DSA-65)", text);
-        Assert.Contains("no browser can validate the console's own certificate", text);
+        Assert.Contains("few browsers can open the console", text);
+        Assert.DoesNotContain("no browser", text);
     }
 
     [Theory]
@@ -275,9 +276,12 @@ public class DefaultKeyFamilyTests
     [Fact]
     public void The_default_leaves_the_web_tls_certificate_the_seeded_lists_and_the_helper_key_rule_alone()
     {
-        // The console's own certificate stays RSA or ECDSA: its default and its rule name no default key family.
+        // The console's own certificate defaults to ECDSA whatever the default key family: ML-DSA-65 is
+        // a key an administrator may choose for it, not one the default gives it, and its rule names no default key family.
         Assert.Equal(("ECDSA", 256), (new SetupWebTlsCertificate().KeyAlgorithm, new SetupWebTlsCertificate().KeySize));
-        Assert.False(WebTlsKeyPolicy.IsAllowed(KeyFamilyDefaults.PostQuantumAlgorithm, 0));
+        Assert.Equal((ModularCA.Core.Services.SchedulerJobs.TlsRenewalJob.DefaultKeyAlgorithm, ModularCA.Core.Services.SchedulerJobs.TlsRenewalJob.DefaultKeySize), ("ECDSA", 256));
+        Assert.False(WebTlsKeyPolicy.IsClassical(KeyFamilyDefaults.PostQuantumAlgorithm, 0));
+        Assert.True(WebTlsKeyPolicy.IsAllowed(KeyFamilyDefaults.PostQuantumAlgorithm, 0));
         Assert.True(WebTlsKeyPolicy.IsPostQuantum(KeyFamilyDefaults.PostQuantumAlgorithm));
         Assert.True(WebTlsKeyPolicy.IsAllowed("ECDSA", 256));
         Assert.DoesNotContain("DefaultKeyFamily", File.ReadAllText(Path.Combine(RepoRoot(), "ModularCA.Core", "Services", "WebTlsKeyPolicy.cs")));

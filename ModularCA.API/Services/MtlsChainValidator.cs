@@ -38,7 +38,8 @@ public static class MtlsChainValidator
     /// <para>
     /// A post-quantum chain (<see cref="PlatformChainBuild.IsPostQuantumChain"/>) is decided there
     /// by the managed validator, and with <paramref name="requireRevocationCheck"/> it is refused:
-    /// this entry point says nothing of a revocation gate of the caller's.
+    /// this entry point says nothing of a revocation gate of the caller's. A certificate over an
+    /// ML-KEM key is refused before any chain is built (<see cref="KeyAlgorithmPolicy.ClientCertificateKeyRefusal"/>).
     /// </para>
     /// </summary>
     public static bool ValidateAgainstCa(
@@ -46,8 +47,13 @@ public static class MtlsChainValidator
         X509Certificate2 expectedCa,
         bool requireRevocationCheck,
         out string? chainErrors)
-        => X509ChainValidationUtil.ValidateAgainstAnchor(
+    {
+        chainErrors = KeyAlgorithmPolicy.ClientCertificateKeyRefusal(clientCert);
+        if (chainErrors != null)
+            return false;
+        return X509ChainValidationUtil.ValidateAgainstAnchor(
             clientCert, expectedCa, requireRevocationCheck, out chainErrors);
+    }
 
     /// <summary>
     /// Loads the signing CA's <see cref="X509Certificate2"/> from the DB for the given
@@ -68,7 +74,7 @@ public static class MtlsChainValidator
     /// validator. For a post-quantum chain, which the operating system's engine is not asked
     /// about and so cannot be checked online, those records are then what decides revocation
     /// when <paramref name="requireRevocationCheck"/> is set; for every other chain the online
-    /// check is made as before.
+    /// check is made as before. A certificate over an ML-KEM key is refused before anything is read.
     /// </para>
     /// </summary>
     /// <param name="db">The context to read the signing CA through.</param>
@@ -83,6 +89,9 @@ public static class MtlsChainValidator
         bool requireRevocationCheck,
         CancellationToken ct = default)
     {
+        if (KeyAlgorithmPolicy.ClientCertificateKeyRefusal(clientCert) != null)
+            return false;
+
         var caCertEntity = await db.CertificateAuthorities
             .AsNoTracking()
             .Where(c => c.Id == signingCaId)

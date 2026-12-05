@@ -58,6 +58,21 @@ public static class ErrorCodes
     /// <summary>The CSR could not be read: it is not a PKCS#10, or its public key does not decode.</summary>
     public const string CsrUnreadable = "MCA-REQ-005";
 
+    /// <summary>
+    /// The CSR asks to certify a key that cannot sign (an ML-KEM key), so its signature cannot
+    /// prove possession of that key, whatever key made it. Each protocol answers it with its own
+    /// refusal (ACME <c>badCSR</c>, EST 400, and so on); an ML-KEM certificate is requested from
+    /// the console or the API with a key the CA generates.
+    /// </summary>
+    public const string CsrKeyCannotSign = "MCA-REQ-006";
+
+    /// <summary>
+    /// The proof of possession of a holder's ML-KEM key did not hold up: the challenge token is
+    /// not this instance's, was altered, expired, was issued to another account or for another
+    /// key, was already used, or the HMAC over it does not match. A new challenge is the remedy.
+    /// </summary>
+    public const string KemChallengeFailed = "MCA-REQ-007";
+
     // ---- CFG: configuration forbids an otherwise well-formed request -----------------------
 
     /// <summary>Configuration forbids the operation; no narrower classification yet.</summary>
@@ -195,6 +210,18 @@ public static class ErrorCodes
     /// </summary>
     public const string ReissueTargetOutsideSpace = "MCA-CFG-027";
 
+    /// <summary>
+    /// PQC Only mode cannot be turned off for a space while the instance is in it: the instance's
+    /// mode puts every space in the mode, and a space cannot leave it on its own.
+    /// </summary>
+    public const string PqcOnlyInheritedFromInstance = "MCA-CFG-028";
+
+    /// <summary>
+    /// PQC Only mode was not turned on because the request did not acknowledge every reason code
+    /// of the impact preview: the CAs that stop issuing, the profiles and protocols it affects.
+    /// </summary>
+    public const string PqcOnlyImpactNotAcknowledged = "MCA-CFG-029";
+
     // ---- RES: missing resource, or collision with existing state ---------------------------
 
     /// <summary>A resource the request named does not exist or is not of the required kind.</summary>
@@ -267,6 +294,39 @@ public static class ErrorCodes
 
     /// <summary>A requested name falls outside the issuing CA's name constraints.</summary>
     public const string NameConstraintViolation = "MCA-POL-001";
+
+    /// <summary>
+    /// PQC Only mode: a key that is not post-quantum was refused for a certificate in a scope in
+    /// the mode, as a new CA's key, a subject key or a sign-in credential's RSA key; or a classical
+    /// CA in the scope was asked to renew its certificate or reissue its OCSP, timestamp or CMP
+    /// signer. See <c>PqcOnlyPolicy</c> and <c>PqcOnlyGuard</c>.
+    /// </summary>
+    public const string PqcOnlyKeyNotPostQuantum = "MCA-POL-002";
+
+    /// <summary>
+    /// PQC Only mode: the issuing CA of a certificate in a scope in the mode, or a CA above it on
+    /// its recorded path to the root, has a key that is not post-quantum, or that path cannot be
+    /// read to a root.
+    /// </summary>
+    public const string PqcOnlyChainNotPostQuantum = "MCA-POL-003";
+
+    /// <summary>
+    /// PQC Only mode: a protocol that cannot carry post-quantum certificates (SCEP) was asked to
+    /// be turned on for a CA in a scope in the mode.
+    /// </summary>
+    public const string PqcOnlyProtocolUnavailable = "MCA-POL-004";
+
+    /// <summary>
+    /// PQC Only mode for the whole instance: no post-quantum SSH key type exists, so no SSH CA is
+    /// created and none signs a certificate.
+    /// </summary>
+    public const string PqcOnlySshUnavailable = "MCA-POL-005";
+
+    /// <summary>
+    /// PQC Only mode: a profile owned by a scope in the mode was saved with a classical algorithm
+    /// added to one of its lists, or as a new profile with no key algorithm listed.
+    /// </summary>
+    public const string PqcOnlyProfileClassical = "MCA-POL-006";
 
     // ---- ISS: issuance succeeded, but not exactly as asked ----------------------------------
     //

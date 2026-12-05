@@ -22,6 +22,13 @@ public static class BulkReissueReasons
     /// <summary>A name is outside the name constraints of the target CA or of a CA above it (<c>MCA-POL-001</c>).</summary>
     public const string NameConstraints = "NameConstraints";
 
+    /// <summary>
+    /// PQC Only mode: the certificate's key is not post-quantum, or the target CA or a CA above it
+    /// is not, in a scope in the mode (<c>MCA-POL-002</c>, <c>MCA-POL-003</c>). A reissue keeps the
+    /// key, so such a certificate is replaced by a new enrollment with a post-quantum key.
+    /// </summary>
+    public const string PqcOnly = "PqcOnly";
+
     /// <summary>The certificate profile belongs to another space than the target CA (<c>MCA-CFG-019</c>, spaces differ).</summary>
     public const string DifferentSpace = "DifferentSpace";
 
@@ -88,7 +95,7 @@ public static class BulkReissueReasons
     /// <summary>Every reason, in the order the report lists them.</summary>
     public static readonly IReadOnlyList<string> All =
     [
-        RequiresApproval, KeyNotAllowed, AlgorithmPolicy, NameConstraints, DifferentSpace, ProfileNotAtTarget, RequestProfile,
+        RequiresApproval, KeyNotAllowed, AlgorithmPolicy, NameConstraints, PqcOnly, DifferentSpace, ProfileNotAtTarget, RequestProfile,
         CaOrInfrastructure, NoStoredRequest, Quota, ProfileUseDenied, Retired, TargetCaUnusable, Other,
         EnrolledByProtocol, SignInCredential, NoHolderAccount,
         Revoked, Expired, AlreadyReissued,

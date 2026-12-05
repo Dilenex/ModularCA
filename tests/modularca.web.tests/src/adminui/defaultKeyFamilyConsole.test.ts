@@ -58,9 +58,10 @@ describe('the Create CA panel', () => {
 
     it('takes its selector and its pre-selection from the model, and stops following the default once a key is chosen', () => {
         const source = readFileSync(resolve(__dirname, '../../../../modularca.adminui/src/pages/CaManagement.tsx'), 'utf8');
-        expect(source).toContain("apiGet<any>('/api/v1/admin/authorities/key-defaults')");
-        expect(source).toContain('caKeyAlgorithmGroups(keyFamily).map(');
-        expect(source).toMatch(/if \(!keyChosen\.current\) \{\s+setFormKeyAlg\(preselected\.algorithm\);\s+setFormKeySize\(preselected\.keySize\);/);
+        // Asked for the chosen scope: a scope in PQC Only answers with a post-quantum default and narrows the selector.
+        expect(source).toContain('apiGet<any>(`/api/v1/admin/authorities/key-defaults${query}`)');
+        expect(source).toContain('caKeyAlgorithmGroups(keyFamily, scopeInPqcOnly).map(');
+        expect(source).toMatch(/if \(!keyChosen\.current \|\| \(answer\?\.pqcOnly === true && !isPqcOnlyCaKey\(formKeyAlg\)\)\) \{\s+setFormKeyAlg\(preselected\.algorithm\);\s+setFormKeySize\(preselected\.keySize\);/);
         expect(source).toContain('keyChosen.current = true;');
         expect(source).not.toMatch(/<option value="(RSA|ECDSA|Ed25519|ML-DSA-\d\d)">/);
     });

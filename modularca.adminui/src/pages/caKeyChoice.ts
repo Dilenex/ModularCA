@@ -32,9 +32,10 @@ const ML_DSA_SETS = ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'] as const;
  * The key algorithm selector of the Create CA panel. While the instance's default is classical:
  * RSA, ECDSA and Ed25519, then ML-DSA, the twelve SLH-DSA sets and the composites, as the panel
  * always listed them. With the post-quantum default: ML-DSA, SLH-DSA and the composites first,
- * then the three classical algorithms, each saying "(classical)".
+ * then the three classical algorithms, each saying "(classical)". In a scope in PQC Only mode
+ * (`pqcOnly`), the classical algorithms are not offered.
  */
-export function caKeyAlgorithmGroups(defaultFamily: DefaultKeyFamilyName): CaKeyOptionGroup[] {
+export function caKeyAlgorithmGroups(defaultFamily: DefaultKeyFamilyName, pqcOnly = false): CaKeyOptionGroup[] {
     const classical: CaKeyOption[] = CLASSICAL_CA_KEYS.map((value) => ({ value, label: familyOptionLabel(value, value, defaultFamily) }));
     const postQuantum: CaKeyOption[] = [
         ...ML_DSA_SETS.map((value) => ({ value, label: value })),
@@ -44,6 +45,7 @@ export function caKeyAlgorithmGroups(defaultFamily: DefaultKeyFamilyName): CaKey
         label: COMPOSITE_FAMILY_LABEL,
         options: CONSOLE_COMPOSITE_ALGORITHMS.map((value) => ({ value, label: compositeOptionLabel(value) })),
     };
+    if (pqcOnly) return [{ options: postQuantum }, composite];
     return defaultFamily === 'PostQuantum'
         ? [{ options: postQuantum }, composite, { options: classical }]
         : [{ options: [...classical, ...postQuantum] }, composite];
@@ -51,11 +53,14 @@ export function caKeyAlgorithmGroups(defaultFamily: DefaultKeyFamilyName): CaKey
 
 /**
  * The key the Create CA panel pre-selects, from `GET /api/v1/admin/authorities/key-defaults`:
- * ECDSA P-384, or ML-DSA-65 once the instance's default is post-quantum. An answer that is
- * missing or not understood is the classical one, which is the server's when unset.
+ * ECDSA P-384, or ML-DSA-65 once the instance's default is post-quantum or the answer says the
+ * scope asked about is in PQC Only mode. An answer that is missing or not understood is the
+ * classical one, which is the server's when unset.
  */
 export function newCaKeyDefault(answer: unknown): { family: DefaultKeyFamilyName; algorithm: string; keySize: string } {
-    const family = defaultKeyFamilyOf((answer as { defaultKeyFamily?: unknown } | null | undefined)?.defaultKeyFamily);
+    const family = (answer as { pqcOnly?: unknown } | null | undefined)?.pqcOnly === true
+        ? 'PostQuantum'
+        : defaultKeyFamilyOf((answer as { defaultKeyFamily?: unknown } | null | undefined)?.defaultKeyFamily);
     return family === 'PostQuantum'
         ? { family, algorithm: POST_QUANTUM_DEFAULT_ALGORITHM, keySize: '0' }
         : { family, algorithm: 'ECDSA', keySize: '384' };
@@ -81,7 +86,7 @@ export const CLASSICAL_KEY_HINT =
 
 /** Under the selector while ML-DSA or SLH-DSA is chosen. */
 export const POST_QUANTUM_KEY_WARNING =
-    'ML-DSA and SLH-DSA are post-quantum signature schemes. Almost nothing validates them yet: browsers, operating-system trust stores, TLS stacks and most PKI tooling will reject or fail to parse certificates this CA signs. Use them for a lab or a dedicated PQ hierarchy, not for a CA anything in production has to trust.';
+    'ML-DSA and SLH-DSA are post-quantum. Few browsers accept an ML-DSA chain, none has been tested with SLH-DSA, and much PKI tooling cannot parse certificates this CA signs. Use them for a lab or a dedicated PQ hierarchy.';
 
 export interface KeyAlgorithmHint {
     tone: 'muted' | 'warn';

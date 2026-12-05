@@ -15,6 +15,8 @@ import { checkboxClass } from './CertProfileForm';
 import { type KeyPolicyState, fromEditorState, setMode, toEditorState } from './keyPolicy';
 import { KeyPolicyEditor } from './KeyPolicyEditor';
 import { groupEkuOptions } from './pickerCatalogs';
+import { InlineNotice } from '@shared/components/InlineNotice';
+import { PQC_ONLY_N8, type ProfilePqcView } from '../pqcOnly';
 
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
@@ -55,7 +57,9 @@ export const SigningProfileForm: React.FC<{
     authorities: any[];
     certProfiles: any[];
     ekuCatalog: EkuCatalog;
-}> = ({ value: f, onChange, profileId, parentProfiles, authorities, certProfiles, ekuCatalog }) => {
+    /** What PQC Only means for this profile, from signingProfilePqcView; null when the state is not known. */
+    pqc?: ProfilePqcView | null;
+}> = ({ value: f, onChange, profileId, parentProfiles, authorities, certProfiles, ekuCatalog, pqc }) => {
     const set = <K extends keyof SigningProfileFormState>(key: K, v: SigningProfileFormState[K]) => onChange({ ...f, [key]: v });
     const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
     const [algorithms, setAlgorithmState] = useAlgorithmEditor(f.allowedAlgorithms, f.allowedAlgorithmsMode,
@@ -115,7 +119,9 @@ export const SigningProfileForm: React.FC<{
             </div>
             <CertificatePoliciesEditor id="sp-policies" rows={f.policies} critical={f.policiesCritical} notices={f.policyNotices}
                 onChange={(next) => onChange({ ...f, policies: next.rows, policiesCritical: next.critical })} />
-            <KeyPolicyEditor id="sp-algorithms" scope="algorithms" legend="Allowed Algorithms" value={algorithms} onChange={setAlgorithmState} />
+            {pqc?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" />}
+            <KeyPolicyEditor id="sp-algorithms" scope="algorithms" legend="Allowed Algorithms" value={algorithms} onChange={setAlgorithmState}
+                pqcOnly={pqc?.inScope ? { stored: pqc.stored } : null} />
             <div>
                 <label className={labelClass}>Allowed Cert Profiles</label>
                 <div className="max-h-40 overflow-y-auto bg-ground border border-line rounded p-2 space-y-1">

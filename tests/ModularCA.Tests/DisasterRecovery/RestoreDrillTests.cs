@@ -837,9 +837,15 @@ internal sealed class DrillHost
     /// <summary>
     /// The two files an unattended install reads. The root is ECDSA P-384 unless
     /// <paramref name="rootAlgorithm"/> and <paramref name="rootKeySize"/> name another key.
+    /// <paramref name="pqcOnly"/> writes <c>CA.PqcOnly: true</c>, and
+    /// <paramref name="webTlsKeyAlgorithm"/> writes <c>HttpsApi.KeyAlgorithm</c>, the key the first
+    /// start issues the console certificate with; left null, the file names none.
     /// </summary>
-    public void WriteInstallFiles(DrillLayout layout, int httpsPort, int httpPort, string rootAlgorithm = "ECDSA", int rootKeySize = 384)
+    public void WriteInstallFiles(DrillLayout layout, int httpsPort, int httpPort, string rootAlgorithm = "ECDSA", int rootKeySize = 384,
+        bool pqcOnly = false, string? webTlsKeyAlgorithm = null)
     {
+        var caExtra = pqcOnly ? "\n  PqcOnly: true" : "";
+        var httpsApiExtra = webTlsKeyAlgorithm == null ? "" : $"\n  KeyAlgorithm: {webTlsKeyAlgorithm}";
         File.WriteAllText(Path.Combine(ConfigDirectory, "bootstrap.yaml"), $"""
             CA:
               Subject:
@@ -848,7 +854,7 @@ internal sealed class DrillHost
                 C: "US"
               Algorithm: {rootAlgorithm}
               KeySize: {rootKeySize}
-              ValidityYears: 10
+              ValidityYears: 10{caExtra}
             SigningProfile:
               Name: "default"
               IsCa: true
@@ -876,7 +882,7 @@ internal sealed class DrillHost
                 - "IP:127.0.0.1"
               Port: {httpsPort}
               HttpPort: {httpPort}
-              ValidityDays: 397
+              ValidityDays: 397{httpsApiExtra}
             """);
         File.WriteAllText(Path.Combine(ConfigDirectory, "setup-database.yaml"), $"""
             SqlRoot:

@@ -1,16 +1,19 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using ModularCA.Core.Services.PqcOnly;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Csr;
 using ModularCA.Shared.Signing;
 using ModularCA.Shared.Signing.Composite;
+using ModularCA.Shared.Signing.Kem;
 using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.Pkcs;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.OpenSsl;
 using Org.BouncyCastle.Pkcs;
 using Org.BouncyCastle.X509;
@@ -26,6 +29,7 @@ public class CsrService : ICsrService
 {
     private readonly ModularCADbContext _dbContext;
     private readonly IHeldKeyService _heldKeys;
+    private readonly PqcOnlyGuard _pqcOnly;
 
     /// <summary>
     /// Initializes a new instance of <see cref="CsrService"/>.
@@ -34,6 +38,7 @@ public class CsrService : ICsrService
     {
         _dbContext = dbContext;
         _heldKeys = heldKeys;
+        _pqcOnly = new PqcOnlyGuard(dbContext);
     }
 
     /// <summary>The status a request made under <paramref name="requestProfileId"/> starts in (<see cref="RequestProfileEnforcement.InitialStatusAsync"/>).</summary>
@@ -47,10 +52,28 @@ public class CsrService : ICsrService
     /// database with the private key held on it under Data Protection, for delivery as PKCS#12
     /// once the certificate is issued. A profile outside the issuing CA's scope is refused.
     /// A Composite ML-DSA key (RFC 10073) is generated whole and signs the request with both
-    /// halves (<see cref="CertificationRequests.CreateSelfSigned"/>).
+    /// halves (<see cref="CertificationRequests.CreateSelfSigned"/>). An ML-KEM key, which signs
+    /// nothing, goes to <see cref="GenerateKeyEstablishmentRequestAsync"/> and the CSR returned
+    /// is empty. A CA in a PQC Only scope refuses a key that is not post-quantum, and a CA whose
+    /// chain is not post-quantum refuses every request, before any key is generated
+    /// (<see cref="PqcOnlyGuard.EnsureRequestAsync"/>).
     /// </summary>
     public async Task<GeneratedCsr> GenerateCsrAsync(CreateCsrRequest request, Guid userId)
     {
+        if (KeyAlgorithmPolicy.IsKeyEstablishmentOnly(request.KeyAlgorithm))
+        {
+            var requestId = await GenerateKeyEstablishmentRequestAsync(new KeyEstablishmentRequest
+            {
+                SubjectDn = request.SubjectName,
+                SubjectAlternativeNames = request.SubjectAlternativeNames ?? [],
+                KeyAlgorithm = request.KeyAlgorithm,
+                CertProfileId = request.CertificateProfileId,
+                SigningProfileId = request.SigningProfileId,
+                RequestProfileId = request.RequestProfileId,
+            }, userId);
+            return new GeneratedCsr(string.Empty, requestId, KeyHeld: true);
+        }
+
         // Load cert and signing profiles
         var certProfile = await _dbContext.CertProfiles.FindAsync(request.CertificateProfileId);
         var signingProfile = await _dbContext.SigningProfiles.FindAsync(request.SigningProfileId);
@@ -75,6 +98,7 @@ public class CsrService : ICsrService
         // This is defence-in-depth on top of the profile validator above.
         if (!KeyAlgorithmPolicy.IsAllowed(request.KeyAlgorithm, request.KeySize))
             throw new Exception($"Key algorithm '{request.KeyAlgorithm}' with size/curve '{request.KeySize}' is not permitted by KeyAlgorithmPolicy.");
+        await _pqcOnly.EnsureRequestAsync(signingProfile.IssuerId, request.KeyAlgorithm);
 
         // Generate keypair
         var keyPair = KeyGenerationUtil.GenerateKeyPair(request.KeyAlgorithm, request.KeySize);
@@ -174,6 +198,139 @@ public class CsrService : ICsrService
         // return the id of a different request than the one just written.
         return new GeneratedCsr(csrPem, entity.Id, KeyHeld: true);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The checks are those a server-generated request with a PKCS#10 meets, in the same order:
+    /// both profiles exist and are in the issuing CA's scope, the requester exists, the key is
+    /// allowed by both profiles (<see cref="IsValidKeyParameters"/>, which for ML-KEM wants the
+    /// certificate profile to list it by name) and by the system key policy
+    /// (<see cref="KeyAlgorithmPolicy.IsAllowedSubjectKey"/>). Then the effective profile's usages
+    /// must fit a key that only enciphers (<see cref="KeyEstablishmentProfileFit"/>), and each
+    /// subject alternative name must be one issuance encodes. A CA in a PQC Only scope whose chain
+    /// is not post-quantum refuses the request (<see cref="PqcOnlyGuard.EnsureRequestAsync"/>).
+    /// Only then is the key generated.
+    /// </remarks>
+    public async Task<Guid> GenerateKeyEstablishmentRequestAsync(KeyEstablishmentRequest request, Guid userId)
+    {
+        var (entity, algorithm) = await PrepareKeyEstablishmentRowAsync(request, userId);
+        var keyPair = MlKem.GenerateKeyPair(algorithm);
+        entity.SubjectPublicKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(keyPair.Public).GetDerEncoded();
+        entity.ProofOfPossession = RequestKeyProof.ServerGenerated;
+
+        // As every key the CA generates: held on the row, wrapped, until it is delivered once.
+        _heldKeys.Hold(entity, keyPair.Private, algorithm);
+
+        _dbContext.CertificateRequests.Add(entity);
+        await _dbContext.SaveChangesAsync();
+
+        MetricsService.CsrSubmissionsTotal.WithLabels("generated").Inc();
+        return entity.Id;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The key's parameter set is read from the key, not from <paramref name="request"/>: its
+    /// <see cref="KeyEstablishmentRequest.KeyAlgorithm"/> is overwritten. Then every check of
+    /// <see cref="GenerateKeyEstablishmentRequestAsync"/> runs, in the same order and with the same
+    /// refusals. <paramref name="spendProof"/> is called last, after every check and before the
+    /// save, so a request the profiles refuse leaves the challenge unspent for a corrected retry.
+    /// </remarks>
+    public async Task<Guid> SubmitKeyEstablishmentRequestAsync(KeyEstablishmentRequest request, byte[] subjectPublicKeyInfoDer, Guid userId, Func<Task<bool>> spendProof)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(subjectPublicKeyInfoDer);
+        ArgumentNullException.ThrowIfNull(spendProof);
+        var key = KeyCodec.PublicKey(subjectPublicKeyInfoDer);
+        if (key is not MLKemPublicKeyParameters mlKem)
+            throw new InvalidRequestException("A request proven by an ML-KEM challenge is for an ML-KEM key only.");
+        request.KeyAlgorithm = MlKem.NameOf(mlKem);
+
+        var (entity, _) = await PrepareKeyEstablishmentRowAsync(request, userId);
+        entity.SubjectPublicKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(mlKem).GetDerEncoded();
+        entity.ProofOfPossession = RequestKeyProof.KemChallenge;
+
+        if (!await spendProof())
+            throw new InvalidRequestException(
+                KemPossessionChallenge.RefusalPrefix + "this challenge was already used; ask for a new one.", ErrorCodes.KemChallengeFailed);
+
+        _dbContext.CertificateRequests.Add(entity);
+        await _dbContext.SaveChangesAsync();
+
+        MetricsService.CsrSubmissionsTotal.WithLabels("uploaded").Inc();
+        return entity.Id;
+    }
+
+    /// <summary>
+    /// The pending request row for an ML-KEM key, every check made and no key on it yet: the
+    /// refusals <see cref="GenerateKeyEstablishmentRequestAsync"/> documents, in its order.
+    /// </summary>
+    /// <returns>The unsaved row and the parameter set as <see cref="MlKem.Names"/> spells it.</returns>
+    private async Task<(CertRequestEntity Entity, string Algorithm)> PrepareKeyEstablishmentRowAsync(KeyEstablishmentRequest request, Guid userId)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!KeyAlgorithmPolicy.IsKeyEstablishmentOnly(request.KeyAlgorithm))
+            throw new InvalidRequestException($"'{request.KeyAlgorithm}' is not an ML-KEM parameter set (ML-KEM-512, ML-KEM-768 or ML-KEM-1024).");
+        var algorithm = MlKemName(request.KeyAlgorithm);
+        if (string.IsNullOrWhiteSpace(request.SubjectDn))
+            throw new InvalidRequestException("Subject DN must contain at least one field.");
+
+        var certProfile = await _dbContext.CertProfiles.FindAsync(request.CertProfileId)
+            ?? throw new InvalidRequestException("Certificate profile not found.");
+        var signingProfile = await _dbContext.SigningProfiles.FindAsync(request.SigningProfileId)
+            ?? throw new InvalidRequestException("Signing profile not found.");
+        await EnsureProfileInScopeAsync(certProfile, signingProfile);
+
+        var user = await _dbContext.Users.Where(c => c.Id == userId).FirstOrDefaultAsync()
+            ?? throw new InvalidRequestException($"User with ID {userId} not found for assignment to the request.");
+
+        if (!IsValidKeyParameters(algorithm, string.Empty, string.Empty, signingProfile, certProfile))
+            throw new InvalidRequestException("Invalid key parameters.");
+        if (!KeyAlgorithmPolicy.IsAllowedSubjectKey(algorithm, null))
+            throw new InvalidRequestException($"Key algorithm '{algorithm}' is not permitted by KeyAlgorithmPolicy.");
+        await _pqcOnly.EnsureRequestAsync(signingProfile.IssuerId, algorithm);
+
+        var resolver = new ProfileResolutionService(_dbContext, NullLogger<ProfileResolutionService>.Instance);
+        var effective = await resolver.ResolveCertProfileAsync(certProfile.Id);
+        var validation = new IssuanceValidationService(_dbContext, NullLogger<IssuanceValidationService>.Instance);
+        validation.ValidateAgainstCertProfile(algorithm, string.Empty, string.Empty, effective);
+        if (KeyEstablishmentProfileFit.Refusal(algorithm, effective, signingProfile, validation) is { } unfit)
+            throw unfit;
+
+        foreach (var san in request.SubjectAlternativeNames)
+            SanGeneralNames.Parse(san, out _, out _);
+        var subject = new X509Name(request.SubjectDn);
+
+        var entity = new CertRequestEntity
+        {
+            Subject = subject.ToString(),
+            SubjectAlternativeNames = JsonSerializer.Serialize(request.SubjectAlternativeNames),
+            CSR = string.Empty,
+            KeyAlgorithm = algorithm,
+            KeySize = string.Empty,
+            SignatureAlgorithm = string.Empty,
+            SubmittedAt = DateTime.UtcNow,
+            CertProfileId = certProfile.Id,
+            CertProfile = certProfile,
+            SigningProfileId = signingProfile.Id,
+            SigningProfile = signingProfile,
+            RequestorUserId = user.Id,
+            RequestorUser = user,
+            RequestedNotBefore = request.RequestedNotBefore,
+            RequestedNotAfter = request.RequestedNotAfter,
+            RequestProfileId = request.RequestProfileId,
+            Status = await InitialStatusAsync(request.RequestProfileId),
+        };
+        if (request.SubjectOverrides is { Count: > 0 } subjectOverrides)
+            entity.SubjectOverrides = JsonSerializer.Serialize(subjectOverrides);
+        if (request.SanOverrides is { Count: > 0 } sanOverrides)
+            entity.SanOverrides = Helpers.SanOverrideJson.Serialize(sanOverrides);
+        return (entity, algorithm);
+    }
+
+    /// <summary>The ML-KEM parameter set as <see cref="MlKem.Names"/> spells it, whatever the case it was given in.</summary>
+    private static string MlKemName(string algorithm)
+        => MlKem.Names.First(name => string.Equals(name, algorithm.Trim(), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Generates a CSR for an infrastructure certificate (TSA signer, OCSP responder).
@@ -359,7 +516,9 @@ public class CsrService : ICsrService
     /// is refused with <see cref="InvalidRequestException"/>. A profile
     /// outside the issuing CA's scope is refused. <paramref name="requestProfileId"/> is recorded
     /// as the request profile the request was made under; the caller has checked the request
-    /// against it (<see cref="RequestProfileEnforcement"/>), and issuance checks again.
+    /// against it (<see cref="RequestProfileEnforcement"/>), and issuance checks again. A CA in a
+    /// PQC Only scope refuses a CSR whose key is not post-quantum, and a CA whose chain is not
+    /// refuses every CSR, before the row is written (<see cref="PqcOnlyGuard.EnsureRequestAsync"/>).
     /// </summary>
     public async Task<string> UploadCsrAsync(string pem, Guid certProfileId, Guid signingProfileId, Guid userId,
         Dictionary<string, string>? subjectOverrides, List<Shared.Models.Csr.SanOverride>? sanOverrides,
@@ -394,6 +553,7 @@ public class CsrService : ICsrService
         if (!KeyAlgorithmPolicy.IsAllowed(parsedCsr.KeyAlgorithm, parsedCsr.KeySize))
             throw new InvalidOperationException(
                 $"The CSR's key algorithm ({parsedCsr.KeyAlgorithm} {parsedCsr.KeySize}-bit) is not permitted by the system key policy.");
+        await _pqcOnly.EnsureRequestAsync(signingProfile.IssuerId, parsedCsr.KeyAlgorithm);
 
         var sanList = JsonSerializer.Serialize(parsedCsr.SubjectAlternativeNames);
 
@@ -467,7 +627,9 @@ public class CsrService : ICsrService
     /// by the signing profile's allowed algorithms and the certificate profile's allowed key sizes
     /// and signature algorithms. A Composite ML-DSA algorithm has no size of its own, but its RSA
     /// half is held to the certificate profile's smallest RSA size
-    /// (<see cref="IssuanceValidationService.EnsureCompositeRsaHalfMeetsMinimum"/>).
+    /// (<see cref="IssuanceValidationService.EnsureCompositeRsaHalfMeetsMinimum"/>). An ML-KEM key
+    /// has neither a size nor a signature algorithm; the certificate profile must list it by name
+    /// (<see cref="IssuanceValidationService.ValidateKeyEstablishmentKey"/>).
     /// </summary>
     /// <remarks>
     /// <c>internal</c> rather than <c>private</c> so the empty-allow-list semantic can be pinned
@@ -483,6 +645,18 @@ public class CsrService : ICsrService
         // Check presence
         if (validKeyAlgorithms == null || validKeySizes == null || validSignatureAlgorithms == null)
             return false;
+
+        // An ML-KEM key has no size and signs nothing: the signing profile's list as for any key,
+        // and the certificate profile must list it by name, an empty list included.
+        if (KeyAlgorithmPolicy.IsKeyEstablishmentOnly(algorithm))
+        {
+            if (validKeyAlgorithms.Count > 0 && !validKeyAlgorithms.Contains(algorithm, StringComparer.OrdinalIgnoreCase))
+                throw new ProfileValidationException("Key algorithm", algorithm, validKeyAlgorithms, "signing profile");
+            IssuanceValidationService.ValidateKeyEstablishmentKey(algorithm,
+                JsonSerializer.Deserialize<List<string>>(string.IsNullOrWhiteSpace(certProfile.AllowedKeyAlgorithms) ? "[]" : certProfile.AllowedKeyAlgorithms) ?? [],
+                certProfile.Name);
+            return true;
+        }
 
         // An EMPTY allow-list means "unrestricted", not "permit nothing".
         //

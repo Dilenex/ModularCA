@@ -243,6 +243,12 @@ public static class StepUpOps
     // several sensitive fields at once prompts for step-up exactly once.
     public const string UpdateSpaceSettings = "update-space-settings";
 
+    /// <summary>
+    /// Turning PQC Only mode on or off, for the instance (a token with no target) or for one space
+    /// (a token bound to the space's id).
+    /// </summary>
+    public const string ChangePqcOnly = "change-pqc-only";
+
     // Gated in 0.4.0: mutations that had no step-up while their siblings did.
     /// <summary>Starting a new epoch of the audit hash chain.</summary>
     public const string RestartAuditChain = "restart-audit-chain";
@@ -339,7 +345,7 @@ public static class StepUpOps
         TotpSetup, TotpVerifySetup, TotpRemove,
         WebAuthnRegister, WebAuthnDelete,
         MtlsEnroll, MtlsDelete,
-        EnableSpace, DisableSpace, UpdateSpaceSettings,
+        EnableSpace, DisableSpace, UpdateSpaceSettings, ChangePqcOnly,
         RestartAuditChain, ManageTrustAnchor, RevokeSshCert, CreateEnrollmentSecret, CreateEabKey, ManageUserBadge,
         CreateSpace, CreateCertProfile, CreateRequestProfile, CreateSigningProfile, ManageSshTemplate, ApproveRequest, RejectRequest,
         ManageSshLoginNames, SignSshCert,

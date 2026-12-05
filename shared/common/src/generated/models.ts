@@ -963,6 +963,11 @@ export interface HealthConfig {
     loopbackPort: number;
 }
 
+/** From `ModularCA.Shared/Models/Csr/HeldKeyCmsRequest.cs`. */
+export interface HeldKeyCmsRequest {
+    recipientSerial: string;
+}
+
 /** From `ModularCA.Shared/Models/Csr/HeldKeyPkcs12Request.cs`. */
 export interface HeldKeyPkcs12Request {
     password: string;
@@ -1138,6 +1143,23 @@ export interface JwtConfig {
     audience: string;
 }
 
+/** From `ModularCA.Shared/Models/Csr/KemChallengeRequests.cs`. */
+export interface KemChallengeRequest {
+    subjectPublicKeyInfo: string;
+}
+
+/** From `ModularCA.Shared/Models/Csr/KemChallengeRequests.cs`. */
+export interface KemRequestSubmission {
+    token: string;
+    subjectPublicKeyInfo: string;
+    proof: string;
+    certificateProfileId: string;
+    signingProfileId: string;
+    requestProfileId?: string | null;
+    subjectOverrides?: Record<string, string> | null;
+    sanOverrides?: SanOverride[] | null;
+}
+
 /** From `ModularCA.Shared/Models/KeyCeremonyParameters.cs`. */
 export interface KeyCeremonyParameters {
     subjectCN: string;
@@ -1157,6 +1179,20 @@ export interface KeyCeremonyParameters {
     certProfileId?: string | null;
     nameConstraintsPermitted?: string[] | null;
     nameConstraintsExcluded?: string[] | null;
+}
+
+/** From `ModularCA.Shared/Models/Csr/KeyEstablishmentRequest.cs`. */
+export interface KeyEstablishmentRequest {
+    subjectDn: string;
+    subjectAlternativeNames: string[];
+    subjectOverrides?: Record<string, string> | null;
+    sanOverrides?: SanOverride[] | null;
+    keyAlgorithm: string;
+    certProfileId: string;
+    signingProfileId: string;
+    requestProfileId?: string | null;
+    requestedNotBefore?: string | null;
+    requestedNotAfter?: string | null;
 }
 
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
@@ -1313,6 +1349,136 @@ export interface PolicySyncConfig {
     enabled: boolean;
     policyDirectory: string;
     syncOnStartup: boolean;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyCaImpact {
+    caId: string;
+    name: string;
+    spaceId?: string | null;
+    key: string;
+    isEnabled: boolean;
+    notAfter?: string | null;
+    ocspResponderNotAfter?: string | null;
+    liveCertificates: number;
+    classicalAbove?: string | null;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyCeremonyImpact {
+    ceremonyId: string;
+    operationType: string;
+    status: string;
+    subjectCn: string;
+    keyAlgorithm: string;
+    reason: string;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyChangeRequest {
+    on: boolean;
+    acknowledge: string[];
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyConsoleCertificate {
+    certificateId: string;
+    serialNumber: string;
+    subject: string;
+    key: string;
+    caName?: string | null;
+    notAfter: string;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyImpact {
+    spaceId?: string | null;
+    scope: string;
+    alreadyInMode: boolean;
+    reasons: string[];
+    classicalCas: PqcOnlyCaImpact[];
+    classicalCaCount: number;
+    classicalChainCas: PqcOnlyCaImpact[];
+    classicalChainCaCount: number;
+    profiles: PqcOnlyProfileImpact[];
+    profileCount: number;
+    protocols: PqcOnlyProtocolImpact[];
+    protocolCount: number;
+    pendingRequests: PqcOnlyRequestImpact[];
+    pendingRequestCount: number;
+    ceremonies: PqcOnlyCeremonyImpact[];
+    ceremonyCount: number;
+    autoRenewals: PqcOnlyRenewalImpact[];
+    autoRenewalCount: number;
+    autoRenewalEnabled: boolean;
+    sshCas: PqcOnlySshImpact[];
+    consoleCertificate?: PqcOnlyConsoleCertificate | null;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyProfileImpact {
+    profileId: string;
+    name: string;
+    kind: string;
+    keyAlgorithms: string[];
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyProtocolImpact {
+    caId: string;
+    caName: string;
+    protocol: string;
+    effect: string;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyRenewalImpact {
+    certificateId: string;
+    serialNumber: string;
+    subject: string;
+    notAfter: string;
+    caName: string;
+    reason: string;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyRequestImpact {
+    requestId: string;
+    subject: string;
+    keyAlgorithm: string;
+    caName: string;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlySpaceState {
+    spaceId: string;
+    name: string;
+    ownSince?: string | null;
+    since?: string | null;
+    source?: string | null;
+    turnOffCeremonyId?: string | null;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlySshImpact {
+    sshCaKeyId: string;
+    name: string;
+    keyType: string;
+    isEnabled: boolean;
+}
+
+/** From `ModularCA.Shared/Models/PqcOnly/PqcOnlyModels.cs`. */
+export interface PqcOnlyState {
+    instanceSince?: string | null;
+    instanceTurnOffCeremonyId?: string | null;
+    spaces: PqcOnlySpaceState[];
+    canChange: boolean;
+    canTurnOffDirectly: boolean;
+}
+
+/** From `ModularCA.Shared/Models/SpacePolicyChangeCeremonyParameters.cs`. */
+export interface PqcOnlyTurnOff {
+    currentSince: string;
 }
 
 /** From `ModularCA.Shared/Models/Issuance/ServerKeyOptions.cs`. */
@@ -1566,6 +1732,7 @@ export interface ServerKeyOptions {
     constraints?: ProfilePairConstraints | null;
     preferred?: ServerKeyOption | null;
     defaultKeyFamily: string;
+    pqcOnly: boolean;
 }
 
 /** From `ModularCA.Shared/Models/Issuance/ServerKeyOptions.cs`. */
@@ -1656,6 +1823,7 @@ export interface SetupOrganization {
 
 /** From `ModularCA.Shared/Models/Setup/SetupModels.cs`. */
 export interface SetupRequest {
+    pqcOnly: boolean;
     organization: SetupOrganization;
     rootCa: SetupRootCa;
     admin: SetupAdmin;
@@ -1796,6 +1964,7 @@ export interface SpacePolicyChangeCeremonyParameters {
     currentUserQuorum?: number | null;
     proposedUserQuorum?: number | null;
     caUserQuorums: CaUserQuorumChange[];
+    pqcOnlyOff?: PqcOnlyTurnOff | null;
 }
 
 /** From `ModularCA.Shared/Models/SshKeyCeremonyParameters.cs`. */

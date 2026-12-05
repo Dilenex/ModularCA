@@ -96,6 +96,10 @@ public class LoginRateLimitMiddleware
         // A page that breaks the policy reports a handful of times; the budget leaves room for
         // many browsers behind one address and stops a sender from filling the log.
         ["/api/v1/public/csp-report"] = (60, 5),
+        // The ML-KEM possession challenge and its answer (kem/challenge and kem share the prefix):
+        // each challenge costs an encapsulation and a Data Protection seal. A holder needs two
+        // requests per key; the budget leaves room for retries and stops a flood.
+        ["/api/v1/user/requests/kem"] = (30, 5),
     };
 
     /// <summary>

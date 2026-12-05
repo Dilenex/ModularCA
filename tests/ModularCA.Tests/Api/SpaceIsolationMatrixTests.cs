@@ -290,6 +290,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminCertificateController", "ListCertificates", "/api/v1/admin/certificates", ("page", 1), ("pageSize", 100)),
         Get("Admin.AdminCertificateController", "GetLifecycleSummary", "/api/v1/admin/certificates/lifecycle-summary"),
         Get("Admin.AdminPostQuantumReadinessController", "GetReadiness", "/api/v1/admin/post-quantum/readiness"),
+        Get("Admin.AdminPqcOnlyController", "Get", "/api/v1/admin/pqc-only"),
         Get("Admin.AdminWhitelistController", "GetAll", "/api/v1/admin/whitelists"),
         Get("Admin.AdminSshController", "GetCaKeys", "/api/v1/admin/ssh/ca-keys"),
         Get("Admin.AdminSshTemplateController", "GetAll", "/api/v1/admin/ssh/templates"),
@@ -425,6 +426,33 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
                 || body.Contains(w.A.Group.ToString(), StringComparison.OrdinalIgnoreCase)
                 || body.Contains(w.A.CrlSchedule.ToString(), StringComparison.OrdinalIgnoreCase), $"{kind}: {list.Controller}.{list.Action} shows nothing of A: {body}");
         }
+    }
+
+    /// <summary>
+    /// The PQC Only state shows a space user their own space's mode and the instance's, never
+    /// another space, and does not offer them the switch; a system administrator sees both spaces.
+    /// </summary>
+    [Fact]
+    public async Task The_pqc_only_state_shows_a_space_user_their_own_space_only()
+    {
+        var w = new World();
+        w.Db.Spaces.Single(s => s.Id == w.A.SpaceId).PqcOnlySince = new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc);
+        w.Db.SaveChanges();
+        var call = Get("Admin.AdminPqcOnlyController", "Get", "/api/v1/admin/pqc-only");
+
+        foreach (var kind in new[] { "space admin", "CA-X admin", "CA-X auditor" })
+        {
+            var (status, body) = await SendAsync(w, w.Users[kind], call);
+            Assert.True(status == 200, $"{kind}: {body}");
+            Assert.Contains(w.A.SpaceId.ToString(), body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(w.B.SpaceId.ToString(), body, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("\"canChange\":false", body.Replace(" ", ""), StringComparison.OrdinalIgnoreCase);
+        }
+
+        var admin = w.User("sys-admin", w.Group("system-admin", null, null, Capabilities.AdministratorTemplate.Append(Capabilities.SystemManage), system: true));
+        var (adminStatus, adminBody) = await SendAsync(w, admin, call);
+        Assert.Equal(200, adminStatus);
+        Assert.Contains(w.B.SpaceId.ToString(), adminBody, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The calls that name a space: the space routes and the <c>?spaceId=</c> filters.</summary>

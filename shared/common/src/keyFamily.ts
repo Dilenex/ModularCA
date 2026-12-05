@@ -5,6 +5,7 @@
  * it never removes an option.
  */
 import { isCompositeMlDsa } from './compositeMlDsa';
+import { ML_KEM_FAMILY, isMlKem } from './mlKem';
 import { isSlhDsa } from './slhDsa';
 
 /** The two values, as the server spells them. Unset is Classical. */
@@ -18,10 +19,14 @@ export const POST_QUANTUM_DEFAULT_ALGORITHM = 'ML-DSA-65';
 /** Anything that is not PostQuantum, spelled so, reads as Classical: the server's value when unset. */
 export const defaultKeyFamilyOf = (value: unknown): DefaultKeyFamilyName => (value === 'PostQuantum' ? 'PostQuantum' : 'Classical');
 
-/** ML-DSA (FIPS 204), SLH-DSA (FIPS 205) and Composite ML-DSA (RFC 10073), by name or by family name. */
+/**
+ * ML-DSA (FIPS 204), SLH-DSA (FIPS 205), Composite ML-DSA (RFC 10073) and ML-KEM (FIPS 203), by
+ * name or by family name. The default never pre-selects ML-KEM (the server's key options never
+ * name it as preferred); this only labels and orders it.
+ */
 export const isPostQuantumAlgorithm = (algorithm: string): boolean =>
     algorithm.toUpperCase().startsWith('ML-DSA') || isSlhDsa(algorithm) || isCompositeMlDsa(algorithm)
-    || algorithm.toLowerCase() === 'composite ml-dsa';
+    || algorithm.toLowerCase() === 'composite ml-dsa' || isMlKem(algorithm) || algorithm.trim().toUpperCase() === ML_KEM_FAMILY;
 
 /** RSA, ECDSA, Ed25519, Ed448: every algorithm a form offers that is not post-quantum. */
 export const isClassicalAlgorithm = (algorithm: string): boolean => !isPostQuantumAlgorithm(algorithm);
@@ -59,9 +64,27 @@ export const DEFAULT_KEY_FAMILY_HINT =
 
 /**
  * The amber warning wherever a post-quantum root or the post-quantum default is chosen: the setup
- * wizard's root CA step and review, and the Settings control. What issues the console's
- * certificate under such a root is not decided here, and the text does not say.
+ * wizard's root CA step and review, and the Settings control. It says what was seen (December
+ * 2026; the versions are in the documentation's overview) and names no other source for the
+ * console's certificate.
  */
 export const POST_QUANTUM_ROOT_CONSOLE_WARNING =
-    "With a post-quantum root, no browser can validate the console's own certificate, and on Windows certificate sign-in "
-    + 'and mutual TLS do not complete. A classical certificate for the console has to come from somewhere else.';
+    'With a post-quantum root, few browsers can open the console: Edge on Windows 11 did under an ML-DSA root, Firefox did not, '
+    + 'and SLH-DSA and composite roots are untested. On Windows, certificate sign-in and mutual TLS do not complete.';
+
+/**
+ * The amber warning wherever an ML-DSA key is chosen for the console's own (Web TLS) certificate:
+ * the setup wizard's Web TLS step and the console's reissue form. The way back it names is the
+ * replacement at start, which issues an ECDSA certificate when the file is missing.
+ */
+export const ML_DSA_CONSOLE_KEY_WARNING =
+    'Only some browsers can open the console over an ML-DSA certificate: Edge on Windows 11 was seen to, Firefox was not. '
+    + 'If locked out, move config/api-tls.pfx aside on the host and restart for an ECDSA certificate.';
+
+/**
+ * The amber warning in the setup wizard's Web TLS step while SLH-DSA is chosen. The step offers
+ * it; the console's reissue form does not.
+ */
+export const SLH_DSA_CONSOLE_KEY_WARNING =
+    'SLH-DSA has not been tested in any browser. This server puts an SLH-DSA console certificate in service only if it can '
+    + 'present it in a test handshake; otherwise the console stays on its temporary certificate.';

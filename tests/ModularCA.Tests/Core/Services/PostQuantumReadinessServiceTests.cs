@@ -241,7 +241,7 @@ internal static class PostQuantumReadinessScenarios
 
         var report = await world.Service().ReadAsync(PostQuantumReadinessScope.WholeInstance);
 
-        Assert.Equal(1, report.SchemaVersion);
+        Assert.Equal(2, report.SchemaVersion);
         Assert.Equal(PostQuantumReadinessWorld.Now, report.GeneratedAt);
         Assert.Equal(ReadinessScope.Instance, report.Scope.Visibility);
         Assert.Null(report.Scope.CaId);

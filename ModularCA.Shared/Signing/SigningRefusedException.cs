@@ -140,6 +140,17 @@ public enum SigningRefusalReason
 
     /// <summary>A fact offered to the journal is not one the node may assert, or its payload is not that fact's.</summary>
     FactNotAccepted,
+
+    /// <summary>
+    /// The scope the operation is for is in PQC Only mode, read by the signer from the database,
+    /// and the operation is not post-quantum: a key generated for that scope that is not a
+    /// post-quantum signing key; a certificate whose subject key, signing key, or recorded and
+    /// verified path to its root has a key that is not post-quantum; the renewal of such a CA's
+    /// certificate; or an SSH certificate while the instance is in the mode. The console's Web TLS
+    /// certificate and the renewal of the system signing CA's certificate are the exceptions. A
+    /// node older than this reason receives it as an unknown name and fails the call.
+    /// </summary>
+    PqcOnly,
 }
 
 /// <summary>

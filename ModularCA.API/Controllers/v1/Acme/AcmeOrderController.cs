@@ -150,8 +150,9 @@ public class AcmeOrderController(
     /// clients. The original exception is logged at warn level for operator diagnostics, and the
     /// service has written the <c>FinalizeRefused</c> audit row. A certificate-policy refusal is
     /// answered 400: <c>badPublicKey</c> for a key outside the key policy, <c>badCSR</c> otherwise
-    /// (RFC 8555 section 7.4), and so is a CSR that cannot be read or is not signed by its own key
-    /// (<c>badCSR</c>); the order is invalid each time, as after any other finalize refusal.
+    /// (RFC 8555 section 7.4), and so is a CSR that cannot be read, is not signed by its own key, or
+    /// asks to certify an ML-KEM key, which cannot sign (<c>badCSR</c>); the order is invalid each
+    /// time, as after any other finalize refusal.
     /// </summary>
     [AcmeJws]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -223,17 +224,15 @@ public class AcmeOrderController(
         catch (CertificatePolicyViolationException ex)
         {
             _logger.LogWarning(ex, "ACME finalize refused by certificate policy for order {OrderId}: {Reason}", id, ex.Message);
-            return RefusesSubjectKey(ex)
-                ? AcmeError(400, "urn:ietf:params:acme:error:badPublicKey",
-                    $"The CSR's public key is not permitted by the key policy. Allowed: {KeyAlgorithmPolicy.AllowedPublicKeysText}.")
-                : AcmeError(400, "urn:ietf:params:acme:error:badCSR",
-                    "The CSR is not permitted by the certificate policy.");
+            var (status, type, detail) = AnswerForPolicyRefusal(ex);
+            return AcmeError(status, type, detail);
         }
         catch (InvalidRequestException ex) when (AcmeOrderService.RefusesTheCsr(ex))
         {
             _logger.LogWarning(ex, "ACME finalize refused the CSR for order {OrderId}: {Reason}", id, ex.Message);
-            return AcmeError(400, "urn:ietf:params:acme:error:badCSR",
-                "The CSR could not be read, or is not signed by the key it asks to have certified.");
+            return AcmeError(400, "urn:ietf:params:acme:error:badCSR", ex.Code == ErrorCodes.CsrKeyCannotSign
+                ? "The CSR asks to certify an ML-KEM key, which cannot sign; ACME certifies signature keys only."
+                : "The CSR could not be read, or is not signed by the key it asks to have certified.");
         }
         catch (Exception ex) when (ex is RequestValidationException or InvalidOperationException)
         {
@@ -416,9 +415,34 @@ public class AcmeOrderController(
     /// </summary>
     /// <param name="refusal">The refusal.</param>
     internal static bool RefusesSubjectKey(CertificatePolicyViolationException refusal)
-        => refusal.Violations.Any(v =>
-            v.StartsWith($"[{KeyAlgorithmPolicy.RuleName}]", StringComparison.Ordinal)
-            || v.StartsWith("[MinRsaKeySize]", StringComparison.Ordinal));
+        => refusal.Code == ErrorCodes.PqcOnlyKeyNotPostQuantum
+            || refusal.Violations.Any(v =>
+                v.StartsWith($"[{KeyAlgorithmPolicy.RuleName}]", StringComparison.Ordinal)
+                || v.StartsWith("[MinRsaKeySize]", StringComparison.Ordinal));
+
+    /// <summary>
+    /// The ACME problem a certificate-policy refusal at finalize is answered with: PQC Only's key
+    /// refusal is <c>badPublicKey</c> naming the keys the CA takes, and its chain refusal (the CA
+    /// issues nothing in the mode) <c>unauthorized</c> with 403; any other refusal of the subject key
+    /// is <c>badPublicKey</c> and the rest <c>badCSR</c>. The detail says nothing of the CA's
+    /// configuration beyond that.
+    /// </summary>
+    /// <param name="refusal">The refusal.</param>
+    internal static (int Status, string Type, string Detail) AnswerForPolicyRefusal(CertificatePolicyViolationException refusal)
+    {
+        if (refusal.Code == ErrorCodes.PqcOnlyKeyNotPostQuantum)
+            return (400, "urn:ietf:params:acme:error:badPublicKey",
+                "This CA issues only post-quantum certificates (PQC Only), and the CSR's public key is not post-quantum. "
+                + "Send a CSR for an ML-DSA, SLH-DSA or Composite ML-DSA key.");
+        if (refusal.Code == ErrorCodes.PqcOnlyChainNotPostQuantum)
+            return (403, "urn:ietf:params:acme:error:unauthorized",
+                "This CA does not issue certificates now: its scope is PQC Only and the CA or a CA above it is not post-quantum. "
+                + "Use another CA's ACME directory.");
+        return RefusesSubjectKey(refusal)
+            ? (400, "urn:ietf:params:acme:error:badPublicKey",
+                $"The CSR's public key is not permitted by the key policy. Allowed: {KeyAlgorithmPolicy.AllowedPublicKeysText}.")
+            : (400, "urn:ietf:params:acme:error:badCSR", "The CSR is not permitted by the certificate policy.");
+    }
 
     /// <summary>
     /// Why <paramref name="value"/> cannot be a DNS name by length, or null when its length is

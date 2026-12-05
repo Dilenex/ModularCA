@@ -104,6 +104,44 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
+    /// The other form of the one delivery: the private key the CA held for the caller's issued
+    /// request, encrypted to one of the caller's own ML-KEM-768 or ML-KEM-1024 certificates (a key
+    /// they made and proved by challenge), as CMS AuthEnvelopedData (<c>application/cms</c>). The
+    /// held key is deleted in the same save; after this or the PKCS#12 download the key is gone.
+    /// Same rights as <see cref="DownloadPkcs12"/>; 400 with the reason when the recipient
+    /// certificate is refused (<see cref="KemRecipientResolver"/>).
+    /// </summary>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
+    [HttpPost("{id:guid}/key-cms")]
+    [Authorize(Policy = "CaUser")]
+    [RequireStepUp(StepUpOps.ExportCert, "id")]
+    public async Task<IActionResult> DownloadKeyCms(Guid id, [FromBody] HeldKeyCmsRequest request)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+
+        var delivery = await _heldKeys.DeliverToRecipientAsync(id, request.RecipientSerial,
+            new HeldKeyRequester(_currentUser.User.Id, _currentUser.User.Username, HttpContext.Connection.RemoteIpAddress?.ToString(), MustOwnRequest: true));
+        return HeldKeyDeliveryResults.ToResult(this, delivery);
+    }
+
+    /// <summary>
+    /// The caller's own certificates a held key may be encrypted to (<see cref="KemRecipientResolver.EligibleAsync"/>):
+    /// ML-KEM-768 or ML-KEM-1024, issued here to the caller's request proven by challenge, unrevoked
+    /// and within validity. Own rows only.
+    /// </summary>
+    [HttpGet("kem-recipients")]
+    [Authorize(Policy = "CaUser")]
+    public async Task<IActionResult> GetKemRecipients()
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+        return Ok(await new KemRecipientResolver(_db).EligibleAsync(_currentUser.User.Id, HttpContext.RequestAborted));
+    }
+
+    /// <summary>
     /// Generates a certificate signing request with a key pair the server generates. The
     /// private key is held on the request until the certificate is issued and downloaded as
     /// PKCS#12 from <c>{id}/pkcs12</c>; it is not in this response. The request names its
@@ -128,6 +166,11 @@ public class UserCertSignRequestController(
     }
 
     private const string RequestProfileRequired = "A request profile is required: name the one this request is made under as requestProfileId.";
+
+    /// <summary>What request-with-key answers for an ML-KEM key, which no CSR is made for.</summary>
+    internal const string KeyEstablishmentSubmittedMessage =
+        "Certificate request submitted with a server-generated ML-KEM key pair. An ML-KEM key cannot sign, so no CSR was made. "
+        + "The CA holds the private key until the certificate is issued; download the certificate and key as one .pfx from My Requests once it is approved.";
 
     /// <summary>
     /// Submits a CSR the requester generated. The request names its request profile (400 without
@@ -155,12 +198,118 @@ public class UserCertSignRequestController(
         return Ok();
     }
 
+    /// <summary>What the KEM request endpoint answers once the request is stored.</summary>
+    internal const string KemRequestSubmittedMessage =
+        "Certificate request submitted for your ML-KEM key. The CA never had the private key, so there is no .pfx: download the certificate from My Certificates once it is issued.";
+
+    /// <summary>
+    /// The first step of proving possession of an ML-KEM key the holder made (a challenge
+    /// specific to this product; no standard defines one outside CMP). The key, given as PEM or
+    /// base64 DER, is decoded through <see cref="ModularCA.Shared.Signing.KeyCodec"/> (FIPS 203 input checks; 400 for a
+    /// malformed or non-ML-KEM key), encapsulated to, and answered with the ciphertext and a token
+    /// sealing the shared secret, the key's hash, the caller and a ten-minute expiry
+    /// (<see cref="KemPossessionChallenge"/>). Nothing is stored. Needs <c>cert.request</c> on any CA.
+    /// </summary>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
+    [HttpPost("kem/challenge")]
+    [Authorize]
+    [RequireCaCapability(Capabilities.CertRequest, CaTarget.AnyCa)]
+    public async Task<IActionResult> KemChallenge([FromBody] KemChallengeRequest request, [FromServices] KemPossessionChallenge challenges)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+        var (key, der) = KemPossessionChallenge.ReadKey(request.SubjectPublicKeyInfo);
+        var issued = challenges.Issue(key, der, _currentUser.User.Id);
+        return Ok(new
+        {
+            token = issued.Token,
+            ciphertext = Convert.ToBase64String(issued.Ciphertext),
+            algorithm = issued.Algorithm,
+            expiresAt = issued.ExpiresAt,
+        });
+    }
+
+    /// <summary>
+    /// The second step: a request for a certificate over the holder's ML-KEM key, with the token
+    /// and <c>proof = HMAC-SHA-256(shared secret, token)</c>. The token is opened and checked
+    /// (this instance's, unexpired, the caller's, for this key) and the proof compared in
+    /// constant time (<see cref="KemPossessionChallenge.Check"/>); 400 with MCA-REQ-007 otherwise.
+    /// The names and profiles are held to the request profile as request-with-key holds them,
+    /// then the row is written by <see cref="ICsrService.SubmitKeyEstablishmentRequestAsync"/>
+    /// with proof <c>KemChallenge</c> and no held key; the challenge is spent once, through the
+    /// atomic replay guard, only after every other check passed. Audited as CsrSubmitted with the
+    /// key algorithm; the token, proof and secret are never recorded.
+    /// </summary>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
+    [HttpPost("kem")]
+    [Authorize]
+    [RequireCaCapability(Capabilities.CertRequest, CaTarget.SigningProfile, "request.SigningProfileId")]
+    public async Task<IActionResult> SubmitKemRequest(
+        [FromBody] KemRequestSubmission request,
+        [FromServices] KemPossessionChallenge challenges,
+        [FromServices] ModularCA.Auth.Services.IReplayGuard replayGuard,
+        [FromServices] IAuditService audit)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+        if (request.RequestProfileId is not Guid requestProfileId)
+            return BadRequest(new { error = RequestProfileRequired });
+
+        var userId = _currentUser.User.Id;
+        var (key, der) = KemPossessionChallenge.ReadKey(request.SubjectPublicKeyInfo);
+        var accepted = challenges.Check(request.Token, der, userId, request.Proof);
+
+        var sans = (request.SanOverrides ?? []).Where(s => !string.IsNullOrWhiteSpace(s.Value)).ToList();
+        var subject = await new RequestProfileEnforcement(_db, profiles).SettleKeyRequestAsync(
+            requestProfileId, request.CertificateProfileId, request.SigningProfileId, selfService: true,
+            request.SubjectOverrides ?? [], sans);
+        var subjectDn = string.Join(",", subject.Where(kvp => !string.IsNullOrWhiteSpace(kvp.Value))
+            .Select(kvp => $"{kvp.Key}={EscapeDnValue(kvp.Value)}"));
+        if (string.IsNullOrWhiteSpace(subjectDn))
+            return BadRequest(new { error = "Subject DN must contain at least one field." });
+        foreach (var san in sans)
+        {
+            try { SanGeneralNames.Build(san.Type, san.Value); }
+            catch (ArgumentException ex) { return BadRequest(new { error = $"Subject alternative name '{san.Type}: {san.Value}' is not valid: {ex.Message}" }); }
+        }
+
+        var algorithm = ModularCA.Shared.Signing.Kem.MlKem.NameOf(key);
+        var requestId = await _csrService.SubmitKeyEstablishmentRequestAsync(new KeyEstablishmentRequest
+        {
+            SubjectDn = subjectDn,
+            SubjectAlternativeNames = sans.Select(s => ModularCA.Core.Helpers.SanOverrideJson.Format(s.Type ?? string.Empty, s.Value)).ToList(),
+            SubjectOverrides = subject,
+            SanOverrides = sans.Select(s => new SanOverride { Type = s.Type, Value = s.Value }).ToList(),
+            KeyAlgorithm = algorithm,
+            CertProfileId = request.CertificateProfileId,
+            SigningProfileId = request.SigningProfileId,
+            RequestProfileId = requestProfileId,
+        }, der, userId, () => replayGuard.TryClaimAsync(KemPossessionChallenge.ClaimKey(accepted.ChallengeId), KemPossessionChallenge.ClaimLifetime));
+
+        await audit.LogAsync(AuditActionType.CsrSubmitted, userId, _currentUser.User.Username,
+            "CertificateRequest", requestId.ToString(),
+            new { Source = "KemChallenge", KeyAlgorithm = algorithm, KeyHeld = false, RequestProfileId = requestProfileId },
+            HttpContext.Connection.RemoteIpAddress?.ToString());
+        return Ok(new
+        {
+            message = KemRequestSubmittedMessage,
+            requestId,
+            keyHeld = false,
+            certificateIssued = false,
+            algorithm,
+        });
+    }
+
     /// <summary>
     /// Requests a certificate with a server-generated key pair. The server generates the key,
     /// builds a PKCS#10 CSR and submits it for approval; the certificate is NOT issued
     /// immediately, an admin must approve and issue it. The private key is held on the request
     /// under Data Protection until then, and delivered once as PKCS#12 with the certificate
-    /// from <c>{id}/pkcs12</c>; it is not in this response.
+    /// from <c>{id}/pkcs12</c>; it is not in this response. For an ML-KEM key, which cannot sign
+    /// a CSR, the request holds the public key instead
+    /// (<see cref="ICsrService.GenerateKeyEstablishmentRequestAsync"/>) and <c>csr</c> is null.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("request-with-key")]
@@ -200,6 +349,32 @@ public class UserCertSignRequestController(
             return BadRequest(new { error = RequestProfileRequired });
         req.Subject = await new RequestProfileEnforcement(_db, profiles).SettleKeyRequestAsync(
             requestProfileId, req.CertProfileId, req.SigningProfileId, selfService: true, req.Subject, req.Sans);
+
+        // An ML-KEM key cannot sign a CSR: its request holds the public key instead.
+        if (KeyAlgorithmPolicy.IsKeyEstablishmentOnly(req.KeyAlgorithm))
+        {
+            var kemSubjectDn = string.Join(",", req.Subject.Where(kvp => !string.IsNullOrWhiteSpace(kvp.Value))
+                .Select(kvp => $"{kvp.Key}={EscapeDnValue(kvp.Value)}"));
+            if (string.IsNullOrWhiteSpace(kemSubjectDn))
+                return BadRequest(new { error = "Subject DN must contain at least one field." });
+            foreach (var san in req.Sans ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(san.Value)) continue;
+                try { SanGeneralNames.Build(san.Type, san.Value); }
+                catch (ArgumentException ex) { return BadRequest(new { error = $"Subject alternative name '{san.Type}: {san.Value}' is not valid: {ex.Message}" }); }
+            }
+            var kemRequestId = await _csrService.GenerateKeyEstablishmentRequestAsync(
+                ModularCA.API.Controllers.v1.Admin.AdminIssuanceController.KeyEstablishmentRequestOf(req, kemSubjectDn, requestProfileId, withValidity: false),
+                _currentUser.User.Id);
+            return Ok(new
+            {
+                message = KeyEstablishmentSubmittedMessage,
+                requestId = kemRequestId,
+                keyHeld = true,
+                certificateIssued = false,
+                csr = (string?)null,
+            });
+        }
 
         string? signatureAlgorithm;
         try

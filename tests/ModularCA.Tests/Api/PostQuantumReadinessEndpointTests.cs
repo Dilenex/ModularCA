@@ -213,11 +213,12 @@ public sealed class PostQuantumReadinessEndpointTests : IDisposable
     // ---- the contract ------------------------------------------------------------------------
 
     /// <summary>
-    /// The field names of schema version 1, as the API writes them. A name may be added; a test
-    /// that fails here because one was renamed or removed means the version has to change.
+    /// The field names of schema version 2, as the API writes them: those of version 1 and the
+    /// PQC Only group. A name may be added; a test that fails here because one was renamed or
+    /// removed means the version has to change.
     /// </summary>
     [Fact]
-    public async Task The_document_carries_the_field_names_of_schema_version_1()
+    public async Task The_document_carries_the_field_names_of_schema_version_2()
     {
         var json = JsonSerializer.Serialize(await ReportAsync(_instanceViewer), new JsonSerializerOptions(JsonSerializerDefaults.Web));
         using var document = JsonDocument.Parse(json);
@@ -225,10 +226,16 @@ public sealed class PostQuantumReadinessEndpointTests : IDisposable
         static string[] Names(JsonElement element) => element.EnumerateObject().Select(p => p.Name).ToArray();
         string[] counts = ["total", "within1Year", "oneToThreeYears", "beyond3Years", "afterReferenceDate"];
 
-        Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(2, root.GetProperty("schemaVersion").GetInt32());
         Assert.Equal(
-            ["schemaVersion", "generatedAt", "scope", "summary", "cas", "certificates", "storedKeys", "instanceKeys", "sshCas", "protocols", "algorithmPolicy"],
+            ["schemaVersion", "generatedAt", "scope", "summary", "cas", "certificates", "storedKeys", "instanceKeys", "sshCas", "protocols", "algorithmPolicy", "pqcOnly"],
             Names(root));
+        Assert.Equal(["basis", "anyOn", "scopes", "consoleCertificate", "breachScan"], Names(root.GetProperty("pqcOnly")));
+        Assert.Equal(
+            ["spaceId", "name", "on", "since", "source", "stoppedCaCount", "stoppedCas", "classicalBeforeMode", "classicalBeforeModeLastExpiry",
+             "breaches", "breachItems"],
+            Names(root.GetProperty("pqcOnly").GetProperty("scopes")[0]));
+        Assert.Equal(["basis", "enabled", "lastRunAt"], Names(root.GetProperty("pqcOnly").GetProperty("breachScan")));
         Assert.Equal(["visibility", "caId", "spaceId"], Names(root.GetProperty("scope")));
         Assert.Equal(
             ["casClassical", "casPostQuantum", "casComposite", "casUnknown", "liveCertificatesClassical", "liveCertificatesPostQuantum",

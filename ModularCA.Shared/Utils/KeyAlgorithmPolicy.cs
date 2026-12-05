@@ -1,4 +1,5 @@
 using ModularCA.Shared.Signing.Composite;
+using ModularCA.Shared.Signing.Kem;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Parameters;
 
@@ -22,6 +23,12 @@ namespace ModularCA.Shared.Utils;
 /// (<c>MLDSA65-ECDSA-P384-SHA512</c>), which is its signature algorithm name too. The seeded
 /// lists name the six of <see cref="ConsoleCompositeAlgorithms"/> for the keys a CA holds; an
 /// end-entity profile allows a composite subject key only where an administrator adds it.
+/// <para>
+/// An ML-KEM key (FIPS 203) is a subject key only (<see cref="IsAllowedSubjectKey"/>,
+/// <see cref="IsKeyEstablishmentOnly(string?)"/>): it does not sign, so <see cref="IsAllowed(string, string?)"/>
+/// and <see cref="GenerateKeyPair(string, string)"/>, which CA creation, the signer, infrastructure
+/// keys, Web TLS and bootstrap call, refuse it. No seeded list names it.
+/// </para>
 /// </summary>
 public static class KeyAlgorithmPolicy
 {
@@ -31,7 +38,8 @@ public static class KeyAlgorithmPolicy
     /// The subject keys <see cref="IsAllowedPublicKey"/> accepts, as a refusal names them.
     /// </summary>
     public const string AllowedPublicKeysText =
-        "RSA 2048, 3072, 4096, 7680 or 8192; ECDSA P-256, P-384 or P-521; Ed25519; Ed448; ML-DSA; SLH-DSA; Composite ML-DSA";
+        "RSA 2048, 3072, 4096, 7680 or 8192; ECDSA P-256, P-384 or P-521; Ed25519; Ed448; ML-DSA; SLH-DSA; Composite ML-DSA; "
+        + "ML-KEM-512, ML-KEM-768 or ML-KEM-1024 (encryption certificates only)";
 
     /// <summary>
     /// The keys a new CA may have, as a refusal of any other names them. The RSA floor is
@@ -217,12 +225,63 @@ public static class KeyAlgorithmPolicy
         => IsAllowed(algorithm, sizeOrCurve.ToString());
 
     /// <summary>
-    /// Whether a subject public key is allowed by <see cref="IsAllowed(string, string)"/>, judged
+    /// Whether <paramref name="algorithm"/> names a key that establishes a shared secret and does
+    /// not sign: one of the ML-KEM parameter sets (<see cref="MlKem.Names"/>). Such a key has no
+    /// signature algorithm, cannot sign its own PKCS#10, and is never a CA, infrastructure or
+    /// Web TLS key.
+    /// </summary>
+    public static bool IsKeyEstablishmentOnly(string? algorithm) => MlKem.IsMlKem(algorithm);
+
+    /// <summary>Whether <paramref name="key"/> is an ML-KEM key, public or private.</summary>
+    public static bool IsKeyEstablishmentOnly(AsymmetricKeyParameter? key) => key is MLKemKeyParameters;
+
+    /// <summary>
+    /// Whether an end-entity certificate may certify a key of <paramref name="algorithm"/> and
+    /// <paramref name="sizeOrCurve"/>: every key <see cref="IsAllowed(string, string?)"/> allows,
+    /// and an ML-KEM key. Only the paths that make a subject key ask this; CA creation, the
+    /// signer, infrastructure keys, Web TLS and bootstrap ask <see cref="IsAllowed(string, string?)"/>.
+    /// </summary>
+    public static bool IsAllowedSubjectKey(string algorithm, string? sizeOrCurve)
+        => IsKeyEstablishmentOnly(algorithm) || IsAllowed(algorithm, sizeOrCurve);
+
+    /// <summary>
+    /// Generates a subject key pair <see cref="IsAllowedSubjectKey"/> allows: an ML-KEM key through
+    /// <see cref="MlKem.GenerateKeyPair"/>, any other through <see cref="GenerateKeyPair(string, string)"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">The algorithm and size are not allowed.</exception>
+    public static AsymmetricCipherKeyPair GenerateSubjectKeyPair(string algorithm, string sizeOrCurve)
+        => IsKeyEstablishmentOnly(algorithm)
+            ? MlKem.GenerateKeyPair(algorithm)
+            : GenerateKeyPair(algorithm, sizeOrCurve);
+
+    /// <summary>
+    /// Why <paramref name="certificate"/> cannot authenticate a TLS client or sign in, or null
+    /// when its key is not the reason: an ML-KEM key cannot sign the handshake. The TLS stack
+    /// stops such a certificate first; this is the product's own refusal behind it.
+    /// </summary>
+    /// <param name="certificate">The certificate a client presented.</param>
+    public static string? ClientCertificateKeyRefusal(System.Security.Cryptography.X509Certificates.X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        return MlKem.NameOfOid(certificate.PublicKey.Oid?.Value) is { } name
+            ? $"The client certificate's key is {name}, which cannot sign, so it cannot authenticate a TLS client or sign in."
+            : null;
+    }
+
+    /// <summary>The sentence a refusal gives when a key-establishment key is asked to sign.</summary>
+    public static string CannotSignText(string algorithm)
+        => $"{algorithm} is a key-establishment (KEM) algorithm: an ML-KEM key does not sign, so it has no signature algorithm "
+           + "and cannot sign a certificate request, a certificate, a CRL or a TLS handshake.";
+
+    /// <summary>
+    /// Whether a subject public key is allowed by <see cref="IsAllowedSubjectKey"/>, judged
     /// from the key itself rather than from the algorithm and size a request row records:
     /// the RSA modulus length, the named EC curve (or explicit parameters equal to one), the
-    /// EdDSA type, the ML-DSA/SLH-DSA parameter set, or the Composite ML-DSA algorithm. An EC key
-    /// on any other curve is refused, including one whose order merely has the same bit length as
-    /// an allowed curve.
+    /// EdDSA type, the ML-DSA/SLH-DSA/ML-KEM parameter set, or the Composite ML-DSA algorithm. An
+    /// EC key on any other curve is refused, including one whose order merely has the same bit
+    /// length as an allowed curve. An ML-KEM key is allowed here as the subject key of an
+    /// encryption certificate; what it may be used for is <see cref="SubjectKeyUsageRules"/>'s, and
+    /// a CA certificate over it is refused by <see cref="CaCertificateRules"/>.
     /// </summary>
     /// <param name="publicKey">The key the certificate would certify.</param>
     /// <param name="description">The key as the refusal should name it, e.g. <c>RSA 1024</c>.</param>
@@ -252,6 +311,9 @@ public static class KeyAlgorithmPolicy
             case CompositeMlDsaPublicKey composite:
                 description = composite.Algorithm.ProductName;
                 return IsAllowed(composite.Algorithm.ProductName, (string?)null);
+            case MLKemPublicKeyParameters mlKem:
+                description = MlKem.NameOf(mlKem);
+                return IsAllowedSubjectKey(description, null);
             default:
                 description = publicKey?.GetType().Name ?? "no key";
                 return false;
@@ -308,10 +370,13 @@ public static class KeyAlgorithmPolicy
     /// P-384→SHA-384, P-521→SHA-512) per SP 800-57. For EdDSA and PQC the signature algorithm
     /// name equals the key algorithm name, and so it does for Composite ML-DSA, which resolves to
     /// the algorithm's product name. Throws <see cref="ArgumentException"/> on unknown
-    /// or disallowed combinations.
+    /// or disallowed combinations, and for an ML-KEM name with a sentence saying such a key does
+    /// not sign (<see cref="CannotSignText"/>).
     /// </summary>
     public static string ResolveSignatureAlgorithm(string algorithm, string? sizeOrCurve)
     {
+        if (IsKeyEstablishmentOnly(algorithm))
+            throw new ArgumentException(CannotSignText(algorithm.Trim().ToUpperInvariant()));
         if (!IsAllowed(algorithm, sizeOrCurve))
             throw new ArgumentException($"Key algorithm '{algorithm}' with size/curve '{sizeOrCurve}' is not permitted by KeyAlgorithmPolicy.");
 
@@ -434,11 +499,12 @@ public static class KeyAlgorithmPolicy
     /// <summary>
     /// Detects the key algorithm name from a BouncyCastle key parameter (e.g. "RSA", "ECDSA",
     /// "Ed25519"). An ML-DSA or SLH-DSA key is named by its parameter set ("ML-DSA-87",
-    /// "SLH-DSA-SHA2-192F"), and a Composite ML-DSA key by its product name
-    /// ("MLDSA65-ECDSA-P384-SHA512").
+    /// "SLH-DSA-SHA2-192F"), an ML-KEM key by its parameter set ("ML-KEM-768"), and a Composite
+    /// ML-DSA key by its product name ("MLDSA65-ECDSA-P384-SHA512").
     /// </summary>
     public static string DetectKeyAlgorithm(AsymmetricKeyParameter key) => key switch
     {
+        MLKemKeyParameters mlKem => MlKem.NameOf(mlKem),
         RsaKeyParameters or RsaPrivateCrtKeyParameters => "RSA",
         ECPublicKeyParameters or ECPrivateKeyParameters => "ECDSA",
         Ed25519PublicKeyParameters or Ed25519PrivateKeyParameters => "Ed25519",
@@ -471,7 +537,7 @@ public static class KeyAlgorithmPolicy
     /// describes how the CA's parent signed the CA — using that for CRL signing breaks every
     /// subordinate whose own key type differs from its parent's. Routes through
     /// <see cref="ResolveSignatureAlgorithm(string, string)"/> so curve→hash pairing stays in one
-    /// place.
+    /// place. An ML-KEM key, which does not sign, is refused with <see cref="NotSupportedException"/>.
     /// </summary>
     public static string ResolveSignatureAlgorithmForKey(AsymmetricKeyParameter publicKey)
     {
@@ -521,6 +587,9 @@ public static class KeyAlgorithmPolicy
 
             case CompositeMlDsaPrivateKey compositePriv:
                 return ResolveSignatureAlgorithm(compositePriv.Algorithm.ProductName, (string?)null);
+
+            case MLKemKeyParameters mlKem:
+                throw new NotSupportedException(CannotSignText(MlKem.NameOf(mlKem)));
 
             default:
                 throw new NotSupportedException(

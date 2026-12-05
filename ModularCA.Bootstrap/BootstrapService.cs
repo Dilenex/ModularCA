@@ -41,7 +41,12 @@ public class BootstrapService
     /// <c>Admin.MultipleAdministrators</c> decides whether key ceremonies start on and whether
     /// self-approval is allowed (<see cref="BootstrapModularCA.ApplyAdministratorChoice"/>).
     /// <c>Features.AcmeAllowPrivateAddressValidation</c> lets the first CA's http-01 validator
-    /// reach private addresses when ACME is on.
+    /// reach private addresses when ACME is on. <c>PqcOnly</c> is checked and its defaults applied
+    /// first (<see cref="PqcOnlySetup.PrepareSetupRequest"/>); in the mode the profiles get the
+    /// lists of <see cref="SetupAlgorithmLists.PqcOnly"/>, the SCEP request profile and protocol row
+    /// are not seeded, MSAE's row starts off, the encryption profiles are seeded
+    /// (<see cref="BootstrapProfileSeeder.SeedEncryptionProfiles"/>), and the instance's
+    /// <c>PqcOnlySince</c> is the time setup began (<see cref="PqcOnlySetup.ApplyMode"/>).
     /// The audit records the steps queued (keystore writes, those two choices) are written into
     /// the audit database once db.yaml is written (<see cref="BootstrapAuditDrain.RunAsync"/>).
     /// When <paramref name="serviceProvider"/> is supplied, the method resolves
@@ -56,6 +61,10 @@ public class BootstrapService
         {
             BootstrapInputSections.EnsureSetupSectionsPresent(request);
             BootstrapCertCreator.EnsureWebTlsSansSupported(request.WebTlsCertificate.Sans);
+            PqcOnlySetup.PrepareSetupRequest(request);
+            // The start of PQC Only, when asked for: before any certificate exists, so every one setup makes is in the period.
+            var setupStartedAt = DateTime.UtcNow;
+            var lists = SetupAlgorithmLists.For(request.PqcOnly);
 
             // === Build a BootstrapConfig-equivalent from the SetupRequest ===
             var configDir = Path.Combine(AppContext.BaseDirectory, "config");
@@ -180,13 +189,9 @@ public class BootstrapService
             var RootCaStandardOidsJson = BootstrapProfileSeeder.SetupAllowedStandardOidsJson(rootCaCertificateStandardOids, dbContext);
             var RootCaExtendedOidsJson = BootstrapProfileSeeder.SetupAllowedExtendedOidsJson(rootCaCertificateExtendedOids, dbContext);
 
-            var KeyAlgorithms = KeyAlgorithmPolicy.SeededKeyAlgorithms;
-            var KeySizes = KeyAlgorithmPolicy.SeededKeySizes;
-            var SignatureAlgorithms = KeyAlgorithmPolicy.SeededSignatureAlgorithms;
-
-            var KeyAlgorithmsJson = JsonSerializer.Serialize(KeyAlgorithms);
-            var KeySizesJson = JsonSerializer.Serialize(KeySizes);
-            var SignatureAlgorithmsJson = JsonSerializer.Serialize(SignatureAlgorithms);
+            var KeyAlgorithmsJson = JsonSerializer.Serialize(lists.CaKeys);
+            var KeySizesJson = JsonSerializer.Serialize(lists.CaKeySizes);
+            var SignatureAlgorithmsJson = JsonSerializer.Serialize(lists.Signatures);
 
             // === CA Certificate Profile & Signing Profile ===
             BootstrapProfileSeeder.CreateCertProfile(dbContext, "Main CA Certificate Profile", "Default cert profile for self-signed CA certificates",
@@ -210,7 +215,7 @@ public class BootstrapService
             var caCn = request.RootCa.CommonName ?? "ModularCA";
             var signingProfileName = $"{caCn} Signing Profile";
             BootstrapProfileSeeder.CreateSigningProfile(dbContext, signingProfileName, $"Default signing profile for {caCn}",
-                null, KeyAlgorithmsJson, CertExtendedOidsJson);
+                null, JsonSerializer.Serialize(lists.RootSigningKeys), CertExtendedOidsJson);
             var signingProfile = BootstrapProfileSeeder.GetSigningProfileFromDb(dbContext, signingProfileName);
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, caCertProfile, signingProfile);
 
@@ -354,19 +359,19 @@ public class BootstrapService
             // seeded SLH-DSA set signs under this profile.
             BootstrapProfileSeeder.CreateCertProfile(dbContext, "Main Certificate Profile", "Default cert profile for non-CA certificates",
                 allowedCertStandardOids, allowedCertExtendedOids, false, false,
-                JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms), KeySizesJson, SignatureAlgorithmsJson, "P47D", "P397D");
+                JsonSerializer.Serialize(lists.EndEntityKeys), JsonSerializer.Serialize(lists.EndEntityKeySizes), SignatureAlgorithmsJson, "P47D", "P397D");
             var nonCaCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "Main Certificate Profile");
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, nonCaCertProfile, signingProfile);
 
             // Seed infrastructure cert profiles (TSA, OCSP) and link to signing profile
-            BootstrapProfileSeeder.SeedInfrastructureCertProfiles(dbContext);
+            BootstrapProfileSeeder.SeedInfrastructureCertProfiles(dbContext, lists);
             var tsaCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "TSA Certificate Profile");
             var ocspCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "OCSP Responder Certificate Profile");
             var webTlsCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "Web TLS Certificate Profile");
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, tsaCertProfile, signingProfile);
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, ocspCertProfile, signingProfile);
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, webTlsCertProfile, signingProfile);
-            BootstrapProfileSeeder.SeedStandardCertProfiles(dbContext, signingProfile);
+            BootstrapProfileSeeder.SeedStandardCertProfiles(dbContext, signingProfile, lists);
 
             BootstrapProfileSeeder.AddFeatureFlagsToDb(dbContext, defaultFlags);
 
@@ -403,9 +408,11 @@ public class BootstrapService
             dbContext.SaveChanges();
 
             // === Seed request profiles and per-CA protocol configs ===
-            var requestProfiles = BootstrapProfileSeeder.SeedDefaultRequestProfiles(dbContext);
+            var requestProfiles = BootstrapProfileSeeder.SeedDefaultRequestProfiles(dbContext, request.PqcOnly);
+            if (request.PqcOnly)
+                BootstrapProfileSeeder.SeedEncryptionProfiles(dbContext, signingProfile);
             BootstrapProfileSeeder.SeedProtocolConfigs(dbContext, caCertCaEntity, signingProfile, nonCaCertProfile, requestProfiles,
-                request.Features.Acme && request.Features.AcmeAllowPrivateAddressValidation);
+                request.Features.Acme && request.Features.AcmeAllowPrivateAddressValidation, request.PqcOnly);
             // System CA: every protocol hardcoded disabled. Belt-and-suspenders alongside
             // ReservedCaLabelGuardMiddleware; even if the guard is lifted, the DB row says "off".
             BootstrapProfileSeeder.SeedSystemCaProtocolConfigs(dbContext, sysCertCaEntity);
@@ -443,6 +450,7 @@ public class BootstrapService
                 request.Security?.MaxFailedLoginAttempts,
                 request.Security?.LockoutMinutes);
             BootstrapModularCA.ApplyAdministratorChoice(dbContext, orgSpace, request.Admin.MultipleAdministrators);
+            PqcOnlySetup.ApplyMode(dbContext, request.PqcOnly, setupStartedAt);
             BootstrapProfileSeeder.SeedLdapPublisherPolicy(dbContext);
             BootstrapProfileSeeder.SeedProtocolRateLimits(dbContext);
             BootstrapProfileSeeder.SeedDefaultSshProfiles(dbContext);
@@ -710,6 +718,7 @@ public class BootstrapService
                 Algorithm = SetupKeySizeParser.ResolveAlgorithm(request.RootCa.Algorithm, request.RootCa.KeySize),
                 KeySize = SetupKeySizeParser.ParseToInt(request.RootCa.Algorithm, request.RootCa.KeySize),
                 DefaultKeyFamily = request.RootCa.DefaultKeyFamily,
+                PqcOnly = request.PqcOnly,
                 ValidityYears = request.RootCa.ValidityYears,
                 Subject = new YamlBootstrapLoader.CaSubjectConfig
                 {

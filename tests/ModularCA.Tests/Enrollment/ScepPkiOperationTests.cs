@@ -712,6 +712,33 @@ public class ScepPkiOperationTests
     }
 
     /// <summary>
+    /// A PKCSReq whose PKCS#10 asks to certify an ML-KEM key, signed by the device's RSA key: the
+    /// key cannot sign, so the request proves nothing about it. The signer opens a SCEP envelope only
+    /// to a PKCS#10 signed by its own key, which this is not, so the PKCSReq is answered FAILURE with
+    /// badRequest, and nothing is stored or issued.
+    /// </summary>
+    [Fact]
+    public async Task A_pkcs_req_over_an_ml_kem_key_is_refused_with_bad_request()
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        var signerCert = SelfSigned(key, "CN=printer-kem.lab.test");
+        var kem = ModularCA.Shared.Signing.Kem.MlKem.GenerateKeyPair("ML-KEM-768");
+        var csr = ModularCA.Shared.Signing.CertificationRequests.Create(
+            ModularCA.Shared.Signing.PrivateKeySignatureFactory.ForKey(key.Private), new X509Name("CN=printer-kem.lab.test"), kem.Public, null);
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signerCert, "19", "tx-kem", csr.GetDerEncoded()), "lab", "10.0.0.5"));
+
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo);
+        Assert.Empty(refused.Certs);
+        Assert.Empty(h.Db.CertificateRequests);
+        Assert.Contains(h.Audit.Entries, e => !e.Success);
+        Assert.DoesNotContain(h.Audit.Entries, e => e.Success);
+    }
+
+    /// <summary>
     /// An operator refused it. The poll answers FAILURE with badRequest — the failInfo a refused
     /// PKCSReq already carries — rather than leaving the client polling PENDING forever, and it
     /// says the same thing every time it is asked.

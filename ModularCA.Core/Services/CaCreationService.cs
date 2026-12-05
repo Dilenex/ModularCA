@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModularCA.Core.Authorization;
 using ModularCA.Core.Helpers;
+using ModularCA.Core.Services.PqcOnly;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
@@ -53,6 +54,9 @@ public class CaCreationService(
     IAuditService? audit = null,
     ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null)
 {
+    /// <summary>The PQC Only guard over this service's database context.</summary>
+    private readonly PqcOnlyGuard pqcOnly = new(db);
+
     /// <summary>
     /// Asked before the signer is asked to generate a key: a key operation waits for full mode.
     /// Null (bootstrap, tests) is an instance nobody set a mode on.
@@ -261,7 +265,9 @@ public class CaCreationService(
     /// <see cref="CreateRootAsync"/> without the rule for a new CA's key (<see cref="CaKeyPolicy"/>);
     /// everything else is the same. Not reachable from the API: it exists so that tests can stand
     /// up a CA as an install made before 0.4.5 may hold one, with an RSA 2048 key, without the
-    /// rule itself being loosened.
+    /// rule itself being loosened. PQC Only mode is enforced here, for both, before the key is
+    /// generated (<see cref="PqcOnlyGuard.EnsureNewCaAsync"/>): a root in a scope in the mode must
+    /// have a post-quantum key.
     /// </summary>
     internal async Task<CertificateAuthorityEntity> CreateRootWithoutKeyRuleAsync(
         string subjectCN, string? subjectO, string? subjectOU,
@@ -275,6 +281,7 @@ public class CaCreationService(
     {
         keyAlgorithm = ProductNameOf(keyAlgorithm);
         await EnsureNamingAsync(subjectCN, label);
+        await pqcOnly.EnsureNewCaAsync(spaceId, keyAlgorithm, parentCertificate: null, parentSpaceId: null, parentName: null);
 
         // The key is generated inside the signer and held pending under this ceremony context:
         // it signs only under it until it is committed to the certificate row, and is retired
@@ -425,6 +432,9 @@ public class CaCreationService(
     /// parent's signing profile or the CA certificate profile does not list is refused before any
     /// key is generated too, naming the profile and the list (<see cref="EnsureProfilesAdmitCaKey"/>).
     /// A Composite ML-DSA key is taken by either of its names and kept by its product name.
+    /// In a PQC Only scope (the new CA's or the parent's), a key that is not post-quantum and a
+    /// parent whose chain is not are refused before any key is generated
+    /// (<see cref="PqcOnlyGuard.EnsureNewCaAsync"/>), and issuance judges the certificate again.
     /// </summary>
     public async Task<CertificateAuthorityEntity> CreateIntermediateAsync(
         CertificateAuthorityEntity parentCa, CertificateEntity parentCert,
@@ -451,6 +461,7 @@ public class CaCreationService(
             throw new ConfigurationValidationException(ParentCannotSignCaMessage(parentCa.Name), ErrorCodes.ParentCaCannotSignCa);
         if (!await SignerHoldsKeyAsync(parentCa, parentCert.CertificateId))
             throw new InvalidOperationException("Parent CA private key not found in keystore");
+        await pqcOnly.EnsureNewCaAsync(spaceId, keyAlgorithm, parentCert, parentCa.SpaceId, parentCa.Name);
 
         // Resolve parent CA's signing profile for the issuance pipeline
         var parentSigningProfile = await db.SigningProfiles
@@ -541,7 +552,7 @@ public class CaCreationService(
                 notAfter = parentBcCert.NotAfter;
             }
 
-            result = await issuanceService.IssueCaCertificateAsync(csrId, notBefore, notAfter);
+            result = await issuanceService.IssueCaCertificateAsync(csrId, notBefore, notAfter, spaceId);
         }
         finally
         {
@@ -597,7 +608,9 @@ public class CaCreationService(
     /// <paramref name="caKey"/> is the pending key the signer generated under
     /// <paramref name="ceremony"/>, and the infrastructure keys are generated the same way here.
     /// A null <paramref name="spaceId"/> creates an instance CA, whose groups are prefixed
-    /// <c>system_</c>, as bootstrap names the system signing CA's.
+    /// <c>system_</c>, as bootstrap names the system signing CA's. The per-CA signing profile of a
+    /// CA in a PQC Only scope is seeded with the post-quantum algorithms of the seeded list alone
+    /// (<see cref="PqcOnlyPolicy.Narrow"/>).
     /// </summary>
     private async Task<CertificateAuthorityEntity> PersistAndRegisterAsync(
         CertificateEntity certEntity,
@@ -630,6 +643,11 @@ public class CaCreationService(
         var caLabel = label ?? ToSafeLabel(name);
         CaLabelRules.Validate(caLabel);
         await CaLabelRules.EnsureUniqueAsync(db, caLabel, name);
+
+        var inPqcOnlyMode = await pqcOnly.InModeAsync([spaceId]) != null;
+        var seededAlgorithms = inPqcOnlyMode
+            ? PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededKeyAlgorithms)
+            : KeyAlgorithmPolicy.SeededKeyAlgorithms;
 
         CertificateAuthorityEntity caEntity;
         SigningProfileEntity signingProfile;
@@ -675,8 +693,8 @@ public class CaCreationService(
                 // The subject keys this CA may sign, for a sub-CA and an end-entity certificate
                 // alike (the certificate profile narrows it further). It does not limit the key
                 // the CA itself holds. The six SLH-DSA SHA2 sets are listed, so an intermediate
-                // can be created under this CA with any set the forms offer.
-                AllowedAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeyAlgorithms),
+                // can be created under this CA with any set the forms offer. Narrowed in PQC Only.
+                AllowedAlgorithms = JsonSerializer.Serialize(seededAlgorithms),
                 // ServerAuth, ClientAuth — plus the two EKUs this CA needs to issue its OWN
                 // infrastructure certificates.
                 //
@@ -834,7 +852,8 @@ public class CaCreationService(
 
             // Seed the protocol configurations from the defaults for the CA's scope (the space's,
             // else the instance's, else the built-in rule), with the per-CA signing profile. A
-            // protocol that cannot run on this CA's key starts off whatever its default says.
+            // protocol that cannot run on this CA's key starts off whatever its default says, and
+            // so do SCEP and MSAE in a scope in PQC Only mode.
             // With no leaf profile at all there is nothing to issue under, and no row is written.
             var protocolDefaults = await ProtocolDefaults.ResolveAsync(db, spaceId, caEntity.Id);
             if (protocolDefaults.Any(d => d.CertProfileId != null))
@@ -846,7 +865,7 @@ public class CaCreationService(
                     {
                         CaId = caEntity.Id,
                         Protocol = protocolDefault.Protocol,
-                        IsEnabled = ProtocolDefaults.StartsEnabled(protocolDefault, caKeyAlgorithm),
+                        IsEnabled = ProtocolDefaults.StartsEnabled(protocolDefault, caKeyAlgorithm, inPqcOnlyMode),
                         SigningProfileId = signingProfile.Id,
                         CertProfileId = protocolDefault.CertProfileId,
                     });
@@ -1108,6 +1127,8 @@ public class CaCreationService(
         if (caCertEntity.Revoked)
             throw new ConfigurationValidationException(
                 "This CA is revoked. Reissuing its responder would produce a certificate no relying party will accept.", ErrorCodes.IssuingCaRevoked);
+        // Decision D5: a classical CA in a PQC Only scope does not reissue its delegated signers.
+        await pqcOnly.EnsureInfrastructureReissueAsync(caEntity, caCertEntity);
 
         var caCert = CertificateUtil.ParseFromPem(caCertEntity.Pem);
 
@@ -1599,6 +1620,31 @@ public class CaCreationService(
         if (signingProfile == null || caCertProfile == null)
             return;
         EnsureProfilesAdmitCaKey(keyAlgorithm, keySize, parent.Name, signingProfile, caCertProfile);
+    }
+
+    /// <summary>
+    /// The PQC Only check of a CA creation that has not started
+    /// (<see cref="PqcOnlyGuard.EnsureNewCaAsync"/>): the new CA's key, and for an intermediate the
+    /// chain of the parent CA <paramref name="parentCaId"/>. A parent that is not found is left to the
+    /// creation itself to refuse. Ceremony initiation calls it so nobody approves a CA the mode
+    /// would refuse; execution checks again.
+    /// </summary>
+    /// <param name="spaceId">The new CA's space; null for an instance CA.</param>
+    /// <param name="keyAlgorithm">The new CA's key algorithm.</param>
+    /// <param name="parentCaId">The parent CA of an intermediate; null for a root.</param>
+    /// <exception cref="CertificatePolicyViolationException">The mode refuses the CA.</exception>
+    public async Task EnsurePqcOnlyAdmitsNewCaAsync(Guid? spaceId, string keyAlgorithm, Guid? parentCaId)
+    {
+        keyAlgorithm = ProductNameOf(keyAlgorithm);
+        if (parentCaId is not Guid parentId)
+        {
+            await pqcOnly.EnsureNewCaAsync(spaceId, keyAlgorithm, parentCertificate: null, parentSpaceId: null, parentName: null);
+            return;
+        }
+        var parent = await db.CertificateAuthorities.AsNoTracking().Include(ca => ca.Certificate).FirstOrDefaultAsync(ca => ca.Id == parentId);
+        if (parent?.Certificate == null)
+            return;
+        await pqcOnly.EnsureNewCaAsync(spaceId, keyAlgorithm, parent.Certificate, parent.SpaceId, parent.Name);
     }
 
     private static string ToSafeLabel(string name)

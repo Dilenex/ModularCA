@@ -42,6 +42,15 @@ internal static class CeremonyParametersFixtures
     /// <summary>An InstancePolicyChange ceremony: camelCase, a null <c>spaceId</c>.</summary>
     public const string InstancePolicyChange = """{"spaceId":null,"currentRequireKeyCeremony":true,"currentCeremonyRequiredApprovals":3,"proposedRequireKeyCeremony":null,"proposedCeremonyRequiredApprovals":2,"userQuorumIncluded":false,"currentUserQuorum":null,"proposedUserQuorum":null,"caUserQuorums":[{"caId":"90c46f5d-7e81-4293-bda4-3e5f60718293","currentQuorum":null,"proposedQuorum":2}]}""";
 
+    /// <summary>A SpacePolicyChange ceremony that turns PQC Only off for a space: camelCase, <c>pqcOnlyOff</c> with the start it ends.</summary>
+    public const string SpacePqcOnlyOff = """{"spaceId":"6d1f3c2a-4b5e-4f60-8a71-0b2c3d4e5f60","currentRequireKeyCeremony":true,"currentCeremonyRequiredApprovals":2,"proposedRequireKeyCeremony":null,"proposedCeremonyRequiredApprovals":null,"userQuorumIncluded":false,"currentUserQuorum":null,"proposedUserQuorum":null,"caUserQuorums":[],"pqcOnlyOff":{"currentSince":"2026-12-04T09:30:00Z"}}""";
+
+    /// <summary>An InstancePolicyChange ceremony that turns PQC Only off for the instance.</summary>
+    public const string InstancePqcOnlyOff = """{"spaceId":null,"currentRequireKeyCeremony":true,"currentCeremonyRequiredApprovals":2,"proposedRequireKeyCeremony":null,"proposedCeremonyRequiredApprovals":null,"userQuorumIncluded":false,"currentUserQuorum":null,"proposedUserQuorum":null,"caUserQuorums":[],"pqcOnlyOff":{"currentSince":"2026-12-04T09:30:00Z"}}""";
+
+    /// <summary>The start of PQC Only the two turn-off fixtures snapshot.</summary>
+    public static readonly DateTime PqcOnlySince = new(2026, 12, 4, 9, 30, 0, DateTimeKind.Utc);
+
     /// <summary>A per-CA quorum change on a space's CA: camelCase, <c>spaceId</c>, only CA quorum entries.</summary>
     public const string CaUserQuorumChange = """{"spaceId":"6d1f3c2a-4b5e-4f60-8a71-0b2c3d4e5f60","currentRequireKeyCeremony":false,"currentCeremonyRequiredApprovals":2,"proposedRequireKeyCeremony":null,"proposedCeremonyRequiredApprovals":null,"userQuorumIncluded":false,"currentUserQuorum":null,"proposedUserQuorum":null,"caUserQuorums":[{"caId":"8f3b5e4c-6d70-4182-ac93-2d4e5f607182","currentQuorum":null,"proposedQuorum":2}]}""";
 
@@ -162,6 +171,24 @@ internal static class CeremonyParametersFixtures
             ProposedRequireKeyCeremony = null,
             ProposedCeremonyRequiredApprovals = 2,
             CaUserQuorums = [new CaUserQuorumChange { CaId = InstanceCa, CurrentQuorum = null, ProposedQuorum = 2 }],
+        }, SafeJsonOptions.Stored);
+
+        /// <summary>SpacePolicyChangeService turning PQC Only off for a space: only <see cref="SpacePolicyChangeCeremonyParameters.PqcOnlyOff"/>.</summary>
+        public static string SpacePqcOnlyOff() => JsonSerializer.Serialize(new SpacePolicyChangeCeremonyParameters
+        {
+            SpaceId = SpaceA,
+            CurrentRequireKeyCeremony = true,
+            CurrentCeremonyRequiredApprovals = 2,
+            PqcOnlyOff = new PqcOnlyTurnOff { CurrentSince = PqcOnlySince },
+        }, SafeJsonOptions.Stored);
+
+        /// <summary>SpacePolicyChangeService turning PQC Only off for the instance.</summary>
+        public static string InstancePqcOnlyOff() => JsonSerializer.Serialize(new SpacePolicyChangeCeremonyParameters
+        {
+            SpaceId = null,
+            CurrentRequireKeyCeremony = true,
+            CurrentCeremonyRequiredApprovals = 2,
+            PqcOnlyOff = new PqcOnlyTurnOff { CurrentSince = PqcOnlySince },
         }, SafeJsonOptions.Stored);
 
         /// <summary>AdminUserQuorumController's per-CA quorum change on a space's CA: only <see cref="CaUserQuorumChange"/> entries.</summary>

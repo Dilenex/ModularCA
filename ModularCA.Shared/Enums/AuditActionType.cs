@@ -571,6 +571,25 @@ public static class AuditActionType
     /// </summary>
     public const string SpacePolicyChangeApplied = "SpacePolicyChangeApplied";
 
+    /// <summary>
+    /// PQC Only mode was turned on for the instance or a space. Details name the scope, the new
+    /// start ("since") and the reason codes of the impact preview the administrator acknowledged.
+    /// </summary>
+    public const string PqcOnlyTurnedOn = "PqcOnlyTurnedOn";
+
+    /// <summary>
+    /// An administrator who is not a system-super asked for PQC Only mode to be turned off: a
+    /// <c>SpacePolicyChange</c> or <c>InstancePolicyChange</c> ceremony was opened. Details name the
+    /// scope, the start being ended and the ceremony.
+    /// </summary>
+    public const string PqcOnlyTurnOffRequested = "PqcOnlyTurnOffRequested";
+
+    /// <summary>
+    /// PQC Only mode was turned off for the instance or a space, by a system-super directly or by an
+    /// executed ceremony. Details name the scope, the start that ended and the ceremony, if any.
+    /// </summary>
+    public const string PqcOnlyTurnedOff = "PqcOnlyTurnedOff";
+
     private static readonly Dictionary<string, string> RetiredNames = new(StringComparer.Ordinal)
     {
         [SpaceCreated] = TenantCreated,

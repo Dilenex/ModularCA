@@ -6,12 +6,13 @@ namespace ModularCA.Core.Services;
 /// <c>GET /api/v1/admin/post-quantum/readiness</c>: within one <see cref="SchemaVersion"/> a
 /// field is added, never renamed or given another meaning. Every group carries a
 /// <c>Basis</c> that says what was counted and from where. A family is one of the
-/// <see cref="ModularCA.Shared.Utils.AlgorithmFamily"/> values.
+/// <see cref="ModularCA.Shared.Utils.AlgorithmFamily"/> values. Version 2 added
+/// <see cref="PqcOnly"/>; every field of version 1 is unchanged.
 /// </summary>
 public sealed class PostQuantumReadinessReport
 {
     /// <summary>The version of the field names below.</summary>
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     /// <summary>The version of this document's field names.</summary>
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
@@ -45,6 +46,176 @@ public sealed class PostQuantumReadinessReport
 
     /// <summary>What the algorithm policy already forbids or sunsets.</summary>
     public ReadinessPolicyGroup AlgorithmPolicy { get; init; } = new();
+
+    /// <summary>PQC Only mode, for the instance and each space in view (schema version 2).</summary>
+    public ReadinessPqcOnlyGroup PqcOnly { get; init; } = new();
+}
+
+/// <summary>
+/// PQC Only mode as the report reads it (<c>docs/plans/pqc-only-design.md</c>, section 8): for
+/// the instance and each space in view, whether the mode is on and since when, the CAs it stops,
+/// the classical certificates issued before it, and the breaches the last compliance scan found.
+/// </summary>
+public sealed class ReadinessPqcOnlyGroup
+{
+    /// <summary>What was read, and from where.</summary>
+    public string Basis { get; init; } = string.Empty;
+
+    /// <summary>Whether the instance or any space in view is in the mode.</summary>
+    public bool AnyOn { get; init; }
+
+    /// <summary>The instance first, then each space in view by name.</summary>
+    public List<ReadinessPqcOnlyScope> Scopes { get; init; } = [];
+
+    /// <summary>
+    /// The console's current Web TLS certificate, the one certificate outside the mode (decision
+    /// D4); null in a scoped view and when there is none.
+    /// </summary>
+    public ReadinessPqcOnlyConsoleCertificate? ConsoleCertificate { get; init; }
+
+    /// <summary>The compliance scan the breaches come from.</summary>
+    public ReadinessPqcOnlyBreachScan BreachScan { get; init; } = new();
+}
+
+/// <summary>The PQC Only state of the instance or of one space.</summary>
+public sealed class ReadinessPqcOnlyScope
+{
+    /// <summary>The space; null for the instance.</summary>
+    public Guid? SpaceId { get; init; }
+
+    /// <summary>The space's name, or <c>instance</c>.</summary>
+    public string Name { get; init; } = string.Empty;
+
+    /// <summary>Whether the scope is in the mode now.</summary>
+    public bool On { get; init; }
+
+    /// <summary>The start of the current continuous period in the mode; for a space, the earlier of its own and the instance's.</summary>
+    public DateTime? Since { get; init; }
+
+    /// <summary>Where the mode comes from: <c>instance</c>, <c>space</c> or <c>both</c>; null while it is off.</summary>
+    public string? Source { get; init; }
+
+    /// <summary>The scope's CAs that the mode stops, each counted once; zero while it is off.</summary>
+    public int StoppedCaCount { get; init; }
+
+    /// <summary>Those CAs, at most <see cref="ReadinessPqcOnlyScope.ItemLimit"/>: classical keys first, then classical chains, by name.</summary>
+    public List<ReadinessPqcOnlyStoppedCa> StoppedCas { get; init; } = [];
+
+    /// <summary>
+    /// Live end-entity certificates of the scope's CAs issued before <see cref="Since"/> that the
+    /// mode would not issue now: their request row records a key that is not post-quantum, or none,
+    /// or their CA is stopped. Zero while the mode is off.
+    /// </summary>
+    public int ClassicalBeforeMode { get; init; }
+
+    /// <summary>When the last of <see cref="ClassicalBeforeMode"/> expires; null when there is none.</summary>
+    public DateTime? ClassicalBeforeModeLastExpiry { get; init; }
+
+    /// <summary>Unresolved breach findings of the scope's certificates, from the last compliance scan.</summary>
+    public int Breaches { get; init; }
+
+    /// <summary>Those findings, at most <see cref="ItemLimit"/>, oldest first.</summary>
+    public List<ReadinessPqcOnlyBreach> BreachItems { get; init; } = [];
+
+    /// <summary>The most items a list of a scope carries.</summary>
+    public const int ItemLimit = 50;
+}
+
+/// <summary>A CA the mode stops: it issues nothing new in its scope.</summary>
+public sealed class ReadinessPqcOnlyStoppedCa
+{
+    /// <summary>Its key is not post-quantum.</summary>
+    public const string ClassicalKey = "classicalKey";
+
+    /// <summary>Its key is post-quantum and a CA above it on its recorded path is not.</summary>
+    public const string ClassicalChain = "classicalChain";
+
+    /// <summary>The CA's id.</summary>
+    public Guid CaId { get; init; }
+
+    /// <summary>The CA's name.</summary>
+    public string Name { get; init; } = string.Empty;
+
+    /// <summary><see cref="ClassicalKey"/> or <see cref="ClassicalChain"/>.</summary>
+    public string Stopped { get; init; } = ClassicalKey;
+
+    /// <summary>The CA's key, such as <c>ECDSA P-256</c>, read from its certificate.</summary>
+    public string Key { get; init; } = string.Empty;
+
+    /// <summary>For a classical chain, the subject of the first certificate above it whose key is classical; or the path's last certificate when the path does not reach a root.</summary>
+    public string? ClassicalAbove { get; init; }
+
+    /// <summary>Whether the CA is enabled.</summary>
+    public bool Enabled { get; init; }
+
+    /// <summary>When the CA's current certificate expires.</summary>
+    public DateTime NotAfter { get; init; }
+
+    /// <summary>Live end-entity certificates issued under any certificate the CA has had.</summary>
+    public int LiveCertificates { get; init; }
+
+    /// <summary>When the last of them expires; null when there is none.</summary>
+    public DateTime? LastExpiry { get; init; }
+
+    /// <summary>When the CA's delegated OCSP responder certificate expires, which is not renewed (decision D5); null when it has none.</summary>
+    public DateTime? OcspResponderNotAfter { get; init; }
+}
+
+/// <summary>One unresolved breach finding.</summary>
+public sealed class ReadinessPqcOnlyBreach
+{
+    /// <summary>The certificate.</summary>
+    public Guid CertificateId { get; init; }
+
+    /// <summary>Its serial number.</summary>
+    public string SerialNumber { get; init; } = string.Empty;
+
+    /// <summary>Its subject.</summary>
+    public string Subject { get; init; } = string.Empty;
+
+    /// <summary>When the compliance scan first found it.</summary>
+    public DateTime DetectedAt { get; init; }
+
+    /// <summary>What was found, as the finding says it.</summary>
+    public string Description { get; init; } = string.Empty;
+}
+
+/// <summary>The console's Web TLS certificate, the one certificate outside the mode.</summary>
+public sealed class ReadinessPqcOnlyConsoleCertificate
+{
+    /// <summary>The certificate.</summary>
+    public Guid CertificateId { get; init; }
+
+    /// <summary>Its serial number.</summary>
+    public string SerialNumber { get; init; } = string.Empty;
+
+    /// <summary>Its subject.</summary>
+    public string Subject { get; init; } = string.Empty;
+
+    /// <summary>Its key, such as <c>ECDSA P-256</c>, read from the certificate.</summary>
+    public string Key { get; init; } = string.Empty;
+
+    /// <summary>The CA that issued it; null when that CA is not on record.</summary>
+    public string? CaName { get; init; }
+
+    /// <summary>When it expires.</summary>
+    public DateTime NotAfter { get; init; }
+
+    /// <summary>Whether its issuing CA is in a scope in the mode, where the exemption is what admits it.</summary>
+    public bool IssuedInMode { get; init; }
+}
+
+/// <summary>The compliance scan the breach counts come from.</summary>
+public sealed class ReadinessPqcOnlyBreachScan
+{
+    /// <summary>What the breaches are and when they are found.</summary>
+    public string Basis { get; init; } = string.Empty;
+
+    /// <summary>Whether the compliance scan is switched on (<c>ComplianceScan.Enabled</c>).</summary>
+    public bool Enabled { get; init; }
+
+    /// <summary>When the compliance scan last ran, as its schedule records it; null when it has not.</summary>
+    public DateTime? LastRunAt { get; init; }
 }
 
 /// <summary>Whose view a report is.</summary>

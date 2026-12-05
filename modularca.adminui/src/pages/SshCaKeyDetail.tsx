@@ -23,6 +23,8 @@ import { FieldHint, inputClassNarrow, labelClass } from '@shared/components/form
 import { actionButtonPrimary } from '@shared/components/actionButtons';
 import { canOnSshCa, dayText } from './sshLoginNames';
 import { SSH_CA_KEYS_PATH } from './sshPlaces';
+import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { PQC_ONLY_W12, isInPqcOnly } from './pqcOnly';
 import {
     REVIEW_DATE_ACTS_ON_NOTHING, SSH_CA_REVIEW_YEARS, hoursText, reviewByProblem, reviewByToSend, reviewDateFieldValue, sshCaKeyReview,
 } from './sshCaDefaults';
@@ -133,6 +135,7 @@ const SshCaKeyDetail: React.FC = () => {
     const [confirmOpen, setConfirmOpen] = useState(false);
     const [disabling, setDisabling] = useState(false);
     const plaintextNotice = useSshPlaintextNotice(refresh);
+    const { state: pqcOnly } = usePqcOnlyState();
 
     useEffect(() => {
         let cancelled = false;
@@ -227,6 +230,7 @@ const SshCaKeyDetail: React.FC = () => {
             }
         >
             {() => (<>
+                {isInPqcOnly(pqcOnly, null) && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
                 <DetailSection title="SSH CA Key">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                         <DetailField label="ID" value={key.id} mono />

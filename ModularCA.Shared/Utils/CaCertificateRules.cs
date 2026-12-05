@@ -69,6 +69,24 @@ public static class CaCertificateRules
     }
 
     /// <summary>
+    /// Refuses a CA certificate over a key that cannot sign: an ML-KEM key (FIPS 203), which
+    /// establishes a shared secret and nothing else, so it could never sign a certificate or a
+    /// CRL. No-op when <paramref name="isCa"/> is false.
+    /// </summary>
+    /// <param name="isCa">Whether the certificate being built is a CA.</param>
+    /// <param name="subjectPublicKey">The key the certificate would certify.</param>
+    /// <exception cref="ConfigurationValidationException">A CA certificate over an ML-KEM key.</exception>
+    public static void EnsureCaKeyCanSign(bool isCa, Org.BouncyCastle.Crypto.AsymmetricKeyParameter subjectPublicKey)
+    {
+        if (!isCa || !KeyAlgorithmPolicy.IsKeyEstablishmentOnly(subjectPublicKey))
+            return;
+        throw new ConfigurationValidationException(
+            "A CA certificate cannot certify an ML-KEM key: a CA key signs certificates and CRLs, and an ML-KEM key does not sign.",
+            ErrorCodes.KeyUsageUnusableForKey,
+            "Give the CA a signature key (RSA, ECDSA, EdDSA, ML-DSA, SLH-DSA or Composite ML-DSA). ML-KEM is for end-entity encryption certificates.");
+    }
+
+    /// <summary>
     /// Refuses a CA certificate that would carry an ExtendedKeyUsage extension. No-op when
     /// <paramref name="isCa"/> is false or no EKUs were resolved.
     /// </summary>

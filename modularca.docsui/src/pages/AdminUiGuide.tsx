@@ -473,8 +473,8 @@ export default function AdminUiGuide() {
                 </p>
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
                     <p className="text-ink text-sm">
-                        <span className="font-semibold">Warning:</span> No browser and no mainstream TLS stack
-                        validates a certificate chain signed with ML-DSA, SLH-DSA or a composite. A client that does
+                        <span className="font-semibold">Warning:</span> Few browsers validate a certificate chain
+                        signed with ML-DSA, and none has been tested with SLH-DSA or a composite. A client that does
                         not know the composite algorithm cannot check the certificate at all: RFC 10073 gives no
                         backward compatibility.
                     </p>
@@ -496,7 +496,7 @@ export default function AdminUiGuide() {
                     its <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">id-</code> prefix. It is the key algorithm and the
                     signature algorithm alike. A composite has no key size, so the form shows no Key Size for it. The two
                     with an RSA half are marked high compute: the key takes seconds to generate. Under the selector
-                    the form names the chosen algorithm and warns that no browser or mainstream TLS stack validates it. A
+                    the form names the chosen algorithm and warns that it is experimental and has not been tested in any browser. A
                     CA&apos;s page and a certificate&apos;s page show a composite by its name and what it is made of, with
                     an Experimental tag. The API takes
                     every algorithm of the RFC by name, except one whose RSA half is under 3072 bits: the floor for a
@@ -507,7 +507,7 @@ export default function AdminUiGuide() {
                     composite subject keys; full and delta CRLs; OCSP; renewing the CA&apos;s certificate; reissue and
                     revocation; and enrollment over ACME, EST and CMP. A client connects to ACME, EST and CMP
                     over the instance&apos;s Web TLS certificate, whatever CA it enrolls at, so keep that certificate
-                    under a CA with a classical chain. The CA&apos;s OCSP responder and timestamp signer get ML-DSA keys
+                    under a CA with a classical chain unless every client has been tested with a post-quantum one. The CA&apos;s OCSP responder and timestamp signer get ML-DSA keys
                     of the composite&apos;s level (ML-DSA-65 under MLDSA65), not composite keys, in certificates the
                     composite CA signs. A composite key cannot be held on an HSM: the PKCS#11 layer refuses the
                     algorithm.
@@ -516,8 +516,8 @@ export default function AdminUiGuide() {
                     These do not work under an ML-DSA, SLH-DSA or composite CA:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Browser trust.</strong> No browser accepts such a CA or a certificate under it</li>
-                    <li><strong>TLS handshakes on Windows.</strong> Measured on Windows 11 (Schannel, .NET 10): a handshake fails inside the operating system&apos;s TLS stack when a peer&apos;s certificate is signed by an ML-DSA or composite CA, before the server&apos;s own check runs. Under such a CA mutual TLS, certificate sign-in and EST with a client certificate do not complete on that platform, and the console&apos;s Web TLS certificate should not be issued by it. The server&apos;s own check of such a chain is made in managed code and is the same on every platform. Linux is unmeasured</li>
+                    <li><strong>Browser trust, beyond a few browsers.</strong> Only some browsers accept an ML-DSA CA or a certificate under it: Edge on Windows 11 was seen to, Firefox was not (the Overview gives the versions). No browser has been tested with an SLH-DSA or composite CA</li>
+                    <li><strong>TLS handshakes on Windows.</strong> Measured on Windows 11 (Schannel, .NET 10): a handshake fails inside the operating system&apos;s TLS stack when a peer&apos;s certificate is signed by an ML-DSA or composite CA, before the server&apos;s own check runs. Under such a CA mutual TLS, certificate sign-in and EST with a client certificate do not complete on that platform, and the console&apos;s Web TLS certificate should not be issued by it. The server&apos;s own check of such a chain is made in managed code and is the same on every platform. On Linux an instance served its console over an ML-DSA chain (see the Overview); mutual TLS and certificate sign-in there are unmeasured</li>
                     <li><strong>SCEP.</strong> SCEP needs a CA whose key is RSA and has no post-quantum path. A composite with an RSA half is refused like any other key that is not RSA. Use EST or CMP</li>
                     <li><strong>Windows autoenrollment with a composite key.</strong> The request Windows sends is a CMC message, which the new key signs as CMS, and no standard defines a composite signature in CMS. Such a request is refused with a fault that names the algorithm</li>
                 </ul>
@@ -539,6 +539,40 @@ export default function AdminUiGuide() {
                     algorithms of the CA certificate profile. Each refusal names the profile and the list to change.
                     A CA created before 0.4.7 also signs for a composite subject key only once its signing profile
                     lists the algorithm.
+                </p>
+                <h3 className="text-lg font-semibold text-ink mt-4 mb-2">ML-KEM encryption certificates</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    From 0.4.7 a certificate can certify an ML-KEM key (FIPS 203: ML-KEM-512, ML-KEM-768 or
+                    ML-KEM-1024), a post-quantum key that encrypts keys and does nothing else. It cannot sign, so it
+                    cannot be a CA, an OCSP or timestamp key, the Web TLS key or a sign-in credential, and no protocol
+                    enrolls one: ACME, EST, CMP, SCEP, Windows autoenrollment, cert-manager and the public enrollment
+                    page refuse it. It is requested on Request Certificate, in the console or with the API, with a key
+                    the CA generates; no CSR is made. Nothing offers it until an administrator ticks it under
+                    <strong> ML-KEM</strong> in a certificate profile&apos;s Keys and signatures (and in the signing
+                    profile&apos;s Allowed Algorithms, when that lists any). The profile must list keyEncipherment and no
+                    extended key usage that signs, such as serverAuth or clientAuth; otherwise it is not saved, and the
+                    refusal says what to change. The certificate carries keyEncipherment as its only key usage. The key
+                    is delivered once as a .pfx, as every key the CA generates. Reissue, bulk reissue and renewal with
+                    the same key work; automatic renewal with a new key skips such a certificate and records why.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    A requester can also certify an ML-KEM key they made themselves, from the self-service Request
+                    Certificate page (<strong>I Have an ML-KEM Key</strong>) or with POST /api/v1/user/requests/kem/challenge
+                    and POST /api/v1/user/requests/kem with the answer. Possession is proven by a challenge specific to ModularCA (no
+                    standard defines one outside CMP): the CA encapsulates a secret to the key and the requester answers
+                    with an HMAC under it, within ten minutes, once. The request records the proof as KemChallenge, holds
+                    no private key, and is approved and issued like any other, under the same profile rules. Only such a
+                    certificate, ML-KEM-768 or ML-KEM-1024, can receive a server-generated key encrypted to it (below).
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Wherever the one-time .pfx of a server-generated key is offered (the request form, My Requests, a
+                    request&apos;s page), the key can instead be taken encrypted to an ML-KEM-768 or ML-KEM-1024
+                    certificate the caller&apos;s own account holds, made from a key the caller proved by challenge: CMS
+                    AuthEnvelopedData with one KEM recipient (RFC 5083, RFC 9629, RFC 9936), holding the key as an RFC 5958
+                    key package. No password travels in the session. It is the same one delivery, with the same step-up MFA
+                    and the same HeldKeyDelivered audit record, which names the form and the recipient serial. ML-KEM-512, a
+                    key the CA generated, another account&apos;s certificate and a revoked or expired one are refused. The
+                    user guide describes the structure for those writing an opener; OpenSSL 3.5 does not open it.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mt-4 mb-2">Reissuing a CA&apos;s certificates</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1325,6 +1359,7 @@ sshd -t && systemctl reload ssh`}</pre>
                     <li><strong>Findings</strong> come from the compliance scan, a scheduled job that runs once a day unless you change it under Schedules. It looks at certificates that are neither revoked nor expired</li>
                     <li>A finding is one of: a weak key or a deprecated signature algorithm (Critical); a validity that is too long, a TLS server certificate with no SANs, or a certificate in its expiry warning with no renewal request (Warning); a wildcard name (Info)</li>
                     <li>From 0.4.7, when the Certificate Policy is enabled and has an Algorithm Sunset Rule, a certificate that stays valid after the sunset date of its algorithm gets the finding <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">OutlivesAlgorithmSunset</code> (Warning). It names the rule and the date, follows the rule when its date moves, and is resolved by the scan when no rule covers the certificate any more. With no sunset rule, nothing changes</li>
+                    <li>From 0.4.7, where the instance or a space is in PQC Only mode, a live certificate of that scope issued since the mode was turned on whose key, signature or recorded issuer path is not post-quantum gets the finding <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PqcOnlyBreach</code> (Critical) and raises an alert. The scan reads every key from the certificates themselves; the console&apos;s classical TLS certificate, issued from an infrastructure request under the Web TLS Certificate Profile, is the one exception. It should never be raised; it is resolved when the certificate is revoked or the scope leaves the mode</li>
                     <li>Filter the findings by severity and type. Resolve marks one as dealt with</li>
                     <li>The thresholds are on the Compliance Scan card of the Certificates tab of Settings: Enabled, Min RSA Key Size, Warn Over Validity Days and Deprecated Algorithms. The scan reports; it never blocks issuance</li>
                     <li>The same card has Score against public TLS validity. It changes the health score shown on Cert Inventory, not the findings here</li>
@@ -1354,6 +1389,7 @@ sshd -t && systemctl reload ssh`}</pre>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Four figures at the top: CAs, classical and post-quantum; live certificates, classical and post-quantum; classical certificates that expire in three years or later; and stored keys still wrapped with RSA-OAEP. A figure is amber when there is something to act on</li>
                     <li>A certificate counts as <strong>classical</strong> when its own key or the key of the CA that signed it is classical, and as <strong>post-quantum</strong> when both are ML-DSA, SLH-DSA or Composite ML-DSA. A composite is post-quantum with a classical half, and is named by both halves</li>
+                    <li><strong>PQC Only:</strong> the instance and each space, with whether the mode is on and since when. For a scope in the mode: the CAs it stops (a classical key, or a classical CA above them on their recorded chain) with their live certificates, the last expiry and the OCSP responder&apos;s expiry; the live classical certificates issued before the mode; and breaches, certificates issued in the mode that are not post-quantum. Breaches come from the compliance scan, which raises each as a critical finding with an alert, and are shown in red. The console&apos;s TLS certificate is listed as the one exception when its key is RSA or ECDSA; with an ML-DSA key it needs none. An instance set up in the mode (the setup wizard&apos;s PQC Only, or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CA.PqcOnly</code> in bootstrap.yaml) shows the instance in it since setup began and no stopped CA: setup makes the root and its OCSP responder and timestamp signer post-quantum</li>
                     <li><strong>Certificate Authorities:</strong> each CA with its key, what its own certificate is signed with, when it expires and how many live certificates it has issued. The system signing CA is marked</li>
                     <li><strong>Live Certificates by Key</strong> and <strong>by Signing Algorithm:</strong> certificates that are neither revoked nor expired, by when they expire: within 1 year, 1 to 3 years, beyond 3 years. A certificate&apos;s key algorithm is the one its request recorded; a certificate with no request on record, such as an adopted one, is listed as Not recorded</li>
                     <li><strong>Count certificates still valid after</strong> adds a column for a date you enter. Left empty, it uses the earliest sunset date of a classical algorithm, when the Certificate Policy sets one</li>
@@ -1598,15 +1634,16 @@ sshd -t && systemctl reload ssh`}</pre>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Current Web TLS Certificate</strong> shows its serial, subject, Subject Alternative Names, signing profile, key algorithm, validity and the days left</li>
                     <li><strong>Reissue Web TLS Certificate</strong> asks for the subject, the Subject Alternative Names (DNS names and IP addresses only), Validity in days, a Key Algorithm and the Signing Profile, which decides the issuing CA. It asks for step-up MFA</li>
-                    <li>The key can be ECDSA (P-256, P-384, P-521) or RSA (2048, 3072, 4096, 7680 or 8192 bits), and no other. This is the console&apos;s own server certificate: no browser accepts a post-quantum (ML-DSA, SLH-DSA) or Ed25519 server certificate, so one in service would lock every administrator out. The API refuses any other key with a 400, a Composite ML-DSA key included</li>
-                    <li>That rule is about the certificate&apos;s own key. The Signing Profile decides who signs it, and a CA whose chain has an ML-DSA, SLH-DSA or Composite ML-DSA signature should not: no browser validates such a chain. The server checks the new certificate in managed code and then tests whether its TLS stack can present it; where it cannot, the reissue fails and the current certificate stays in use</li>
+                    <li>The key can be ECDSA (P-256, P-384, P-521), RSA (2048, 3072, 4096, 7680 or 8192 bits) or ML-DSA (ML-DSA-44, ML-DSA-65, ML-DSA-87), and no other. This is the console&apos;s own server certificate. Only some browsers open the console over an ML-DSA certificate: Edge on Windows 11 was seen to, Firefox was not (the Overview gives the versions), and the page warns in amber when ML-DSA is chosen. SLH-DSA and Composite ML-DSA have not been tested in any browser, and browsers refuse an Ed25519 server certificate, so the API refuses those keys with a 400</li>
+                    <li>That rule is about the certificate&apos;s own key. The Signing Profile decides who signs it; under a CA whose chain has an ML-DSA signature only some browsers open the console, and none has been tested with an SLH-DSA or Composite ML-DSA chain. The server checks the new certificate in managed code and then tests whether its TLS stack can present it; for an ML-DSA key it presents it once in a test handshake over loopback. Where either fails, the reissue fails and the current certificate stays in use</li>
+                    <li>Locked out over an ML-DSA certificate: open the console in a browser that can, and reissue with ECDSA or RSA; or, on the host, move <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/api-tls.pfx</code> aside and restart. The instance then starts on a temporary certificate and issues a replacement with an ECDSA P-256 key, keeping the subject, the names and the lifetime</li>
                     <li>A reissue always makes a new key and revokes the earlier certificate as superseded. The running server takes the new certificate without a restart. If the reissue fails, the page shows the error and the current certificate stays in use</li>
                     <li>The new certificate is loaded with its key and checked before any file is written. The certificate file (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/api-tls.pfx</code>) is then replaced in one step, and the file it replaces is kept beside it as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">api-tls.pfx.bak</code>, with the two before that. A reissue that fails leaves the file, its password and the certificate in use as they were. The scheduled renewal and the certificate issued at start are written the same way</li>
                     <li>A reissue is checked against the certificate profile of the certificate in use (the Web TLS Certificate Profile: its key sizes, signature algorithms, usages and its maximum validity, 397 days as seeded) and against the signing profile you choose (its key algorithms, its extended key usages and the name constraints of its CA). No request profile applies to a reissue. The request profile named Web TLS (Internal) is used by setup alone, for the names typed in the wizard</li>
                     <li>The page warns when the name you are connected by is not among the Subject Alternative Names</li>
                     <li>The page does not take a certificate from another CA</li>
-                    <li>The instance also renews this certificate by itself, once it is within 30 days of its end, while it is the certificate the instance issued. A renewal keeps the subject and the names and makes a new key of the same algorithm and size as the certificate it replaces. It makes an ECDSA P-256 key only when that cannot be read, or when it is not RSA or ECDSA. If the profiles no longer allow that key, the renewal fails and administrators are notified</li>
-                    <li>No backup holds the certificate file. After a restore onto a new host the instance finds it missing at start and issues a replacement, with the subject, the names, the lifetime and the key algorithm and size of the last Web TLS certificate. As with a renewal, the key is ECDSA P-256 only when that cannot be read or is not RSA or ECDSA</li>
+                    <li>The instance also renews this certificate by itself, once it is within 30 days of its end, while it is the certificate the instance issued. A renewal keeps the subject and the names and makes a new key of the same algorithm and size as the certificate it replaces. It keeps an ML-DSA key at the same parameter set, and makes an ECDSA P-256 key only when the key cannot be read, or when it is not RSA, ECDSA or ML-DSA. If the profiles no longer allow that key, or the server cannot present the renewed certificate, the renewal fails, the current certificate stays in use and administrators are notified</li>
+                    <li>No backup holds the certificate file. After a restore onto a new host the instance finds it missing at start and issues a replacement, with the subject, the names, the lifetime and the key algorithm and size of the last Web TLS certificate. The key is ECDSA P-256 when that cannot be read or is not RSA or ECDSA: unlike a renewal, the replacement never keeps an ML-DSA key, since the new host may not be able to present one</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/webtls<br />

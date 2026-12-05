@@ -67,7 +67,9 @@ public static class EstClientCertValidator
     /// same rule: an EST-enabled CA is the certificate's direct issuer (or the certificate
     /// itself), and the certificate is usable for client authentication. Nothing above the EST CA
     /// is consulted there, and no cached CRL is read: <c>EstService</c> reads the certificate's
-    /// revocation from this instance's records before it enrolls anything.
+    /// revocation from this instance's records before it enrolls anything. A certificate over an
+    /// ML-KEM key is refused before any chain is built, with the reason in
+    /// <paramref name="engineFailure"/> (<see cref="ModularCA.Shared.Utils.KeyAlgorithmPolicy.ClientCertificateKeyRefusal"/>).
     /// </remarks>
     public static bool IsIssuedByEstCa(
         X509Certificate2? clientCert,
@@ -84,6 +86,10 @@ public static class EstClientCertValidator
         // the transport gate becomes decorative — with EstService's identity binding then
         // validating the certificate against its own forged contents.
         if (estCaCerts.Count == 0)
+            return false;
+
+        engineFailure = ModularCA.Shared.Utils.KeyAlgorithmPolicy.ClientCertificateKeyRefusal(clientCert);
+        if (engineFailure != null)
             return false;
 
         if (ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantumChain(clientCert, estCaCerts))

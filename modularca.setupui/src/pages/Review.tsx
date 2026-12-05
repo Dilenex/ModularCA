@@ -9,6 +9,7 @@ import { getCsrfToken } from '../utils/csrf';
 import { COMPOSITE_CA_WARNING } from '@shared/compositeMlDsa';
 import { POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf } from '@shared/keyFamily';
 import { defaultKeyFamilySummary, qualifyPqcAlgorithm, rootKeyRequest, rootKeySummary, showsConsoleCertificateWarning } from './rootKey';
+import { consoleKeyNotice, pqcOnlySummary } from './pqcOnlySetup';
 
 interface DatabaseConfig {
     rootHost: string;
@@ -75,6 +76,8 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
         setError(null);
 
         const payload = {
+            // PQC Only for the whole instance from setup; the server refuses what the mode refuses.
+            pqcOnly: rootCa.pqcOnly,
             organization: {
                 name: organization.orgName.trim(),
                 description: organization.orgDescription.trim() || undefined,
@@ -270,6 +273,7 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
                 {rootKey.keySize && <SummaryRow label="Key Size" value={rootKey.keySize} />}
                 <SummaryRow label="Validity" value={`${rootCa.validityYears} years`} />
                 <SummaryRow label="Default Key Family" value={defaultKeyFamilySummary(rootCa.defaultKeyFamily)} />
+                <SummaryRow label="PQC Only" value={pqcOnlySummary(rootCa.pqcOnly)} />
                 {rootKey.experimental && <p role="note" className="text-xs text-warn pt-1">{COMPOSITE_CA_WARNING}</p>}
                 {showsConsoleCertificateWarning(rootCa.keyAlgorithm, rootCa.defaultKeyFamily) && (
                     <p id="reviewConsoleCertificateWarning" role="note" className="text-xs text-warn pt-1">{POST_QUANTUM_ROOT_CONSOLE_WARNING}</p>
@@ -372,6 +376,13 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
                 {webTlsCertificate.country && <SummaryRow label="Country" value={webTlsCertificate.country} />}
                 <SummaryRow label="SANs" value={webTlsCertificate.sans.length > 0 ? webTlsCertificate.sans.join(', ') : '(none)'} />
                 <SummaryRow label="Validity" value={`${webTlsCertificate.validityDays} days`} />
+                <SummaryRow label="Key" value={qualifyPqcAlgorithm(webTlsCertificate.keyAlgorithm, webTlsCertificate.keySize)} />
+                {rootCa.pqcOnly && (
+                    <p id="reviewPqcOnlyConsoleNotice" role="note"
+                        className={consoleKeyNotice(webTlsCertificate.keyAlgorithm, false).severity === 'warning' ? 'text-xs text-warn pt-1' : 'text-xs text-info pt-1'}>
+                        {consoleKeyNotice(webTlsCertificate.keyAlgorithm, false).text}
+                    </p>
+                )}
             </SummaryCard>
 
             {/* Error banner */}

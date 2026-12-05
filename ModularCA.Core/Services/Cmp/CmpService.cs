@@ -2289,10 +2289,20 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     }
 
     /// <summary>
+    /// The refusal of a CMP request for an ML-KEM key, naming the routes that issue one. CMP
+    /// proves possession of a KEM key only by the encrypted-certificate route of RFC 9810, which
+    /// is not built.
+    /// </summary>
+    /// <param name="algorithm">The ML-KEM parameter set the request names.</param>
+    internal static string KemNotEnrolledByCmp(string algorithm)
+        => $"An {algorithm} key cannot sign, and CMP does not enroll ML-KEM keys yet. Request an ML-KEM certificate with a key the CA "
+           + "generates: in the console under Request Certificate (/user/request), or with POST /api/v1/user/requests/request-with-key.";
+
+    /// <summary>
     /// Maps a CertTemplate public key's algorithm OID to the algorithm and size the request row
     /// records. Static, and logging through the logger it is given rather than the service's, so
     /// the reading of a CertTemplate can be exercised without a service; see
-    /// <see cref="BuildSubmission"/>.
+    /// <see cref="BuildSubmission"/>. An ML-KEM key is refused with <see cref="KemNotEnrolledByCmp"/>.
     /// </summary>
     /// <param name="algOid">The SubjectPublicKeyInfo algorithm OID.</param>
     /// <param name="publicKeyInfo">The key itself, for the size or curve.</param>
@@ -2308,6 +2318,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
             "1.3.101.113" => ("Ed448", "456"),
             _ when KeyAlgorithmPolicy.PostQuantumOids.Contains(algOid) => (PostQuantumKeyName(publicKeyInfo, logger), "0"),
             _ when CompositeMlDsaAlgorithm.FindByOid(algOid) is { } composite => (CompositeKeyName(composite, publicKeyInfo, logger), "0"),
+            _ when ModularCA.Shared.Signing.Kem.MlKem.NameOfOid(algOid) is { } mlKem => throw new InvalidOperationException(KemNotEnrolledByCmp(mlKem)),
             _ => throw new InvalidOperationException($"Unsupported key algorithm OID '{algOid}' in CMP request")
         };
     }
@@ -2451,6 +2462,8 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     /// a public key they did not control. Caller receives a
     /// <see cref="FailBadPop"/> PKIFailureInfo so the wire-level failure matches the
     /// semantic reason (bad proof-of-possession) rather than a generic bad-request.
+    /// A template over an ML-KEM key is refused before any proof is looked at, with
+    /// <see cref="KemNotEnrolledByCmp"/>.
     /// </summary>
     /// <returns>
     /// Tuple of (Ok, Error, PkiFailureInfo). <c>PkiFailureInfo</c> is the RFC 4210
@@ -2461,6 +2474,11 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         CertReqMsg reqMsg, CertRequest certReq, CmpRequestContext reqCtx)
     {
         var popo = reqMsg.Pop;
+
+        // An ML-KEM key, whatever proof is offered: it cannot sign, and the encrypted-certificate
+        // proof is not built. The sentence names the routes that do issue one.
+        if (ModularCA.Shared.Signing.Kem.MlKem.NameOfOid(certReq.CertTemplate.PublicKey?.Algorithm.Algorithm.Id) is { } mlKem)
+            return (false, KemNotEnrolledByCmp(mlKem), FailBadPop);
 
         if (popo == null)
             return (false, "Missing proof-of-possession (POP) structure.", FailBadPop);

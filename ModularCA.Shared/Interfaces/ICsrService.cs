@@ -50,6 +50,33 @@ namespace ModularCA.Shared.Interfaces
         Task<GeneratedCsr> GenerateCsrAsync(CreateCsrRequest request, Guid userId);
 
         /// <summary>
+        /// Generates an ML-KEM key pair and stores a pending request for a certificate over it:
+        /// no PKCS#10 (the key cannot sign one), the key's SubjectPublicKeyInfo with
+        /// <c>ServerGenerated</c> as its proof of possession, and the private key held on the row
+        /// for one PKCS#12 delivery, as for any key the CA generates. Refused, before a key is made,
+        /// when the certificate profile does not list the parameter set by name, when its usages do
+        /// not fit a key that only enciphers, and on every check a request with a PKCS#10 meets.
+        /// </summary>
+        /// <returns>The request's id.</returns>
+        Task<Guid> GenerateKeyEstablishmentRequestAsync(KeyEstablishmentRequest request, Guid userId);
+
+        /// <summary>
+        /// Stores a pending request for a certificate over an ML-KEM key the holder made and proved
+        /// with the product's decapsulation challenge: no PKCS#10, the key's SubjectPublicKeyInfo
+        /// with <c>KemChallenge</c> as its proof of possession, and no private key held (the CA
+        /// never had it). The caller has checked the challenge; <paramref name="spendProof"/> spends
+        /// it once, after every check this request meets and before it is saved, and a false answer
+        /// (already spent) refuses the request. Refused as
+        /// <see cref="GenerateKeyEstablishmentRequestAsync"/> refuses, with the same remediation.
+        /// </summary>
+        /// <param name="request">The names and profiles; its key algorithm is taken from the key.</param>
+        /// <param name="subjectPublicKeyInfoDer">The holder's ML-KEM SubjectPublicKeyInfo, DER.</param>
+        /// <param name="userId">The requester.</param>
+        /// <param name="spendProof">Claims the challenge once; false when it was already claimed.</param>
+        /// <returns>The request's id.</returns>
+        Task<Guid> SubmitKeyEstablishmentRequestAsync(KeyEstablishmentRequest request, byte[] subjectPublicKeyInfoDer, Guid userId, Func<Task<bool>> spendProof);
+
+        /// <summary>
         /// Returns all pending (unapproved) certificate signing requests.
         /// When <paramref name="accessibleCaIds"/> is provided, results are filtered to only
         /// include CSRs whose signing profile's issuer certificate belongs to one of the

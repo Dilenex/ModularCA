@@ -6,6 +6,15 @@ namespace ModularCA.Shared.Models.Setup;
 /// </summary>
 public class SetupRequest
 {
+    /// <summary>
+    /// Whether the instance starts in PQC Only mode: <c>SecurityPolicy.PqcOnlySince</c> is set to
+    /// the time setup began, and setup seeds post-quantum lists. With it, an explicit
+    /// <c>rootCa.defaultKeyFamily</c> of <c>Classical</c>, a root key that is not post-quantum, a
+    /// Web TLS key that is neither post-quantum nor RSA or ECDSA, and SCEP or MSAE turned on are
+    /// refused, and a root key left out is ML-DSA-65. False (the default) changes nothing.
+    /// </summary>
+    public bool PqcOnly { get; set; }
+
     public SetupOrganization Organization { get; set; } = new();
     public SetupRootCa RootCa { get; set; } = new();
     public SetupAdmin Admin { get; set; } = new();
@@ -69,9 +78,31 @@ public class SetupRootCa
     /// What the instance pre-selects for keys from then on, written to
     /// <c>CertPolicy.DefaultKeyFamily</c> at the end of setup: <c>Classical</c> (the default) or
     /// <c>PostQuantum</c>. It also decides the root key when <see cref="Algorithm"/> is left out.
+    /// In a PQC Only setup a value left out is <c>PostQuantum</c> (<see cref="UsePostQuantumDefault"/>).
     /// </summary>
     [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
-    public ModularCA.Shared.Models.Config.DefaultKeyFamily DefaultKeyFamily { get; set; } = ModularCA.Shared.Models.Config.DefaultKeyFamily.Classical;
+    public ModularCA.Shared.Models.Config.DefaultKeyFamily DefaultKeyFamily
+    {
+        get => _defaultKeyFamily;
+        set { _defaultKeyFamily = value; _defaultKeyFamilyGiven = true; }
+    }
+    private ModularCA.Shared.Models.Config.DefaultKeyFamily _defaultKeyFamily = ModularCA.Shared.Models.Config.DefaultKeyFamily.Classical;
+    private bool _defaultKeyFamilyGiven;
+
+    /// <summary>Whether the request named <see cref="DefaultKeyFamily"/> rather than leaving it to its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool DefaultKeyFamilyGiven => _defaultKeyFamilyGiven;
+
+    /// <summary>
+    /// Makes <see cref="DefaultKeyFamily"/> <c>PostQuantum</c> when the request left it out, as a
+    /// PQC Only setup does; a value the request named is kept. The root key then defaults to
+    /// ML-DSA-65 when <see cref="Algorithm"/> is left out too.
+    /// </summary>
+    public void UsePostQuantumDefault()
+    {
+        if (!_defaultKeyFamilyGiven)
+            _defaultKeyFamily = ModularCA.Shared.Models.Config.DefaultKeyFamily.PostQuantum;
+    }
 
     /// <summary>
     /// Key size / parameter set. String-typed so it can carry the full range of algorithm

@@ -71,7 +71,7 @@ export const adminCsr: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Success confirmation.',
-        notes: 'The CSR must be signed by the key it asks to have certified. One that cannot be read (not a PKCS#10, or a public key that does not decode) is refused with 400 and code MCA-REQ-005; one whose signature does not verify with 400 and code MCA-REQ-001. Nothing is stored for either. From 0.4.7 the key may be a Composite ML-DSA key: both halves of the signature must verify, and the request is stored with the composite\'s name as its key algorithm and its signature algorithm. The signing profile and the certificate profile must list that name (400, code MCA-PRF-000, otherwise), and the smallest RSA size the certificate profile names applies to the RSA half of a composite.',
+        notes: 'The CSR must be signed by the key it asks to have certified. One that cannot be read (not a PKCS#10, or a public key that does not decode) is refused with 400 and code MCA-REQ-005; one whose signature does not verify with 400 and code MCA-REQ-001; one over an ML-KEM key, which cannot sign, with 400 and code MCA-REQ-006 (an ML-KEM certificate is requested with a key the CA generates, from POST /api/v1/admin/certificates/issue-with-key). Nothing is stored for any of them. From 0.4.7 the key may be a Composite ML-DSA key: both halves of the signature must verify, and the request is stored with the composite\'s name as its key algorithm and its signature algorithm. The signing profile and the certificate profile must list that name (400, code MCA-PRF-000, otherwise), and the smallest RSA size the certificate profile names applies to the RSA half of a composite.',
     },
     {
         method: 'POST',
@@ -174,6 +174,34 @@ export const adminCsr: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for export-cert, issued for the request id' },
         ],
         responseDescription: 'The PKCS#12 file (application/x-pkcs12).',
-        notes: 'For a request whose key pair the server generated. The key can be downloaded once. The caller also needs manage access to the issued certificate. Returns 404 if the request does not exist, its CA belongs to a space the caller cannot access, or the caller may not manage the certificate; 400 for a password the server refuses; 409 { error, outcome } when the certificate is not issued yet, the key was already delivered, or no key was ever held. Refused with 503 in DR mode. From 0.4.7 the form of the file follows the key. An ML-DSA, SLH-DSA or Composite ML-DSA key is written with PBES2 (PBKDF2 with HMAC-SHA-256, AES-256-CBC) for the key and the certificates and an HMAC-SHA-256 MAC, each with 200,000 iterations. Any other key is written as before, for readers that take nothing newer: 3DES for the key, 40-bit RC2 for the certificates and a SHA-1 MAC.',
+        notes: 'For a request whose key pair the server generated. The key can be downloaded once. The caller also needs manage access to the issued certificate. Returns 404 if the request does not exist, its CA belongs to a space the caller cannot access, or the caller may not manage the certificate; 400 for a password the server refuses; 409 { error, outcome } when the certificate is not issued yet, the key was already delivered, or no key was ever held. Refused with 503 in DR mode. From 0.4.7 the form of the file follows the key. An ML-DSA, SLH-DSA, ML-KEM or Composite ML-DSA key is written with PBES2 (PBKDF2 with HMAC-SHA-256, AES-256-CBC) for the key and the certificates and an HMAC-SHA-256 MAC, each with 200,000 iterations. Any other key is written as before, for readers that take nothing newer: 3DES for the key, 40-bit RC2 for the certificates and a SHA-1 MAC. From 0.4.7 the key can instead be taken encrypted to an ML-KEM certificate of the caller\'s own, from POST /api/v1/admin/requests/{id}/key-cms; the two are one delivery.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/requests/{id}/key-cms',
+        summary: 'Take the private key the CA held for an issued request, encrypted to an ML-KEM certificate the calling account holds, as CMS. The held key is deleted in the same step. Requires step-up MFA.',
+        auth: 'Authorize (CaOperator)',
+        category: 'Admin CSR',
+        requestBody: [
+            { name: 'recipientSerial', type: 'string', required: true, description: 'Serial of the caller\'s own ML-KEM-768 or ML-KEM-1024 certificate; GET /api/v1/admin/requests/kem-recipients lists them' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for export-cert, issued for the request id' },
+        ],
+        responseDescription: 'The CMS message (application/cms), DER, named {common name}-key.p7m.',
+        notes: 'Gated as POST /api/v1/admin/requests/{id}/pkcs12 is (404 for an unknown request, a CA outside the caller\'s spaces or a certificate the caller may not manage; 409 when not issued, already delivered or no key held; 503 in DR mode), and the same one delivery with the same audit record, naming the delivery form and the recipient serial. The recipient is always a certificate of the calling account\'s own: issued here to the caller\'s request for an ML-KEM-768 or ML-KEM-1024 key the caller made and proved by challenge, unrevoked, within validity, with keyEncipherment. Otherwise 400 { error, outcome: "RecipientRefused" } with the reason, and the key stays held. The message is described under POST /api/v1/user/requests/{id}/key-cms.',
+    },
+    {
+        method: 'GET',
+        path: '/api/v1/admin/requests/kem-recipients',
+        summary: 'List the calling account\'s own certificates a held key may be encrypted to.',
+        auth: 'Authorize (CaOperator)',
+        category: 'Admin CSR',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'Array of { serialNumber, subject, algorithm, notAfter }, latest expiry first.',
+        notes: 'The caller\'s own rows only, as GET /api/v1/user/requests/kem-recipients.',
     },
 ];

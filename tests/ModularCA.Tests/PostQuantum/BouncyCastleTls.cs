@@ -78,4 +78,24 @@ internal static class BouncyCastleTls
             return Signer(m_context, crypto, key, Chain(m_context, crypto, null, certificates));
         }
     }
+
+    /// <summary>
+    /// A TLS 1.3 server that presents <paramref name="certificates"/> (the leaf first) and signs
+    /// the handshake with the ML-DSA <paramref name="key"/> under <paramref name="scheme"/>
+    /// (<see cref="SignatureAndHashAlgorithm.mldsa65"/> for an ML-DSA-65 key). It stands in for a
+    /// server whose TLS stack can present an ML-DSA certificate, which the platform's is not on
+    /// every host.
+    /// </summary>
+    public sealed class MlDsaServer(IReadOnlyList<BcCertificate> certificates, AsymmetricKeyParameter key, SignatureAndHashAlgorithm scheme)
+        : DefaultTlsServer(new BcTlsCrypto(new SecureRandom()))
+    {
+        protected override ProtocolVersion[] GetSupportedVersions() => [ProtocolVersion.TLSv13];
+
+        public override TlsCredentials GetCredentials()
+        {
+            var crypto = (BcTlsCrypto)Crypto;
+            return new BcDefaultTlsCredentialedSigner(new TlsCryptoParameters(m_context), crypto, key,
+                Chain(m_context, crypto, null, certificates), scheme);
+        }
+    }
 }

@@ -54,12 +54,15 @@ describe('the default key family', () => {
 });
 
 describe('what is said about the default', () => {
-    it('warns, in the length a console notice may have, that the console needs a classical certificate from elsewhere', () => {
+    it('warns, in the length a console notice may have, that few browsers open the console under such a root, as measured', () => {
         expect(words(POST_QUANTUM_ROOT_CONSOLE_WARNING)).toBeGreaterThanOrEqual(20);
         expect(words(POST_QUANTUM_ROOT_CONSOLE_WARNING)).toBeLessThanOrEqual(40);
         expect(POST_QUANTUM_ROOT_CONSOLE_WARNING).toBe(
-            "With a post-quantum root, no browser can validate the console's own certificate, and on Windows certificate sign-in "
-            + 'and mutual TLS do not complete. A classical certificate for the console has to come from somewhere else.');
+            'With a post-quantum root, few browsers can open the console: Edge on Windows 11 did under an ML-DSA root, Firefox did not, '
+            + 'and SLH-DSA and composite roots are untested. On Windows, certificate sign-in and mutual TLS do not complete.');
+        // It claims nothing beyond the field report of December 2026.
+        for (const untested of ['Chrome', 'Safari', 'every browser', 'no browser'])
+            expect(POST_QUANTUM_ROOT_CONSOLE_WARNING).not.toContain(untested);
         // What issues that certificate is an open decision (roadmap Q1.6): the text names no source.
         for (const source of ['ACME', "Let's Encrypt", 'classical CA', 'operator-supplied', 'upload', 'import'])
             expect(POST_QUANTUM_ROOT_CONSOLE_WARNING.toLowerCase()).not.toContain(source.toLowerCase());

@@ -195,8 +195,9 @@ public static class CmcRequests
     /// The CMC wrapper must be signed by the key inside the PKCS#10. A signer certificate, when
     /// one is present, is not consulted: the proof that matters is possession of the key being
     /// certified, and a wrapper signed by anything else is either a renewal (not supported here)
-    /// or tampering. A PKCS#10 whose key does not decode, and one over a Composite ML-DSA key,
-    /// which no CMS signature can be made with, are refused as the request they are.
+    /// or tampering. A PKCS#10 whose key does not decode, one over a Composite ML-DSA key, which
+    /// no CMS signature can be made with, and one over an ML-KEM key, which signs nothing, are
+    /// refused as the request they are.
     /// </summary>
     private static void VerifyProofOfPossession(CmsSignedData signed, byte[] pkcs10Der)
     {
@@ -217,6 +218,11 @@ public static class CmcRequests
             throw new WstepMessages.WstepParseException(
                 $"The CMC request asks to certify a {composite.Algorithm.ProductName} key. A Composite ML-DSA key cannot sign a CMC request: "
                 + "no standard defines a composite signature in CMS. Enroll a composite key with a PKCS#10 over EST, CMP or ACME.");
+
+        if (publicKey is Org.BouncyCastle.Crypto.Parameters.MLKemPublicKeyParameters mlKem)
+            throw new WstepMessages.WstepParseException(
+                $"The CMC request asks to certify an {ModularCA.Shared.Signing.Kem.MlKem.NameOf(mlKem)} key, which cannot sign, so it cannot "
+                + "prove possession of it. Windows autoenrollment issues signature keys only.");
 
         var signers = signed.GetSignerInfos().GetSigners().Cast<SignerInformation>().ToList();
         if (signers.Count == 0)

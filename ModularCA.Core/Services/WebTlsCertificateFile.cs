@@ -154,8 +154,9 @@ public static class WebTlsCertificateFile
     /// the certificate chains to its issuing CA (the check the scheduled renewal always made;
     /// by the platform's chain engine, or by <see cref="ManagedChainValidator"/> when a
     /// certificate of the chain is post-quantum), and, for a post-quantum chain, that this
-    /// server's TLS stack can present the certificate (<see cref="ServerContextFor"/>). Nothing is
-    /// written.
+    /// server's TLS stack can present the certificate (<see cref="ServerContextFor"/>, which for a
+    /// post-quantum key of the certificate's own presents it in a test handshake over loopback).
+    /// Nothing is written.
     /// </summary>
     /// <param name="certificate">The certificate that was issued.</param>
     /// <param name="privateKey">Its private key.</param>
@@ -225,6 +226,13 @@ public static class WebTlsCertificateFile
     /// not know, or the platform holds its issuer in a store), this server cannot present the
     /// certificate at all: the context is null and <paramref name="failure"/> says so.
     /// </para>
+    /// <para>
+    /// A certificate whose own key is post-quantum (an ML-DSA console certificate) is then
+    /// presented once in a test handshake over loopback (<see cref="LoopbackHandshakeFailure"/>):
+    /// making the context does not use the key, and a TLS stack that makes it may still be unable
+    /// to sign a handshake with it, as on Windows, where every client is then refused. Where the
+    /// test handshake fails, the context is null and <paramref name="failure"/> says so.
+    /// </para>
     /// </summary>
     /// <param name="certificate">The certificate, with its private key.</param>
     /// <param name="issuers">The certificates above it that are known; they are read and not kept.</param>
@@ -234,17 +242,152 @@ public static class WebTlsCertificateFile
         ArgumentNullException.ThrowIfNull(certificate);
         ArgumentNullException.ThrowIfNull(issuers);
         failure = null;
+        SslStreamCertificateContext context;
         try
         {
             if (!PlatformChainBuild.IsPostQuantumChain(certificate, issuers))
                 return null;
-            return SslStreamCertificateContext.Create(certificate, additionalCertificates: null, offline: true);
+            context = SslStreamCertificateContext.Create(certificate, additionalCertificates: null, offline: true);
         }
         catch (CryptographicException ex)
         {
-            failure = $"The Web TLS certificate is issued under a post-quantum CA and this server's TLS stack cannot present it ({ex.Message.Trim().TrimEnd('.')}): "
+            failure = $"The Web TLS certificate has a post-quantum key or is issued under a post-quantum CA, and this server's TLS stack cannot present it ({ex.Message.Trim().TrimEnd('.')}): "
                 + "the operating system does not process an algorithm of its chain.";
             return null;
+        }
+
+        if (HasPostQuantumKey(certificate) && LoopbackHandshakeFailure(context) is { } handshake)
+        {
+            failure = $"The Web TLS certificate has a post-quantum key ({certificate.PublicKey.Oid.FriendlyName ?? certificate.PublicKey.Oid.Value}) "
+                + $"and this server's TLS stack cannot present it: a test handshake over loopback failed ({handshake.Trim().TrimEnd('.')}).";
+            return null;
+        }
+        return context;
+    }
+
+    /// <summary>
+    /// Whether the key <paramref name="certificate"/> certifies is post-quantum: pure ML-DSA or
+    /// SLH-DSA (<see cref="KeyAlgorithmPolicy.PostQuantumOids"/>) or Composite ML-DSA.
+    /// </summary>
+    internal static bool HasPostQuantumKey(X509Certificate2 certificate)
+    {
+        var oid = certificate.PublicKey.Oid.Value;
+        return oid != null && (KeyAlgorithmPolicy.PostQuantumOids.Contains(oid)
+            || ModularCA.Shared.Signing.Composite.CompositeMlDsaAlgorithm.FindByOid(oid) != null);
+    }
+
+    /// <summary>How long the test handshake of <see cref="LoopbackHandshakeFailure"/> may take before it counts as failed.</summary>
+    internal static readonly TimeSpan LoopbackHandshakeTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// One TLS 1.3 handshake over loopback: this server's TLS stack (<see cref="SslStream"/>, as the
+    /// HTTPS listener uses it) presents <paramref name="context"/>, and a BouncyCastle client that
+    /// offers the ML-DSA signature schemes as well as the classical ones, and accepts any
+    /// certificate, completes the handshake and reads one byte. The client is not the platform's,
+    /// so what is tested is whether this server can present the certificate, not whether this
+    /// host's own client would take it. Null when the handshake completed; otherwise what failed,
+    /// as a phrase.
+    /// </summary>
+    /// <param name="context">The context to present.</param>
+    internal static string? LoopbackHandshakeFailure(SslStreamCertificateContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        try
+        {
+            listener.Start();
+        }
+        catch (System.Net.Sockets.SocketException ex)
+        {
+            return $"no loopback port could be opened for it: {ex.Message}";
+        }
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        using var cancel = new CancellationTokenSource(LoopbackHandshakeTimeout);
+
+        var serving = Task.Run(async () =>
+        {
+            using var tcp = await listener.AcceptTcpClientAsync(cancel.Token);
+            await using var tls = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificateContext = context }, cancel.Token);
+            await tls.WriteAsync(new byte[] { 1 }, cancel.Token);
+            await tls.FlushAsync(cancel.Token);
+        }, cancel.Token);
+        var calling = Task.Run(() =>
+        {
+            var timeout = (int)LoopbackHandshakeTimeout.TotalMilliseconds;
+            using var tcp = new System.Net.Sockets.TcpClient { ReceiveTimeout = timeout, SendTimeout = timeout };
+            tcp.Connect(System.Net.IPAddress.Loopback, port);
+            var protocol = new Org.BouncyCastle.Tls.TlsClientProtocol(tcp.GetStream());
+            protocol.Connect(new LoopbackProbeClient());
+            if (protocol.Stream.ReadByte() != 1)
+                throw new IOException("the server closed the connection after the handshake");
+            protocol.Close();
+        }, cancel.Token);
+
+        try
+        {
+            if (!Task.WaitAll([serving, calling], LoopbackHandshakeTimeout + TimeSpan.FromSeconds(5)))
+            {
+                cancel.Cancel();
+                return "it did not complete in time";
+            }
+            return null;
+        }
+        catch (AggregateException ex)
+        {
+            cancel.Cancel();
+            // The server's reason first: the client's alert only echoes it.
+            var reasons = new[] { serving, calling }
+                .Where(t => t.IsFaulted)
+                .Select(t => Innermost(t.Exception!).Message.Trim().TrimEnd('.'))
+                .Where(m => m.Length > 0)
+                .Distinct();
+            var text = string.Join("; ", reasons);
+            return text.Length > 0 ? text : Innermost(ex).Message;
+        }
+    }
+
+    private static Exception Innermost(Exception exception)
+    {
+        var e = exception;
+        while (e.InnerException != null)
+            e = e.InnerException;
+        return e;
+    }
+
+    /// <summary>
+    /// The client of <see cref="LoopbackHandshakeFailure"/>: TLS 1.3, BouncyCastle's default
+    /// signature schemes with ML-DSA-44, ML-DSA-65 and ML-DSA-87 added, and any server
+    /// certificate accepted, since only whether the server can present it is tested.
+    /// </summary>
+    internal sealed class LoopbackProbeClient()
+        : Org.BouncyCastle.Tls.DefaultTlsClient(new Org.BouncyCastle.Tls.Crypto.Impl.BC.BcTlsCrypto(new Org.BouncyCastle.Security.SecureRandom()))
+    {
+        /// <inheritdoc />
+        protected override Org.BouncyCastle.Tls.ProtocolVersion[] GetSupportedVersions()
+            => [Org.BouncyCastle.Tls.ProtocolVersion.TLSv13];
+
+        /// <inheritdoc />
+        protected override IList<Org.BouncyCastle.Tls.SignatureAndHashAlgorithm> GetSupportedSignatureAlgorithms()
+        {
+            var schemes = new List<Org.BouncyCastle.Tls.SignatureAndHashAlgorithm>
+            {
+                Org.BouncyCastle.Tls.SignatureAndHashAlgorithm.mldsa44,
+                Org.BouncyCastle.Tls.SignatureAndHashAlgorithm.mldsa65,
+                Org.BouncyCastle.Tls.SignatureAndHashAlgorithm.mldsa87,
+            };
+            schemes.AddRange(base.GetSupportedSignatureAlgorithms().Where(s => !schemes.Contains(s)));
+            return schemes;
+        }
+
+        /// <inheritdoc />
+        public override Org.BouncyCastle.Tls.TlsAuthentication GetAuthentication() => new AnyServerCertificate();
+
+        private sealed class AnyServerCertificate : Org.BouncyCastle.Tls.TlsAuthentication
+        {
+            public void NotifyServerCertificate(Org.BouncyCastle.Tls.TlsServerCertificate serverCertificate) { }
+
+            public Org.BouncyCastle.Tls.TlsCredentials? GetClientCredentials(Org.BouncyCastle.Tls.CertificateRequest certificateRequest) => null;
         }
     }
 

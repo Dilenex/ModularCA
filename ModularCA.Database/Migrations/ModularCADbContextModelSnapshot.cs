@@ -1124,6 +1124,10 @@ namespace ModularCA.Database.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("ProofOfPossession")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<string>("RejectionReason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -1168,6 +1172,9 @@ namespace ModularCA.Database.Migrations
 
                     b.Property<string>("SubjectOverrides")
                         .HasColumnType("text");
+
+                    b.Property<byte[]>("SubjectPublicKeyInfo")
+                        .HasColumnType("bytea");
 
                     b.Property<DateTime>("SubmittedAt")
                         .HasColumnType("timestamp with time zone");
@@ -3226,6 +3233,9 @@ namespace ModularCA.Database.Migrations
                     b.Property<int>("MfaSessionTtlSeconds")
                         .HasColumnType("integer");
 
+                    b.Property<DateTime?>("PqcOnlySince")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<bool>("RequireKeyCeremony")
                         .HasColumnType("boolean");
 
@@ -3674,6 +3684,9 @@ namespace ModularCA.Database.Migrations
                         .IsRequired()
                         .HasMaxLength(255)
                         .HasColumnType("citext");
+
+                    b.Property<DateTime?>("PqcOnlySince")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("RequireKeyCeremony")
                         .HasColumnType("boolean");

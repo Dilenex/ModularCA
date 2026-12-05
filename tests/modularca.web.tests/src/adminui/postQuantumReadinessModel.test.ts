@@ -5,7 +5,10 @@ import {
     TEXT, algorithmLabel, caLongLivedClassical, caTags, familyLabel, formatCount, formatDay, instanceKeyAlgorithm, instanceKeyRows, isoDay,
     longLivedClassical, policyRuleLabels, policySentence, protocolState, readinessQuery, referenceHeader, referenceSentence, sealedSecretsSentence,
     storedKeyRows, summaryFigures, tlsSessionSummary, tlsSessionsSentence, wholeDate, type ReadinessReport, type TlsSession,
+    pqcOnlyBeforeModeText, pqcOnlyBreachNotices, pqcOnlyBreachRows, pqcOnlyBreachScanSentence, pqcOnlyC14, pqcOnlyConsoleCertificateText,
+    pqcOnlyScopeName, pqcOnlyScopeState, pqcOnlyStoppedReason, pqcOnlyStoppedRows, type PqcOnlyGroup, type PqcOnlyScope,
 } from '@adminui/pages/postQuantumReadinessModel';
+import { PQC_ONLY_N11 } from '@adminui/pages/pqcOnly';
 
 const words = (text: string): number => text.trim().split(/\s+/).length;
 const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
@@ -16,7 +19,7 @@ const counts = (total = 0, within1Year = 0, oneToThreeYears = 0, beyond3Years = 
 /** A whole-instance report, as the API writes one. */
 function report(over: Partial<ReadinessReport['summary']> = {}): ReadinessReport {
     return {
-        schemaVersion: 1,
+        schemaVersion: 2,
         generatedAt: '2026-12-03T12:00:00Z',
         scope: { visibility: 'instance', caId: null, spaceId: null },
         summary: {
@@ -106,12 +109,14 @@ describe('what is amber on the readiness page', () => {
         expect(caLongLivedClassical({ family: 'postQuantum', notAfter: '2049-01-01T00:00:00Z' }, three)).toBe(false);
     });
 
-    it('is never red, and uses no color class but the warning one', () => {
+    it('is red only where a certificate breaks PQC Only, and uses no other color class but the warning one', () => {
         const page = source('pages/PostQuantumReadiness.tsx');
-        expect(page).not.toMatch(/text-crit|bg-crit|border-crit/);
+        expect(page.match(/text-crit|bg-crit|border-crit/g)).toEqual(['text-crit']);
+        expect(page.match(/severity="error"/g)).toEqual(['severity="error"']);
+        expect(page).toContain("sc.breaches > 0 ? 'text-crit font-semibold'");
         expect(page).not.toMatch(/text-ok|bg-ok|bg-series|bg-info|text-info/);
         expect(page).not.toContain('dark:hover:text-gray-900');
-        expect(source('pages/postQuantumReadinessModel.ts')).not.toMatch(/crit|'error'/);
+        expect(source('pages/postQuantumReadinessModel.ts')).not.toMatch(/text-crit|bg-crit|'error'/);
     });
 });
 
@@ -259,8 +264,9 @@ describe('the length and the wording of what the readiness page itself says', ()
         }
         expect(words(TEXT.intro)).toBeLessThanOrEqual(40);
         const page = source('pages/PostQuantumReadiness.tsx');
-        expect(page.split('<DataTable<').length - 1).toBe(sections.length);
-        expect(page.split('<Section title={TEXT.').length - 1).toBe(sections.length);
+        // The PQC Only section adds one section with three tables of its own.
+        expect(page.split('<DataTable<').length - 1).toBe(sections.length + 3);
+        expect(page.split('<Section title={TEXT.').length - 1).toBe(sections.length + 1);
     });
 
     it('is spelled the American way', () => {
@@ -283,5 +289,75 @@ describe('the place of the readiness page in the console', () => {
         expect(source('App.tsx')).toContain('<Route path="/intel/post-quantum" element={<ProtectedRoute {...CERT_VIEW}><PostQuantumReadiness /></ProtectedRoute>} />');
         expect(source('components/TitleManager.tsx')).toContain("['/intel/post-quantum', 'Post-Quantum Readiness'],");
         expect(TEXT.title).toBe('Post-Quantum Readiness');
+    });
+});
+
+/** A scope of the PQC Only group. */
+function scope(over: Partial<PqcOnlyScope> = {}): PqcOnlyScope {
+    return {
+        spaceId: 'b', name: 'Lab', on: true, since: '2026-12-04T00:00:00Z', source: 'space', stoppedCaCount: 0, stoppedCas: [],
+        classicalBeforeMode: 0, classicalBeforeModeLastExpiry: null, breaches: 0, breachItems: [], ...over,
+    };
+}
+
+function group(scopes: PqcOnlyScope[]): PqcOnlyGroup {
+    return {
+        basis: '', anyOn: scopes.some((s) => s.on), scopes,
+        consoleCertificate: { certificateId: 'c', serialNumber: '01', subject: 'CN=console.example.test', key: 'ECDSA P-256', caName: 'Lab Issuing', notAfter: '2027-03-01T00:00:00Z', issuedInMode: true },
+        breachScan: { basis: '', enabled: true, lastRunAt: '2026-12-05T02:00:00Z' },
+    };
+}
+
+describe('the PQC Only group of the readiness page', () => {
+    it('says N13 and N11 as notices of 20 to 40 words, and C14 in red', () => {
+        for (const text of [TEXT.pqcOnly.n13, TEXT.pqcOnly.n11, pqcOnlyC14(3, scope()), pqcOnlyC14(1, scope({ spaceId: null }))]) {
+            expect(words(text), text).toBeGreaterThanOrEqual(20);
+            expect(words(text), text).toBeLessThanOrEqual(40);
+        }
+        expect(TEXT.pqcOnly.n11).toBe(PQC_ONLY_N11);
+        const page = source('pages/PostQuantumReadiness.tsx');
+        expect(page).toContain('<InlineNotice notice={TEXT.pqcOnly.n13} severity="info" />');
+        expect(page).toContain('<InlineNotice notice={TEXT.pqcOnly.n11} severity="info" />');
+        expect(page).toContain('<InlineNotice key={n.key} notice={n.text} severity="error" />');
+    });
+
+    it('words C14 as the design does, for one certificate and for many', () => {
+        expect(pqcOnlyC14(3, scope())).toBe("3 certificates issued in space 'Lab' since PQC Only was turned on are not post-quantum. This should not happen: report it, and revoke them unless you know why they exist.");
+        expect(pqcOnlyC14(1, scope({ spaceId: null }))).toBe('1 certificate issued in the instance since PQC Only was turned on is not post-quantum. This should not happen: report it, and revoke it unless you know why it exists.');
+    });
+
+    it('raises C14 only for a scope in the mode with breaches', () => {
+        const notices = pqcOnlyBreachNotices(group([scope({ spaceId: null, on: false, breaches: 2 }), scope({ breaches: 2 }), scope({ spaceId: 'c', breaches: 0 })]));
+        expect(notices.map((n) => n.key)).toEqual(['b']);
+        expect(pqcOnlyBreachNotices(undefined)).toEqual([]);
+    });
+
+    it('names each scope and its state', () => {
+        expect(pqcOnlyScopeName(scope({ spaceId: null, name: 'instance' }))).toBe('Instance');
+        expect(pqcOnlyScopeState(scope())).toBe('On since Dec 4, 2026');
+        expect(pqcOnlyScopeState(scope({ source: 'instance' }))).toBe('On since Dec 4, 2026 (instance)');
+        expect(pqcOnlyScopeState(scope({ spaceId: null, source: 'instance' }))).toBe('On since Dec 4, 2026');
+        expect(pqcOnlyScopeState(scope({ on: false, since: null }))).toBe('Off');
+        expect(pqcOnlyBeforeModeText(scope({ classicalBeforeMode: 1200, classicalBeforeModeLastExpiry: '2028-01-02T00:00:00Z' }))).toBe('1,200, the last expiring Jan 2, 2028');
+        expect(pqcOnlyBeforeModeText(scope())).toBe('None');
+        expect(pqcOnlyBeforeModeText(scope({ on: false }))).toBe('—');
+    });
+
+    it('lists the stopped CAs and the breaches of the scopes in the mode with their scope', () => {
+        const stopped = { caId: 'x', name: 'Old Root', stopped: 'classicalKey' as const, key: 'RSA 4096', classicalAbove: null, enabled: true,
+            notAfter: '2030-01-01T00:00:00Z', liveCertificates: 4, lastExpiry: '2027-01-01T00:00:00Z', ocspResponderNotAfter: null };
+        const breach = { certificateId: 'k', serialNumber: '0A', subject: 'CN=x', detectedAt: '2026-12-05T02:00:00Z', description: 'Issued ...' };
+        const g = group([scope({ stoppedCas: [stopped], breachItems: [breach], breaches: 1 }), scope({ spaceId: 'off', on: false, stoppedCas: [stopped] })]);
+        expect(pqcOnlyStoppedRows(g).map((r) => r.scope)).toEqual(['Lab']);
+        expect(pqcOnlyBreachRows(g).map((r) => r.key)).toEqual(['b-k']);
+        expect(pqcOnlyStoppedReason(stopped)).toBe('Classical key');
+        expect(pqcOnlyStoppedReason({ stopped: 'classicalChain', classicalAbove: 'CN=Old Root' })).toBe('Under a classical CA (CN=Old Root)');
+    });
+
+    it('says where the breaches come from and shows the console certificate', () => {
+        expect(pqcOnlyBreachScanSentence({ basis: '', enabled: true, lastRunAt: '2026-12-05T02:00:00Z' })).toBe('Breaches are found by the compliance scan, last run Dec 5, 2026.');
+        expect(pqcOnlyBreachScanSentence({ basis: '', enabled: true, lastRunAt: null })).toBe('Breaches are found by the compliance scan, which has not run yet.');
+        expect(pqcOnlyBreachScanSentence({ basis: '', enabled: false, lastRunAt: null })).toContain('switched off');
+        expect(pqcOnlyConsoleCertificateText(group([]).consoleCertificate!)).toBe('CN=console.example.test: ECDSA P-256 from Lab Issuing, expires Mar 1, 2027.');
     });
 });

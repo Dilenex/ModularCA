@@ -465,6 +465,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// or orders, or protocol audit records (<see cref="CaLabelRules.EnsureLabelChangeableAsync"/>,
         /// 409 <see cref="ErrorCodes.CaLabelLocked"/> naming them). A label once used is fixed for good.
         /// Making a CA the default clears the default on every other CA of the instance.
+        /// Enabling a CA whose key, or the key of a CA above it, is classical while its scope is in
+        /// PQC Only mode is allowed, and the answer carries an advisory in <c>advisories</c>: the CA
+        /// issues nothing new there (<see cref="PqcOnlyEnableAdvisoryAsync"/>).
         /// Requires step-up MFA verification.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
@@ -546,10 +549,13 @@ namespace ModularCA.API.Controllers.v1.Admin
                 ca.IsDefault = request.IsDefault.Value;
                 changes.Add("IsDefault");
             }
+            var advisories = new List<string>();
             if (request.IsEnabled.HasValue && request.IsEnabled.Value != ca.IsEnabled)
             {
                 ca.IsEnabled = request.IsEnabled.Value;
                 changes.Add("IsEnabled");
+                if (ca.IsEnabled && await PqcOnlyEnableAdvisoryAsync(ca) is string advisory)
+                    advisories.Add(advisory);
             }
 
             try
@@ -576,23 +582,63 @@ namespace ModularCA.API.Controllers.v1.Admin
                 message = changes.Count > 0 ? $"CA updated: {string.Join(", ", changes)}" : "No changes",
                 changes,
                 reissueRequired = false,
+                advisories,
             });
         }
+
+        /// <summary>
+        /// The advisory for enabling <paramref name="ca"/> while its scope is in PQC Only mode and its
+        /// key, or the key of a CA above it, is classical; null otherwise. Enabling is not refused:
+        /// the CA keeps publishing CRLs and answering OCSP, and issuance refuses what it would sign.
+        /// </summary>
+        private async Task<string?> PqcOnlyEnableAdvisoryAsync(ModularCA.Shared.Entities.CertificateAuthorityEntity ca)
+        {
+            if (ca.IsSshCa || ca.CertificateId is not Guid certificateId)
+                return null;
+            var guard = new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(_db);
+            if (await guard.InModeAsync([ca.SpaceId], HttpContext.RequestAborted) is not { Found: true })
+                return null;
+            var certificate = await _db.Certificates.AsNoTracking().FirstOrDefaultAsync(c => c.CertificateId == certificateId, HttpContext.RequestAborted);
+            if (certificate == null || await guard.ChainFindingAsync(certificate, HttpContext.RequestAborted) is null)
+                return null;
+            return PqcOnlyEnableAdvisory;
+        }
+
+        /// <summary>The advisory <see cref="UpdateCa"/> returns when a classical CA in a PQC Only scope is enabled.</summary>
+        public const string PqcOnlyEnableAdvisory =
+            "The CA is enabled, but its key or a CA above it is classical and its scope is PQC Only, so it issues nothing new. "
+            + "It still publishes CRLs and answers OCSP for the certificates it issued before.";
 
         /// <summary>
         /// The key a new CA gets when its request names none, and what the create form
         /// pre-selects: the instance's <c>CertPolicy.DefaultKeyFamily</c> (<c>Classical</c> or
         /// <c>PostQuantum</c>) with the key algorithm and size it stands for
         /// (<see cref="KeyFamilyDefaults.NewCaKey"/>). Open to any signed-in administrator, since a
-        /// space administrator creates CAs and cannot read the instance's settings.
+        /// space administrator creates CAs and cannot read the instance's settings. With
+        /// <paramref name="spaceId"/>, or <paramref name="scope"/> <c>instance</c>, the default for a CA of
+        /// that scope: post-quantum when the scope is in PQC Only mode, and <c>pqcOnly</c> true. A
+        /// space outside the caller's fence (<c>cert.view</c>) is answered as no scope, so nothing is
+        /// said about it.
         /// </summary>
+        /// <param name="spaceId">The space the new CA would belong to.</param>
+        /// <param name="scope"><c>instance</c> for an instance CA.</param>
         [HttpGet("key-defaults")]
         [Authorize]
-        public IActionResult GetKeyDefaults()
+        [RefuseQueryKey("tenantId", "spaceId")]
+        public async Task<IActionResult> GetKeyDefaults([FromQuery] Guid? spaceId = null, [FromQuery] string? scope = null)
         {
             var family = ModularCA.API.Services.InstanceKeyDefault.Of(HttpContext);
+            var pqcOnly = false;
+            var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+            var asked = spaceId != null || string.Equals(scope, ModularCA.Shared.Models.KeyCeremonyParameters.InstanceScope, StringComparison.OrdinalIgnoreCase);
+            if (asked && fence.Allows(spaceId))
+            {
+                pqcOnly = (await HttpContext.RequestServices.GetRequiredService<IEffectivePolicyResolver>().ResolveAsync(spaceId, HttpContext.RequestAborted)).IsPqcOnly;
+                if (pqcOnly)
+                    family = ModularCA.Shared.Models.Config.DefaultKeyFamily.PostQuantum;
+            }
             var (keyAlgorithm, keySize) = KeyFamilyDefaults.NewCaKey(family);
-            return Ok(new { defaultKeyFamily = family.ToString(), keyAlgorithm, keySize });
+            return Ok(new { defaultKeyFamily = family.ToString(), keyAlgorithm, keySize, pqcOnly });
         }
 
         /// <summary>
@@ -614,7 +660,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         {
             await _currentUser.EnsureLoadedAsync();
             if (_currentUser.User == null) return Unauthorized();
-            request.UseDefaultKeyWhenNoneNamed(ModularCA.API.Services.InstanceKeyDefault.Of(HttpContext));
+            request.UseDefaultKeyWhenNoneNamed(await ModularCA.API.Services.InstanceKeyDefault.ForScopeAsync(HttpContext, request.SpaceId, HttpContext.RequestAborted));
             if (ModularCA.Shared.Models.KeyCeremonyParameters.ScopeError(request.SpaceId, request.Scope) is string scopeError)
                 return BadRequest(new { error = scopeError });
 
@@ -1107,7 +1153,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         {
             await _currentUser.EnsureLoadedAsync();
             if (_currentUser.User == null) return Unauthorized();
-            request.UseDefaultKeyWhenNoneNamed(ModularCA.API.Services.InstanceKeyDefault.Of(HttpContext));
+            request.UseDefaultKeyWhenNoneNamed(await ModularCA.API.Services.InstanceKeyDefault.ForScopeAsync(HttpContext, request.SpaceId, HttpContext.RequestAborted));
             if (ModularCA.Shared.Models.KeyCeremonyParameters.ScopeError(request.SpaceId, request.Scope) is string scopeError)
                 return BadRequest(new { error = scopeError });
 

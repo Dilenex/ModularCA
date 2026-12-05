@@ -432,7 +432,6 @@ public class UserCertificateController(
         {
             Subject = subjectDn,
             SubjectAlternativeNames = sanJson,
-            CSR = originalRequest?.CSR ?? string.Empty,
             KeyAlgorithm = keyAlgorithm,
             KeySize = keySize,
             SignatureAlgorithm = signatureAlgorithm,
@@ -443,6 +442,8 @@ public class UserCertificateController(
             RequestorUserId = _currentUser.User.Id,
             RenewalOfCertificateId = certEntity.CertificateId
         };
+        // The same key again: the CSR, or the public key of an ML-KEM request.
+        CertificateRequestKey.CarryTo(originalRequest, renewalRequest);
         CertificateRequestLineage.CarryForward(originalRequest, renewalRequest, reusesCsr: true);
         renewalRequest.Status = await new RequestProfileEnforcement(_dbContext,
             HttpContext.RequestServices.GetRequiredService<IProfileResolutionService>()).InitialStatusAsync(renewalRequest.RequestProfileId);

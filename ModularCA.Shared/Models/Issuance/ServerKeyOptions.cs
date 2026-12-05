@@ -31,7 +31,12 @@ public sealed record ServerKeyRefusal(string Algorithm, string? KeySize, string 
 /// </param>
 /// <param name="DefaultKeyFamily">
 /// The instance's <c>CertPolicy.DefaultKeyFamily</c>, <c>Classical</c> or <c>PostQuantum</c>,
-/// which decides the order a form lists the keys in.
+/// which decides the order a form lists the keys in. <c>PostQuantum</c> whatever the instance's
+/// when <paramref name="PqcOnly"/> is true.
+/// </param>
+/// <param name="PqcOnly">
+/// Whether the signing profile's CA is in a scope in PQC Only mode: every classical key is among
+/// the refused ones.
 /// </param>
 public sealed record ServerKeyOptions(
     string SigningProfileName,
@@ -40,7 +45,8 @@ public sealed record ServerKeyOptions(
     List<ServerKeyRefusal> Refused,
     ProfilePairConstraints? Constraints = null,
     ServerKeyOption? Preferred = null,
-    string DefaultKeyFamily = "Classical");
+    string DefaultKeyFamily = "Classical",
+    bool PqcOnly = false);
 
 /// <summary>An extended key usage as a profile stores it, with the OID catalog's name for it.</summary>
 /// <param name="Value">The stored value: an OID, or a name from an older profile.</param>

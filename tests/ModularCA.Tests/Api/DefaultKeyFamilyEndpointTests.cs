@@ -67,7 +67,10 @@ public sealed class DefaultKeyFamilyEndpointTests
 
     private static async Task<IActionResult> Invoke(object controller, string action, params object?[] args)
     {
-        var result = controller.GetType().GetMethod(action, BindingFlags.Instance | BindingFlags.Public)!.Invoke(controller, args)!;
+        var method = controller.GetType().GetMethod(action, BindingFlags.Instance | BindingFlags.Public)!;
+        // Optional parameters the call leaves out take their defaults.
+        var padded = args.Concat(Enumerable.Repeat(Type.Missing, Math.Max(0, method.GetParameters().Length - args.Length))).ToArray();
+        var result = method.Invoke(controller, BindingFlags.OptionalParamBinding, null, padded, null)!;
         return result is Task<IActionResult> task ? await task : (IActionResult)result;
     }
 
@@ -269,11 +272,11 @@ public sealed class DefaultKeyFamilyEndpointTests
         var w = new SingleAdminWorld();
 
         var classical = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(await Invoke(CaController(w, null), "GetKeyDefaults")).Value);
-        Assert.Equal("""{"defaultKeyFamily":"Classical","keyAlgorithm":"ECDSA","keySize":384}""", classical);
+        Assert.Equal("""{"defaultKeyFamily":"Classical","keyAlgorithm":"ECDSA","keySize":384,"pqcOnly":false}""", classical);
 
         var config = new SystemConfig { CertPolicy = { DefaultKeyFamily = DefaultKeyFamily.PostQuantum } };
         var postQuantum = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(await Invoke(CaController(w, config), "GetKeyDefaults")).Value);
-        Assert.Equal("""{"defaultKeyFamily":"PostQuantum","keyAlgorithm":"ML-DSA-65","keySize":0}""", postQuantum);
+        Assert.Equal("""{"defaultKeyFamily":"PostQuantum","keyAlgorithm":"ML-DSA-65","keySize":0,"pqcOnly":false}""", postQuantum);
 
         // Read on every request: a saved change applies to the next one.
         config.CertPolicy.DefaultKeyFamily = DefaultKeyFamily.Classical;

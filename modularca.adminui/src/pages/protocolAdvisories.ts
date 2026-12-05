@@ -100,6 +100,16 @@ export function advisoriesOf(config: any): ProtocolAdvisory[] {
     return Array.isArray(config?.advisories) ? (config.advisories as ProtocolAdvisory[]) : [];
 }
 
+/**
+ * The reason the server gives for MSAE on a post-quantum CA in a PQC Only scope: Windows clients
+ * that enroll with RSA or ECDSA keys are refused, but a template that asks for a post-quantum key
+ * still enrolls. An advisory, not a reason the protocol cannot run.
+ */
+export const PQC_ONLY_MSAE_ADVISORY = 'PqcOnlyMsaeClassicalKeys';
+
+/** Whether an advisory stops the protocol on its CA; the PQC Only MSAE advisory does not. */
+export const isBlockingAdvisory = (advisory: ProtocolAdvisory): boolean => advisory.reason !== PQC_ONLY_MSAE_ADVISORY;
+
 /** The reason the server gives for an OCSP responder that cannot sign; the OCSP Responders card reports it. */
 export const OCSP_RESPONDER_UNUSABLE = 'OcspResponderUnusable';
 
@@ -116,7 +126,7 @@ export function protocolFindings(hierarchy: any[]): ProtocolFinding[] {
             for (const config of ca?.protocolConfigs || []) {
                 if (!config?.enabled) continue;
                 for (const advisory of advisoriesOf(config)) {
-                    if (advisory.reason === OCSP_RESPONDER_UNUSABLE) continue;
+                    if (advisory.reason === OCSP_RESPONDER_UNUSABLE || !isBlockingAdvisory(advisory)) continue;
                     found.push({ caId: ca.id, caName: ca.name || ca.label || ca.id, protocol: config.protocol, advisory });
                 }
             }

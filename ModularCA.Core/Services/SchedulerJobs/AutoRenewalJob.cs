@@ -82,6 +82,14 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
     /// <inheritdoc />
     public override string Name => "AutoRenewal";
 
+    /// <summary>The audit action of a certificate the job did not renew because its ML-KEM key would have had to change.</summary>
+    public const string KemRotationSkippedAction = "AutoRenewal.SkippedKeyEstablishmentKey";
+
+    /// <summary>Why: the reason the audit record gives.</summary>
+    public const string KemRotationSkippedReason =
+        "Renewal with a new key is not done for an ML-KEM certificate: the CA would generate a key it has no way to deliver. "
+        + "Renew it with the same key (turn off RequireKeyRotation, or renew it under My Certificates), or request a new certificate.";
+
     /// <summary>
     /// Cron expression for the auto-renewal sweep. Returns <see cref="string.Empty"/> when
     /// auto-renewal is disabled, which the base <see cref="SingletonCronJob.TickAsync"/>
@@ -166,6 +174,9 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
     /// to copy subject DN, SANs, cert profile, and signing profile. Creates a new CSR
     /// entity with <see cref="CertRequestEntity.RenewalOfCertificateId"/> set. If auto-approve
     /// is enabled and the profile does not require approval, issues the certificate immediately.
+    /// A renewal with the same key carries the original's key, PKCS#10 or ML-KEM public key
+    /// (<see cref="CertificateRequestKey.CarryTo"/>); one with a new key skips an ML-KEM
+    /// certificate and audits <see cref="KemRotationSkippedAction"/> with the reason.
     /// </summary>
     /// <param name="cert">The certificate entity approaching expiration.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -209,6 +220,22 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
             // stored for.
             var rekey = _config.AutoRenewal.RequireKeyRotation;
 
+            // A new key for an ML-KEM certificate would be one the CA generated and then lost:
+            // nothing here hands a key over. Skipped, with the reason on the record.
+            if (rekey && originalRequest != null && CertificateRequestKey.Read(originalRequest).IsKeyEstablishmentOnly)
+            {
+                _logger.LogInformation(
+                    "AutoRenewalJob: skipping cert {Serial}: an {Algorithm} key is not renewed with a new key", cert.SerialNumber, keyAlgorithm);
+                await _audit.LogAsync(
+                    KemRotationSkippedAction,
+                    actorUserId: null,
+                    actorUsername: "system/auto-renewal",
+                    targetEntityType: "Certificate",
+                    targetEntityId: cert.SerialNumber,
+                    details: new { OriginalSerial = cert.SerialNumber, cert.SubjectDN, KeyAlgorithm = keyAlgorithm, Reason = KemRotationSkippedReason });
+                return;
+            }
+
             CertRequestEntity renewalRequest;
             if (rekey)
             {
@@ -239,7 +266,6 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                 {
                     Subject = subjectDn,
                     SubjectAlternativeNames = sanJson,
-                    CSR = originalRequest?.CSR ?? string.Empty,
                     KeyAlgorithm = keyAlgorithm,
                     KeySize = keySize,
                     SignatureAlgorithm = signatureAlgorithm,
@@ -249,6 +275,8 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                     SigningProfileId = signingProfileId.Value,
                     RenewalOfCertificateId = cert.CertificateId
                 };
+                // The same key again: the CSR, or the public key of an ML-KEM request.
+                CertificateRequestKey.CarryTo(originalRequest, renewalRequest);
                 CertificateRequestLineage.CarryForward(originalRequest, renewalRequest, reusesCsr: true);
 
                 _db.CertificateRequests.Add(renewalRequest);

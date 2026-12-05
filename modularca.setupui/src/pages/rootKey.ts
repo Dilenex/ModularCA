@@ -36,8 +36,8 @@ const ROOT_KEY_FAMILIES: readonly { value: KeyAlgorithm; label: string }[] = [
     { value: 'ECDSA', label: 'ECDSA (recommended)' },
     { value: 'RSA', label: 'RSA' },
     { value: 'Ed25519', label: 'Ed25519 (not trusted by browsers as a root)' },
-    { value: 'ML-DSA', label: 'ML-DSA (FIPS 204 — Post-Quantum, no browser support)' },
-    { value: 'SLH-DSA', label: 'SLH-DSA (FIPS 205 — Post-Quantum, no browser support)' },
+    { value: 'ML-DSA', label: 'ML-DSA (FIPS 204 — Post-Quantum, few browsers)' },
+    { value: 'SLH-DSA', label: 'SLH-DSA (FIPS 205 — Post-Quantum, untested in browsers)' },
     { value: COMPOSITE_FAMILY, label: COMPOSITE_FAMILY_LABEL },
 ];
 
@@ -93,7 +93,7 @@ export function defaultRootKeyVariant(family: KeyAlgorithm): string {
     }
 }
 
-/** Whether the family is a post-quantum one, which no browser accepts as a root. */
+/** Whether the family is a post-quantum one, which few browsers accept as a root (ML-DSA) or none has been tested with (SLH-DSA, composite). */
 export const isPostQuantumRoot = (family: string): boolean =>
     family === 'ML-DSA' || family === 'SLH-DSA' || family === COMPOSITE_FAMILY;
 

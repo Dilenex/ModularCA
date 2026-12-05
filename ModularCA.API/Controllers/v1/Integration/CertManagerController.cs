@@ -60,6 +60,8 @@ public class CertManagerController : ControllerBase
     /// Signs a CSR submitted by cert-manager. Decodes the base64-encoded PEM CSR,
     /// validates it against the specified (or default) certificate and signing profiles,
     /// issues the certificate, and returns the signed certificate and CA chain in base64 PEM format.
+    /// A PQC Only refusal (a key or a CA chain that is not post-quantum) is 400 with its
+    /// <c>MCA-POL</c> code; any other issuance failure stays 500.
     /// </summary>
     /// <param name="request">The signing request containing the CSR and metadata.</param>
     /// <returns>The signed certificate and CA certificate in base64 PEM format.</returns>
@@ -97,6 +99,11 @@ public class CertManagerController : ControllerBase
         try
         {
             parsedCsr = CertificateUtil.ParseCsr(csrPem);
+        }
+        catch (ModularCA.Shared.Errors.InvalidRequestException ex) when (ex.Code == ModularCA.Shared.Errors.ErrorCodes.CsrKeyCannotSign)
+        {
+            _logger.LogWarning("cert-manager sign request asked to certify a key that cannot sign: {Reason}", ex.Message);
+            return BadRequest(new { error = "Invalid CSR. It asks to certify an ML-KEM key, which cannot sign; cert-manager issues certificates for signature keys only.", code = ex.Code });
         }
         catch (Exception ex)
         {
@@ -173,6 +180,22 @@ public class CertManagerController : ControllerBase
             var issuanceResult = await _issuanceService.IssueCertificateAsync(
                 csrEntity.Id, notBefore, notAfter);
             certPem = issuanceResult.Pem;
+        }
+        catch (ModularCA.Shared.Errors.CertificatePolicyViolationException ex)
+            when (ModularCA.Core.Services.PqcOnly.PqcOnlyGuard.IsPqcOnlyRefusal(ex))
+        {
+            // A refusal the issuer can act on, so it is a 400 with its code, not the 500 of a failure.
+            _logger.LogWarning(ex, "cert-manager certificate issuance refused by PQC Only for CSR {CsrId}", csrEntity.Id);
+            await _audit.LogAsync(AuditActionType.CertManagerSignFailed, null, Caller.Actor("cert-manager"),
+                "CertificateRequest", csrEntity.Id.ToString(),
+                new { Subject = parsedCsr.SubjectName, Namespace = request.Namespace, Name = request.Name, Error = "Refused by PQC Only" },
+                sourceIp, success: false, errorMessage: ex.Message);
+            return BadRequest(new
+            {
+                error = "Certificate issuance refused: this CA issues only post-quantum certificates (PQC Only), and the request's key "
+                    + "or the CA's chain is not post-quantum. Use an ML-DSA, SLH-DSA or Composite ML-DSA key, or another issuer.",
+                code = ex.Code,
+            });
         }
         catch (Exception ex)
         {

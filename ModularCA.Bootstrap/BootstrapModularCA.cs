@@ -395,7 +395,13 @@ public class BootstrapModularCA
     /// A bootstrap.yaml with an empty required section, or a claim token hash that is not a SHA-256,
     /// is refused before anything is changed
     /// (<see cref="BootstrapInputSections.EnsureBootstrapSectionsPresent"/>,
-    /// <see cref="BootstrapInputSections.EnsureClaimTokenUsable"/>). The first administrator's
+    /// <see cref="BootstrapInputSections.EnsureClaimTokenUsable"/>), as is an <c>HttpsApi.KeyAlgorithm</c>
+    /// the console certificate may not have (<see cref="PqcOnlySetup.EnsureBootstrapWebTlsKeyUsable"/>), which is
+    /// otherwise the key the first start issues it with, and with <c>CA.PqcOnly</c> anything the mode
+    /// refuses (<see cref="PqcOnlySetup.EnsureBootstrapAdmitted"/>). In the mode the profiles get the
+    /// lists of <see cref="SetupAlgorithmLists.PqcOnly"/>, the SCEP request profile and protocol row are
+    /// not seeded, MSAE's row starts off, the encryption profiles are seeded, and the instance's
+    /// <c>PqcOnlySince</c> is the time the bootstrap began (<see cref="PqcOnlySetup.ApplyMode"/>). The first administrator's
     /// password is never printed: it is claimed with a token, or left in an owner-only file
     /// (<see cref="BootstrapProfileSeeder.CreateInitialUser"/>). A claim is recorded in the audit database once
     /// the configuration is written (<see cref="InitialAdminClaimAudit.RecordAsync"/>), and the
@@ -425,12 +431,16 @@ public class BootstrapModularCA
             BootstrapServiceUrlBuilder.EnsurePublicDomainUsable(bootstrapConfig.HttpsApi.PublicDomain);
             BootstrapInputSections.EnsureClaimTokenUsable(bootstrapConfig.Administration);
             BootstrapInputSections.EnsureHubTokenUsable(bootstrapConfig.Hub);
+            PqcOnlySetup.EnsureBootstrapWebTlsKeyUsable(bootstrapConfig.HttpsApi);
+            PqcOnlySetup.EnsureBootstrapAdmitted(bootstrapConfig);
         }
         catch (ModularCA.Shared.Errors.RequestValidationException ex)
         {
-            Console.WriteLine($"❌ Bootstrap refused before any change was made: {ex.Message}");
+            Console.WriteLine($"❌ Bootstrap refused before any change was made: {ex.Message} {ex.Remediation}".TrimEnd());
             return 1;
         }
+        var pqcOnly = bootstrapConfig.CA.PqcOnly;
+        var lists = SetupAlgorithmLists.For(pqcOnly);
 
         var setupDbPath = Path.Combine(configDir, "setup-database.yaml");
         var setupDbConfig = YamlSetupDatabaseLoader.Load(setupDbPath);
@@ -467,6 +477,8 @@ public class BootstrapModularCA
         BootstrapDatabaseSetup.ApplySchemasAsync(databases, Console.WriteLine).GetAwaiter().GetResult();
 
         using var dbContext = CreateDbContext(PostgresConnection.Build(databases.App));
+        // The start of PQC Only, when asked for: before any certificate exists, so every one setup makes is in the period.
+        var setupStartedAt = DateTime.UtcNow;
 
         // === Spaces (must precede CA and group creation) ===
         var orgSpace = EnsureBootstrapSpaces(
@@ -506,13 +518,9 @@ public class BootstrapModularCA
         var RootCaStandardOidsJson = BootstrapProfileSeeder.SetupAllowedStandardOidsJson(rootCaCertificateStandardOids, dbContext);
         var RootCaExtendedOidsJson = BootstrapProfileSeeder.SetupAllowedExtendedOidsJson(rootCaCertificateExtendedOids, dbContext);
 
-        var KeyAlgorithms = KeyAlgorithmPolicy.SeededKeyAlgorithms;
-        var KeySizes = KeyAlgorithmPolicy.SeededKeySizes;
-        var SignatureAlgorithms = KeyAlgorithmPolicy.SeededSignatureAlgorithms;
-
-        var KeyAlgorithmsJson = JsonSerializer.Serialize(KeyAlgorithms);
-        var KeySizesJson = JsonSerializer.Serialize(KeySizes);
-        var SignatureAlgorithmsJson = JsonSerializer.Serialize(SignatureAlgorithms);
+        var KeyAlgorithmsJson = JsonSerializer.Serialize(lists.CaKeys);
+        var KeySizesJson = JsonSerializer.Serialize(lists.CaKeySizes);
+        var SignatureAlgorithmsJson = JsonSerializer.Serialize(lists.Signatures);
 
         // === CA Certificate Profile & Signing Profile ===
         // The CA cert profile governs CA certificates, so it takes the CA-certificate lists, not
@@ -541,7 +549,7 @@ public class BootstrapModularCA
         var caCn = bootstrapConfig.CA.Subject.CN ?? "ModularCA";
         var signingProfileName = $"{caCn} Signing Profile";
         BootstrapProfileSeeder.CreateSigningProfile(dbContext, signingProfileName, $"Default signing profile for {caCn}",
-            null, KeyAlgorithmsJson, CertExtendedOidsJson);
+            null, JsonSerializer.Serialize(lists.RootSigningKeys), CertExtendedOidsJson);
         var signingProfile = BootstrapProfileSeeder.GetSigningProfileFromDb(dbContext, signingProfileName);
         BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, caCertProfile, signingProfile);
         var theOUs = bootstrapConfig.CA.Subject.OU != null ? string.Join(",", bootstrapConfig.CA.Subject.OU) : string.Empty;
@@ -676,19 +684,19 @@ public class BootstrapModularCA
         // seeded SLH-DSA set signs under this profile.
         BootstrapProfileSeeder.CreateCertProfile(dbContext, "Main Certificate Profile", "Default cert profile for non-CA certificates",
             allowedCertStandardOids, allowedCertExtendedOids, false, false,
-            JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms), KeySizesJson, SignatureAlgorithmsJson, "P47D", "P397D");
+            JsonSerializer.Serialize(lists.EndEntityKeys), JsonSerializer.Serialize(lists.EndEntityKeySizes), SignatureAlgorithmsJson, "P47D", "P397D");
         var nonCaCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "Main Certificate Profile");
         BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, nonCaCertProfile, signingProfile);
 
         // Seed infrastructure cert profiles (TSA, OCSP) and link to signing profile
-        BootstrapProfileSeeder.SeedInfrastructureCertProfiles(dbContext);
+        BootstrapProfileSeeder.SeedInfrastructureCertProfiles(dbContext, lists);
         var tsaCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "TSA Certificate Profile");
         var ocspCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "OCSP Responder Certificate Profile");
         var webTlsCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "Web TLS Certificate Profile");
         BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, tsaCertProfile, signingProfile);
         BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, ocspCertProfile, signingProfile);
         BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, webTlsCertProfile, signingProfile);
-        BootstrapProfileSeeder.SeedStandardCertProfiles(dbContext, signingProfile);
+        BootstrapProfileSeeder.SeedStandardCertProfiles(dbContext, signingProfile, lists);
 
         BootstrapProfileSeeder.AddFeatureFlagsToDb(dbContext, defaultFlags);
 
@@ -729,9 +737,11 @@ public class BootstrapModularCA
         dbContext.SaveChanges();
 
         // === Seed request profiles and per-CA protocol configs ===
-        var requestProfiles = BootstrapProfileSeeder.SeedDefaultRequestProfiles(dbContext);
+        var requestProfiles = BootstrapProfileSeeder.SeedDefaultRequestProfiles(dbContext, pqcOnly);
+        if (pqcOnly)
+            BootstrapProfileSeeder.SeedEncryptionProfiles(dbContext, signingProfile);
         BootstrapProfileSeeder.SeedProtocolConfigs(dbContext, caCertCaEntity, signingProfile, nonCaCertProfile, requestProfiles,
-            features.ACME && (bootstrapConfig.Acme?.AllowPrivateAddressValidation ?? false));
+            features.ACME && (bootstrapConfig.Acme?.AllowPrivateAddressValidation ?? false), pqcOnly);
         // System CA: every protocol hardcoded disabled. Belt-and-suspenders alongside
         // ReservedCaLabelGuardMiddleware; even if the guard is lifted, the DB row says "off".
         BootstrapProfileSeeder.SeedSystemCaProtocolConfigs(dbContext, sysCertCaEntity);
@@ -768,6 +778,7 @@ public class BootstrapModularCA
         BootstrapProfileSeeder.SeedPasswordPolicy(dbContext);
         BootstrapProfileSeeder.SeedSecurityPolicy(dbContext);
         ApplyAdministratorChoice(dbContext, orgSpace, bootstrapConfig.Administration?.MultipleAdministrators);
+        PqcOnlySetup.ApplyMode(dbContext, pqcOnly, setupStartedAt);
 
         // === IP Whitelist defaults ===
         // This call was missing from the CLI path while the setup wizard has always made it,
@@ -828,7 +839,9 @@ public class BootstrapModularCA
             network: null,
             pendingSubjectDn: pendingSubjectDn,
             pendingSans: pendingSans,
-            pendingValidityDays: pendingValidityDays);
+            pendingValidityDays: pendingValidityDays,
+            pendingKeyAlgorithm: httpsApi.KeyAlgorithm,
+            pendingKeySize: httpsApi.KeyAlgorithm is { } webTlsKey ? PqcOnlySetup.WebTlsKeySize(webTlsKey, httpsApi.KeySize) : null);
 
         // === Write db.yaml with generated app credentials ===
         // The same instances bootstrap just connected with, TLS mode normalised by ProvisionAsync,

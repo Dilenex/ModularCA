@@ -20,8 +20,9 @@ import {
     COMPOSITE_FAMILY, COMPOSITE_HIGH_COMPUTE_NOTICE, CONSOLE_COMPOSITE_ALGORITHMS,
     compositeDescription, compositeOptionLabel, isCompositeMlDsa, isHighComputeComposite,
 } from '@shared/compositeMlDsa';
+import { ML_KEM_ALGORITHMS, ML_KEM_FAMILY, mlKemVariant } from '@shared/mlKem';
 
-export type FamilyId = 'RSA' | 'ECDSA' | 'EdDSA' | 'ML-DSA' | 'SLH-DSA' | typeof COMPOSITE_FAMILY;
+export type FamilyId = 'RSA' | 'ECDSA' | 'EdDSA' | 'ML-DSA' | 'SLH-DSA' | typeof COMPOSITE_FAMILY | typeof ML_KEM_FAMILY;
 
 export interface KeyFamily {
     id: FamilyId;
@@ -40,6 +41,12 @@ export interface KeyFamily {
     postQuantum?: boolean;
     /** Composite ML-DSA: offered, and labeled as not yet something clients validate. */
     experimental?: boolean;
+    /**
+     * ML-KEM: a key that establishes a secret and signs nothing, so it has no signature algorithm
+     * and no size. An empty (unrestricted) list does not stand for it on the server: it is allowed
+     * only where it is ticked.
+     */
+    keyEstablishment?: boolean;
 }
 
 // The ...andMGF1 entries are RSASSA-PSS. They are NOT optional extras: CertPolicy
@@ -84,22 +91,35 @@ export const KEY_FAMILIES: readonly KeyFamily[] = [
         variantLabels: Object.fromEntries(CONSOLE_COMPOSITE_ALGORITHMS.map((a) => [a, compositeOptionLabel(a)])),
         sizes: [], signatures: CONSOLE_COMPOSITE_ALGORITHMS, postQuantum: true, experimental: true,
     },
+    {
+        // ML-KEM (FIPS 203): key establishment only. No signature, no size, never seeded; the
+        // server allows it only where a profile lists it by name, with keyEncipherment.
+        id: ML_KEM_FAMILY, label: ML_KEM_FAMILY, algorithms: ML_KEM_ALGORITHMS, fixedSignature: true,
+        variantLabels: Object.fromEntries(ML_KEM_ALGORITHMS.map((a) => [a, mlKemVariant(a)])),
+        sizes: [], signatures: [], postQuantum: true, keyEstablishment: true,
+    },
 ];
 
-/** "(post-quantum)", "(post-quantum, experimental)" or nothing: what follows a family's name. */
-export const familyNote = (fam: Pick<KeyFamily, 'postQuantum' | 'experimental'>): string =>
-    [fam.postQuantum ? 'post-quantum' : '', fam.experimental ? 'experimental' : ''].filter(Boolean).join(', ');
+/** "(post-quantum)", "(post-quantum, experimental)", "(post-quantum, encryption only)" or nothing: what follows a family's name. */
+export const familyNote = (fam: Pick<KeyFamily, 'postQuantum' | 'experimental' | 'keyEstablishment'>): string =>
+    [fam.postQuantum ? 'post-quantum' : '', fam.experimental ? 'experimental' : '', fam.keyEstablishment ? 'encryption only' : '']
+        .filter(Boolean).join(', ');
 
 /** The amber warning under the Composite ML-DSA family while one of its algorithms is ticked. */
 export const COMPOSITE_PROFILE_WARNING =
     'Composite ML-DSA is experimental. A certificate with a composite key is checked only by software that knows the '
-    + 'algorithm, and no browser or mainstream TLS stack does. Tick one only for clients you have tested.';
+    + 'algorithm, and it has not been tested in any browser. Tick one only for clients you have tested.';
 
 /** A stored value this catalog does not offer, as it is shown: a composite with what it is made of. */
 export const storedValueLabel = (value: string): string =>
     isCompositeMlDsa(value) ? `${value} (${compositeDescription(value)})` : value;
 
 export const ALL_ALGORITHMS: readonly string[] = KEY_FAMILIES.flatMap((f) => f.algorithms);
+/**
+ * What an empty algorithm list allows on the server: every algorithm but ML-KEM, which a profile
+ * allows only where it is ticked (IssuanceValidationService.ValidateKeyEstablishmentKey).
+ */
+export const UNRESTRICTED_ALGORITHMS: readonly string[] = KEY_FAMILIES.filter((f) => !f.keyEstablishment).flatMap((f) => f.algorithms);
 export const ALL_SIZES: readonly string[] = KEY_FAMILIES.flatMap((f) => f.sizes);
 /**
  * Every signature algorithm offered, as a literal (with the shared SLH-DSA and composite lists
@@ -132,10 +152,10 @@ export const familyOfAlgorithm = (alg: string): KeyFamily | undefined => KEY_FAM
 
 /** Sizes the server checks for a key of this algorithm. */
 export const sizesFor = (alg: string): readonly string[] => familyOfAlgorithm(alg)?.sizes ?? [];
-/** Signatures a key of this algorithm can carry. */
+/** Signatures a key of this algorithm can carry; none for ML-KEM, which does not sign. */
 export const signaturesFor = (alg: string): readonly string[] => {
     const fam = familyOfAlgorithm(alg);
-    if (!fam) return [];
+    if (!fam || fam.keyEstablishment) return [];
     return fam.fixedSignature ? [alg] : fam.signatures;
 };
 
@@ -258,7 +278,7 @@ export const toEditorState = (lists: Partial<KeyPolicyLists>): KeyPolicyState =>
     const sizes = splitKnown('sizes', raw.sizes);
     const sigs = splitKnown('signatures', raw.signatures);
 
-    const ticked = raw.algorithms.length > 0 ? inCatalogOrder('algorithms', algs.known) : [...ALL_ALGORITHMS];
+    const ticked = raw.algorithms.length > 0 ? inCatalogOrder('algorithms', algs.known) : [...UNRESTRICTED_ALGORITHMS];
     const liveS = liveSizes(ticked);
     const liveG = liveSignatures(ticked);
 
@@ -304,7 +324,7 @@ const sameMembers = (a: readonly string[], b: readonly string[]) => a.length ===
 export const fromEditorState = (s: KeyPolicyState): KeyPolicyLists => {
     if (s.mode === 'any') return emptyLists();
 
-    const algorithms = !s.explicit.algorithms && sameMembers(s.algorithms, ALL_ALGORITHMS) && s.extras.algorithms.length === 0
+    const algorithms = !s.explicit.algorithms && sameMembers(s.algorithms, UNRESTRICTED_ALGORITHMS) && s.extras.algorithms.length === 0
         ? []
         : emit('algorithms', s.stored.algorithms, s.algorithms, s.extras.algorithms);
 
@@ -485,7 +505,9 @@ export const problems = (s: KeyPolicyState, opts: ProblemOptions = {}): KeyPolic
                 });
             }
 
-            const unsigned = algs.filter((a) => !signaturesFor(a).some((g) => s.signatures.includes(g) && parentAllows(parent, 'signatures', g)));
+            const unsigned = fam.keyEstablishment
+                ? []
+                : algs.filter((a) => !signaturesFor(a).some((g) => s.signatures.includes(g) && parentAllows(parent, 'signatures', g)));
             if (unsigned.length > 0) {
                 const flips = lists.signatures.length === 0;
                 const who = fam.fixedSignature ? listText(unsigned) : fam.label;
@@ -562,6 +584,8 @@ export interface KeyPolicyFamilyDescription {
     family: string;
     postQuantum: boolean;
     experimental: boolean;
+    /** ML-KEM: encryption certificates only. */
+    keyEstablishment: boolean;
     /** Ticked variants, for families with more than one (EdDSA, ML-DSA) or a labelled one. */
     variants: string[];
     /** Null when the family has no sizes or curves. */
@@ -605,6 +629,7 @@ export const describePolicy = (lists: Partial<KeyPolicyLists>, scope: 'full' | '
             family: fam.label,
             postQuantum: !!fam.postQuantum,
             experimental: !!fam.experimental,
+            keyEstablishment: !!fam.keyEstablishment,
             variants: showVariants ? algs.map((a) => composite ? compositeDescription(a) : fam.variantLabels ? a : variantLabel(fam, a)) : [],
             sizes: full && fam.sizes.length > 0
                 ? { noun: fam.sizeNoun ?? 'Sizes', values: !s.explicit.sizes && sizeValues.length === fam.sizes.length ? 'any' : sizeValues }

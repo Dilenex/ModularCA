@@ -15,6 +15,8 @@ import { KeyPolicyEditor, type ParentKeyPolicy } from './KeyPolicyEditor';
 import { groupEkuOptions, keyUsageOptions } from './pickerCatalogs';
 import { type CtLogChoice, canonicalCtLogIds, ctLogOptions, noEnabledLogChosen, unknownCtLogIds } from './ctLogChoices';
 import type { FieldProblem } from '@shared/components/CheckboxList';
+import { InlineNotice } from '@shared/components/InlineNotice';
+import { PQC_ONLY_N8, pqcOnlyN9, type ProfilePqcView } from '../pqcOnly';
 
 export const checkboxClass = 'w-4 h-4 bg-raised border-line-strong rounded';
 
@@ -160,7 +162,9 @@ export const CertProfileForm: React.FC<{
     ctLogs: CtLogChoice[] | null;
     /** What the application finds this profile by name for; its name, CA scope and kind are then fixed. */
     systemPurpose?: string | null;
-}> = ({ value: f, onChange, profileId, parentProfiles, authorities, ekuCatalog, keyUsageCatalog, ctLogs, systemPurpose }) => {
+    /** What PQC Only means for this profile, from certProfilePqcView; null when the state is not known. */
+    pqc?: ProfilePqcView | null;
+}> = ({ value: f, onChange, profileId, parentProfiles, authorities, ekuCatalog, keyUsageCatalog, ctLogs, systemPurpose, pqc }) => {
     const set = <K extends keyof CertProfileFormState>(key: K, v: CertProfileFormState[K]) => onChange({ ...f, [key]: v });
     const { keys: parent, effective: parentEffective } = useParentResolved(f.inheritanceEnabled ? f.inheritsFromId : '', parentProfiles);
     return (
@@ -222,7 +226,10 @@ export const CertProfileForm: React.FC<{
                     groups={groupEkuOptions(ekuCatalog.options, ekuCatalog.label)} hint={REQUESTED_USAGE_HINT} />
                 <CatalogGapNotice missing={ekuCatalog.missingFromCatalog} kind="extended key usage" />
             </div>
-            <KeyPolicyEditor id="cp-keys" value={f.keyPolicy} onChange={(next) => set('keyPolicy', next)} parent={parent} />
+            {pqc?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" />}
+            {pqc && pqc.spacesReadingThroughMode.length > 0 && <InlineNotice notice={pqcOnlyN9(pqc.spacesReadingThroughMode)} severity="info" />}
+            <KeyPolicyEditor id="cp-keys" value={f.keyPolicy} onChange={(next) => set('keyPolicy', next)} parent={parent}
+                pqcOnly={pqc?.inScope ? { stored: pqc.stored } : null} />
             <ExpiryWarningFields value={f} onChange={onChange} parent={parentEffective} />
         </div>
     );

@@ -24,6 +24,7 @@ public sealed class StaleTenantQueryTests
     public static TheoryData<string, string, string> RenamedActions() => new()
     {
         { Admin + "AdminAuditController", "GetAuditLogs", "spaceId" },
+        { Admin + "AdminCaController", "GetKeyDefaults", "spaceId" },
         { Admin + "AdminAuditController", "VerifyHashChain", "chainId" },
         { Admin + "AdminAuditController", "RestartHashChain", "chainId" },
         { Admin + "AdminCertificateController", "ListCertificates", "spaceId" },

@@ -52,12 +52,26 @@ public static class SignatureVerification
     /// <summary>
     /// Whether <paramref name="request"/> is signed by the key it asks to have certified.
     /// Replaces <see cref="Pkcs10CertificationRequest.Verify()"/>. A request over a composite key
-    /// verifies only when both halves of its signature do.
+    /// verifies only when both halves of its signature do. A request over an ML-KEM key does not
+    /// verify, whatever it is signed with: that key cannot sign (<see cref="AsksToCertifyKeyThatCannotSign"/>).
     /// </summary>
     public static bool VerifyRequest(Pkcs10CertificationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (AsksToCertifyKeyThatCannotSign(request))
+            return false;
         return request.Verify(new SignatureVerifierFactoryProvider(KeyCodec.PublicKeyOf(request)));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="request"/> asks to certify a key that cannot sign: an ML-KEM key,
+    /// by the object identifier of its SubjectPublicKeyInfo. Such a request proves nothing about
+    /// the key, since the key could not have signed it.
+    /// </summary>
+    public static bool AsksToCertifyKeyThatCannotSign(Pkcs10CertificationRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return Kem.MlKem.NameOfOid(request.GetCertificationRequestInfo().SubjectPublicKeyInfo.Algorithm.Algorithm.Id) is not null;
     }
 
     /// <summary>
@@ -109,12 +123,14 @@ public static class SignatureVerification
     /// except that a signature the verifier cannot process (an RSA signature at or above the
     /// modulus) does not verify instead of throwing.
     /// </summary>
-    /// <exception cref="InvalidKeyException">The key and the algorithm do not belong together.</exception>
+    /// <exception cref="InvalidKeyException">The key and the algorithm do not belong together, or the key is an ML-KEM key, which signs nothing.</exception>
     public static bool VerifyRaw(string algorithm, AsymmetricKeyParameter publicKey, byte[] data, byte[] signature)
     {
         ArgumentNullException.ThrowIfNull(algorithm);
         ArgumentNullException.ThrowIfNull(publicKey);
         ArgumentNullException.ThrowIfNull(data);
+        if (publicKey is Org.BouncyCastle.Crypto.Parameters.MLKemKeyParameters mlKem)
+            throw new InvalidKeyException(ModularCA.Shared.Utils.KeyAlgorithmPolicy.CannotSignText(Kem.MlKem.NameOf(mlKem)));
         CompositeMlDsaAlgorithm? named = CompositeMlDsaAlgorithm.FindByName(algorithm) ?? CompositeMlDsaAlgorithm.FindByOid(algorithm);
 
         if (publicKey is CompositeMlDsaPublicKey compositeKey)

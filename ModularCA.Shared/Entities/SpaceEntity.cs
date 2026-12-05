@@ -116,6 +116,15 @@ public class SpaceEntity
     public int? UserCeremonyRequiredApprovals { get; set; }
 
     /// <summary>
+    /// When PQC Only mode was turned on for this space, UTC; null while it is off. In the mode the
+    /// space's CAs, and every certificate they sign or that certifies one of them, must be
+    /// post-quantum (<see cref="ModularCA.Shared.Utils.PqcOnlyPolicy"/>). The instance's own value
+    /// (<see cref="SecurityPolicyEntity.PqcOnlySince"/>) puts every space in the mode as well; the
+    /// earlier of the two is the space's effective start.
+    /// </summary>
+    public DateTime? PqcOnlySince { get; set; }
+
+    /// <summary>
     /// Soft-delete flag. When true, the row is hidden by the soft-delete query filter in
     /// <c>ModularCADbContext</c>; only <c>IgnoreQueryFilters()</c> reads it.
     /// </summary>

@@ -6,6 +6,8 @@ import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { apiGet, apiPostWithMfa } from '../api/client';
+import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { isInPqcOnly, pqcChainVerdict, pqcOnlyW7 } from './pqcOnly';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { Capabilities, StepUpOps } from '@shared/generated';
@@ -65,6 +67,7 @@ const CaDetail: React.FC = () => {
     const { can } = useAuth();
 
     const [ca, setCa] = useState<any | null>(null);
+    const { state: pqcOnly } = usePqcOnlyState();
     // Every CA the hierarchy feed returned to this viewer: the parent is named and linked from it.
     const [visibleCas, setVisibleCas] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
@@ -141,6 +144,8 @@ const CaDetail: React.FC = () => {
     // presented as enabled here and in CaManagement.
     const enabled = !!ca.isEnabled;
     const cert = ca.certificate;
+    const pqcVerdict = !ca.isSshCa && isInPqcOnly(pqcOnly, ca.spaceId ?? null) ? pqcChainVerdict(visibleCas, ca.id) : null;
+    const pqcStops = pqcVerdict?.kind === 'ownKey' || pqcVerdict?.kind === 'chain';
 
     let thumbprintDisplay = cert?.thumbprints;
     try { const tp = JSON.parse(cert?.thumbprints); thumbprintDisplay = Object.entries(tp).map(([k, v]) => `${k}: ${v}`).join('\n'); } catch { }
@@ -193,6 +198,7 @@ const CaDetail: React.FC = () => {
                             notice={{ title: a.reason === 'CaRsaKeyBelow3072' ? "This CA's key should be replaced" : advisoryTitle(a), detail: a.message, code: a.reason }}
                         />
                     ))}
+                    {pqcStops && <InlineNotice severity="warning" className="mt-2" notice={pqcOnlyW7(pqcVerdict?.kind === 'chain')} />}
                 </DetailSection>
                 </div>
 

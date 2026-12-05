@@ -11,16 +11,18 @@ import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { StepUpOps } from '@shared/generated';
-import { ToggleField, inputClass, labelClass } from '@shared/components/forms';
+import { FieldHint, ToggleField, inputClass, labelClass } from '@shared/components/forms';
 import ProtocolMap from './ProtocolMap';
 import ProtocolDefaults from './ProtocolDefaults';
 import { defaultsScope, issuableCertProfiles } from './protocolDefaultsModel';
 import { NO_SPACE, caIdOf, filterCas, inSpace, spaceOptions, toMapCa } from './protocolMapModel';
-import { advisoriesOf, classicalOnlyNotice, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
+import { advisoriesOf, classicalOnlyNotice, isBlockingAdvisory, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
 import {
     failedProfileLists, initialProtocolConfigState, itemsOf, protocolConfigReducer, saveTarget, settleProtocolConfigPage,
     shownConfigs, type PageList, ACME_CHALLENGE_OPTIONS, servedChallengeTypes,
 } from './protocolConfigLoad';
+import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { PQC_ONLY_SCEP_DISABLED, isInPqcOnly } from './pqcOnly';
 
 // MSAE is Windows autoenrollment (MS-WSTEP over HTTPS). Its own fields are the two authentication
 // modes: username (WS-Security UsernameToken / HTTP Basic) and Kerberos, which needs a realm bound
@@ -52,6 +54,7 @@ const ProtocolConfig: React.FC = () => {
     const [error, setError] = useState<NoticeInput | null>(null);
     const [configError, setConfigError] = useState<NoticeInput | null>(null);
     const { caId: scopeCaId, spaceId: scopeSpaceId } = useScope();
+    const { state: pqcOnly } = usePqcOnlyState();
     // The selected CA, its load, and the rows that arrived, held together so a response or a save
     // for a CA that is no longer selected is dropped (see protocolConfigLoad.ts).
     const [configState, dispatchConfig] = useReducer(protocolConfigReducer, scopeCaId ?? '', initialProtocolConfigState);
@@ -163,6 +166,7 @@ const ProtocolConfig: React.FC = () => {
 
     const allCasFlat = flattenCas(authorities);
     const selectedCa = allCasFlat.find((ca) => (ca.id || ca.certificateId || ca.name) === selectedCaId) || null;
+    const selectedCaInPqcOnly = !!selectedCa && isInPqcOnly(pqcOnly, selectedCa.spaceId ?? null);
 
     // The map's CAs. The hierarchy has no SSH CAs in it (they are managed under SSH, and these
     // protocols are X.509 only), so there are none to leave out here.
@@ -227,7 +231,9 @@ const ProtocolConfig: React.FC = () => {
         }
         setSaving(`${caId}:${protocol}`);
         try {
-            await apiPutWithMfa(`/api/v1/admin/protocol-configs/${caId}/${protocol}`, updates, requireStepUp, StepUpOps.UpdateProtocolConfig, caId);
+            const saved = await apiPutWithMfa<any>(`/api/v1/admin/protocol-configs/${caId}/${protocol}`, updates, requireStepUp, StepUpOps.UpdateProtocolConfig, caId);
+            const notes: string[] = Array.isArray(saved?.advisories) ? saved.advisories.filter((a: unknown) => typeof a === 'string') : [];
+            if (notes.length > 0) showToast('warning', notes.join(' '));
             const data = await apiGet<any>(`/api/v1/admin/protocol-configs/${caId}`);
             const configs = Array.isArray(data) ? data : [];
             dispatchConfig({ type: 'loaded', caId, configs });
@@ -321,6 +327,7 @@ const ProtocolConfig: React.FC = () => {
                         onSave={(updates) => handleSave(formCaId, protocol, updates)}
                         saving={saving === `${formCaId}:${protocol}`}
                         advisories={advisoriesFor(protocol, config)}
+                        scepBlockedByPqcOnly={protocol === 'SCEP' && selectedCaInPqcOnly}
                         signingProfiles={caSigningProfiles}
                         certProfiles={certProfiles}
                         signingProfilesFailed={!signingProfileList.ok}
@@ -428,6 +435,8 @@ interface ProtocolCardProps {
     saving: boolean;
     /** Reasons this protocol cannot work on this CA, if any; shown before anything is saved. */
     advisories: ProtocolAdvisory[];
+    /** SCEP on a CA in a PQC Only scope: it cannot be turned on there (the server refuses with MCA-POL-004). */
+    scepBlockedByPqcOnly?: boolean;
     /** The signing profiles that issue from this CA's current certificate. */
     signingProfiles: any[];
     certProfiles: any[];
@@ -441,7 +450,7 @@ interface ProtocolCardProps {
 
 const ProtocolCard: React.FC<ProtocolCardProps> = ({
     caId,
-    protocol, config, expanded, onToggleExpand, onSave, saving, advisories,
+    protocol, config, expanded, onToggleExpand, onSave, saving, advisories, scepBlockedByPqcOnly = false,
     signingProfiles, certProfiles, signingProfilesFailed, certProfilesFailed, labelClass, selectClass,
 }) => {
     const [form, setForm] = useState<Record<string, any>>({
@@ -538,7 +547,7 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                 ) : (
                     <StatusBadge status="disabled" label="Not Configured" />
                 )}
-                {advisories.length > 0 && (
+                {advisories.some(isBlockingAdvisory) && (
                     <span className={`text-xs font-medium whitespace-nowrap ${config?.enabled ? 'text-crit' : 'text-warn'}`}>Cannot run on this CA</span>
                 )}
                 {openEnrollmentNotice(config, true) && (
@@ -554,12 +563,14 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
             {expanded && (
                 <div className="p-4 border-t border-line space-y-4">
                     {/* Critical while the protocol is on and so refusing every request; a warning before it is. */}
-                    {advisories.map((a) => (
+                    {advisories.map((a) => isBlockingAdvisory(a) ? (
                         <InlineNotice
                             key={a.reason}
                             severity={config?.enabled ? 'error' : 'warning'}
                             notice={{ title: `${protocol} cannot run on this CA`, detail: a.message, code: a.reason }}
                         />
+                    ) : (
+                        <InlineNotice key={a.reason} severity="warning" notice={{ title: 'PQC Only applies to this CA', detail: a.message, code: a.reason }} />
                     ))}
                     {classicalOnlyNotice(protocol) && <InlineNotice severity="info" notice={classicalOnlyNotice(protocol)} />}
                     {/* Follows the picker, so it goes as soon as another profile is chosen. */}
@@ -584,9 +595,10 @@ const ProtocolCard: React.FC<ProtocolCardProps> = ({
                                 onChange={(e) => setForm({ ...form, enabled: e.target.value === 'true' })}
                                 className={selectClass}
                             >
-                                <option value="true">Yes</option>
+                                <option value="true" disabled={scepBlockedByPqcOnly && !config?.enabled}>Yes</option>
                                 <option value="false">No</option>
                             </select>
+                            {scepBlockedByPqcOnly && <FieldHint tone="warn">{PQC_ONLY_SCEP_DISABLED}</FieldHint>}
                         </div>
                         {needsProfiles && (
                             <>

@@ -36,7 +36,7 @@ October 2026; confirm against NIST's own page before quoting it to a customer).
 | Stored private keys, RSA | AES key wrapped with RSA-OAEP (`KeyEncryptionUtil`) | **Readable** from any old copy of the database |
 | CA certificate renewal | Same key only; a new key is "Not built" (`CaCertificateRenewalService`) | **No migration path** for an existing hierarchy |
 | Hybrid certificates | None; noted as not available | No overlap period for old and new clients |
-| Encryption and key-agreement certificates | No ML-KEM anywhere | Cannot issue one |
+| Encryption and key-agreement certificates | No ML-KEM anywhere (0.4.6); ML-KEM certificates in the console and the API since 0.4.7 | Cannot issue one through a protocol yet |
 | Console web TLS certificate | RSA or ECDSA only, by rule (`WebTlsKeyPolicy`), because no browser accepts another | **Forgeable**; depends on browsers |
 | TLS key exchange (console, signer, database, LDAP, SMTP) | Not set by the product; the operating system's TLS library decides | **Unknown**; to be measured |
 | Node to signer mutual TLS | TLS 1.2 or 1.3 with certificates from the signer identity CA | Forgeable if that CA is classical; post-quantum certificates in `SslStream` untested |
@@ -56,7 +56,8 @@ October 2026; confirm against NIST's own page before quoting it to a customer).
    move an existing hierarchy outranks any new algorithm.
 3. **Confidentiality first among fixes,** because it is the part that is already being lost.
 4. **Algorithm agility, not a second fork.** One code path that takes an algorithm name; no
-   "PQC mode". The post-quantum algorithms are FIPS 203, 204 and 205 only.
+   second code path for post-quantum. PQC Only (Q1.7) is a policy over that one path, a predicate
+   and refusals, not a fork. The post-quantum algorithms are FIPS 203, 204 and 205 only.
 5. **Say what depends on others.** Where a browser, OpenSSH, an ACME client or an HSM has to move
    first, the product reports it and is ready, and does not pretend.
 6. **Composite is the main line, and it is the IETF's composite, not ours.** Composite ML-DSA
@@ -83,7 +84,12 @@ health data and the readiness report, with its key-exchange group read from the 
 the product owns the transport (the HTTPS listener, the signer channel, outgoing HTTPS). .NET
 names the group nowhere. Measured on Windows 11 with .NET 10: Schannel offers x25519, secp256r1
 and secp384r1, negotiates secp384r1, and neither offers nor accepts `X25519MLKEM768`; .NET has no
-API to choose or restrict groups. The database's group cannot be read from either side (Npgsql
+API to choose or restrict groups. (Microsoft's notes, read 2026-12-05: the hybrid groups shipped
+in Schannel with the July 14, 2026 updates for Windows 11 24H2 and 25H2 and Windows Server 2025,
+configured like any other curve by Group Policy or the TLS cmdlets; and MS-TLSP of September 2026
+adds ML-DSA certificate authentication and pure ML-KEM groups in TLS 1.3 on Windows Server 2025.
+Our measurement was of the default configuration on a preview build and should be repeated with
+the group enabled.) The database's group cannot be read from either side (Npgsql
 exposes no session; `pg_stat_ssl` has no group), the directory library reports nothing, and mail
 reports protocol and suite only. Linux with OpenSSL 3.5 is unmeasured: the loopback test prints
 `TLSFACT` lines for the CI log. What this means for Q2.4: requiring a post-quantum key exchange
@@ -135,8 +141,9 @@ post-quantum client certificate, and the HSM.
 | Q1.3 | **System signing CA and signer identity CA re-key,** with the journal recording the change (the journal already has "old system key signs the new one"). | M |
 | Q1.4 | **ML-DSA-65 is the default.** The setup wizard, `bootstrap.yaml.example`, a new CA in the console and the seeded profiles default to ML-DSA-65. ML-DSA (44, 65, 87) and SLH-DSA (all twelve sets) are both offered at every level; the classical algorithms stay selectable, marked as such. | M |
 | Q1.4a | **Policy presets.** Add "post-quantum only" and "post-quantum for CAs, classical leaves allowed until a date" to the algorithm policy, built on the existing forbidden-algorithm and sunset rules. | M |
-| Q1.6 | **The console's own certificate under a post-quantum root.** No browser validates a chain that ends in, or passes through, an ML-DSA or SLH-DSA signature, composite included. With ML-DSA-65 as the default root, a default install's console certificate cannot be verified by any browser even after the root is installed. Needs one of: a small classical CA kept only for the console certificate, an operator-supplied certificate as the documented default, or an ACME-issued public certificate. **Open decision; blocks turning the default on, not building it.** | M |
+| Q1.6 | **The console's own certificate under a post-quantum root.** No browser validates a chain that ends in, or passes through, an ML-DSA or SLH-DSA signature, composite included. With ML-DSA-65 as the default root, a default install's console certificate cannot be verified by any browser even after the root is installed. Needs one of: a small classical CA kept only for the console certificate, an operator-supplied certificate as the documented default, or an ACME-issued public certificate. **Open decision; blocks turning the default on, not building it.** **Field report, 2026-12-05 (the owner, 0.4.7-dev.1.0 installed on Linux):** with the instance's ML-DSA-87 root in the Windows root store, Edge 158 on Windows 11 build 26300.9974 opens the console over a certificate whose own key is ML-DSA-65; Firefox 161 fails the handshake with `SSL_ERROR_NO_CYPHER_OVERLAP`. So "no browser" above is wrong as of that build: it holds for Firefox 161 and is unmeasured for Chrome, Safari, phones and released Windows builds. The question changes shape: a post-quantum console certificate works for some clients, setup offers one, and the Web TLS key rule (RSA or ECDSA only at reissue and at renewal, `WebTlsKeyPolicy`) would replace such a key with the ECDSA default at the next renewal. | M |
 | Q1.5 | **Bulk reissue.** Reissue every live certificate of a CA under its new key or a new CA, by profile, with a dry run and a report. Auto-renewal already exists; this drives it on demand. | M |
+| Q1.7 | **PQC Only mode** (owner, 2026-12-04). A mode for the whole instance or for one space: where it is on, every CA certificate made from then on, every configuration that names algorithms and every leaf certificate issued must be post-quantum, so a space in the mode holds only post-quantum-compliant CAs and leaves issued after it was turned on, while another space of the same instance stays classical. It looks at the issuing CA and its chain, which the algorithm policy does not. Designed in `docs/plans/pqc-only-design.md`; the owner decided D1 to D7 on 2026-12-04 (composite counts; reversible; classical CAs in scope stop issuing; the console's TLS certificate stays classical as the one exception; no renewal of a classical CA in scope; allowed under a classical system signing CA; SSH CAs stop under instance-wide mode). Being built, slice by slice: slices 0 and 1 are in (the rule `PqcOnlyPolicy`, the `PqcOnlySince` state on spaces and the security policy, and `PqcOnlyGuard` at every place a certificate is signed, with the console's TLS certificate as the one named exception); slices 2 and 3 are in too (the switch with its impact preview and acknowledgment, the turn-off ceremony, a space created in the mode, the profile save rule, key options and defaults, protocol rules, and the console's card and notices). Not covered: a policy import can still add classical entries to a profile in scope (issuance refuses the keys all the same). Slices 4 and 5 are in as well: the readiness report's PQC Only group (schema version 2), the critical compliance finding `PqcOnlyBreach` from a scan that reads every key from the certificate itself, and the signer's own refusal (`SigningRefusalReason.PqcOnly`) with a verified path walk. The console certificate may now have an ML-DSA key (reissue chooses it, renewal keeps it, a test handshake runs before it is put in service), and the exemption covers a console certificate with an RSA or ECDSA key only. Slice 6 is in: an install can start in the mode from the wizard or bootstrap.yaml, with post-quantum seeds and the "Encryption (ML-KEM)" profile; the certificate profile and the root's signing profile that issue the console certificate keep RSA and ECDSA for the exemption. All seven slices are built. Known and left as it is: profiles seeded in the mode stay narrowed after the mode is turned off, until an administrator widens them. | L |
 
 **Built (Q1.4, off by default, and Q1.4a):** the setting `CertPolicy.DefaultKeyFamily` (Classical
 unless set) pre-selects ML-DSA-65 for a new CA, the wizard's root and a server-generated key where
@@ -206,6 +213,31 @@ secret and every stored key.
 
 Also found, not post-quantum and not fixed: ACME external account binding keys
 (`AcmeEabKeys.HmacKey`) are stored in the clear.
+
+**Built (Q2.2, first part):** an ML-KEM encryption certificate for a key the CA generates, from the
+console and the API, delivered once as PKCS#12 in the modern form. A request row can hold a public
+key and how its possession was proven in place of a PKCS#10; the only proof accepted so far is
+that the CA generated the key. A profile offers ML-KEM only where an administrator lists it by
+name and its usages fit (keyEncipherment, no usage that authenticates by signing); nothing seeds
+it. Every other entry point refuses an ML-KEM key in its own terms (`MCA-REQ-006`). Checked
+against the NIST ACVP vectors for FIPS 203 (240 of 240), RFC 9935 Appendix C and the .NET
+runtime's ML-KEM. Found: BouncyCastle does not run a pairwise-consistency check on an
+expanded-only private key (the product never reads one from outside); and its SLH-DSA branch
+for an octet-string-wrapped private key decodes through the ML-KEM class, so such a key reads
+as invalid (read in the decompiler, not run).
+
+**Built (Q2.2, second part; Q2.3):** a holder's own ML-KEM key, proven by a decapsulation
+challenge (`POST user/requests/kem/challenge`, then `POST user/requests/kem` with
+HMAC-SHA-256 under the shared secret over the token; refusals `MCA-REQ-007`). The challenge is
+the product's own: no standard defines one outside CMP, and it uses the holder's key in a second
+scheme beside CMS, which RFC 9936 section 4 advises against. A key the CA generated can be
+delivered, once, as CMS AuthEnvelopedData with one KEMRecipientInfo (RFC 5083, RFC 9629,
+RFC 9936) to an ML-KEM-768 or ML-KEM-1024 certificate the caller holds and proved by challenge
+(`POST {user|admin}/requests/{id}/key-cms`). The envelope opens the RFC 9936 Appendix C example
+and reproduces its intermediate values; the rule for the authenticated attributes was checked
+against the text of RFC 5083 section 2.2. Not done: no independent CMS reader has opened a
+message the product sealed (OpenSSL 3.5.5 does not read KEMRecipientInfo), and the product ships
+no opener for the holder. Still to build: CMP (slice 4) and EST server key generation (slice 5).
 
 **Designed, not built (Q2.2, Q2.3):** `docs/plans/ml-kem-design.md`. What it found: BouncyCastle
 2.7.0 has the ML-KEM primitives and encodings but no CMS KEM recipient generator or reader (only
@@ -304,8 +336,10 @@ only (Q4.4).
   ours runs; and .NET cannot present a certificate issued under `MLDSA65-Ed25519-SHA512` or
   `MLDSA65-RSA3072-PSS-SHA512` at all. So under a post-quantum CA, on that platform, mutual TLS,
   certificate sign-in and EST with a client certificate cannot complete a handshake, and the
-  console's own certificate cannot be one a browser accepts (Q1.6). Linux with OpenSSL is
-  unmeasured.
+  console's own certificate cannot be one a browser accepts (Q1.6). On Linux with OpenSSL, a
+  0.4.7-dev.1.0 server presents an ML-DSA-65 console certificate and completes handshakes with
+  Edge 158, which has its own TLS stack (the owner's field report under Q1.6); mutual TLS,
+  certificate sign-in and EST with a client certificate on Linux remain unmeasured.
 - CMS signed by a composite key (no published standard; the CA's timestamp signer is ML-DSA).
 - The console pages have not been looked at in a browser; the controllers are not driven over
   HTTP by a test.
@@ -353,7 +387,7 @@ What the RFC fixes:
 | Q4.3 | SSH CA with `ssh-mldsa-*` or the composite key type | An OpenSSH release that ships one; the IETF drafts are active |
 | Q4.4 | **SCEP end of life.** Mark SCEP as classical-only in the console and the docs now, refuse it under a post-quantum CA with a clear error (it is refused for non-RSA CAs already), and point devices to EST or CMP | Nothing |
 | Q4.5 | EST and CMP with post-quantum client certificates and signature protection | Q0.1 says what already works |
-| Q4.6 | Windows autoenrollment templates with post-quantum keys | Windows clients |
+| Q4.6 | Windows autoenrollment templates with post-quantum keys | Windows clients. **Researched 2026-12-05:** AD CS issues ML-DSA-44/65/87 since the May 2026 update of Windows Server 2025 (KB5087539; new CAs only), with templates that name a key storage provider, purpose Signature and the algorithm `ML-DSA:65`; enrolling clients are Windows 11 24H2 and 25H2 with KB5067036 or later; Microsoft's template guide grants Enroll and Autoenroll. Microsoft lists its own CEP and CES role services, NDES and the Online Responder as planned, not done (overview page of 2026-05-20), and MS-XCEP and MS-WSTEP show no post-quantum change through 2026-11-24. Our MSAE speaks those two protocols and advertises RSA only (`XcepPolicyService` skips a template whose profile has no RSA; `keySpec` is key exchange). Not known: whether the Windows client enrolls for an ML-DSA template offered over XCEP by a server that is not Microsoft's. That is one lab test, then a build |
 
 ### Phase 5: the product's own trust
 

@@ -21,7 +21,8 @@ namespace ModularCA.Core.Services;
 /// Registered as an IHostedService only when <see cref="NeedsProvisioning"/> says so:
 /// <c>Https.Mode = "Pending"</c>, or <c>"SelfIssued"</c> with the PFX gone, which is a restore
 /// onto a new host, since no backup carries the PFX. The replacement then takes the subject,
-/// names, lifetime and key type of the last Web TLS certificate in the database.
+/// names, lifetime and key type of the last Web TLS certificate in the database, a classical
+/// key type only (an ML-DSA key is replaced by ECDSA P-256, <see cref="ReplacementKeyAsync"/>).
 /// After successful issuance, updates config.yaml to <c>Mode = "SelfIssued"</c> and
 /// hot-swaps the cert into <see cref="ApiCertificateProvider"/>.
 /// </summary>
@@ -139,11 +140,10 @@ public class WebTlsProvisioningService(
             // Issue the cert through the standard pipeline
             var notBefore = _timeProvider.GetUtcNow().UtcDateTime;
             var notAfter = notBefore.AddDays(validityDays);
-            // Named argument because the space validity-ceiling enforcement mode now sits ahead of
-            // the token. The default — always shorten — is the right one here: this runs
-            // unattended, there is nobody to read a refusal, and the Web TLS certificate this
-            // provisions is what the admin UI itself is served over.
-            var result = await issuanceService.IssueCertificateAsync(csrId, notBefore, notAfter, cancellationToken: cancellationToken);
+            // The Web TLS issuance always shortens to the space ceiling: this runs unattended, there is
+            // nobody to read a refusal, and the certificate is what the admin UI itself is served over.
+            // It is also the one certificate PQC Only exempts by name (decision D4).
+            var result = await issuanceService.IssueWebTlsCertificateAsync(csrId, notBefore, notAfter, cancellationToken);
 
             if (result.Warnings.Count > 0)
             {
@@ -214,9 +214,13 @@ public class WebTlsProvisioningService(
     /// the last Web TLS certificate in the database: what
     /// <see cref="SchedulerJobs.TlsRenewalJob.ResolveRenewalKey"/> reads from its request row,
     /// else from the certificate itself, so the replacement keeps the key type, as a scheduled
-    /// renewal does. The default (ECDSA P-256) is used, with a warning, only when neither can be
-    /// read or the key is not one the Web TLS certificate may have
-    /// (<see cref="WebTlsKeyPolicy"/>); a post-quantum key is never chosen.
+    /// renewal does, for a classical key. The default (ECDSA P-256) is used, with a warning, when
+    /// neither can be read or the key is not classical (<see cref="WebTlsKeyPolicy.IsClassical"/>):
+    /// unlike the scheduled renewal, this replacement never keeps an ML-DSA key. It runs
+    /// unattended, often on another host, and a console certificate that host cannot present
+    /// would leave the temporary certificate in service, from which the console cannot reissue.
+    /// Moving <c>config/api-tls.pfx</c> aside and restarting therefore gives a console certificate
+    /// with a classical key; an administrator can reissue with ML-DSA afterwards.
     /// </summary>
     private async Task<(string Algorithm, int Size)> ReplacementKeyAsync(
         ModularCADbContext db, Shared.Entities.CertificateEntity previous, CancellationToken cancellationToken)
@@ -240,10 +244,10 @@ public class WebTlsProvisioningService(
 
         using (previousCertificate)
         {
-            var key = SchedulerJobs.TlsRenewalJob.ResolveRenewalKey(request?.KeyAlgorithm, request?.KeySize, previousCertificate);
+            var key = SchedulerJobs.TlsRenewalJob.ResolveRenewalKey(request?.KeyAlgorithm, request?.KeySize, previousCertificate, keepMlDsa: false);
             if (key.Source == SchedulerJobs.TlsRenewalJob.RenewalKeySource.Default)
                 logger.LogWarning(
-                    "Web TLS replacement: the key type of the last Web TLS certificate (SN={Serial}) could not be read, or is not one a Web TLS certificate may have (RSA or ECDSA); using {Algorithm} {Size}",
+                    "Web TLS replacement: the key type of the last Web TLS certificate (SN={Serial}) could not be read, or is not one a replacement at start keeps (RSA or ECDSA); using {Algorithm} {Size}",
                     previous.SerialNumber, key.Algorithm, key.Size);
             return (key.Algorithm, key.Size);
         }

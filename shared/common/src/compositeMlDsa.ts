@@ -113,5 +113,5 @@ export const COMPOSITE_WHAT_IT_IS = 'One key and one signature: both halves must
 
 /** The amber warning shown while a composite is selected for a CA. */
 export const COMPOSITE_CA_WARNING =
-    'Composite ML-DSA is experimental. No browser or mainstream TLS stack validates it, and a client that does not '
+    'Composite ML-DSA is experimental. It has not been tested in any browser, and a client that does not '
     + 'know the algorithm cannot check the certificate at all. On Windows, mutual TLS and certificate sign-in under this CA fail.';

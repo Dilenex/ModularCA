@@ -130,6 +130,8 @@ const CertificateRequests: React.FC = () => {
                     )}
                     <HeldKeyDownload
                         endpoint={`/api/v1/user/requests/${encodeURIComponent(req.id)}/pkcs12`}
+                        cmsEndpoint={`/api/v1/user/requests/${encodeURIComponent(req.id)}/key-cms`}
+                        recipientsEndpoint="/api/v1/user/requests/kem-recipients"
                         requestId={req.id}
                         fileName={subjectCn(req.subjectDN)}
                         keyHeld={req.keyHeld}

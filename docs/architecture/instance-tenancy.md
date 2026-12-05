@@ -195,6 +195,12 @@ with the caveats below when the instance is enrolled and in the visor afterwards
     **Replaced for S3 (owner decision):** policy scopes are independent, not a floor. The
     instance's policy governs instance CAs only and a space's governs its own CAs only; nothing
     merges, and the fold copies the system tenant's values to the instance as they are.
+    **One deliberate exception, from 0.4.7: PQC Only mode** (`docs/plans/pqc-only-design.md`).
+    The instance in PQC Only puts every space in it as well: a space's effective start is the
+    earlier of its own `Spaces.PqcOnlySince` and the instance's `SecurityPolicy.PqcOnlySince`
+    (`EffectivePolicy.ForSpace`), and while the instance is in the mode a space can set its own
+    flag but not clear it (`MCA-CFG-028`). It is the only setting where the instance's policy
+    reaches into a space; every other policy field stays independent.
   - Super remains as the break-glass rank, and a space-wide operator rank is kept.
   - Tenant quotas are removed; group quotas stay.
   - The multi-tenancy licence flag moves to the visor.

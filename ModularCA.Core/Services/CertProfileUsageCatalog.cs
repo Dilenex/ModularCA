@@ -76,6 +76,18 @@ internal sealed class CertProfileUsageCatalog
     }
 
     /// <summary>
+    /// The OIDs of <paramref name="extendedKeyUsages"/>, each resolved against the catalog's
+    /// Extended rows by OID or friendly name in any spelling, as issuance resolves them; an entry
+    /// the catalog does not resolve is kept as written.
+    /// </summary>
+    /// <param name="extendedKeyUsages">The extended key usage entries (<see cref="CertProfileUsageValidation.ParseField"/>).</param>
+    public List<string> ExtendedKeyUsageOids(IEnumerable<string> extendedKeyUsages)
+    {
+        var lookup = UsageCatalogResolver.BuildLookup(_extended, e => e.Oid!);
+        return extendedKeyUsages.Select(entry => UsageCatalogResolver.Resolve(lookup, entry) ?? entry.Trim()).ToList();
+    }
+
+    /// <summary>
     /// What is wrong with a profile's usages, or null: a key usage or an extended key usage the
     /// catalog cannot resolve, by friendly name or OID in any spelling issuance resolves, or
     /// <c>anyExtendedKeyUsage</c>. The fields are read as a JSON array or a comma-separated list.

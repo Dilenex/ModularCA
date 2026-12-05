@@ -111,7 +111,8 @@ public class AdminKeyCeremonyController : ControllerBase
             return BadRequest(new { error = $"Operation type '{request.OperationType}' cannot be initiated here; use its dedicated endpoint." });
         if (request.Parameters == null)
             return BadRequest(new { error = "Parameters are required for a CA-creation ceremony." });
-        request.Parameters.UseDefaultKeyWhenNoneNamed(ModularCA.API.Services.InstanceKeyDefault.Of(HttpContext));
+        request.Parameters.UseDefaultKeyWhenNoneNamed(
+            await ModularCA.API.Services.InstanceKeyDefault.ForScopeAsync(HttpContext, request.Parameters.SpaceId, HttpContext.RequestAborted));
         if (KeyCeremonyParameters.ScopeError(request.Parameters.SpaceId, request.Parameters.Scope) is string scopeError)
             return BadRequest(new { error = scopeError });
         if (ModularCA.Shared.Utils.DnComponentSanitizer.HasControlCharacter(request.Description)
@@ -187,7 +188,9 @@ public class AdminKeyCeremonyController : ControllerBase
     /// or an intermediate's key that the parent's signing profile or the CA certificate profile does not list
     /// (<see cref="CaCreationService.EnsureProfilesAdmitCaKeyAsync"/>, with the list to change as <c>remediation</c>),
     /// or a key the certificate policy forbids or has sunset for CA certificates
-    /// (<see cref="CaCreationService.EnsureCertPolicyAdmitsCaKey"/>),
+    /// (<see cref="CaCreationService.EnsureCertPolicyAdmitsCaKey"/>), or, in a PQC Only scope, a key
+    /// that is not post-quantum (<c>MCA-POL-002</c>) or a parent whose chain is not (<c>MCA-POL-003</c>,
+    /// <see cref="CaCreationService.EnsurePqcOnlyAdmitsNewCaAsync"/>),
     /// 409 for a label or name another CA has, 404 for a CA certificate profile outside the new
     /// CA's scope.
     /// </summary>
@@ -208,6 +211,7 @@ public class AdminKeyCeremonyController : ControllerBase
         try
         {
             caCreation.EnsureCertPolicyAdmitsCaKey(parameters.KeyAlgorithm, parameters.KeySize);
+            await caCreation.EnsurePqcOnlyAdmitsNewCaAsync(parameters.SpaceId, parameters.KeyAlgorithm, parameters.ParentCaId);
             await caCreation.EnsureNamingAsync(parameters.SubjectCN, parameters.Label);
             if (parameters.ParentCaId is Guid parentCaId)
             {
@@ -630,7 +634,9 @@ public class AdminKeyCeremonyController : ControllerBase
     /// Executes an approved key ceremony, triggering the actual CA creation.
     /// Only the initiator or an approver may execute. Parameters are locked from initiation.
     /// A label or name another CA took meanwhile is 409, an invalid or reserved label 400, and a
-    /// CA certificate profile outside the new CA's scope 404. A controlled-user password reset
+    /// CA certificate profile outside the new CA's scope 404. A CA or SSH CA that PQC Only mode
+    /// refuses (the mode was turned on after the ceremony was approved) is 400 with its
+    /// <c>MCA-POL</c> code, and the ceremony stays Approved. A controlled-user password reset
     /// returns the temporary password it generates (<c>temporaryPassword</c>) in this response only,
     /// to the caller who executes it; it is not stored, audited or shown again.
     /// An approved ceremony past its execution deadline (<see cref="KeyCeremonyEntity.ExpiresAt"/>)
@@ -948,13 +954,21 @@ public class AdminKeyCeremonyController : ControllerBase
                             RequireKeyCeremony = result.AfterRequireKeyCeremony,
                             CeremonyRequiredApprovals = result.AfterCeremonyRequiredApprovals,
                         },
+                        result.PqcOnlyEndedSince,
                     });
+                if (result.PqcOnlyEndedSince is DateTime endedSince)
+                    await _audit.LogAsync(AuditActionType.PqcOnlyTurnedOff, _currentUser.User.Id, _currentUser.User.Username,
+                        isInstance ? "SecurityPolicy" : "Space", result.SpaceId?.ToString() ?? "instance",
+                        new { SpaceId = result.SpaceId, EndedSince = endedSince, CeremonyId = ceremony.Id, Direct = false },
+                        spaceId: result.SpaceId);
 
                 return Ok(new
                 {
                     ceremony.Id,
                     Status = "Executed",
-                    message = isInstance ? "Instance policy change applied." : "Space policy change applied.",
+                    message = result.PqcOnlyEndedSince != null
+                        ? (isInstance ? "PQC Only is off for the instance." : "PQC Only is off for the space.")
+                        : isInstance ? "Instance policy change applied." : "Space policy change applied.",
                     result,
                 });
             }
@@ -1051,6 +1065,12 @@ public class AdminKeyCeremonyController : ControllerBase
         {
             // The ceremony stays Approved: the same execution succeeds once the signer can hold the key.
             return ModularCA.API.Filters.RequireUnlockedSignerAttribute.Unavailable(HttpContext, ex.Message, ex.RetryMayHelp);
+        }
+        catch (ModularCA.Shared.Errors.CertificatePolicyViolationException ex)
+            when (ModularCA.Core.Services.PqcOnly.PqcOnlyGuard.IsPqcOnlyRefusal(ex))
+        {
+            // PQC Only was turned on after the ceremony was approved; it stays Approved and creates nothing.
+            return BadRequest(new { error = ex.Message, code = ex.Code });
         }
         catch (ArgumentException ex)
         {

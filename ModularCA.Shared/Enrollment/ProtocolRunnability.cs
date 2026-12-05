@@ -56,6 +56,18 @@ public sealed record ProtocolRunFacts
     public string? OcspProblem { get; init; }
 
     /// <summary>
+    /// The CA's scope as a message names it ("space 'Lab'", "the instance") when that scope is in
+    /// PQC Only mode; null when it is not.
+    /// </summary>
+    public string? PqcOnlyScope { get; init; }
+
+    /// <summary>
+    /// In PQC Only mode, whether the CA's key, or the key of a CA above it, is classical, so the CA
+    /// issues nothing. Read only when <see cref="PqcOnlyScope"/> is set.
+    /// </summary>
+    public bool PqcOnlyCaStops { get; init; }
+
+    /// <summary>
     /// The facts of <paramref name="config"/> on <paramref name="ca"/>, whose
     /// <see cref="CertificateAuthorityEntity.Certificate"/> must be loaded.
     /// </summary>
@@ -129,6 +141,23 @@ public static class ProtocolRunnability
 
     /// <summary>The reason code for an OCSP responder that cannot sign.</summary>
     public const string OcspResponderUnusable = "OcspResponderUnusable";
+
+    /// <summary>The reason code for a CA whose key or chain is classical in a scope in PQC Only mode.</summary>
+    public const string PqcOnlyCaStopped = "PqcOnlyCaStopped";
+
+    /// <summary>The reason code for SCEP, which enrolls RSA keys only, in a scope in PQC Only mode.</summary>
+    public const string PqcOnlyScepUnavailable = "PqcOnlyScepUnavailable";
+
+    /// <summary>The reason code for MSAE in a scope in PQC Only mode: Windows clients' classical keys are refused.</summary>
+    public const string PqcOnlyMsaeClassicalKeys = "PqcOnlyMsaeClassicalKeys";
+
+    /// <summary>
+    /// The advisory for MSAE on a post-quantum CA in a scope in PQC Only mode, which the protocol
+    /// configuration also returns when MSAE is turned on there.
+    /// </summary>
+    /// <param name="scope">The scope as a message names it.</param>
+    public static string PqcOnlyMsaeAdvisory(string scope)
+        => $"PQC Only is on for {scope}, so Windows clients that enroll with RSA or ECDSA keys are refused; only a template that asks for a post-quantum key can enroll.";
 
     /// <summary>Whether the protocol issues certificates under the configuration's profiles. OCSP issues none.</summary>
     public static bool TakesProfiles(string protocol) => !string.Equals(protocol, "OCSP", StringComparison.OrdinalIgnoreCase);
@@ -207,6 +236,16 @@ public static class ProtocolRunnability
             found.Add(new(MsaeNoAuthentication, "MSAE on this CA has neither username nor Kerberos authentication switched on, so no Windows client can enroll. Turn one of them on."));
         if (protocol == "OCSP" && !string.IsNullOrWhiteSpace(facts.OcspProblem))
             found.Add(new(OcspResponderUnusable, $"Every OCSP request for this CA is answered \"unauthorized\". {facts.OcspProblem} See the OCSP Responders card on System Health."));
+
+        if (facts.PqcOnlyScope is { } scope && TakesProfiles(protocol))
+        {
+            if (facts.PqcOnlyCaStops)
+                found.Add(new(PqcOnlyCaStopped, $"PQC Only is on for {scope}, and this CA's key or a CA above it is classical, so it issues nothing and every {protocol} request is refused. Serve {protocol} from a post-quantum CA."));
+            else if (protocol == "SCEP")
+                found.Add(new(PqcOnlyScepUnavailable, $"PQC Only is on for {scope}, and SCEP enrolls RSA keys only, so every SCEP request is refused. Turn SCEP off, and enroll with ACME, EST or CMP instead."));
+            else if (protocol == "MSAE")
+                found.Add(new(PqcOnlyMsaeClassicalKeys, PqcOnlyMsaeAdvisory(scope)));
+        }
 
         return found;
     }

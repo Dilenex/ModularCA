@@ -21,7 +21,11 @@ const USER_ENDPOINTS: CertificateRequestEndpoints = {
     validateAgainstProfile: '/api/v1/user/requests/validate-against-profile',
     requestWithKey: '/api/v1/user/requests/request-with-key',
     pkcs12: (requestId) => `/api/v1/user/requests/${encodeURIComponent(requestId)}/pkcs12`,
+    keyCms: (requestId) => `/api/v1/user/requests/${encodeURIComponent(requestId)}/key-cms`,
+    kemRecipients: '/api/v1/user/requests/kem-recipients',
     upload: '/api/v1/user/requests/upload',
+    kemChallenge: '/api/v1/user/requests/kem/challenge',
+    kemRequest: '/api/v1/user/requests/kem',
     keyOptions: (signingProfileId, certProfileId) =>
         `/api/v1/user/requests/key-options?signingProfileId=${encodeURIComponent(signingProfileId)}`
         + `&certProfileId=${encodeURIComponent(certProfileId)}`,

@@ -572,7 +572,8 @@ describe('the page around the map', () => {
     const page = read('modularca.adminui/src/pages/ProtocolConfig.tsx');
 
     it('saves exactly as before: the same call, the same second-factor check, the same reload', () => {
-        expect(page).toContain('await apiPutWithMfa(`/api/v1/admin/protocol-configs/${caId}/${protocol}`, updates, requireStepUp, StepUpOps.UpdateProtocolConfig, caId);');
+        // The answer is read only for the advisories a save returns (MSAE under PQC Only).
+        expect(page).toContain('const saved = await apiPutWithMfa<any>(`/api/v1/admin/protocol-configs/${caId}/${protocol}`, updates, requireStepUp, StepUpOps.UpdateProtocolConfig, caId);');
         expect(page).toContain('const caId = saveTarget(configState, formCaId);');
         expect(page.split('apiPut').length - 1).toBe(3); // the import of two names, and the one call
         // The defaults of a protocol selected alone are saved by their own component, to their own endpoint.

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace ModularCA.Shared.Models;
 
 /// <summary>
@@ -51,6 +53,28 @@ public class SpacePolicyChangeCeremonyParameters
 
     /// <summary>Per-CA controlled-user approval quorum changes carried by this ceremony.</summary>
     public List<CaUserQuorumChange> CaUserQuorums { get; set; } = new();
+
+    /// <summary>
+    /// Set when this ceremony turns PQC Only mode off for its scope; null when it does not touch the
+    /// mode. Left out of the stored JSON when null, so the parameters of every other policy change
+    /// are written as before.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PqcOnlyTurnOff? PqcOnlyOff { get; set; }
+}
+
+/// <summary>
+/// The PQC Only part of a policy-change ceremony: the mode is turned off for the ceremony's scope
+/// when it executes. Turning the mode on is a tightening and never needs a ceremony.
+/// </summary>
+public class PqcOnlyTurnOff
+{
+    /// <summary>
+    /// The scope's own start of the mode read at initiation (drift guard): the ceremony is refused
+    /// at execution when the start has changed, so it never ends a later period than the one its
+    /// approvers saw.
+    /// </summary>
+    public DateTime CurrentSince { get; set; }
 }
 
 /// <summary>A single CA's controlled-user approval quorum change inside a SpacePolicyChange ceremony.</summary>

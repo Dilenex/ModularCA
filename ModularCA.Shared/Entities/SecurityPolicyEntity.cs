@@ -206,5 +206,13 @@ public class SecurityPolicyEntity
     /// </summary>
     public int? UserCeremonyRequiredApprovals { get; set; }
 
+    /// <summary>
+    /// When PQC Only mode was turned on for the whole instance, UTC; null while it is off. In the
+    /// mode every instance CA and every space is held to post-quantum keys and chains
+    /// (<see cref="ModularCA.Shared.Utils.PqcOnlyPolicy"/>), and SSH CAs sign nothing. The instance
+    /// counterpart of <see cref="SpaceEntity.PqcOnlySince"/>.
+    /// </summary>
+    public DateTime? PqcOnlySince { get; set; }
+
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

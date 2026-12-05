@@ -21,7 +21,8 @@ public static class MtlsHandshakeValidator
     /// <see cref="ManagedChainValidator"/> on every platform: a path to a trusted CA through the
     /// certificates the client sent, each trusted CA an anchor on its own. No cached CRL is read
     /// for it; the layer above reads revocation from this instance's records. Every other chain
-    /// is the operating system's engine's, as before.
+    /// is the operating system's engine's, as before. A certificate over an ML-KEM key is refused
+    /// before any chain is built (<see cref="KeyAlgorithmPolicy.ClientCertificateKeyRefusal"/>).
     /// </para>
     /// </summary>
     /// <param name="clientCert">The certificate the client presented.</param>
@@ -46,6 +47,10 @@ public static class MtlsHandshakeValidator
         // burden would silently fall on the login controllers. Startup already refuses to come
         // up in this state; this is for an anchor list that is somehow emptied at runtime.
         if (trustedCas.Count == 0)
+            return false;
+
+        refusal = KeyAlgorithmPolicy.ClientCertificateKeyRefusal(clientCert);
+        if (refusal != null)
             return false;
 
         if (PlatformChainBuild.IsPostQuantumChain(clientCert, trustedCas))

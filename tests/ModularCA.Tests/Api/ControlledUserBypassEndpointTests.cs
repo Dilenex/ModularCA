@@ -49,7 +49,7 @@ public sealed class ControlledUserBypassEndpointTests
 
         public Task<Guid> InitiateChangeAsync(Guid? spaceId, bool? proposedRequireKeyCeremony, int? proposedCeremonyRequiredApprovals,
             Guid initiatorUserId, string initiatorUsername, bool userQuorumIncluded = false, int? proposedUserQuorum = null,
-            IReadOnlyList<CaUserQuorumChange>? caUserQuorums = null)
+            IReadOnlyList<CaUserQuorumChange>? caUserQuorums = null, bool pqcOnlyOff = false)
         {
             Calls.Add((spaceId, userQuorumIncluded, proposedUserQuorum, caUserQuorums));
             return Task.FromResult(Guid.NewGuid());

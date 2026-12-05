@@ -27,13 +27,16 @@ public sealed class PrivateKeySignatureFactory : ISignatureFactory
     /// <paramref name="algorithm"/>.
     /// </summary>
     /// <exception cref="InvalidKeyException">
-    /// The key is composite and the algorithm is not its own, or the algorithm is composite and the key is not.
+    /// The key is composite and the algorithm is not its own, or the algorithm is composite and the
+    /// key is not; or the key is an ML-KEM key, which does not sign.
     /// </exception>
     public PrivateKeySignatureFactory(SignatureAlgorithm algorithm, AsymmetricKeyParameter privateKey)
     {
         ArgumentNullException.ThrowIfNull(privateKey);
         if (!privateKey.IsPrivate)
             throw new ArgumentException("A signature is made with a private key.", nameof(privateKey));
+        if (KeyAlgorithmPolicy.IsKeyEstablishmentOnly(privateKey))
+            throw new InvalidKeyException(KeyAlgorithmPolicy.CannotSignText(KeyAlgorithmPolicy.DetectKeyAlgorithm(privateKey)));
 
         CompositeMlDsaAlgorithm? named = CompositeMlDsaAlgorithm.FindByName(algorithm.Name);
         if (privateKey is CompositeMlDsaPrivateKey composite)

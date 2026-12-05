@@ -15,6 +15,7 @@
  */
 import { isPostQuantumAlgorithm } from '@shared/keyFamily';
 import { listFromValue } from '@shared/components/chipList';
+import { isPqcOnlyAlgorithm } from '@shared/pqcOnly';
 
 export type PolicyPresetId = 'post-quantum-only' | 'post-quantum-cas';
 
@@ -169,3 +170,12 @@ export function presetWarning(id: PolicyPresetId, counts: PresetPreviewCounts | 
 
 /** The values of the Default Key Family field, as the server spells them. */
 export const DEFAULT_KEY_FAMILY_OPTIONS = ['Classical', 'PostQuantum'];
+
+/**
+ * The profile editor's presets a profile in a PQC Only scope may use: those that list at least one
+ * post-quantum algorithm. Filling one in keeps only its post-quantum entries there, because the
+ * editor's ceiling (pqcOnlyCeiling) stops the classical ones. Outside the mode every preset stays.
+ */
+export function presetsForPqcOnly<T extends { lists: { algorithms: readonly string[] } }>(presets: readonly T[], pqcOnly: boolean): T[] {
+    return pqcOnly ? presets.filter((p) => p.lists.algorithms.some(isPqcOnlyAlgorithm)) : [...presets];
+}

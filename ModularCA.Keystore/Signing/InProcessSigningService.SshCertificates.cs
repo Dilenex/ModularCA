@@ -49,7 +49,8 @@ public sealed partial class InProcessSigningService
     /// <inheritdoc />
     /// <remarks>
     /// The order of the checks, and where each lives, is in the remarks of
-    /// <c>InProcessSigningService.SshCertificates.cs</c>. The audit row is written before the
+    /// <c>InProcessSigningService.SshCertificates.cs</c>; after the row, PQC Only mode for the instance
+    /// refuses every SSH certificate (<see cref="JudgePqcOnlySshAsync"/>). The audit row is written before the
     /// certificate is returned, so a signer that fails closed on its audit hands out no
     /// certificate it could not record. <see cref="_sshKeyWrites"/> is not taken: signing writes
     /// nothing, and a row never changes key, so a commit or an import running beside it cannot
@@ -75,6 +76,8 @@ public sealed partial class InProcessSigningService
             row = await ReadSshRowAsync(key.CertificateId, cancellationToken);
             refusal = JudgeSshUse(row, binding!.PublicKey, context, key);
         }
+        if (refusal == null)
+            refusal = await JudgePqcOnlySshAsync(cancellationToken);
         if (refusal == null && binding!.Handle is not SoftwarePrivateKeyHandle)
             refusal = new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
                 $"The SSH CA key {key} is held by a backend that signs no SSH certificates yet; only a software key in {KeyRef.SshKeystore} does.");

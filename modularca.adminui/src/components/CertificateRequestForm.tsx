@@ -11,8 +11,9 @@ import { inputClass, labelClass, FieldHint, InfoButton, InfoField, InfoPanel } f
 import { REQUEST_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import type { ServerKeyOptions, ValidityCeilingPreflight } from '@shared/generated';
 import { describeCeiling, exceedsCeiling, toDatetimeLocalValue } from '../pages/validityCeiling';
-import { algorithmOptionLabel, chooseAlgorithm, findOption, groupRefusals, keyChoiceHints, offeredAlgorithms, offeredSizes, requestKeySize, settleKeyChoice, type KeyChoice } from '../pages/keyOptions';
+import { algorithmOptionLabel, choiceSignsNoRequest, chooseAlgorithm, findOption, groupRefusals, keyChoiceHints, offeredAlgorithms, offeredSizes, requestKeySize, settleKeyChoice, type KeyChoice } from '../pages/keyOptions';
 import { defaultKeyFamilyOf } from '@shared/keyFamily';
+import { PQC_ONLY_Q1 } from '../pages/pqcOnly';
 import { compositeDescription } from '@shared/compositeMlDsa';
 import { designatedCertProfileIds, offeredCertProfiles, settleCertProfile } from '../pages/requestCertProfiles';
 import { casInScope, certProfilesOf, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf } from '../pages/requestCaPicker';
@@ -21,6 +22,10 @@ import { certificateGroup, issuerGroup, keysGroup, namesGroup, type ConstraintGr
 import { ConstraintPanel } from './ConstraintPanel';
 import { sizeLabel } from '../pages/profiles/keyPolicy';
 import { HeldKeyDownload } from './HeldKeyDownload';
+import {
+    KEM_ANSWER_COMMANDS, KEM_FILES, KEM_KEYGEN_COMMANDS, KEM_OWN_KEY_NOTICE, type KemChallenge,
+    challengeExpired, ciphertextBytes, isPrivateKeyPem, kemSubmission, looksLikePublicKey, normalizeProof, offersOwnKemKey, timeLeft,
+} from '../pages/kemChallenge';
 import { TypedEntryListEditor, type TypedEntryRowStatus } from '@shared/components/TypedEntryListEditor';
 import { SAN_TYPES as SAN_TYPE_DEFS } from '@shared/generalNames';
 
@@ -96,8 +101,19 @@ export interface CertificateRequestEndpoints {
     requestWithKey: string;
     /** POST `{ password }` on a request: the certificate, chain and held key as one `.pfx`. */
     pkcs12: (requestId: string) => string;
+    /** POST `{ recipientSerial }` on a request: the held key encrypted to the caller's ML-KEM certificate. */
+    keyCms?: (requestId: string) => string;
+    /** GET: the caller's certificates a held key may be encrypted to. */
+    kemRecipients?: string;
     /** POST `UploadCsrRequest`: an externally generated CSR. */
     upload: string;
+    /**
+     * POST `{ subjectPublicKeyInfo }`, user only: a challenge encapsulated to the holder's own
+     * ML-KEM key. With `kemRequest`, offers "I Have an ML-KEM Key" where the profiles offer ML-KEM.
+     */
+    kemChallenge?: string;
+    /** POST the request for the holder's ML-KEM key with the answer to its challenge. User only. */
+    kemRequest?: string;
     /** GET, admin only: the effective validity ceiling for a signing/cert profile pair. */
     validityCeiling?: (signingProfileId: string, certProfileId: string) => string;
     /**
@@ -340,7 +356,7 @@ function normaliseRequestProfile(p: any, id?: string): RequestProfile {
 
 // Hands the CSR to the browser as a file. The private key never comes this way: the CA holds it
 // until the certificate is issued and it leaves inside the .pfx.
-function downloadText(text: string, filename: string, mimeType: string) {
+function downloadText(text: string | Uint8Array<ArrayBuffer>, filename: string, mimeType: string) {
     const url = URL.createObjectURL(new Blob([text], { type: mimeType }));
     const a = document.createElement('a');
     a.href = url;
@@ -385,7 +401,14 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     const allowUpnWithGeneratedKey = mode === 'admin';
 
     // CSR input
-    const [tab, setTab] = useState<'paste' | 'upload' | 'generate'>('paste');
+    const [tab, setTab] = useState<'paste' | 'upload' | 'generate' | 'kem'>('paste');
+    // The holder's own ML-KEM key: the pasted public key, the challenge for it, and the answer.
+    const [kemPublicKey, setKemPublicKey] = useState('');
+    const [kemChallenge, setKemChallenge] = useState<KemChallenge | null>(null);
+    const [kemProof, setKemProof] = useState('');
+    const [kemBusy, setKemBusy] = useState(false);
+    const [kemError, setKemError] = useState<NoticeInput | null>(null);
+    const [kemNow, setKemNow] = useState(() => new Date());
     // Which of the three key options has its explanation open under the row; one at a time.
     const [keyInfo, setKeyInfo] = useState<'keyPaste' | 'keyUpload' | 'keyGenerate' | null>(null);
     const keyInfoId = React.useId();
@@ -598,6 +621,41 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
 
     const keyOptionsLoading = keyOptionsWanted && !keyOptions && !keyOptionsError;
 
+    // --- The holder's own ML-KEM key ---
+    // Offered on the user side only, and only where the chosen profiles offer an ML-KEM key.
+    const kemOffered = offersOwnKemKey(!!endpoints.kemChallenge && !!endpoints.kemRequest, keyOptions?.options);
+    useEffect(() => {
+        if (tab === 'kem' && keyOptions && !kemOffered) setTab('paste');
+    }, [tab, keyOptions, kemOffered]);
+    useEffect(() => {
+        if (!kemChallenge) return;
+        const timer = window.setInterval(() => setKemNow(new Date()), 1000);
+        return () => window.clearInterval(timer);
+    }, [kemChallenge]);
+    const kemExpired = !!kemChallenge && challengeExpired(kemChallenge, kemNow);
+    const kemProofValue = normalizeProof(kemProof);
+
+    const requestKemChallenge = async () => {
+        if (!endpoints.kemChallenge) return;
+        if (isPrivateKeyPem(kemPublicKey)) {
+            setKemError('That is a private key. Paste the public key only (openssl pkey -pubout); the private key never leaves your machine.');
+            return;
+        }
+        setKemBusy(true);
+        setKemError(null);
+        setKemProof('');
+        try {
+            const challenge = await apiPost<KemChallenge>(endpoints.kemChallenge, { subjectPublicKeyInfo: kemPublicKey.trim() });
+            setKemChallenge(challenge);
+            setKemNow(new Date());
+        } catch (err: any) {
+            setKemChallenge(null);
+            setKemError(errorNotice(err, 'The challenge could not be made'));
+        } finally {
+            setKemBusy(false);
+        }
+    };
+
     // --- Choosing the CA ---
     // Whatever the profile pickers held belonged to the CA chosen before, so they are emptied,
     // the new CA's default signing profile goes in, and everything worked out from the old
@@ -696,7 +754,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     // server-side confirmation per field-blur (canonical answer). The server stays the source
     // of truth for submission gating; the client mirror is for UX responsiveness only. This
     // replaces the prior 300ms-debounced server hammer that fired ~3 calls/second of typing.
-    const hasFieldData = !!parsedCsr || tab === 'generate';
+    const hasFieldData = !!parsedCsr || tab === 'generate' || tab === 'kem';
     // True when subject/sans changed since the last server confirmation; cleared on blur after
     // the server call fires so a tab-through that doesn't actually edit anything stays free.
     const [pendingServerConfirm, setPendingServerConfirm] = useState(false);
@@ -853,7 +911,9 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
 
     const canSubmit = !loading
         && !!selectedRequestProfile
-        && (tab === 'generate' ? !!chosenKey : !!csrPem.trim())
+        && (tab === 'generate' ? !!chosenKey
+            : tab === 'kem' ? !!kemChallenge && !!kemProofValue && !kemExpired
+            : !!csrPem.trim())
         && !hasValidationErrors
         && missingProfiles.length === 0
         && !requestProfileLacksCertProfile
@@ -867,11 +927,19 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         setSanList([]);
         setSelectedRequestProfile('');
         setValidationResult(null);
+        setKemPublicKey('');
+        setKemChallenge(null);
+        setKemProof('');
+        setKemError(null);
     };
 
     const handleSubmit = async () => {
         if (!selectedRequestProfile) { setError('Please select a request profile.'); return; }
-        if (tab !== 'generate' && !csrPem.trim()) { setError('Please provide a CSR.'); return; }
+        if ((tab === 'paste' || tab === 'upload') && !csrPem.trim()) { setError('Please provide a CSR.'); return; }
+        if (tab === 'kem' && (!kemChallenge || !kemProofValue || kemExpired)) {
+            setError(kemExpired ? 'The challenge has expired. Get a new one and answer it.' : 'Get a challenge and paste its proof first.');
+            return;
+        }
         if (!selectedSigningProfile) { setError('Please select a signing profile.'); return; }
         if (requestProfileLacksCertProfile) {
             setError('This request profile names no certificate profile this CA can issue under, so it cannot be used. Ask an administrator to set one.');
@@ -904,7 +972,27 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                 .filter(s => s.value.trim())
                 .map(s => ({ type: s.type, value: s.value.trim() }));
 
-            if (tab === 'generate') {
+            if (tab === 'kem') {
+                // The holder's own ML-KEM key, proven by the answered challenge; no key is held.
+                if (Object.keys(subject).length === 0) {
+                    setError('Please fill in at least one subject field (e.g., CN).');
+                    setLoading(false);
+                    return;
+                }
+                const created = await apiPost<any>(endpoints.kemRequest!, kemSubmission(kemChallenge!, kemPublicKey, kemProofValue!, {
+                    certificateProfileId: effectiveCertProfileId,
+                    signingProfileId: selectedSigningProfile,
+                    requestProfileId: selectedRequestProfile,
+                }, subject, sans));
+                setSuccess({
+                    message: created?.message || 'Your certificate request has been submitted for your ML-KEM key.',
+                    requiresApproval,
+                    requiredApprovalCount,
+                    keyHeld: false,
+                    requestId: created?.requestId,
+                    subject: subject['CN'] || Object.values(subject)[0],
+                });
+            } else if (tab === 'generate') {
                 // Server-side key generation flow — creates request, does NOT issue immediately
                 if (Object.keys(subject).length === 0) {
                     setError('Please fill in at least one subject field (e.g., CN).');
@@ -972,7 +1060,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
 
     const dismissSuccess = () => setSuccess(null);
 
-    const showFields = (!!parsedCsr || tab === 'generate') && !!selectedRequestProfile;
+    const showFields = (!!parsedCsr || tab === 'generate' || tab === 'kem') && !!selectedRequestProfile;
 
     return (
         <div className={embedded ? 'space-y-4 sm:space-y-6' : 'p-3 sm:p-6 space-y-4 sm:space-y-6'}>
@@ -1126,6 +1214,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     {keyOptionsError && tab !== 'generate' && (
                         <div className="mt-3"><InlineNotice notice={keyOptionsError} variant="line" /></div>
                     )}
+                    {keyOptions?.pqcOnly && <div className="mt-3"><InlineNotice notice={PQC_ONLY_Q1} severity="info" /></div>}
                 </div>
             </div>
             </div>
@@ -1157,6 +1246,11 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 </button>
                                 <InfoButton name={REQUEST_FIELD_EXPLANATIONS.keyGenerate.title} open={keyInfo === 'keyGenerate'} onToggle={(open) => setKeyInfo(open ? 'keyGenerate' : null)} panelId={keyInfoId} />
                             </span>
+                            {kemOffered && (
+                                <button onClick={() => setTab('kem')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'kem' ? TAB_ACTIVE : TAB_IDLE}`}>
+                                    I Have an ML-KEM Key
+                                </button>
+                            )}
                         </div>
                         <InfoPanel id={keyInfoId} open={keyInfo !== null}>{keyInfo && REQUEST_FIELD_EXPLANATIONS[keyInfo].text}</InfoPanel>
                     </div>
@@ -1212,24 +1306,26 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                     Signing profile <span className="font-semibold">{keyOptions.signingProfileName}</span> and certificate profile <span className="font-semibold">{keyOptions.certProfileName}</span> accept no key the CA can generate. Choose other profiles in step 1, or paste or upload a CSR made elsewhere.
                                 </FieldHint>
                             )}
-                            {keyOptions && keyChoice && offeredKeys.length > 0 && (
+                            {keyOptions && offeredKeys.length > 0 && (
                                 <>
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                         <div>
                                             <label htmlFor="key-algorithm" className={labelClass}>Key Algorithm</label>
                                             <select
                                                 id="key-algorithm"
-                                                value={keyChoice.algorithm}
+                                                value={keyChoice?.algorithm ?? ''}
                                                 onChange={(e) => setKeyChoice(chooseAlgorithm(offeredKeys, e.target.value))}
                                                 className={inputClass}
                                             >
+                                                {/* An ML-KEM key is never pre-selected: with only ML-KEM keys on offer, the requester chooses. */}
+                                                {!keyChoice && <option value="" disabled>Choose a key algorithm</option>}
                                                 {offeredAlgorithms(offeredKeys, defaultKeyFamilyOf(keyOptions.defaultKeyFamily)).map(a => (
                                                     <option key={a} value={a}>{algorithmOptionLabel(a, defaultKeyFamilyOf(keyOptions.defaultKeyFamily))}</option>
                                                 ))}
                                             </select>
                                             {keyChoiceHints(keyChoice).map((hint) => <FieldHint key={hint.text} tone={hint.tone}>{hint.text}</FieldHint>)}
                                         </div>
-                                        {chosenKeySizes.length > 0 && (
+                                        {keyChoice && chosenKeySizes.length > 0 && (
                                             <div>
                                                 <label htmlFor="key-size" className={labelClass}>{keyChoice.algorithm === 'ECDSA' ? 'Curve' : 'Key Size'}</label>
                                                 <select
@@ -1252,7 +1348,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                     </div>
                                     <FieldHint>
                                         Only the keys that signing profile <span className="font-semibold">{keyOptions.signingProfileName}</span> and certificate profile <span className="font-semibold">{keyOptions.certProfileName}</span> accept are offered.
-                                        {chosenKey && <> The CA generates the key and signs the request with <span className="data-mono">{chosenKey.signatureAlgorithm}</span>.</>}
+                                        {chosenKey && !choiceSignsNoRequest(keyChoice) && <> The CA generates the key and signs the request with <span className="data-mono">{chosenKey.signatureAlgorithm}</span>.</>}
                                     </FieldHint>
                                 </>
                             )}
@@ -1267,6 +1363,64 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 </details>
                             )}
                             <FieldHint tone="warn">The CA holds the private key only until the certificate is issued and you download the .pfx; it is deleted on delivery.</FieldHint>
+                        </div>
+                    )}
+
+                    {tab === 'kem' && (
+                        <div className="space-y-4">
+                            <InlineNotice notice={KEM_OWN_KEY_NOTICE} severity="info" />
+                            <div>
+                                <label htmlFor="kem-public-key" className={labelClass}>ML-KEM public key (PEM)</label>
+                                <textarea
+                                    id="kem-public-key"
+                                    value={kemPublicKey}
+                                    onChange={(e) => { setKemPublicKey(e.target.value); setKemChallenge(null); setKemProof(''); }}
+                                    placeholder={"-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"}
+                                    rows={6}
+                                    className={`${inputClass} font-mono resize-y`}
+                                />
+                                <FieldHint className="mt-1">To make a key with OpenSSL 3.5 or later:</FieldHint>
+                                <pre className="mt-1 p-2 bg-sunken border border-line rounded text-ink data-mono text-xs overflow-x-auto">{KEM_KEYGEN_COMMANDS.join('\n')}</pre>
+                            </div>
+                            <button type="button" onClick={requestKemChallenge} disabled={kemBusy || !looksLikePublicKey(kemPublicKey)}
+                                className="px-4 py-2 text-sm rounded border border-accent/40 text-accent-ink hover:bg-accent-soft disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                                {kemBusy ? 'Getting challenge…' : (kemChallenge ? 'Get a New Challenge' : 'Get Challenge')}
+                            </button>
+                            {kemError && (
+                                <div className="bg-crit-soft border border-crit/40 rounded p-3">
+                                    <InlineNotice notice={kemError} variant="line" />
+                                </div>
+                            )}
+                            {kemChallenge && (
+                                <div className="space-y-3">
+                                    <p className="text-xs text-ink-muted">
+                                        Challenge for an <span className="font-semibold text-ink">{kemChallenge.algorithm}</span> key.{' '}
+                                        {kemExpired ? <span className="text-warn">It has expired; get a new one.</span> : <>Answer it within {timeLeft(kemChallenge, kemNow)}; it is accepted once.</>}
+                                    </p>
+                                    <div className="flex flex-wrap gap-2">
+                                        <button type="button" onClick={() => downloadText(ciphertextBytes(kemChallenge) as Uint8Array<ArrayBuffer>, KEM_FILES.challenge, 'application/octet-stream')}
+                                            className="px-3 py-1.5 text-xs font-medium rounded border border-line-strong text-ink hover:bg-hover transition-colors">
+                                            Download {KEM_FILES.challenge}
+                                        </button>
+                                        <button type="button" onClick={() => downloadText(kemChallenge.token, KEM_FILES.token, 'text/plain')}
+                                            className="px-3 py-1.5 text-xs font-medium rounded border border-line-strong text-ink hover:bg-hover transition-colors">
+                                            Download {KEM_FILES.token}
+                                        </button>
+                                    </div>
+                                    <div>
+                                        <FieldHint>In the folder with your private key and the two files, in a POSIX shell:</FieldHint>
+                                        <pre className="mt-1 p-2 bg-sunken border border-line rounded text-ink data-mono text-xs overflow-x-auto">{KEM_ANSWER_COMMANDS.join('\n')}</pre>
+                                    </div>
+                                    <div>
+                                        <label htmlFor="kem-proof" className={labelClass}>Proof</label>
+                                        <input id="kem-proof" type="text" value={kemProof} onChange={(e) => setKemProof(e.target.value)}
+                                            autoComplete="off" spellCheck={false} placeholder="The 64 hexadecimal characters after = " className={`${inputClass} font-mono`} />
+                                        {kemProof.trim() && !kemProofValue && (
+                                            <FieldHint tone="warn">Paste the 64 hexadecimal characters openssl printed after the equals sign.</FieldHint>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     )}
 
@@ -1319,7 +1473,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     <div className={`${CARD_HEAD} flex items-start justify-between gap-3`}>
                         <div>
                             <h3 className={CARD_TITLE}>Step 3: Certificate Fields</h3>
-                            <p className="text-xs text-ink-muted mt-1">{parsedCsr ? 'Pre-filled from CSR. Edit as needed.' : 'The server builds the CSR from these fields.'}</p>
+                            <p className="text-xs text-ink-muted mt-1">{parsedCsr ? 'Pre-filled from CSR. Edit as needed.' : tab === 'kem' ? 'The certificate carries these names; there is no CSR.' : 'The server builds the CSR from these fields.'}</p>
                         </div>
                         {validating && <span className="text-xs text-ink-muted">Validating...</span>}
                         {validationResult && !validating && (
@@ -1521,6 +1675,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                             {success.certificateIssued ? (
                                 <HeldKeyDownload
                                     endpoint={endpoints.pkcs12(success.requestId)}
+                                    cmsEndpoint={endpoints.keyCms?.(success.requestId)}
+                                    recipientsEndpoint={endpoints.kemRecipients}
                                     requestId={success.requestId}
                                     fileName={success.subject || `request-${success.requestId}`}
                                     keyHeld

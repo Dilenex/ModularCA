@@ -2,6 +2,7 @@ import { TourHeading } from '../components/tour/WalkthroughButton';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { displaySerial } from '@shared/serial';
 import { COMPOSITE_FAMILY, algorithmDisplay, compositeDescription } from '@shared/compositeMlDsa';
+import { ML_KEM_FAMILY } from '@shared/mlKem';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { apiGet, apiPostWithMfa } from '../api/client';
@@ -85,7 +86,7 @@ function ExpiryCell({ cert }: { cert: any }) {
 
 // Cross-page CSV: a fixed, complete field set (independent of which columns are visible/hidden).
 /** Key algorithm families the list can be narrowed to; the server matches a family or an exact name. */
-const KEY_ALGORITHM_FILTERS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA', 'SLH-DSA', COMPOSITE_FAMILY];
+const KEY_ALGORITHM_FILTERS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA', 'SLH-DSA', COMPOSITE_FAMILY, ML_KEM_FAMILY];
 
 /** The "Expiring" choices, in days. */
 const EXPIRING_DAYS = [7, 30, 60, 90];

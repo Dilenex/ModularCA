@@ -143,6 +143,7 @@ export const REASONS: Record<string, ReasonText> = {
     KeyNotAllowed: { label: 'Key not allowed at the target', meaning: 'The certificate profile or the target\'s signing profile does not list the certificate\'s key algorithm, key size or signature algorithm.' },
     AlgorithmPolicy: { label: 'Refused by the algorithm policy', meaning: 'The algorithm policy forbids the key or its signature algorithm, or its sunset date has passed.' },
     NameConstraints: { label: 'Outside the name constraints', meaning: 'A name in the certificate is outside the name constraints of the target CA or of a CA above it.' },
+    PqcOnly: { label: 'Refused by PQC Only', meaning: 'The target is in a PQC Only scope, and the key of the certificate, or the target CA or a CA above it, is not post-quantum. A reissue keeps the key, so its holder enrolls again with a post-quantum key.' },
     DifferentSpace: { label: 'Profile of another space', meaning: 'Its certificate profile belongs to another space than the target CA.' },
     ProfileNotAtTarget: { label: 'Profile bound to another CA', meaning: 'Its certificate profile is bound to another CA and cannot be used at the target.' },
     RequestProfile: { label: 'Request profile does not permit it', meaning: 'The request profile it was requested under is bound to another CA, or no longer admits its names.' },

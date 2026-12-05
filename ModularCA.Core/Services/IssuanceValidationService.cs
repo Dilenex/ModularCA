@@ -40,6 +40,8 @@ namespace ModularCA.Core.Services
         /// algorithm name with no size of its own; the smallest RSA size the profile names still
         /// holds for its RSA half (<see cref="EnsureCompositeRsaHalfMeetsMinimum"/>). A composite
         /// key the profile does not list is refused with the list to add it to as the remediation.
+        /// An ML-KEM key (<see cref="ValidateKeyEstablishmentKey"/>) is allowed only where the
+        /// profile lists it by name, an empty list included, and has no size or signature algorithm.
         /// </summary>
         /// <param name="algorithm">The key algorithm from the CSR (e.g. RSA, ECDSA).</param>
         /// <param name="keySize">The key size or curve name from the CSR.</param>
@@ -52,6 +54,12 @@ namespace ModularCA.Core.Services
             var validKeySizes = JsonSerializer.Deserialize<List<string>>(certProfile.AllowedKeySizes ?? "[]", SafeJsonOptions.Default);
             var validSigAlgs = JsonSerializer.Deserialize<List<string>>(certProfile.AllowedSignatureAlgorithms ?? "[]", SafeJsonOptions.Default);
 
+            if (KeyAlgorithmPolicy.IsKeyEstablishmentOnly(algorithm))
+            {
+                ValidateKeyEstablishmentKey(algorithm, validAlgorithms ?? [], certProfile.Name);
+                return;
+            }
+
             if (validAlgorithms?.Count > 0 && !validAlgorithms.Contains(algorithm, StringComparer.OrdinalIgnoreCase))
                 throw new ProfileValidationException("Key algorithm", algorithm, validAlgorithms, "certificate profile",
                     CompositeMlDsaAlgorithm.FindByName(algorithm) is null
@@ -63,6 +71,24 @@ namespace ModularCA.Core.Services
             EnsureCompositeRsaHalfMeetsMinimum(algorithm, validKeySizes);
             if (validSigAlgs?.Count > 0 && !validSigAlgs.Contains(signatureAlgorithm, StringComparer.OrdinalIgnoreCase))
                 throw new ProfileValidationException("Signature algorithm", signatureAlgorithm, validSigAlgs, "certificate profile");
+        }
+
+        /// <summary>
+        /// Refuses an ML-KEM key a certificate profile does not list by name. Nothing seeds ML-KEM,
+        /// and an empty list, which allows every signature key, does not allow it: a profile offers
+        /// an encryption certificate only where an administrator has said so.
+        /// </summary>
+        /// <param name="algorithm">The ML-KEM parameter set.</param>
+        /// <param name="allowedKeyAlgorithms">The certificate profile's key algorithms.</param>
+        /// <param name="profileName">The profile, as the remediation names it.</param>
+        /// <exception cref="ProfileValidationException">The profile does not list the parameter set.</exception>
+        public static void ValidateKeyEstablishmentKey(string algorithm, IReadOnlyList<string> allowedKeyAlgorithms, string? profileName)
+        {
+            if (allowedKeyAlgorithms.Any(a => string.Equals(a?.Trim(), algorithm.Trim(), StringComparison.OrdinalIgnoreCase)))
+                return;
+            throw new ProfileValidationException("Key algorithm", algorithm, allowedKeyAlgorithms.ToList(), "certificate profile",
+                $"An ML-KEM key is allowed only where the certificate profile lists it by name. To allow it, add {algorithm} to the key "
+                + $"algorithms of the certificate profile \"{profileName}\", with keyEncipherment in its key usages.");
         }
 
         /// <summary>
@@ -87,7 +113,8 @@ namespace ModularCA.Core.Services
         /// <summary>
         /// Validates the key algorithm against the hard constraints defined in the signing profile
         /// (AllowedAlgorithms) and verifies signature algorithm compatibility.
-        /// Throws <see cref="ProfileValidationException"/> if any constraint is violated.
+        /// Throws <see cref="ProfileValidationException"/> if any constraint is violated. An
+        /// ML-KEM key has no signature algorithm, so only the list is checked for it.
         /// </summary>
         /// <param name="algorithm">The key algorithm from the CSR.</param>
         /// <param name="signatureAlgorithm">The signature algorithm from the CSR.</param>
@@ -99,6 +126,8 @@ namespace ModularCA.Core.Services
             if (allowedAlgorithms?.Count > 0 && !allowedAlgorithms.Contains(algorithm, StringComparer.OrdinalIgnoreCase))
                 throw new ProfileValidationException("Key algorithm", algorithm, allowedAlgorithms, $"signing profile \"{signingProfile.Name}\"");
 
+            if (KeyAlgorithmPolicy.IsKeyEstablishmentOnly(algorithm))
+                return;
             if (!IsSignatureAlgorithmCompatible(algorithm, signatureAlgorithm))
                 throw new ProfileValidationException("Signature algorithm", signatureAlgorithm, [algorithm], "key algorithm it must match");
         }

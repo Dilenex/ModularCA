@@ -36,6 +36,9 @@ import { CeremonyRefusalNotice } from '../components/CeremonyRefusalNotice';
 import { NameConstraintsEditor, type NameConstraintsValue } from '@shared/components/NameConstraintsEditor';
 import { nameConstraintRowsInvalid, nameConstraintRowsToList } from '@shared/generalNames';
 import { ocspStatus } from './ocspReadiness';
+import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { isInPqcOnly, pqcChainClassical, pqcOnlyN5, pqcOnlyW6 } from './pqcOnly';
+import { isPqcOnlyCaKey } from '@shared/pqcOnly';
 
 /** The CA list's space column was keyed 'tenant' before 0.4.0; a stored layout carries over. Remove in 0.5. */
 const RENAMED_CA_COLUMNS = { tenant: 'space' };
@@ -113,6 +116,7 @@ const X509Authorities: React.FC = () => {
     // The instance's default key family: it orders the selector and pre-selects the key until one is chosen.
     const [keyFamily, setKeyFamily] = useState<DefaultKeyFamilyName>('Classical');
     const keyChosen = React.useRef(false);
+    const { state: pqcOnly } = usePqcOnlyState();
     const [formValidityYears, setFormValidityYears] = useState('10');
     const [formParentCa, setFormParentCa] = useState('');
     const [formLabel, setFormLabel] = useState('');
@@ -222,22 +226,25 @@ const X509Authorities: React.FC = () => {
         return () => { cancelled = true; };
     }, [managesAllSpaces]);
 
-    // Unanswered or refused, the panel keeps the classical default it starts with.
+    // Unanswered or refused, the panel keeps the classical default it starts with. Asked again for
+    // the chosen scope, whose PQC Only mode makes the default post-quantum; a classical key already
+    // chosen is then replaced, since the server refuses it there.
     useEffect(() => {
         let cancelled = false;
-        apiGet<any>('/api/v1/admin/authorities/key-defaults')
+        const query = formSpace === INSTANCE_SCOPE ? '?scope=instance' : formSpace ? `?spaceId=${encodeURIComponent(formSpace)}` : '';
+        apiGet<any>(`/api/v1/admin/authorities/key-defaults${query}`)
             .then((answer) => {
                 if (cancelled) return;
                 const preselected = newCaKeyDefault(answer);
                 setKeyFamily(preselected.family);
-                if (!keyChosen.current) {
+                if (!keyChosen.current || (answer?.pqcOnly === true && !isPqcOnlyCaKey(formKeyAlg))) {
                     setFormKeyAlg(preselected.algorithm);
                     setFormKeySize(preselected.keySize);
                 }
             })
             .catch(() => { /* the classical default stands */ });
         return () => { cancelled = true; };
-    }, []);
+    }, [formSpace]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // A space administrator of one space has nothing to choose; a system administrator picks.
     useEffect(() => {
@@ -284,6 +291,11 @@ const X509Authorities: React.FC = () => {
     const parentYearsLeft: number | null = parentNotAfter && !Number.isNaN(new Date(parentNotAfter).getTime())
         ? (new Date(parentNotAfter).getTime() - Date.now()) / (365.25 * 24 * 60 * 60 * 1000)
         : null;
+    const targetScope = formSpace === INSTANCE_SCOPE ? null : formSpace || undefined;
+    const scopeInPqcOnly = targetScope !== undefined && isInPqcOnly(pqcOnly, targetScope);
+    const parentInPqcOnly = !!selectedParent && isInPqcOnly(pqcOnly, selectedParent.spaceId ?? null);
+    const parentChainClassical = !!selectedParent && (scopeInPqcOnly || parentInPqcOnly)
+        && pqcChainClassical(allCasFlat, selectedParent.id || selectedParent.caId);
     const requestedYears = parseInt(formValidityYears, 10);
     const outlivesParent = parentYearsLeft !== null && !Number.isNaN(requestedYears) && requestedYears > parentYearsLeft;
 
@@ -407,6 +419,7 @@ const X509Authorities: React.FC = () => {
                                 ))}
                             </select>
                         </InfoField>
+                        {scopeInPqcOnly && <InlineNotice notice={pqcOnlyN5(targetScope === null)} severity="info" />}
 
                         {/* CA Type Toggle: one (i) for the pair, its explanation under the row. */}
                         <div>
@@ -462,7 +475,7 @@ const X509Authorities: React.FC = () => {
                                     if (e.target.value === 'RSA') setFormKeySize(CA_RSA_KEY_SIZES[0].value);
                                     else if (e.target.value === 'ECDSA') setFormKeySize('384');
                                 }} className={inputClass}>
-                                    {caKeyAlgorithmGroups(keyFamily).map((group, i) => {
+                                    {caKeyAlgorithmGroups(keyFamily, scopeInPqcOnly).map((group, i) => {
                                         const options = group.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>);
                                         return group.label
                                             ? <optgroup key={group.label} label={group.label}>{options}</optgroup>
@@ -521,6 +534,7 @@ const X509Authorities: React.FC = () => {
                                             );
                                         })}
                                     </select>
+                                    {parentChainClassical && <InlineNotice notice={pqcOnlyW6(selectedParent?.name || selectedParent?.subjectDN || 'the parent CA')} severity="warning" className="mt-2" />}
                                 </InfoField>
                             )}
                             <div>

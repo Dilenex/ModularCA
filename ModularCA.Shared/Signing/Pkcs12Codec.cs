@@ -25,7 +25,7 @@ public sealed record Pkcs12Contents(AsymmetricKeyParameter PrivateKey, IReadOnly
 /// The one place a private key and its certificates are written as a PKCS#12 file (RFC 7292)
 /// and read back. BouncyCastle's <see cref="Pkcs12Store"/> encodes and decodes the key through
 /// its own key factories, which refuse a Composite ML-DSA key (RFC 10073), and protects the
-/// file with 3DES, 40-bit RC2 and a SHA-1 MAC. A post-quantum key (ML-DSA, SLH-DSA or
+/// file with 3DES, 40-bit RC2 and a SHA-1 MAC. A post-quantum key (ML-DSA, SLH-DSA, ML-KEM or
 /// Composite ML-DSA) is written and read here in a modern form; a classical key is handed to
 /// <see cref="Pkcs12Store"/> exactly as the product has always written it, for the clients
 /// that read nothing newer.
@@ -36,7 +36,8 @@ public sealed record Pkcs12Contents(AsymmetricKeyParameter PrivateKey, IReadOnly
 /// one <c>pkcs8ShroudedKeyBag</c> holding its <c>OneAsymmetricKey</c>
 /// (<see cref="KeyCodec.PrivateKeyInfoOf"/>), so the two halves of a composite key travel
 /// together. A reader that does not know the key's object identifier can still check the MAC
-/// and list the bags.
+/// and list the bags. An ML-KEM key that has its seed is written in the seed form of RFC 9935
+/// section 6, which that RFC recommends; one without is written in its expanded form.
 /// </para>
 /// </summary>
 public static class Pkcs12Codec
@@ -58,8 +59,8 @@ public static class Pkcs12Codec
     /// <summary>
     /// Writes <paramref name="privateKey"/> and <paramref name="chain"/> as a PKCS#12 file
     /// under <paramref name="password"/>. Replaces a <see cref="Pkcs12StoreBuilder"/> at the
-    /// call site. An ML-DSA, SLH-DSA or Composite ML-DSA key is written in the form the type
-    /// describes; any other key by <see cref="Pkcs12Store"/> with its defaults, as before.
+    /// call site. An ML-DSA, SLH-DSA, ML-KEM or Composite ML-DSA key is written in the form the
+    /// type describes; any other key by <see cref="Pkcs12Store"/> with its defaults, as before.
     /// </summary>
     /// <param name="alias">The friendly name of the key and its certificate.</param>
     /// <param name="privateKey">The private key.</param>
@@ -80,7 +81,7 @@ public static class Pkcs12Codec
         if (chain.Count == 0)
             throw new ArgumentException("A PKCS#12 file carries the key's certificate.", nameof(chain));
 
-        if (privateKey is CompositeMlDsaPrivateKey or MLDsaPrivateKeyParameters or SlhDsaPrivateKeyParameters)
+        if (privateKey is CompositeMlDsaPrivateKey or MLDsaPrivateKeyParameters or SlhDsaPrivateKeyParameters or MLKemPrivateKeyParameters)
             return WritePostQuantum(alias, privateKey, chain, password);
 
         var store = new Pkcs12StoreBuilder().Build();
@@ -138,8 +139,11 @@ public static class Pkcs12Codec
             CompositeMlDsaPrivateKey composite => composite.PublicKey,
             MLDsaPrivateKeyParameters mlDsa => mlDsa.GetPublicKey(),
             SlhDsaPrivateKeyParameters slhDsa => slhDsa.GetPublicKey(),
+            MLKemPrivateKeyParameters mlKem => mlKem.GetPublicKey(),
             _ => throw new ArgumentException("The key is not a post-quantum key.", nameof(privateKey)),
         };
+        if (privateKey is MLKemPrivateKeyParameters { PreferredFormat: MLKemPrivateKeyParameters.Format.SeedAndEncoding } withSeed)
+            privateKey = withSeed.WithPreferredFormat(MLKemPrivateKeyParameters.Format.SeedOnly);
         if (!KeyCodec.SubjectPublicKeyInfoOf(publicKey).GetDerEncoded().AsSpan().SequenceEqual(
                 chain[0].CertificateStructure.SubjectPublicKeyInfo.GetDerEncoded()))
             throw new ArgumentException("The first certificate does not certify the private key.", nameof(chain));

@@ -10,10 +10,11 @@ import { apiGet } from '../api/client';
 import { useScope } from '../context/ScopeContext';
 import {
     TEXT, algorithmLabel, caLongLivedClassical, caTags, familyLabel, formatCount, formatDay, instanceKeyAlgorithm, instanceKeyRows,
-    longLivedClassical, policyRuleLabels, policySentence, protocolState, readinessQuery, referenceHeader, referenceSentence,
-    sealedSecretsSentence, storedKeyRows, summaryFigures, wholeDate,
-    type AlgorithmCounts, type CountRow, type InstanceKeyRow, type PolicyRule, type ReadinessCa, type ReadinessProtocol, type ReadinessReport,
-    type SshKeyType,
+    longLivedClassical, policyRuleLabels, policySentence, pqcOnlyBeforeModeText, pqcOnlyBreachNotices, pqcOnlyBreachRows,
+    pqcOnlyBreachScanSentence, pqcOnlyConsoleCertificateText, pqcOnlyScopeName, pqcOnlyScopeState, pqcOnlyStoppedReason, pqcOnlyStoppedRows,
+    protocolState, readinessQuery, referenceHeader, referenceSentence, sealedSecretsSentence, storedKeyRows, summaryFigures, wholeDate,
+    type AlgorithmCounts, type CountRow, type InstanceKeyRow, type PolicyRule, type PqcOnlyBreachRow, type PqcOnlyScope, type PqcOnlyStoppedRow,
+    type ReadinessCa, type ReadinessProtocol, type ReadinessReport, type SshKeyType,
 } from './postQuantumReadinessModel';
 
 const Section: React.FC<{ title: string; says: string; children: React.ReactNode }> = ({ title, says, children }) => (
@@ -105,12 +106,78 @@ const PostQuantumReadiness: React.FC = () => {
 
             {report && (<>
                 {report.scope.visibility === 'scoped' && <InlineNotice notice={TEXT.scopedNotice} severity="info" />}
+                {pqcOnlyBreachNotices(report.pqcOnly).map((n) => <InlineNotice key={n.key} notice={n.text} severity="error" />)}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     {summaryFigures(report).map((f) => (
                         <StatCard key={f.key} label={f.label} value={f.value} sub={f.sub} color={f.tone === 'warn' ? 'text-warn' : 'text-ink'} />
                     ))}
                 </div>
+
+                {report.pqcOnly && (
+                    <Section title={TEXT.pqcOnly.title} says={TEXT.pqcOnly.says}>
+                        <div className="space-y-4">
+                            <InlineNotice notice={TEXT.pqcOnly.n13} severity="info" />
+                            <DataTable<PqcOnlyScope>
+                                tableId="pq-readiness-pqc-only-scopes"
+                                rows={report.pqcOnly.scopes}
+                                rowKey={(sc) => sc.spaceId ?? 'instance'}
+                                loading={loading}
+                                empty="No scope in view"
+                                columns={[
+                                    { key: 'scope', header: 'Scope', card: 'title', defaultWidth: 240, minWidth: 160, sortable: true, exportValue: (sc) => pqcOnlyScopeName(sc), render: (sc) => <span className="text-ink truncate">{pqcOnlyScopeName(sc)}</span> },
+                                    { key: 'state', header: 'PQC Only', card: 'status', defaultWidth: 260, truncate: false, exportValue: (sc) => pqcOnlyScopeState(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyScopeState(sc)}</span> },
+                                    { key: 'stopped', header: 'Stopped CAs', card: 'fact', defaultWidth: 130, align: 'right', sortable: true, sortValue: (sc) => sc.stoppedCaCount, exportValue: (sc) => sc.stoppedCaCount, render: (sc) => count(sc.on ? sc.stoppedCaCount : null) },
+                                    { key: 'before', header: 'Classical Issued Before', defaultWidth: 280, truncate: false, exportValue: (sc) => pqcOnlyBeforeModeText(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyBeforeModeText(sc)}</span> },
+                                    { key: 'breaches', header: 'Breaches', card: 'fact', defaultWidth: 110, align: 'right', sortable: true, sortValue: (sc) => sc.breaches, exportValue: (sc) => sc.breaches, render: (sc) => <span className={`tabular-nums ${sc.breaches > 0 ? 'text-crit font-semibold' : 'text-ink'}`}>{sc.on ? formatCount(sc.breaches) : '—'}</span> },
+                                ] as DataTableColumn<PqcOnlyScope>[]}
+                            />
+                            {report.pqcOnly.anyOn && (<>
+                                <h4 className="text-xs font-semibold text-ink">{TEXT.pqcOnly.stoppedTitle}</h4>
+                                <DataTable<PqcOnlyStoppedRow>
+                                    tableId="pq-readiness-pqc-only-stopped"
+                                    rows={pqcOnlyStoppedRows(report.pqcOnly)}
+                                    rowKey={(ca) => `${ca.scope}-${ca.caId}`}
+                                    loading={loading}
+                                    empty={TEXT.pqcOnly.stoppedEmpty}
+                                    columns={[
+                                        { key: 'name', header: 'CA', card: 'title', defaultWidth: 260, minWidth: 160, sortable: true, exportValue: (ca) => ca.name, render: (ca) => (
+                                            <span className="flex items-center gap-2 min-w-0">
+                                                <span className="text-ink truncate" title={ca.name}>{ca.name}</span>
+                                                {!ca.enabled && <Tag label="Disabled" />}
+                                            </span>
+                                        ) },
+                                        { key: 'scope', header: 'Scope', defaultWidth: 160, sortable: true, exportValue: (ca) => ca.scope, render: (ca) => <span className="text-ink-muted truncate">{ca.scope}</span> },
+                                        { key: 'why', header: 'Why It Stops', card: 'status', defaultWidth: 300, truncate: false, exportValue: (ca) => pqcOnlyStoppedReason(ca), render: (ca) => <span className="text-ink-muted whitespace-normal">{pqcOnlyStoppedReason(ca)}</span> },
+                                        { key: 'key', header: 'Key', defaultWidth: 180, exportValue: (ca) => ca.key, render: (ca) => <span className="text-ink truncate">{ca.key}</span> },
+                                        { key: 'live', header: 'Live Certificates', card: 'fact', defaultWidth: 150, align: 'right', sortable: true, sortValue: (ca) => ca.liveCertificates, exportValue: (ca) => ca.liveCertificates, render: (ca) => count(ca.liveCertificates) },
+                                        { key: 'last', header: 'Last Expiry', defaultWidth: 140, sortable: true, sortValue: (ca) => (ca.lastExpiry ? new Date(ca.lastExpiry) : null), exportValue: (ca) => formatDay(ca.lastExpiry), render: (ca) => <span className="text-ink-muted whitespace-nowrap">{formatDay(ca.lastExpiry)}</span> },
+                                        { key: 'responder', header: 'OCSP Responder Expires', defaultWidth: 190, sortable: true, sortValue: (ca) => (ca.ocspResponderNotAfter ? new Date(ca.ocspResponderNotAfter) : null), exportValue: (ca) => formatDay(ca.ocspResponderNotAfter), render: (ca) => <span className="text-ink-muted whitespace-nowrap">{formatDay(ca.ocspResponderNotAfter)}</span> },
+                                    ] as DataTableColumn<PqcOnlyStoppedRow>[]}
+                                />
+                                <h4 className="text-xs font-semibold text-ink">{TEXT.pqcOnly.breachTitle}</h4>
+                                <DataTable<PqcOnlyBreachRow>
+                                    tableId="pq-readiness-pqc-only-breaches"
+                                    rows={pqcOnlyBreachRows(report.pqcOnly)}
+                                    rowKey={(b) => b.key}
+                                    loading={loading}
+                                    empty={TEXT.pqcOnly.breachEmpty}
+                                    columns={[
+                                        { key: 'subject', header: 'Certificate', card: 'title', defaultWidth: 260, minWidth: 160, exportValue: (b) => b.subject, render: (b) => <span className="text-ink truncate" title={b.subject}>{b.subject}</span> },
+                                        { key: 'serial', header: 'Serial', defaultWidth: 200, exportValue: (b) => b.serialNumber, render: (b) => <span className="data-mono text-ink-muted truncate">{b.serialNumber}</span> },
+                                        { key: 'scope', header: 'Scope', defaultWidth: 160, exportValue: (b) => b.scope, render: (b) => <span className="text-ink-muted truncate">{b.scope}</span> },
+                                        { key: 'found', header: 'What Was Found', card: 'fact', defaultWidth: 520, minWidth: 240, truncate: false, exportValue: (b) => b.description, render: (b) => <span className="text-ink-muted whitespace-normal">{b.description}</span> },
+                                    ] as DataTableColumn<PqcOnlyBreachRow>[]}
+                                />
+                                <p className="text-xs text-ink-muted">{pqcOnlyBreachScanSentence(report.pqcOnly.breachScan)}</p>
+                                {report.pqcOnly.consoleCertificate && (<>
+                                    <InlineNotice notice={TEXT.pqcOnly.n11} severity="info" />
+                                    <p className="text-xs text-ink-muted">{pqcOnlyConsoleCertificateText(report.pqcOnly.consoleCertificate)}</p>
+                                </>)}
+                            </>)}
+                        </div>
+                    </Section>
+                )}
 
                 <Section title={TEXT.cas.title} says={TEXT.cas.says}>
                     <DataTable<ReadinessCa>

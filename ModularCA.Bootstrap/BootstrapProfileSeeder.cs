@@ -295,9 +295,11 @@ public static class BootstrapProfileSeeder
     /// <summary>
     /// Seeds the five default request profiles (Web Server, Enterprise Server, MDM Device,
     /// Enterprise User, Code Signing) with best-practice DN/SAN rules.
-    /// Returns a dictionary keyed by profile short name for protocol config assignment.
+    /// Returns a dictionary keyed by profile short name for protocol config assignment. With
+    /// <paramref name="pqcOnly"/> the SCEP profile, MDM Device (SCEP), is not seeded: SCEP enrolls
+    /// RSA keys only, and a PQC Only setup does not turn it on.
     /// </summary>
-    public static Dictionary<string, RequestProfileEntity> SeedDefaultRequestProfiles(ModularCADbContext db)
+    public static Dictionary<string, RequestProfileEntity> SeedDefaultRequestProfiles(ModularCADbContext db, bool pqcOnly = false)
     {
         if (db.RequestProfiles.Any())
         {
@@ -431,8 +433,11 @@ public static class BootstrapProfileSeeder
             AllowedCertProfileIds = "[]",
             RequireApproval = false,
         };
-        db.RequestProfiles.Add(mdmDevice);
-        profiles["MdmDevice"] = mdmDevice;
+        if (!pqcOnly)
+        {
+            db.RequestProfiles.Add(mdmDevice);
+            profiles["MdmDevice"] = mdmDevice;
+        }
 
         // 4. Enterprise User (CMP) — auto-approved: CMP refuses a profile that requires approval
         var enterpriseUser = new RequestProfileEntity
@@ -497,8 +502,83 @@ public static class BootstrapProfileSeeder
         }
 
         db.SaveChanges();
-        Console.WriteLine($"✓ {profiles.Count} default request profiles seeded (Web Server, Enterprise Server, MDM Device, Enterprise User, Code Signing).");
+        Console.WriteLine($"✓ {profiles.Count} default request profiles seeded ({string.Join(", ", profiles.Values.Select(p => p.Name))}).");
         return profiles;
+    }
+
+    /// <summary>The certificate profile a PQC Only setup seeds for ML-KEM encryption certificates.</summary>
+    public const string EncryptionCertProfileName = "Encryption (ML-KEM)";
+
+    /// <summary>The request profile a PQC Only setup seeds for ML-KEM encryption keys, defaulting to <see cref="EncryptionCertProfileName"/>.</summary>
+    public const string EncryptionRequestProfileName = "Encryption Key (ML-KEM)";
+
+    /// <summary>
+    /// Seeds, for a PQC Only setup, the profiles an ML-KEM encryption certificate is issued under:
+    /// the certificate profile <see cref="EncryptionCertProfileName"/> (key usage keyEncipherment,
+    /// extended key usage emailProtection, keys ML-KEM-768 and ML-KEM-1024, at most a year), linked
+    /// to <paramref name="signingProfile"/>, and the request profile
+    /// <see cref="EncryptionRequestProfileName"/> that defaults to it, for the console and the API:
+    /// no protocol configuration names it. Those are the usages the checks of ML-KEM issuance
+    /// require (<see cref="SubjectKeyUsageRules.KeyEstablishmentProfileRefusal"/>), so the profile
+    /// issues under a signing profile that lists the two sets and emailProtection. Idempotent:
+    /// a profile whose name exists is left as it is.
+    /// </summary>
+    /// <param name="db">The bootstrap context, its OID catalog loaded.</param>
+    /// <param name="signingProfile">The root's signing profile.</param>
+    public static void SeedEncryptionProfiles(ModularCADbContext db, SigningProfileEntity signingProfile)
+    {
+        var certProfile = db.CertProfiles.FirstOrDefault(c => c.Name == EncryptionCertProfileName);
+        if (certProfile == null)
+        {
+            certProfile = new CertProfileEntity
+            {
+                Name = EncryptionCertProfileName,
+                Description = "Encryption certificates for ML-KEM keys (FIPS 203): key encipherment and email protection only. Issued from the console or the API.",
+                IsCaProfile = false,
+                KeyUsages = SetupAllowedStandardOidsJson(["Key Encipherment"], db),
+                ExtendedKeyUsages = SetupAllowedExtendedOidsJson(["Email Protection"], db),
+                AllowedKeyAlgorithms = JsonSerializer.Serialize(SetupAlgorithmLists.EncryptionKeys),
+                AllowedKeySizes = "[]",
+                AllowedSignatureAlgorithms = "[]",
+                ValidityPeriodMin = StandardCertProfiles.ValidityPeriodMin,
+                ValidityPeriodMax = "P1Y",
+                CanBeDeleted = true,
+                CreatedAt = DateTime.UtcNow,
+            };
+            db.CertProfiles.Add(certProfile);
+            db.SaveChanges();
+            LinkCertProfileToSigningProfile(db, certProfile, signingProfile);
+            Console.WriteLine($"✓ Certificate profile '{certProfile.Name}' seeded.");
+        }
+
+        if (db.RequestProfiles.Any(r => r.Name == EncryptionRequestProfileName))
+            return;
+        db.RequestProfiles.Add(new RequestProfileEntity
+        {
+            Name = EncryptionRequestProfileName,
+            Description = "ML-KEM encryption keys, generated by the CA or held by their holder, for the console and the API. No enrollment protocol uses it.",
+            SubjectDnRules = JsonSerializer.Serialize(new SubjectDnFieldRule[]
+            {
+                new() { Field = "CN", Requirement = "Required", MaxLength = 64 },
+                new() { Field = "O", Requirement = "Optional", MaxLength = 64 },
+                new() { Field = "OU", Requirement = "Optional", MaxLength = 64 },
+                new() { Field = "C", Requirement = "Optional", MaxLength = 2 },
+            }),
+            SanRules = JsonSerializer.Serialize(new
+            {
+                allowedTypes = new[] { "Email" },
+                required = false,
+                rules = new Dictionary<string, object>
+                {
+                    ["Email"] = new { regex = (string?)null, maxCount = 3 },
+                }
+            }),
+            AllowedCertProfileIds = "[]",
+            DefaultCertProfileId = certProfile.Id,
+            RequireApproval = false,
+        });
+        db.SaveChanges();
+        Console.WriteLine($"✓ Request profile '{EncryptionRequestProfileName}' seeded.");
     }
 
     /// <summary>
@@ -509,14 +589,18 @@ public static class BootstrapProfileSeeder
     /// addresses, and is written to the bootstrap audit log. A protocol that cannot run on the
     /// CA's key starts switched off, as it does on a CA created later: SCEP on a key that is not
     /// RSA (<see cref="ModularCA.Shared.Enrollment.ProtocolCompatibility"/>). A key that cannot
-    /// be read switches nothing off.
+    /// be read switches nothing off. With <paramref name="pqcOnly"/> no SCEP row is seeded (SCEP
+    /// enrolls RSA keys only) and the MSAE row starts off.
     /// </summary>
     public static void SeedProtocolConfigs(ModularCADbContext db, CertificateAuthorityEntity ca,
         SigningProfileEntity signingProfile, CertProfileEntity certProfile,
         Dictionary<string, RequestProfileEntity>? requestProfiles = null,
-        bool acmeAllowPrivateAddressValidation = false)
+        bool acmeAllowPrivateAddressValidation = false,
+        bool pqcOnly = false)
     {
-        var protocols = new[] { "ACME", "EST", "SCEP", "CMP", "MSAE", "OCSP" };
+        var protocols = pqcOnly
+            ? new[] { "ACME", "EST", "CMP", "MSAE", "OCSP" }
+            : new[] { "ACME", "EST", "SCEP", "CMP", "MSAE", "OCSP" };
         var caKeyAlgorithm = ModularCA.Shared.Enrollment.ProtocolCompatibility.KeyAlgorithmOf(
             ca.Certificate ?? (ca.CertificateId is Guid certificateId
                 ? db.Certificates.FirstOrDefault(c => c.CertificateId == certificateId)
@@ -542,7 +626,8 @@ public static class BootstrapProfileSeeder
             {
                 CaId = ca.Id,
                 Protocol = protocol,
-                IsEnabled = ModularCA.Shared.Enrollment.ProtocolCompatibility.RefusalForEnabling(protocol, caKeyAlgorithm) == null,
+                IsEnabled = !(pqcOnly && protocol == "MSAE")
+                    && ModularCA.Shared.Enrollment.ProtocolCompatibility.RefusalForEnabling(protocol, caKeyAlgorithm) == null,
                 SigningProfileId = signingProfile.Id,
                 CertProfileId = certProfile.Id,
                 RequestProfileId = requestProfileId,
@@ -551,7 +636,7 @@ public static class BootstrapProfileSeeder
             db.CaProtocolConfigs.Add(config);
         }
         db.SaveChanges();
-        Console.WriteLine($"✓ Protocol configs seeded for CA '{ca.Name}' (ACME, EST, SCEP, CMP, MSAE, OCSP).");
+        Console.WriteLine($"✓ Protocol configs seeded for CA '{ca.Name}' ({string.Join(", ", protocols)}).");
 
         if (acmeAllowPrivateAddressValidation)
         {
@@ -889,13 +974,15 @@ public static class BootstrapProfileSeeder
     /// <see cref="KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms"/>, with SLH-DSA-SHA2-128F as
     /// the one SLH-DSA set, and the signatures of
     /// <see cref="KeyAlgorithmPolicy.SeededSignatureAlgorithms"/>, so a CA holding any of the six
-    /// SLH-DSA SHA2 sets can sign under them.
+    /// SLH-DSA SHA2 sets can sign under them; with <paramref name="lists"/>, the end-entity keys,
+    /// sizes and signatures it gives (a PQC Only setup's, <see cref="SetupAlgorithmLists.PqcOnly"/>).
     /// </summary>
-    public static void SeedStandardCertProfiles(ModularCADbContext db, SigningProfileEntity signingProfile)
+    public static void SeedStandardCertProfiles(ModularCADbContext db, SigningProfileEntity signingProfile, SetupAlgorithmLists? lists = null)
     {
-        var keyAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms);
-        var keySizes = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeySizes);
-        var sigAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededSignatureAlgorithms);
+        lists ??= SetupAlgorithmLists.Classical;
+        var keyAlgorithms = JsonSerializer.Serialize(lists.EndEntityKeys);
+        var keySizes = JsonSerializer.Serialize(lists.EndEntityKeySizes);
+        var sigAlgorithms = JsonSerializer.Serialize(lists.Signatures);
 
         foreach (var standard in StandardCertProfiles.All)
         {
@@ -927,13 +1014,16 @@ public static class BootstrapProfileSeeder
     /// Seeds system-wide certificate profiles for infrastructure certs (TSA signer, OCSP responder).
     /// These profiles enforce EKU, key algorithm, and validity constraints on auto-generated infra certs.
     /// Idempotent — skips profiles that already exist, so one made by an earlier version keeps the
-    /// lists it has. New ones take <see cref="KeyAlgorithmPolicy.SeededKeyAlgorithms"/>.
+    /// lists it has. New ones take <see cref="KeyAlgorithmPolicy.SeededKeyAlgorithms"/>, or with
+    /// <paramref name="lists"/> its CA lists, and for the Web TLS profile its Web TLS lists
+    /// (a PQC Only setup's keep RSA and ECDSA for the console certificate, <see cref="SetupAlgorithmLists"/>).
     /// </summary>
-    public static void SeedInfrastructureCertProfiles(ModularCADbContext db)
+    public static void SeedInfrastructureCertProfiles(ModularCADbContext db, SetupAlgorithmLists? lists = null)
     {
-        var keyAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeyAlgorithms);
-        var keySizes = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededKeySizes);
-        var sigAlgorithms = JsonSerializer.Serialize(KeyAlgorithmPolicy.SeededSignatureAlgorithms);
+        lists ??= SetupAlgorithmLists.Classical;
+        var keyAlgorithms = JsonSerializer.Serialize(lists.CaKeys);
+        var keySizes = JsonSerializer.Serialize(lists.CaKeySizes);
+        var sigAlgorithms = JsonSerializer.Serialize(lists.Signatures);
 
         // TSA Certificate Profile
         if (!db.CertProfiles.Any(c => c.Name == "TSA Certificate Profile"))
@@ -1027,9 +1117,9 @@ public static class BootstrapProfileSeeder
                 IsCaProfile = false,
                 KeyUsages = tlsKeyUsages,
                 ExtendedKeyUsages = tlsEkus,
-                AllowedKeyAlgorithms = keyAlgorithms,
-                AllowedKeySizes = keySizes,
-                AllowedSignatureAlgorithms = sigAlgorithms,
+                AllowedKeyAlgorithms = JsonSerializer.Serialize(lists.WebTlsKeys),
+                AllowedKeySizes = JsonSerializer.Serialize(lists.WebTlsKeySizes),
+                AllowedSignatureAlgorithms = JsonSerializer.Serialize(lists.WebTlsSignatures),
                 ValidityPeriodMin = "P30D",
                 ValidityPeriodMax = "P397D",
                 // TlsRenewalJob renews the console's certificate on its own: no expiry warning.

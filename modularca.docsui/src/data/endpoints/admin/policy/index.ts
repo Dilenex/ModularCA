@@ -9,6 +9,7 @@ import { adminNotifications } from './notifications';
 import { adminQuotas } from './quotas';
 import { adminWhitelists } from './whitelists';
 import { adminAcmeEab } from './acme-eab';
+import { adminPqcOnly } from './pqc-only';
 
 export const adminPolicyEndpoints: ApiEndpoint[] = [
     ...adminFeatureFlags,
@@ -21,4 +22,5 @@ export const adminPolicyEndpoints: ApiEndpoint[] = [
     ...adminQuotas,
     ...adminWhitelists,
     ...adminAcmeEab,
+    ...adminPqcOnly,
 ];

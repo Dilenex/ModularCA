@@ -23,6 +23,8 @@ import { actionButtonDanger } from '@shared/components/actionButtons';
 import { periodText } from '@shared/periodText';
 import { certProfileInUse } from './infrastructureProfiles';
 import { CaScopeName } from '../components/CaScopeName';
+import { usePqcCaRows, usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { PQC_ONLY_N8, PQC_ONLY_NEW_PROFILE_NEEDS_KEYS, certProfilePqcView, pqcOnlyN9 } from './pqcOnly';
 
 const CERT_TAB = PROFILE_TYPES.cert.listPath;
 
@@ -78,6 +80,8 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
     const [deleting, setDeleting] = useState(false);
 
     const [editForm, setEditForm] = useState(emptyForm);
+    const { state: pqcOnly } = usePqcOnlyState();
+    const pqcCas = usePqcCaRows();
     const [initialForm, setInitialForm] = useState(emptyForm);
 
     useEffect(() => {
@@ -128,6 +132,16 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
     const mode = isNew ? 'create' : 'edit';
     const dirty = JSON.stringify(editForm) !== JSON.stringify(initialForm);
     const blockedReasons = validate(editForm, mode, ctLogs);
+    const storedProfile = isNew || !profile ? null : {
+        certificateAuthorityId: profile.certificateAuthorityId ?? null, spaceId: profile.spaceId ?? null,
+        lists: { algorithms: parseListField(profile.allowedKeyAlgorithms), sizes: parseListField(profile.allowedKeySizes), signatures: parseListField(profile.allowedSignatureAlgorithms) },
+    };
+    const pqcView = pqcOnly ? certProfilePqcView(pqcOnly, pqcCas,
+        { certificateAuthorityId: editForm.certificateAuthorityId || null, spaceId: isNew ? null : profile?.spaceId ?? null }, storedProfile) : null;
+    const pqcViewStored = pqcOnly && profile ? certProfilePqcView(pqcOnly, pqcCas,
+        { certificateAuthorityId: profile.certificateAuthorityId ?? null, spaceId: profile.spaceId ?? null }, storedProfile) : null;
+    if (isNew && pqcView?.inScope && editForm.keyPolicy.mode === 'any' && !(editForm.inheritanceEnabled && editForm.inheritsFromId))
+        blockedReasons.push(PQC_ONLY_NEW_PROFILE_NEEDS_KEYS);
 
     const handleSave = async () => {
         try {
@@ -204,7 +218,7 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                     <CertProfileForm value={editForm} onChange={setEditForm} mode={mode}
                         profileId={isNew ? undefined : id} parentProfiles={profiles} authorities={authorities}
                         ekuCatalog={ekuCatalog} keyUsageCatalog={keyUsageCatalog} ctLogs={ctLogs}
-                        systemPurpose={isNew ? null : p.systemPurpose} />
+                        systemPurpose={isNew ? null : p.systemPurpose} pqc={pqcView} />
                 </DetailSection>
             ) : (<>
                 {undeletable && (
@@ -224,6 +238,8 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                     </DetailSection>
                 )}
                 <DetailSection title="Certificate Profile">
+                    {pqcViewStored?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" className="mb-2" />}
+                    {pqcViewStored && pqcViewStored.spacesReadingThroughMode.length > 0 && <InlineNotice notice={pqcOnlyN9(pqcViewStored.spacesReadingThroughMode)} severity="info" className="mb-2" />}
                     <DetailField label="Name" value={p.name} />
                     <DetailField label="Description" value={p.description} />
                     <DetailField label="Type" value={p.isCaProfile ? 'CA Profile' : 'Leaf Profile'} />

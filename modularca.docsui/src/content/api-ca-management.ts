@@ -7,6 +7,7 @@ import { adminCrlSchedules } from '../data/endpoints/admin/crl-and-urls/schedule
 import { adminServiceUrls } from '../data/endpoints/admin/crl-and-urls/service-urls';
 import { adminCtLogs } from '../data/endpoints/admin/crl-and-urls/ct-logs';
 import { adminTrustAnchors } from '../data/endpoints/admin/config/trust-anchors';
+import { adminPqcOnly } from '../data/endpoints/admin/policy/pqc-only';
 
 export const endpoints: ApiEndpoint[] = [
     ...adminCa,
@@ -16,4 +17,5 @@ export const endpoints: ApiEndpoint[] = [
     ...adminServiceUrls,
     ...adminCtLogs,
     ...adminTrustAnchors,
+    ...adminPqcOnly,
 ];

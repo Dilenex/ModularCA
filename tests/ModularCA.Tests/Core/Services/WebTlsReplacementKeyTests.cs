@@ -73,14 +73,23 @@ public sealed class WebTlsReplacementKeyTests
         Assert.Equal(2048, w.Provider.GetCertificate()!.GetRSAPublicKey()!.KeySize);
     }
 
+    /// <summary>
+    /// The last Web TLS certificate has a post-quantum or EdDSA key. The replacement at start never
+    /// keeps one, an ML-DSA key included, which the scheduled renewal does keep: it runs unattended,
+    /// often on another host, and a certificate that host cannot present would leave the temporary
+    /// one in service, from which the console cannot reissue. So moving <c>config/api-tls.pfx</c>
+    /// aside and restarting is also the way back from an ML-DSA console certificate a browser
+    /// will not open.
+    /// </summary>
     [Theory]
+    [InlineData("ML-DSA-44")]
     [InlineData("ML-DSA-65")]
+    [InlineData("ML-DSA-87")]
     [InlineData("SLH-DSA-SHA2-128F")]
     [InlineData("Ed25519")]
     public async Task A_post_quantum_or_eddsa_certificate_is_replaced_with_the_default_key(string algorithm)
     {
         using var w = await RestoredAsync("ECDSA", 384);
-        // The last Web TLS certificate in the database has a key no browser accepts on a server.
         var (last, _) = await w.IssueAsync(algorithm, 0);
         var lastSerial = ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(last.SerialNumber);
         var lastRow = w.World.Db.Certificates.AsEnumerable().Single(c => c.SerialNumber == lastSerial);

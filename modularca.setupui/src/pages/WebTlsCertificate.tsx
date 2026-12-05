@@ -3,6 +3,8 @@ import { useAutoFocus } from '../hooks/useAutoFocus';
 import { TypedEntryListEditor } from '@shared/components/TypedEntryListEditor';
 import { type TypedEntry, entriesFromList, entriesToList, sameEntryLists } from '@shared/components/typedEntryList';
 import { INFRA_SAN_TYPES } from '@shared/generalNames';
+import { ML_DSA_CONSOLE_KEY_WARNING, SLH_DSA_CONSOLE_KEY_WARNING } from '@shared/keyFamily';
+import { consoleKeyNotice } from './pqcOnlySetup';
 
 export type TlsKeyAlgorithm = 'ECDSA' | 'RSA' | 'Ed25519' | 'ML-DSA' | 'SLH-DSA';
 
@@ -21,6 +23,8 @@ export interface WebTlsCertificateData {
 
 interface WebTlsCertificateProps {
     data: WebTlsCertificateData;
+    /** Whether PQC Only was chosen on the root CA step: the step then says what the mode makes of the key. */
+    pqcOnly?: boolean;
     onChange: (data: WebTlsCertificateData) => void;
     onResetFromNetwork: () => void;
 }
@@ -30,7 +34,8 @@ interface WebTlsCertificateProps {
 /// Collects the subject, SANs, HTTPS port, and validity used for the
 /// management UI TLS certificate issued at the end of bootstrap.
 /// </summary>
-const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, onChange, onResetFromNetwork }) => {
+const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, pqcOnly = false, onChange, onResetFromNetwork }) => {
+    const pqcOnlyNotice = pqcOnly ? consoleKeyNotice(data.keyAlgorithm) : null;
     const autoFocusRef = useAutoFocus<HTMLInputElement>();
     // The rows are kept here so a blank row being filled in survives; `data.sans` holds only the
     // entries with a value. They are rebuilt when `data.sans` changes from outside (re-derived
@@ -265,15 +270,22 @@ const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, onChange, o
                     </div>
                     )}
                 </div>
-                {/* The console's own certificate: a key the browser or this host cannot use
-                    leaves the console unreachable. The choice stays; the warning says what it risks. */}
-                {(data.keyAlgorithm === 'ML-DSA' || data.keyAlgorithm === 'SLH-DSA') && (
-                    <p id="webTlsKeyWarning" role="note" className="text-xs text-warn">
-                        ⚠ Post-quantum web TLS may not be supported yet: most browsers and clients refuse such a
-                        certificate, and the console may be unreachable. A later reissue or renewal uses ECDSA or RSA.
+                {/* Under PQC Only, one notice says which case the chosen key is; an Ed25519 key is refused. */}
+                {pqcOnlyNotice && (
+                    <p id="webTlsPqcOnlyNotice" role="note"
+                        className={pqcOnlyNotice.severity === 'warning' ? 'text-xs text-warn' : 'text-xs text-info bg-info-soft border border-info/40 rounded p-2'}>
+                        {pqcOnlyNotice.text}
                     </p>
                 )}
-                {data.keyAlgorithm === 'Ed25519' && (
+                {/* The console's own certificate: a key the browser or this host cannot use
+                    leaves the console unreachable. The choice stays; the warning says what it risks. */}
+                {data.keyAlgorithm === 'ML-DSA' && (
+                    <p id="webTlsKeyWarning" role="note" className="text-xs text-warn">⚠ {ML_DSA_CONSOLE_KEY_WARNING}</p>
+                )}
+                {data.keyAlgorithm === 'SLH-DSA' && (
+                    <p id="webTlsKeyWarning" role="note" className="text-xs text-warn">⚠ {SLH_DSA_CONSOLE_KEY_WARNING}</p>
+                )}
+                {data.keyAlgorithm === 'Ed25519' && !pqcOnly && (
                     <p id="webTlsKeyWarning" role="note" className="text-xs text-warn">
                         ⚠ Ed25519 web TLS may not be supported: some hosts cannot load the key and many browsers
                         refuse it, so the console may be unreachable. A later reissue or renewal uses ECDSA or RSA.

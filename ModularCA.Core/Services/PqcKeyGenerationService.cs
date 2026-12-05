@@ -43,7 +43,7 @@ public interface IPqcKeyGenerationService
 /// <list type="bullet">
 ///   <item>ML-KEM (CRYSTALS-Kyber) is a key encapsulation mechanism and cannot be used for signing certificates.</item>
 ///   <item>Composite/hybrid signatures (e.g. ML-DSA + ECDSA) are not yet available in this version.</item>
-///   <item>PQC certificates can be issued, but most TLS stacks and browsers do not yet validate them.</item>
+///   <item>PQC certificates can be issued, but few TLS stacks and browsers validate them yet: an ML-DSA chain only some browsers, and SLH-DSA or Composite ML-DSA none that has been tested.</item>
 /// </list>
 /// </para>
 /// </summary>

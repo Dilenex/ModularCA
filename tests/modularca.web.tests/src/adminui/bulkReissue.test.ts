@@ -102,7 +102,7 @@ describe('the plan form', () => {
 describe('reasons and outcomes', () => {
     it('has words for every reason the server names, and the three that leave a certificate to its client', () => {
         const serverReasons = [
-            'RequiresApproval', 'KeyNotAllowed', 'AlgorithmPolicy', 'NameConstraints', 'DifferentSpace', 'ProfileNotAtTarget', 'RequestProfile',
+            'RequiresApproval', 'KeyNotAllowed', 'AlgorithmPolicy', 'NameConstraints', 'PqcOnly', 'DifferentSpace', 'ProfileNotAtTarget', 'RequestProfile',
             'CaOrInfrastructure', 'NoStoredRequest', 'Quota', 'ProfileUseDenied', 'Retired', 'TargetCaUnusable', 'Other',
             'EnrolledByProtocol', 'SignInCredential', 'NoHolderAccount', 'Revoked', 'Expired', 'AlreadyReissued', 'PredecessorNotRevoked', 'Error',
         ];

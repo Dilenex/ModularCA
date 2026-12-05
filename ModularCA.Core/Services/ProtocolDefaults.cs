@@ -159,8 +159,14 @@ public static class ProtocolDefaults
     /// <summary>
     /// Whether a new CA with key <paramref name="caKeyAlgorithm"/> starts with the protocol on:
     /// the default's switch, and off whatever the default says when the protocol cannot run on
-    /// that key (SCEP on a CA whose key is not RSA; <see cref="ProtocolCompatibility"/>).
+    /// that key (SCEP on a CA whose key is not RSA; <see cref="ProtocolCompatibility"/>). In a
+    /// scope in PQC Only mode (<paramref name="pqcOnly"/>), SCEP and MSAE start off: SCEP enrolls RSA
+    /// keys only, and MSAE's Windows clients enroll classical keys; ACME, EST and CMP follow the default.
     /// </summary>
-    public static bool StartsEnabled(ProtocolDefault @default, string? caKeyAlgorithm)
-        => @default.Enabled && ProtocolCompatibility.RefusalForEnabling(@default.Protocol, caKeyAlgorithm) == null;
+    /// <param name="default">The protocol's default for the CA's scope.</param>
+    /// <param name="caKeyAlgorithm">The new CA's key algorithm.</param>
+    /// <param name="pqcOnly">Whether the new CA's scope is in PQC Only mode.</param>
+    public static bool StartsEnabled(ProtocolDefault @default, string? caKeyAlgorithm, bool pqcOnly = false)
+        => @default.Enabled && ProtocolCompatibility.RefusalForEnabling(@default.Protocol, caKeyAlgorithm) == null
+            && !(pqcOnly && @default.Protocol.ToUpperInvariant() is "SCEP" or "MSAE");
 }

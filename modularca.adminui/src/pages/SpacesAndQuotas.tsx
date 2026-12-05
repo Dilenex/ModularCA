@@ -16,6 +16,9 @@ import { INSTANCE_REALMS_ANCHOR } from './msaeRefusals';
 import { useScrollToHash } from '../hooks/useScrollToHash';
 import { StepUpOps } from '@shared/generated';
 import { useStepUp } from '../components/StepUpMfaContext';
+import { InlineNotice } from '@shared/components/InlineNotice';
+import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { PQC_ONLY_N15, pqcOnlyColumnText } from './pqcOnly';
 
 /* ── shared helpers (re-used by SpaceDetail) ─────────────────────────────── */
 export function formatDate(d: string | null) {
@@ -151,7 +154,8 @@ const SpacesAndQuotas: React.FC = () => {
 
     // create-space form
     const [showCreate, setShowCreate] = useState(false);
-    const [createForm, setCreateForm] = useState({ name: '', description: '', maxValidityDays: 0, validityCeilingBehavior: 'Shorten' as ValidityCeilingBehavior });
+    const [createForm, setCreateForm] = useState({ name: '', description: '', maxValidityDays: 0, validityCeilingBehavior: 'Shorten' as ValidityCeilingBehavior, pqcOnly: false });
+    const { state: pqcOnly, reload: reloadPqcOnly } = usePqcOnlyState();
     const [creating, setCreating] = useState(false);
 
     const load = useCallback(() => {
@@ -179,11 +183,13 @@ const SpacesAndQuotas: React.FC = () => {
                 description: createForm.description,
                 maxValidityDays: createForm.maxValidityDays,
                 validityCeilingBehavior: createForm.validityCeilingBehavior,
+                pqcOnly: createForm.pqcOnly,
             }, requireStepUp, StepUpOps.CreateSpace);
             showToast('success', `Space '${createForm.name}' created`);
             setShowCreate(false);
-            setCreateForm({ name: '', description: '', maxValidityDays: 0, validityCeilingBehavior: 'Shorten' });
+            setCreateForm({ name: '', description: '', maxValidityDays: 0, validityCeilingBehavior: 'Shorten', pqcOnly: false });
             load();
+            reloadPqcOnly();
         } catch (err: any) {
             showToast('error', err.message || 'Failed to create space');
         } finally {
@@ -201,6 +207,7 @@ const SpacesAndQuotas: React.FC = () => {
         { key: 'cas', header: 'CAs', defaultWidth: 100, exportValue: (t) => String(t.caCount), render: (t) => <span className="text-xs text-ink-muted">{t.caCount}</span> },
         { key: 'users', header: 'Users', defaultWidth: 100, exportValue: (t) => String(t.userCount), render: (t) => <span className="text-xs text-ink-muted">{t.userCount}</span> },
         { key: 'certs', header: 'Certs', defaultWidth: 120, headerTitle: 'Active certificates', exportValue: (t) => String(t.issuedCertificates), render: (t) => <span className="text-xs text-ink-muted">{t.issuedCertificates}</span> },
+        { key: 'pqcOnly', header: 'PQC Only', defaultWidth: 150, headerTitle: 'Since when the space issues only post-quantum certificates', exportValue: (t) => pqcOnlyColumnText(pqcOnly, t.id), render: (t) => <span className="text-xs text-ink-muted">{pqcOnlyColumnText(pqcOnly, t.id)}</span> },
         { key: 'created', header: 'Created', defaultWidth: 160, exportValue: (t) => formatDate(t.createdAt), render: (t) => <span className="text-xs text-ink-muted">{formatDate(t.createdAt)}</span> },
     ];
 
@@ -212,6 +219,7 @@ const SpacesAndQuotas: React.FC = () => {
             <DetailField label="CAs" value={t.caCount} />
             <DetailField label="Users" value={t.userCount} />
             <DetailField label="Active Certs" value={t.issuedCertificates} />
+            <DetailField label="PQC Only" value={pqcOnlyColumnText(pqcOnly, t.id)} />
             <DetailField label="Key Ceremony" value={t.requireKeyCeremony ? `Yes (${t.ceremonyRequiredApprovals} approval${t.ceremonyRequiredApprovals === 1 ? '' : 's'} from others; the initiator is never counted)` : 'No'} />
             <DetailField label="Created" value={formatDate(t.createdAt)} />
             <p className="text-[11px] text-ink-muted pt-3">Open the full page to edit the validity ceiling, toggle status, or set per-CA quotas.</p>
@@ -265,6 +273,14 @@ const SpacesAndQuotas: React.FC = () => {
                                 <option value="Refuse">Refuse the request</option>
                             </select>
                             <p className="text-[11px] text-ink-muted mt-1">Refuse applies to admin issuance only; ACME/EST/SCEP/CMP enrollments and automatic renewals always shorten.</p></div>
+                    </div>
+                    <div className="space-y-2">
+                        <label className="flex items-center gap-2 text-xs text-ink">
+                            <input type="checkbox" checked={createForm.pqcOnly} onChange={(e) => setCreateForm({ ...createForm, pqcOnly: e.target.checked })}
+                                className="h-4 w-4 rounded border-line-strong" />
+                            Create in PQC Only
+                        </label>
+                        {createForm.pqcOnly && <InlineNotice notice={PQC_ONLY_N15} severity="info" />}
                     </div>
                     <button type="submit" disabled={creating} className="px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover disabled:opacity-50">{creating ? 'Creating…' : 'Create'}</button>
                 </form>

@@ -13,6 +13,7 @@ import Review from './pages/Review';
 import { SourceNotice } from '@shared/components/SourceNotice';
 import { entriesFromList, hasTypedEntryProblems } from '@shared/components/typedEntryList';
 import { INFRA_SAN_TYPES } from '@shared/generalNames';
+import { consoleKeyCase } from './pages/pqcOnlySetup';
 
 // Helper used by Review.tsx after a successful initialization
 // to scrub the cleartext database superuser password and admin password from React
@@ -116,6 +117,7 @@ const initialData: WizardData = {
         keySize: '384',
         validityYears: 25,
         defaultKeyFamily: 'Classical',
+        pqcOnly: false,
     },
     admin: {
         username: 'admin',
@@ -280,7 +282,8 @@ const WizardContent: React.FC = () => {
             }
             case STEP_NETWORK: return data.network.publicDomain.trim().length > 0;
             case STEP_WEB_TLS: return data.webTlsCertificate.commonName.trim().length > 0
-                && !hasTypedEntryProblems(entriesFromList(data.webTlsCertificate.sans, INFRA_SAN_TYPES), INFRA_SAN_TYPES);
+                && !hasTypedEntryProblems(entriesFromList(data.webTlsCertificate.sans, INFRA_SAN_TYPES), INFRA_SAN_TYPES)
+                && !(data.rootCa.pqcOnly && consoleKeyCase(data.webTlsCertificate.keyAlgorithm) === 'refused');
             case STEP_REVIEW: return true;
             default: return false;
         }
@@ -360,7 +363,12 @@ const WizardContent: React.FC = () => {
                         data={data.rootCa}
                         orgName={data.organization.orgName}
                         setupToken={setupToken}
-                        onChange={rootCa => setData({ ...data, rootCa })}
+                        // PQC Only sets up neither SCEP nor MSAE (the server refuses both).
+                        onChange={rootCa => setData({
+                            ...data,
+                            rootCa,
+                            security: rootCa.pqcOnly ? { ...data.security, enableScep: false, enableMsae: false } : data.security,
+                        })}
                     />
                 );
             case STEP_ADMIN:
@@ -374,6 +382,7 @@ const WizardContent: React.FC = () => {
                 return (
                     <SecurityFeatures
                         data={data.security}
+                        pqcOnly={data.rootCa.pqcOnly}
                         onChange={security => setData({ ...data, security })}
                     />
                 );
@@ -388,6 +397,7 @@ const WizardContent: React.FC = () => {
                 return (
                     <WebTlsCertificate
                         data={data.webTlsCertificate}
+                        pqcOnly={data.rootCa.pqcOnly}
                         onChange={webTlsCertificate => setData({ ...data, webTlsCertificate })}
                         onResetFromNetwork={() => {
                             const derived = deriveWebTlsDefaults(data.network);

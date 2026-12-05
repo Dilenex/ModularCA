@@ -31,8 +31,8 @@ export const userCertificateRequests: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'JSON { csrId, csr, keyHeld }: the request id, the CSR in PEM, and whether the server holds the private key for it.',
-        notes: 'The private key is not in the response. It is held with the request and handed over once, as PKCS#12, from POST /api/v1/user/requests/{id}/pkcs12 after the certificate is issued. Refused with 503 in maintenance and DR mode.',
+        responseDescription: 'JSON { csrId, csr, keyHeld }: the request id, the CSR in PEM (empty for an ML-KEM key), and whether the server holds the private key for it.',
+        notes: 'The private key is not in the response. It is held with the request and handed over once, as PKCS#12, from POST /api/v1/user/requests/{id}/pkcs12 after the certificate is issued. Refused with 503 in maintenance and DR mode. From 0.4.7 keyAlgorithm may be ML-KEM-512, ML-KEM-768 or ML-KEM-1024, for an encryption certificate, as POST /api/v1/user/requests/request-with-key describes; no CSR is made and signatureAlgorithm is not read.',
     },
     {
         method: 'POST',
@@ -52,7 +52,44 @@ export const userCertificateRequests: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: '200 with no body.',
-        notes: 'The CSR\'s names, with the overrides applied, are held to the request profile. Refused with 503 in maintenance and DR mode. The CSR must be signed by the key it asks to have certified: one that cannot be read (not a PKCS#10, or a public key that does not decode) is refused with 400 and code MCA-REQ-005, one whose signature does not verify with 400 and code MCA-REQ-001, and nothing is stored. From 0.4.7 the key may be a Composite ML-DSA key (RFC 10073): both halves of its signature must verify, and the signing profile and the certificate profile must list the algorithm by name (400, code MCA-PRF-000, otherwise). The certificate profiles a new install starts with for servers, users and devices list none.',
+        notes: 'The CSR\'s names, with the overrides applied, are held to the request profile. Refused with 503 in maintenance and DR mode. The CSR must be signed by the key it asks to have certified: one that cannot be read (not a PKCS#10, or a public key that does not decode) is refused with 400 and code MCA-REQ-005, one whose signature does not verify with 400 and code MCA-REQ-001, one over an ML-KEM key, which cannot sign, with 400 and code MCA-REQ-006 (request it from request-with-key, or prove it with POST /api/v1/user/requests/kem/challenge, instead), and nothing is stored. From 0.4.7 the key may be a Composite ML-DSA key (RFC 10073): both halves of its signature must verify, and the signing profile and the certificate profile must list the algorithm by name (400, code MCA-PRF-000, otherwise). The certificate profiles a new install starts with for servers, users and devices list none.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/user/requests/kem/challenge',
+        summary: 'First step of requesting a certificate for an ML-KEM key you made yourself: the server encapsulates to the key and returns a challenge to answer.',
+        auth: 'Authorize (cert.request on any CA)',
+        category: 'User Certificate Requests',
+        requestBody: [
+            { name: 'subjectPublicKeyInfo', type: 'string', required: true, description: 'The ML-KEM-512, ML-KEM-768 or ML-KEM-1024 public key as a SubjectPublicKeyInfo (RFC 9935), in PEM (-----BEGIN PUBLIC KEY-----) or as base64 DER; at most 8,192 characters' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: '{ token, ciphertext, algorithm, expiresAt }. ciphertext is the ML-KEM ciphertext in base64 (768, 1,088 or 1,568 bytes); token is an opaque base64url string to send back unchanged; expiresAt is ten minutes ahead.',
+        notes: 'This challenge is specific to ModularCA: no standard defines a proof of possession for an ML-KEM key outside CMP. Nothing is stored. The key is decoded with the FIPS 203 input checks: a key that is not a SubjectPublicKeyInfo, has algorithm parameters, has the wrong length or a coefficient not below q is refused with 400 and code MCA-REQ-005; a key that is not ML-KEM with 400 and code MCA-REQ-000. To answer, decapsulate ciphertext with the private key, then compute proof = HMAC-SHA-256 with the 32-byte shared secret as the key over the ASCII bytes of token, exactly as returned. The token seals, under the instance\'s Data Protection keys, the shared secret, the SHA-256 of the key\'s DER SubjectPublicKeyInfo, the caller\'s account, a random id and the expiry; only this instance can open it. This path and POST /api/v1/user/requests/kem share a budget of 30 requests per 5 minutes per address (429 beyond). Refused with 503 in maintenance and DR mode.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/user/requests/kem',
+        summary: 'Second step: request a certificate for your ML-KEM key with the answer to its challenge. The request waits for approval like any other.',
+        auth: 'Authorize (cert.request on the signing profile\'s CA)',
+        category: 'User Certificate Requests',
+        requestBody: [
+            { name: 'token', type: 'string', required: true, description: 'The token from POST /api/v1/user/requests/kem/challenge, unchanged' },
+            { name: 'subjectPublicKeyInfo', type: 'string', required: true, description: 'The same public key the challenge was made for, PEM or base64 DER' },
+            { name: 'proof', type: 'string', required: true, description: 'HMAC-SHA-256 keyed with the shared secret over the token\'s ASCII bytes, as 64 hexadecimal characters (or the 32 bytes in base64)' },
+            { name: 'certificateProfileId', type: 'guid', required: true, description: 'Certificate profile to use; it must list the key\'s ML-KEM parameter set by name' },
+            { name: 'signingProfileId', type: 'guid', required: true, description: 'Signing profile to use' },
+            { name: 'requestProfileId', type: 'guid', required: true, description: 'The request profile the request is made under; 400 without one' },
+            { name: 'subjectOverrides', type: 'object', required: false, description: 'The subject fields by name, e.g. { "CN": "alice" }. There is no CSR, so these, with the fields the request profile fixes or defaults, are the whole subject; 400 when that is empty' },
+            { name: 'sanOverrides', type: 'object[]', required: false, description: 'The subject alternative names, each { type, value }; there is no CSR, so these are all of them' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: '{ message, requestId, keyHeld (false), certificateIssued (false), algorithm }.',
+        notes: 'The token must be one this instance issued, unaltered and unexpired, to the calling account, for this public key, and the proof must match (compared in constant time); otherwise 400 with code MCA-REQ-007 and the reason. A token is accepted once: a second request with it is refused with MCA-REQ-007. The names are held to the request profile as for request-with-key, and the key to the certificate profile as an ML-KEM key the CA generates is (listed by name, keyEncipherment among the key usages, no extended key usage that signs); a refusal there leaves the token unused, so the corrected request can send it again within its ten minutes. The request stores the public key with proof of possession KemChallenge and no private key: the CA never had it, so POST /api/v1/user/requests/{id}/pkcs12 answers 409 (no key held). Download the issued certificate from the certificate endpoints. Audited as CsrSubmitted with the key algorithm; the token, proof and shared secret are not recorded or logged. Refused with 503 in maintenance and DR mode.',
     },
     {
         method: 'POST',
@@ -72,8 +109,8 @@ export const userCertificateRequests: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: '{ message, requestId, keyHeld (true), certificateIssued (false), csr }. csr is the PKCS#10 request the server built, in PEM.',
-        notes: 'No certificate is issued by this call: an administrator approves and issues it. The private key is not in the response. Once the certificate is issued, POST /api/v1/user/requests/{id}/pkcs12 delivers the certificate and key together, once. Returns 400 for an empty subject, a missing profile id, an unknown signing profile, a CA in a space the caller cannot access, an unsupported key algorithm, or a SAN that is not valid. Refused with 503 in maintenance and DR mode.',
+        responseDescription: '{ message, requestId, keyHeld (true), certificateIssued (false), csr }. csr is the PKCS#10 request the server built, in PEM, and null for an ML-KEM key.',
+        notes: 'No certificate is issued by this call: an administrator approves and issues it. The private key is not in the response. Once the certificate is issued, POST /api/v1/user/requests/{id}/pkcs12 delivers the certificate and key together, once. Returns 400 for an empty subject, a missing profile id, an unknown signing profile, a CA in a space the caller cannot access, an unsupported key algorithm, or a SAN that is not valid. Refused with 503 in maintenance and DR mode. From 0.4.7 keyAlgorithm may be ML-KEM-512, ML-KEM-768 or ML-KEM-1024 (FIPS 203), for an encryption certificate: the key cannot sign, so no CSR is made, the request holds the public key, and csr is null. The certificate profile must list the set by name (an empty list does not allow it), with keyEncipherment among its key usages and no extended key usage that signs (serverAuth, clientAuth, codeSigning and the like); otherwise the request is refused with the reason and what to change. The certificate carries keyEncipherment as its only key usage, and cannot be used for TLS, sign-in or signing.',
     },
     {
         method: 'POST',
@@ -89,7 +126,35 @@ export const userCertificateRequests: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for export-cert, issued for the request id' },
         ],
         responseDescription: 'The PKCS#12 file (application/x-pkcs12).',
-        notes: 'For a request whose key pair the server generated. The key can be downloaded once. Returns 404 if the request does not exist or is not the caller\'s; 400 for a password the server refuses; 409 { error, outcome } when the certificate is not issued yet, the key was already delivered, or no key was ever held. Refused with 503 in DR mode. From 0.4.7 the form of the file follows the key. An ML-DSA, SLH-DSA or Composite ML-DSA key is written with PBES2 (PBKDF2 with HMAC-SHA-256, AES-256-CBC) for the key and the certificates and an HMAC-SHA-256 MAC, each with 200,000 iterations. Any other key is written as before, for readers that take nothing newer: 3DES for the key, 40-bit RC2 for the certificates and a SHA-1 MAC.',
+        notes: 'For a request whose key pair the server generated. The key can be downloaded once. Returns 404 if the request does not exist or is not the caller\'s; 400 for a password the server refuses; 409 { error, outcome } when the certificate is not issued yet, the key was already delivered, or no key was ever held. Refused with 503 in DR mode. From 0.4.7 the form of the file follows the key. An ML-DSA, SLH-DSA, ML-KEM or Composite ML-DSA key is written with PBES2 (PBKDF2 with HMAC-SHA-256, AES-256-CBC) for the key and the certificates and an HMAC-SHA-256 MAC, each with 200,000 iterations. Any other key is written as before, for readers that take nothing newer: 3DES for the key, 40-bit RC2 for the certificates and a SHA-1 MAC. From 0.4.7 the key can instead be taken encrypted to an ML-KEM certificate of the caller\'s, from POST /api/v1/user/requests/{id}/key-cms; the two are one delivery, and after either the CA no longer holds the key.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/user/requests/{id}/key-cms',
+        summary: 'Take the private key the CA held for the caller\'s issued request, encrypted to one of the caller\'s own ML-KEM certificates, as CMS. The held key is deleted in the same step. Requires step-up MFA.',
+        auth: 'Authorize (CaUser)',
+        category: 'User Certificate Requests',
+        requestBody: [
+            { name: 'recipientSerial', type: 'string', required: true, description: 'Serial of the caller\'s ML-KEM-768 or ML-KEM-1024 certificate to encrypt to; GET /api/v1/user/requests/kem-recipients lists them' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for export-cert, issued for the request id' },
+        ],
+        responseDescription: 'The CMS message (application/cms), DER, named {common name}-key.p7m.',
+        notes: 'The other form of the one delivery of POST /api/v1/user/requests/{id}/pkcs12, with the same refusals in the same order (404, 409) and the same audit record (HeldKeyDelivered, with the delivery form and the recipient serial; never the key). Refused with 503 in DR mode. The recipient must be a certificate this instance issued to a request of the caller\'s, unrevoked and within its validity, for an ML-KEM-768 or ML-KEM-1024 key with keyEncipherment that the caller made and proved with POST /api/v1/user/requests/kem/challenge; otherwise 400 { error, outcome: "RecipientRefused" } with the reason, and the key stays held. An unknown serial and another account\'s give the same answer. ML-KEM-512 and a key the CA generated are refused. The message is a ContentInfo of type AuthEnvelopedData (RFC 5083) with one KEMRecipientInfo (RFC 9629, RFC 9936): kem the certificate\'s ML-KEM identifier, HKDF-SHA-256, AES-256 key wrap, AES-256-GCM, rid the certificate\'s subject key identifier. Its content is an RFC 5958 asymmetric key package (id-ct-KP-aKeyPackage) holding the one private key; the certificate and its chain are not inside. Opening it needs the certificate\'s private key and a CMS implementation that reads KEMRecipientInfo with ML-KEM; OpenSSL 3.5 does not.',
+    },
+    {
+        method: 'GET',
+        path: '/api/v1/user/requests/kem-recipients',
+        summary: 'List the caller\'s certificates a held key may be encrypted to.',
+        auth: 'Authorize (CaUser)',
+        category: 'User Certificate Requests',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'Array of { serialNumber, subject, algorithm, notAfter }, latest expiry first.',
+        notes: 'Only the caller\'s own: certificates this instance issued to the caller\'s requests proven with the ML-KEM challenge, ML-KEM-768 or ML-KEM-1024 with keyEncipherment, unrevoked and within validity. Each is one POST /api/v1/user/requests/{id}/key-cms accepts.',
     },
     {
         method: 'GET',
@@ -105,7 +170,7 @@ export const userCertificateRequests: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: '{ signingProfileName, certProfileName, options, refused, constraints }. options lists the accepted keys as { algorithm, keySize, signatureAlgorithm }; refused lists { algorithm, keySize, reason }. constraints, when resolved, gives issuingCaName, nameConstraintsPermitted, nameConstraintsExcluded, keyUsages, extendedKeyUsages (value, name), validityPeriodMin, validityPeriodMax, and allowWildcard.',
-        notes: 'Read-only. Returns 404 if either profile does not exist or the signing profile\'s CA belongs to a space the caller cannot access. From 0.4.7 the answer covers a Composite ML-DSA algorithm exactly when the certificate profile\'s key algorithms name it: under options with keySize null and its own name as signatureAlgorithm, or under refused with the reason. A certificate profile that lists no key algorithms offers no composite.',
+        notes: 'Read-only. Returns 404 if either profile does not exist or the signing profile\'s CA belongs to a space the caller cannot access. From 0.4.7 the answer covers a Composite ML-DSA algorithm exactly when the certificate profile\'s key algorithms name it: under options with keySize null and its own name as signatureAlgorithm, or under refused with the reason. A certificate profile that lists no key algorithms offers no composite. The same holds for ML-KEM-512, ML-KEM-768 and ML-KEM-1024, with an empty signatureAlgorithm; one is refused, with what to change, where the certificate profile\'s usages do not fit a key that only enciphers. preferred is never an ML-KEM key. From 0.4.7, when the signing profile\'s CA is in a scope in PQC Only mode, pqcOnly is true, every RSA, ECDSA and EdDSA key is among the refused ones with the reason that the scope is PQC Only, and defaultKeyFamily is PostQuantum.',
     },
     {
         method: 'POST',

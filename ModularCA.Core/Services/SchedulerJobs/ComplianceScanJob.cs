@@ -2,6 +2,7 @@ using ModularCA.Core.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModularCA.Core.Services;
+using ModularCA.Core.Services.PqcOnly;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
@@ -22,7 +23,10 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// deprecated signature algorithms, over-long validity periods, missing SANs on TLS
 /// server certificates, certificates expiring without a renewal request, wildcard
 /// certificates, and, when the certificate policy is enforced and has sunset rules, certificates
-/// that stay valid after the sunset of their algorithm. The scan is idempotent: duplicate
+/// that stay valid after the sunset of their algorithm. Where a scope is in PQC Only mode, it
+/// also raises a critical <see cref="PqcOnlyBreachScan.FindingType"/> finding for each live
+/// certificate that breaks the mode's guarantee (<see cref="PqcOnlyBreachScan"/>), with an alert.
+/// The scan is idempotent: duplicate
 /// findings are not created, and findings for certificates that are no longer active are
 /// automatically resolved.
 ///
@@ -204,6 +208,11 @@ public class ComplianceScanJob : SingletonCronJob
         }
 
         changedFindings += ResolveSunsetFindingsNoRuleCovers(existingFindings, analyzed, outlivingSunset, now);
+
+        var breaches = await new PqcOnlyBreachScan(_db).JudgeAsync(activeCerts, cancellationToken);
+        var (newBreaches, changedBreaches) = await RecordPqcOnlyBreachesAsync(breaches, activeCerts, existingFindings, existingLookup, now);
+        newFindings += newBreaches;
+        changedFindings += changedBreaches;
 
         if (newFindings > 0 || changedFindings > 0)
             await _db.SaveChangesAsync(cancellationToken);
@@ -420,6 +429,56 @@ public class ComplianceScanJob : SingletonCronJob
             resolved++;
         }
         return resolved;
+    }
+
+    /// <summary>The longest description a finding row holds.</summary>
+    private const int DescriptionMaxLength = 500;
+
+    /// <summary>
+    /// Writes a critical <see cref="PqcOnlyBreachScan.FindingType"/> finding for each breach not
+    /// already reported, with its alert, and brings an unresolved one's description up to date.
+    /// An unresolved breach finding of a live certificate the scan no longer finds (the mode was
+    /// turned off, or the certificate is no longer in a scope in the mode) is resolved. Returns
+    /// the new and the changed counts; the caller saves.
+    /// </summary>
+    private async Task<(int New, int Changed)> RecordPqcOnlyBreachesAsync(IReadOnlyList<PqcOnlyBreach> breaches,
+        List<CertificateEntity> activeCerts, List<CertComplianceFindingEntity> existingFindings,
+        Dictionary<(Guid CertificateId, string Type), CertComplianceFindingEntity> existingLookup, DateTime now)
+    {
+        var byId = activeCerts.ToDictionary(c => c.CertificateId);
+        var created = 0;
+        var changed = 0;
+        foreach (var breach in breaches)
+        {
+            var description = breach.Detail.Length > DescriptionMaxLength ? breach.Detail[..(DescriptionMaxLength - 3)] + "..." : breach.Detail;
+            if (existingLookup.TryGetValue((breach.CertificateId, PqcOnlyBreachScan.FindingType), out var reported))
+            {
+                if (reported.Description != description)
+                {
+                    reported.Description = description;
+                    changed++;
+                }
+                continue;
+            }
+            var finding = CreateFinding(breach.CertificateId, AlertSeverity.Critical, PqcOnlyBreachScan.FindingType, description);
+            _db.CertComplianceFindings.Add(finding);
+            existingLookup[(breach.CertificateId, PqcOnlyBreachScan.FindingType)] = finding;
+            created++;
+            if (byId.TryGetValue(breach.CertificateId, out var cert))
+                await RaiseCriticalAlert(cert, finding);
+        }
+
+        var breached = breaches.Select(b => b.CertificateId).ToHashSet();
+        foreach (var finding in existingFindings)
+        {
+            if (finding.IsResolved || finding.Type != PqcOnlyBreachScan.FindingType
+                || !byId.ContainsKey(finding.CertificateId) || breached.Contains(finding.CertificateId))
+                continue;
+            finding.IsResolved = true;
+            finding.ResolvedAt = now;
+            changed++;
+        }
+        return (created, changed);
     }
 
     /// <summary>

@@ -14,7 +14,7 @@ export const adminSpaces: ApiEndpoint[] = [
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Spaces',
         headers: auth,
-        responseDescription: 'Array of spaces with id, name, slug, description, isEnabled, createdAt, maxValidityDays, validityCeilingBehavior, requireKeyCeremony, ceremonyRequiredApprovals, caCount and userCount.',
+        responseDescription: 'Array of spaces with id, name, slug, description, isEnabled, createdAt, maxValidityDays, validityCeilingBehavior, requireKeyCeremony, ceremonyRequiredApprovals, caCount and userCount, and from 0.4.7 pqcOnlySince (the start of the space\'s PQC Only mode, the instance\'s merged in; null while it is off) and pqcOnlySource (instance, space or both).',
     },
     {
         method: 'GET',
@@ -23,7 +23,7 @@ export const adminSpaces: ApiEndpoint[] = [
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Spaces',
         headers: auth,
-        responseDescription: 'The space with its policy fields, caCount, userCount and certificateCount.',
+        responseDescription: 'The space with its policy fields, caCount, userCount and certificateCount, and from 0.4.7 pqcOnlySince and pqcOnlySource as the list gives them.',
     },
     {
         method: 'POST',
@@ -37,6 +37,7 @@ export const adminSpaces: ApiEndpoint[] = [
             { name: 'description', type: 'string', required: false, description: 'Description' },
             { name: 'maxValidityDays', type: 'int', required: false, description: 'Longest leaf validity for the space\'s CAs; 0 = unlimited' },
             { name: 'validityCeilingBehavior', type: 'string', required: false, description: '"Shorten" (default) or "Refuse" when a request exceeds the ceiling' },
+            { name: 'pqcOnly', type: 'bool', required: false, description: 'From 0.4.7: create the space in PQC Only mode. No preview is asked, since the space is empty; PqcOnlyTurnedOn is audited. Turning it off later goes through PUT /api/v1/admin/pqc-only/spaces/{spaceId}' },
         ],
         headers: [...auth, { name: 'X-MFA-Token', type: 'string', required: false, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for create-space. Required for this operation.' }],
         responseDescription: '201 with the created space.',

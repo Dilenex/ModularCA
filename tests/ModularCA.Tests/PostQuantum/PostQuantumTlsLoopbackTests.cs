@@ -148,7 +148,7 @@ public sealed class PostQuantumTlsLoopbackTests(ITestOutputHelper output)
         }
     }
 
-    private static Exception? ServeWithBouncyCastle(TcpListener listener, BouncyCastleTls.Server server)
+    private static Exception? ServeWithBouncyCastle(TcpListener listener, TlsServer server)
     {
         try
         {
@@ -277,6 +277,110 @@ public sealed class PostQuantumTlsLoopbackTests(ITestOutputHelper output)
             Assert.True(seen.Accepted);
         if (toThePlatform is (null, null))
             Assert.NotNull(seen);
+    }
+
+    public static TheoryData<string, string> MlDsaServerKeys() => new()
+    {
+        { "ML-DSA-65", ClassicalRoot }, { "ML-DSA-65", "ML-DSA-87" }, { "ML-DSA-44", "ML-DSA-87" }, { "ML-DSA-87", "ML-DSA-87" },
+    };
+
+    /// <summary>
+    /// A server certificate whose own key is ML-DSA, as a console certificate may now have, under
+    /// a classical root and under an ML-DSA-87 root. Making the listener's context does not use
+    /// the key, so <see cref="WebTlsCertificateFile.ServerContextFor"/> also presents it in a
+    /// test handshake over loopback to a client that offers the ML-DSA signature schemes, and
+    /// gives no context where that fails. On the Windows host this was written on, the context
+    /// was made and Schannel then refused every handshake ("do not possess a common algorithm"),
+    /// so before the test handshake such a certificate would have been put in service and locked
+    /// every client out. A P-256 certificate through the same test handshake is the control that
+    /// shows the test itself works on the host. What each host does is printed.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(MlDsaServerKeys))]
+    public async Task An_ml_dsa_server_key_is_presented_only_where_a_test_handshake_completes(string serverAlgorithm, string rootAlgorithm)
+    {
+        using (var control = ClassicalServer())
+            Assert.Null(WebTlsCertificateFile.LoopbackHandshakeFailure(SslStreamCertificateContext.Create(control, null, offline: true)));
+
+        var rootKeys = ChainForge.Keys(rootAlgorithm, "root");
+        var serverKeys = KeyAlgorithmPolicy.GenerateKeyPair(serverAlgorithm, "");
+        using var root = ChainForge.Net(Root(rootKeys));
+        X509Certificate2 server;
+        try
+        {
+            server = WithKey(Leaf(rootKeys, serverKeys.Public, ChainForge.ServerAuth), serverKeys.Private);
+        }
+        catch (CryptographicException ex)
+        {
+            // A platform that cannot load the key: Prepare refuses it before the context is asked for.
+            output.WriteLine($"{serverAlgorithm} under {rootAlgorithm}: the platform does not load the key ({Text(ex)})");
+            return;
+        }
+        using (server)
+        {
+            Assert.True(WebTlsCertificateFile.HasPostQuantumKey(server));
+            var context = WebTlsCertificateFile.ServerContextFor(server, [root], out var failure);
+            output.WriteLine($"{serverAlgorithm} under {rootAlgorithm}: " + (failure ?? "presented in the test handshake"));
+            Assert.Equal(failure == null, context != null);
+            if (failure != null)
+                Assert.Contains("this server's TLS stack cannot present it: a test handshake over loopback failed", failure);
+
+            var toThePlatform = await ConnectAsync(new SslServerAuthenticationOptions { ServerCertificate = server, ServerCertificateContext = context },
+                new SslClientAuthenticationOptions { TargetHost = Host, RemoteCertificateValidationCallback = (_, _, _, _) => true });
+            output.WriteLine($"{serverAlgorithm} under {rootAlgorithm}: listener to the platform's own client: {Outcome(toThePlatform)}");
+        }
+    }
+
+    /// <summary>
+    /// The client half of the test handshake does its part with ML-DSA on every host: against a
+    /// BouncyCastle server that presents an ML-DSA certificate and signs the handshake with its
+    /// key, it completes. So where the test handshake fails against this server's own TLS stack,
+    /// that stack is what could not present the certificate, not the test's client.
+    /// </summary>
+    [Theory]
+    [InlineData("ML-DSA-44")]
+    [InlineData("ML-DSA-65")]
+    [InlineData("ML-DSA-87")]
+    public async Task The_test_handshake_client_completes_with_a_server_that_presents_ml_dsa(string serverAlgorithm)
+    {
+        var rootKeys = ChainForge.Keys("ML-DSA-87", "root");
+        var serverKeys = KeyAlgorithmPolicy.GenerateKeyPair(serverAlgorithm, "");
+        var leaf = Leaf(rootKeys, serverKeys.Public, ChainForge.ServerAuth);
+        var scheme = serverAlgorithm switch
+        {
+            "ML-DSA-44" => SignatureAndHashAlgorithm.mldsa44,
+            "ML-DSA-65" => SignatureAndHashAlgorithm.mldsa65,
+            _ => SignatureAndHashAlgorithm.mldsa87,
+        };
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var serving = Task.Run(() => ServeWithBouncyCastle(listener, new BouncyCastleTls.MlDsaServer([leaf], serverKeys.Private, scheme)));
+        var calling = Task.Run(() =>
+        {
+            try
+            {
+                using var tcp = new TcpClient { ReceiveTimeout = 30000, SendTimeout = 30000 };
+                tcp.Connect(IPAddress.Loopback, port);
+                var protocol = new TlsClientProtocol(tcp.GetStream());
+                protocol.Connect(new WebTlsCertificateFile.LoopbackProbeClient());
+                if (protocol.Stream.ReadByte() != 1)
+                    return new IOException("The server closed the connection.");
+                protocol.Stream.WriteByte(1);
+                protocol.Stream.Flush();
+                protocol.Close();
+                return (Exception?)null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
+        });
+        await Task.WhenAll(serving, calling);
+        (Exception? Server, Exception? Client) result = (await serving, await calling);
+        output.WriteLine($"{serverAlgorithm}: BouncyCastle ML-DSA server to the test handshake client: {Outcome(result)}");
+        Assert.True(result is (null, null), Outcome(result));
     }
 
     /// <summary>

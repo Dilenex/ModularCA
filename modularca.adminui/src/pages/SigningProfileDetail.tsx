@@ -22,6 +22,8 @@ import { NameConstraintsView } from '@shared/components/NameConstraintsEditor';
 import { emptyForm, formFromProfile, formToCreateBody, formToUpdateBody, validate } from './profiles/signingProfile';
 import { PROFILE_TYPES, profileDetailPath } from './profiles/profileRoutes';
 import { actionButtonDanger } from '@shared/components/actionButtons';
+import { usePqcCaRows, usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { PQC_ONLY_N8, PQC_ONLY_NEW_PROFILE_NEEDS_KEYS, signingProfilePqcView } from './pqcOnly';
 
 const SIGNING_TAB = PROFILE_TYPES.signing.listPath;
 const spId = (p: any): string => p.id || p.signingProfileId;
@@ -55,6 +57,8 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
     const [deleting, setDeleting] = useState(false);
 
     const [editForm, setEditForm] = useState(emptyForm);
+    const { state: pqcOnly } = usePqcOnlyState();
+    const pqcCas = usePqcCaRows();
     // Snapshot of the loaded values — drives dirty-detection and Cancel-reset for the unified save.
     const [initialForm, setInitialForm] = useState(emptyForm);
 
@@ -100,6 +104,10 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
     const mode = isNew ? 'create' : 'edit';
     const dirty = JSON.stringify(editForm) !== JSON.stringify(initialForm);
     const blockedReasons = validate(editForm, mode);
+    const storedSigning = isNew || !profile ? null : { issuerId: profile.issuerId ?? null, algorithms: parseListField(profile.allowedAlgorithms) };
+    const pqcView = pqcOnly ? signingProfilePqcView(pqcOnly, pqcCas, editForm.issuerId || null, storedSigning) : null;
+    const pqcViewStored = pqcOnly && profile ? signingProfilePqcView(pqcOnly, pqcCas, profile.issuerId ?? null, storedSigning) : null;
+    if (isNew && pqcView?.inScope && editForm.allowedAlgorithmsMode === 'any') blockedReasons.push(PQC_ONLY_NEW_PROFILE_NEEDS_KEYS);
 
     const handleCancel = () => {
         if (isNew) navigate(SIGNING_TAB);
@@ -173,10 +181,11 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                     <SubmitBlockedHint reasons={blockedReasons} />
                     <SigningProfileForm value={editForm} onChange={setEditForm} mode={mode}
                         profileId={isNew ? undefined : id} parentProfiles={profiles} authorities={authorities}
-                        certProfiles={certProfiles} ekuCatalog={ekuCatalog} />
+                        certProfiles={certProfiles} ekuCatalog={ekuCatalog} pqc={pqcView} />
                 </DetailSection>
             ) : (<>
                 <DetailSection title="Signing Profile">
+                    {pqcViewStored?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" className="mb-2" />}
                     <DetailField label="Name" value={p.name} />
                     <DetailField label="Description" value={p.description} />
                     <DetailField label="Default" value={p.isDefault ? 'Yes' : 'No'} />

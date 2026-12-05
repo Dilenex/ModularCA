@@ -269,7 +269,7 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     }
 
     /// <summary>The marker of a CMP request, which stores a public key where the others store a CSR.</summary>
-    private const string CmpPublicKeyMarker = "-----CMP-PUBKEY-----";
+    private const string CmpPublicKeyMarker = CertificateRequestKey.CmpMarker;
 
     /// <summary>
     /// Why the stored request <paramref name="request"/> no longer satisfies the request profile
@@ -407,10 +407,13 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     private static ConfigurationValidationException Refused(EffectiveRequestProfile profile, string why)
         => new(Message(profile, why), ErrorCodes.RequestProfileRefused);
 
-    /// <summary>The subject a stored request asks for, before overrides: its CSR's, or its recorded subject when it holds no CSR.</summary>
+    /// <summary>
+    /// The subject a stored request asks for, before overrides: its CSR's, or its recorded subject
+    /// when it holds no CSR (a CMP request, or a request for an ML-KEM key; <see cref="CertificateRequestKey"/>).
+    /// </summary>
     private static X509Name StoredSubject(CertRequestEntity request)
     {
-        if (!string.IsNullOrWhiteSpace(request.CSR) && !request.CSR.Contains(CmpPublicKeyMarker, StringComparison.Ordinal))
+        if (CertificateRequestKey.Read(request).Kind == CertificateRequestKeyKind.Pkcs10)
         {
             using var reader = new StringReader(request.CSR);
             if (new PemReader(reader).ReadObject() is Pkcs10CertificationRequest csr)

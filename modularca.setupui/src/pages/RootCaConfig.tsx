@@ -9,9 +9,10 @@ import {
     type DefaultKeyFamilyName, DEFAULT_KEY_FAMILY_HINT, DEFAULT_TO_POST_QUANTUM_LABEL, POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf,
 } from '@shared/keyFamily';
 import {
-    ROOT_KEY_VARIANTS as keySizeOptions, defaultRootKeyVariant, rootKeyFamilyOptions, rootKeyVariantLabel, rootKeyVariantOptionLabel,
+    ROOT_KEY_VARIANTS as keySizeOptions, defaultRootKeyVariant, rootKeyVariantLabel, rootKeyVariantOptionLabel,
     showsConsoleCertificateWarning, withDefaultKeyFamily, type KeyAlgorithm,
 } from './rootKey';
+import { PQC_ONLY_SETUP_HINT, PQC_ONLY_SETUP_LABEL, rootKeyFamilyChoices, withPqcOnly } from './pqcOnlySetup';
 
 export type { KeyAlgorithm } from './rootKey';
 
@@ -26,6 +27,8 @@ export interface RootCaData {
     validityYears: number;
     /** What the instance pre-selects for keys after setup; sent as rootCa.defaultKeyFamily. */
     defaultKeyFamily: DefaultKeyFamilyName;
+    /** Whether the instance starts in PQC Only mode; sent as pqcOnly. */
+    pqcOnly: boolean;
 }
 
 interface RootCaConfigProps {
@@ -171,14 +174,30 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                 <h3 className="text-lg font-semibold text-ink">Key Configuration</h3>
 
                 <div>
+                    <label htmlFor="pqcOnly" className="flex items-center gap-2 text-sm font-medium text-ink">
+                        <input
+                            id="pqcOnly"
+                            type="checkbox"
+                            checked={data.pqcOnly}
+                            onChange={e => onChange(withPqcOnly(data, e.target.checked))}
+                            aria-describedby="pqcOnlyHint"
+                            className="h-4 w-4 rounded border-line-strong text-accent focus:ring-accent"
+                        />
+                        {PQC_ONLY_SETUP_LABEL}
+                    </label>
+                    <p id="pqcOnlyHint" className="text-xs text-ink-muted mt-1">{PQC_ONLY_SETUP_HINT}</p>
+                </div>
+
+                <div>
                     <label htmlFor="defaultPostQuantum" className="flex items-center gap-2 text-sm font-medium text-ink">
                         <input
                             id="defaultPostQuantum"
                             type="checkbox"
                             checked={defaultFamily === 'PostQuantum'}
+                            disabled={data.pqcOnly}
                             onChange={e => onChange(withDefaultKeyFamily(data, e.target.checked ? 'PostQuantum' : 'Classical'))}
                             aria-describedby="defaultPostQuantumHint"
-                            className="h-4 w-4 rounded border-line-strong text-accent focus:ring-accent"
+                            className="h-4 w-4 rounded border-line-strong text-accent focus:ring-accent disabled:opacity-60"
                         />
                         {DEFAULT_TO_POST_QUANTUM_LABEL}
                     </label>
@@ -199,14 +218,24 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                             onChange={e => handleAlgorithmChange(e.target.value as KeyAlgorithm)}
                             className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-ink focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent"
                         >
-                            {rootKeyFamilyOptions(defaultFamily).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                            {rootKeyFamilyChoices(defaultFamily, data.pqcOnly).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                         </select>
                         {data.keyAlgorithm === COMPOSITE_FAMILY && (
                             <p id="rootCompositeWarning" role="note" className="text-xs text-warn mt-2">{COMPOSITE_CA_WARNING}</p>
                         )}
-                        {(data.keyAlgorithm === 'Ed25519' || data.keyAlgorithm === 'ML-DSA' || data.keyAlgorithm === 'SLH-DSA') && (
+                        {data.keyAlgorithm === 'Ed25519' && (
                             <p className="text-xs text-warn mt-2">
-                                ⚠ Firefox, Chrome, and Safari reject this algorithm as a root trust anchor ({data.keyAlgorithm === 'Ed25519' ? 'SEC_ERROR_UNSUPPORTED_KEYALG on import' : 'no browser has shipped support yet'}). Pick <strong>ECDSA</strong> or <strong>RSA</strong> if end users will install this Root CA into their browser trust store.
+                                ⚠ Firefox, Chrome, and Safari reject this algorithm as a root trust anchor (SEC_ERROR_UNSUPPORTED_KEYALG on import). Pick <strong>ECDSA</strong> or <strong>RSA</strong> if end users will install this Root CA into their browser trust store.
+                            </p>
+                        )}
+                        {data.keyAlgorithm === 'ML-DSA' && (
+                            <p className="text-xs text-warn mt-2">
+                                ⚠ Few browsers accept an ML-DSA root: Edge on Windows 11 opened the console under one, Firefox did not. Pick <strong>ECDSA</strong> or <strong>RSA</strong> if end users will install this Root CA into their browser trust store.
+                            </p>
+                        )}
+                        {data.keyAlgorithm === 'SLH-DSA' && (
+                            <p className="text-xs text-warn mt-2">
+                                ⚠ No browser has been tested with an SLH-DSA root, so browsers may refuse it. Pick <strong>ECDSA</strong> or <strong>RSA</strong> if end users will install this Root CA into their browser trust store.
                             </p>
                         )}
                         {chainUnverifiable && (

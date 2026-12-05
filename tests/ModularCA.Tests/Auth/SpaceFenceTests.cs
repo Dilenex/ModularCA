@@ -103,6 +103,33 @@ public class SpaceFenceTests
         Assert.Contains(pending, r => r.RequestId == csr.Id);
     }
 
+    /// <summary>
+    /// The fence the PQC Only state reads (<c>AdminPqcOnlyController.Get</c>, narrowed to
+    /// <c>cert.view</c>): a grant of another capability opens no space's mode, a <c>cert.view</c>
+    /// grant on a CA opens that CA's space and no other, and a system auditor sees every space.
+    /// </summary>
+    [Fact]
+    public async Task The_pqc_only_state_reads_the_cert_view_fence()
+    {
+        var w = new World();
+        var requester = w.W.User("request-only");
+        w.W.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = requester, Capability = Capabilities.CertRequest, CertificateAuthorityId = w.W.CaA1 });
+        var viewer = w.W.User("view-a1");
+        w.W.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = viewer, Capability = Capabilities.CertView, CertificateAuthorityId = w.W.CaA1 });
+        w.W.Db.SaveChanges();
+        var service = w.Service();
+
+        var requesting = (await service.GetFenceAsync(requester)).For(Capabilities.CertView);
+        Assert.False(requesting.Allows(w.W.SpaceA));
+        Assert.False(requesting.Allows(w.W.SpaceB));
+        var viewing = (await service.GetFenceAsync(viewer)).For(Capabilities.CertView);
+        Assert.True(viewing.Allows(w.W.SpaceA));
+        Assert.False(viewing.Allows(w.W.SpaceB));
+        var auditing = (await service.GetFenceAsync(w.W.Auditor)).For(Capabilities.CertView);
+        Assert.True(auditing.Allows(w.W.SpaceA));
+        Assert.True(auditing.Allows(w.W.SpaceB));
+    }
+
     [Fact]
     public async Task Space_scoped_grants_and_roles_and_instance_ca_grants_shape_the_fence()
     {

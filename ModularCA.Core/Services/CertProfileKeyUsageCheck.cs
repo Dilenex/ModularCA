@@ -22,7 +22,10 @@ internal static class CertProfileKeyUsageCheck
     /// allowed key algorithms merged with those of the profile it inherits from
     /// (<see cref="InfrastructureCertProfiles.Effective"/>), and the usages read through the OID
     /// catalog (<see cref="CertProfileUsageCatalog.KeyUsageBits"/>). The rule is
-    /// <see cref="SubjectKeyUsageRules.ProfileRefusal"/>.
+    /// <see cref="SubjectKeyUsageRules.ProfileRefusal"/>. A profile that lists an ML-KEM set by
+    /// name is refused first when its usages do not fit a key that only enciphers: no
+    /// keyEncipherment, or an extended usage that authenticates by signing
+    /// (<see cref="SubjectKeyUsageRules.KeyEstablishmentProfileRefusal"/>), with what to change.
     /// </summary>
     /// <param name="db">The database, for the parent profile and the catalog.</param>
     /// <param name="candidate">The profile as it would be saved: at least its kind, key usages, allowed key algorithms and inheritance.</param>
@@ -39,6 +42,13 @@ internal static class CertProfileKeyUsageCheck
             return null;
         var algorithms = CertProfileUsageValidation.ParseField(effective.AllowedKeyAlgorithms);
         var names = CertProfileUsageValidation.ParseField(effective.KeyUsages);
+        if (algorithms.FirstOrDefault(KeyAlgorithmPolicy.IsKeyEstablishmentOnly) is { } mlKem)
+        {
+            catalog ??= await CertProfileUsageCatalog.LoadAsync(db);
+            var extended = catalog.ExtendedKeyUsageOids(CertProfileUsageValidation.ParseField(effective.ExtendedKeyUsages));
+            if (SubjectKeyUsageRules.KeyEstablishmentProfileRefusal(mlKem.Trim(), catalog.KeyUsageBits(names), names, extended) is { } unfit)
+                return unfit;
+        }
         // Any key may be used (RSA among them), or there is no usage to judge.
         if (algorithms.Count == 0 || names.Count == 0)
             return null;

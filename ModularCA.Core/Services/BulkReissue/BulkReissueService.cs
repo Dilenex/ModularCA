@@ -514,9 +514,20 @@ public sealed class BulkReissueService
     private sealed record Candidate(Guid CertificateId, string SerialNumber, string SubjectDN, Guid? CertProfileId, Guid? SigningProfileId,
         bool IsCA, bool Revoked, bool IsReissued, DateTime NotAfter);
 
-    /// <summary>What the examination needs from the request row a certificate was issued from.</summary>
+    /// <summary>
+    /// What the examination needs from the request row a certificate was issued from. How the row
+    /// holds its key (<see cref="CertificateRequestKey.KindOf"/>) is read from three columns
+    /// without loading the request itself.
+    /// </summary>
     private sealed record RequestFacts(Guid Id, Guid IssuedCertificateId, Guid? RequestProfileId, Guid? RequestorUserId, Guid? CertProfileId,
-        Guid? SigningProfileId, string KeyAlgorithm, bool HasCsr, bool IsCmpKey, DateTime SubmittedAt);
+        Guid? SigningProfileId, string KeyAlgorithm, CertificateRequestKeyKind Key, DateTime SubmittedAt)
+    {
+        /// <summary>A key the CA can certify again by itself: a PKCS#10, or an ML-KEM request's public key.</summary>
+        public bool HasCsr => Key is CertificateRequestKeyKind.Pkcs10 or CertificateRequestKeyKind.PublicKey;
+
+        /// <summary>A CMP request's key, left to the CMP client.</summary>
+        public bool IsCmpKey => Key == CertificateRequestKeyKind.LegacyCmp;
+    }
 
     /// <summary>What a batch of certificates has in common to be read once: their requests and how each was enrolled.</summary>
     private sealed class BatchFacts
@@ -529,15 +540,19 @@ public sealed class BulkReissueService
         public Dictionary<(Guid?, Guid), bool> Approval { get; } = [];
     }
 
-    private const string CmpKeyMarker = "-----CMP-PUBKEY-----";
+    private const string CmpKeyMarker = CertificateRequestKey.CmpMarker;
 
     private async Task<BatchFacts> LoadFactsAsync(IReadOnlyList<Candidate> candidates, CancellationToken cancellationToken)
     {
         var ids = candidates.Select(c => c.CertificateId).ToList();
         var requests = await _db.CertificateRequests.AsNoTracking()
             .Where(r => r.IssuedCertificateId != null && ids.Contains(r.IssuedCertificateId.Value))
-            .Select(r => new RequestFacts(r.Id, r.IssuedCertificateId!.Value, r.RequestProfileId, r.RequestorUserId, r.CertProfileId,
-                r.SigningProfileId, r.KeyAlgorithm, r.CSR != "", r.CSR.StartsWith(CmpKeyMarker), r.SubmittedAt))
+            .Select(r => new
+            {
+                r.Id, IssuedCertificateId = r.IssuedCertificateId!.Value, r.RequestProfileId, r.RequestorUserId, r.CertProfileId,
+                r.SigningProfileId, r.KeyAlgorithm, CsrHasText = r.CSR != "", CsrIsCmpMarker = r.CSR.StartsWith(CmpKeyMarker),
+                HasSubjectPublicKeyInfo = r.SubjectPublicKeyInfo != null, r.SubmittedAt,
+            })
             .ToListAsync(cancellationToken);
         var helpers = await _db.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking()
             .Where(ca => (ca.OcspResponderCertificateId != null && ids.Contains(ca.OcspResponderCertificateId.Value))
@@ -552,7 +567,10 @@ public sealed class BulkReissueService
         return new BatchFacts
         {
             // The request a reissue reads first (CertificateRequestLineage.ThatIssued): one made under a request profile, then the oldest.
-            Requests = requests.GroupBy(r => r.IssuedCertificateId)
+            Requests = requests
+                .Select(r => new RequestFacts(r.Id, r.IssuedCertificateId, r.RequestProfileId, r.RequestorUserId, r.CertProfileId, r.SigningProfileId,
+                    r.KeyAlgorithm, CertificateRequestKey.KindOf(r.CsrHasText, r.CsrIsCmpMarker, r.HasSubjectPublicKeyInfo), r.SubmittedAt))
+                .GroupBy(r => r.IssuedCertificateId)
                 .ToDictionary(g => g.Key, g => g.OrderBy(r => r.RequestProfileId == null).ThenBy(r => r.SubmittedAt).ThenBy(r => r.Id).First()),
             Infrastructure = await InfrastructureCertificates.LoadAsync(_db, ids, cancellationToken),
             CaHelpers = helpers.SelectMany(h => new[] { h.OcspResponderCertificateId, h.TsaCertificateId, h.CmpSigningCertificateId })
@@ -633,7 +651,12 @@ public sealed class BulkReissueService
             case ProfileValidationException:
                 return BulkReissueReasons.KeyNotAllowed;
             case CertificatePolicyViolationException policy:
-                return policy.Code == ErrorCodes.NameConstraintViolation ? BulkReissueReasons.NameConstraints : BulkReissueReasons.AlgorithmPolicy;
+                return policy.Code switch
+                {
+                    ErrorCodes.NameConstraintViolation => BulkReissueReasons.NameConstraints,
+                    ErrorCodes.PqcOnlyKeyNotPostQuantum or ErrorCodes.PqcOnlyChainNotPostQuantum => BulkReissueReasons.PqcOnly,
+                    _ => BulkReissueReasons.AlgorithmPolicy,
+                };
             case RequestValidationException refused:
                 switch (refused.Code)
                 {

@@ -160,7 +160,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// <inheritdoc />
     /// <remarks>
     /// The key and the context are judged first (<see cref="JudgeSign"/>, <see cref="JudgePending"/>),
-    /// then the bytes: <see cref="JudgeData"/> parses them as the structure the purpose and
+    /// then PQC Only mode for a certificate (<see cref="JudgePqcOnlySignatureAsync"/>), then the
+    /// bytes: <see cref="JudgeData"/> parses them as the structure the purpose and
     /// the key sign and refuses anything else, so the purpose label constrains what is signed.
     /// A key in <see cref="KeyRef.SshKeystore"/> signs nothing here.
     /// With a journal, a CRL is first held to the newest one journaled for the CA key and an
@@ -182,10 +183,11 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
                 $"The key {key} is an SSH CA key; SSH certificates are built and signed by the signer from their fields, never from bytes offered for a raw signature."));
         else
             resolved = await ResolveAsync(key, context, JudgeSign, JudgePending, cancellationToken);
-        var refusal = resolved.Refusal ?? JudgeData(resolved, key, algorithm, data, context);
+        var refusal = resolved.Refusal ?? await JudgePqcOnlySignatureAsync(resolved, key, data, context, cancellationToken)
+            ?? JudgeData(resolved, key, algorithm, data, context);
         refusal ??= JudgeCompositeAlgorithm(resolved.Handle, key, algorithm);
         if (refusal == null && context.Purpose == SigningPurpose.CaCertificateRenewal)
-            refusal = await JudgeCaCertificateRenewalAsync(resolved.Owner!, algorithm, data, context, cancellationToken);
+            refusal = await JudgeCaCertificateRenewalAsync(resolved.Owner!, key, algorithm, data, context, cancellationToken);
         Func<byte[], Task>? journalRecord = null;
         if (refusal == null && _journal != null)
             (journalRecord, refusal) = await JudgeJournalAsync(resolved, data, context, cancellationToken);
@@ -552,7 +554,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// limited to the SSH algorithms (<see cref="JudgeSshKeySpec"/>, <see cref="JudgeSshKey"/>),
     /// and held pending apart from every other key, under a reference in
     /// <see cref="KeyRef.SshKeystore"/>. Any usage but that and <see cref="KeySpec.X509Usage"/>
-    /// is refused.
+    /// is refused. In a scope in PQC Only mode a key that is not a post-quantum signing key is
+    /// refused (<see cref="JudgePqcOnlyKeyGenerationAsync"/>).
     /// </remarks>
     public async Task<GeneratedKey> GenerateKeyAsync(KeySpec spec, SigningContext context, CancellationToken cancellationToken = default)
     {
@@ -571,6 +574,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         if (refusal == null && ssh)
             refusal = JudgeSshKeyManagement(context) ?? JudgeSshKeySpec(spec);
         refusal ??= await JudgeCeremonyAsync(context, cancellationToken, licensing: ssh ? SshKeyCeremonies : X509KeyCeremonies);
+        refusal ??= await JudgePqcOnlyKeyGenerationAsync(spec, context, ssh, cancellationToken);
         if (refusal != null)
         {
             await RecordAsync("GenerateKey", context, null, null, allowed: false, refusal.Message, null, cancellationToken);
@@ -1166,7 +1170,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         var owner = resolved.Owner!;
         return (owner.Kind, context.Purpose) switch
         {
-            (KeyKind.Ca, SigningPurpose.Certificate) => JudgeCertificate(owner, algorithm, data),
+            (KeyKind.Ca, SigningPurpose.Certificate) => JudgeCertificate(owner, key, algorithm, data),
             // Typed by JudgeCaCertificateRenewalAsync, which reads the CA being renewed.
             (KeyKind.Ca, SigningPurpose.CaCertificateRenewal) => null,
             (KeyKind.Ca, SigningPurpose.Crl) => JudgeCrl(owner, algorithm, data),
@@ -1260,7 +1264,11 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// outside key (cross-certification, an external responder) arrives with verified
     /// approvals. Every other certificate is a leaf and is signed as before.
     /// </summary>
-    private SigningRefusedException? JudgeCertificate(CachedOwner owner, SignatureAlgorithm algorithm, byte[] data)
+    /// <param name="owner">The CA key's classification.</param>
+    /// <param name="key">The CA key's reference: its certificate, which a generated key it certifies as a CA records as its certifier.</param>
+    /// <param name="algorithm">The algorithm the request signs with.</param>
+    /// <param name="data">The TBSCertificate.</param>
+    private SigningRefusedException? JudgeCertificate(CachedOwner owner, KeyRef key, SignatureAlgorithm algorithm, byte[] data)
     {
         var tbs = SignedDataTypes.TbsCertificate(data);
         if (tbs == null)
@@ -1284,7 +1292,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             if (subject is not { MayBecomeCa: true })
                 return new SigningRefusedException(SigningRefusalReason.EvidenceRequired,
                     "A cA=TRUE certificate is signed only for a key this signer generated under a ceremony for a new CA and still holds uncommitted; the subject key of this certificate is not one.");
-            return subject.TryCertify(tbs.Subject)
+            return subject.TryCertify(tbs.Subject, key.CertificateId)
                 ? null
                 : new SigningRefusedException(SigningRefusalReason.EvidenceRequired,
                     $"The generated key {subject.Ref} is already certified as a CA; a key is certified as a CA once.");
@@ -2314,16 +2322,24 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         public X509Name? CertifiedSubject { get; private set; }
 
         /// <summary>
-        /// Records that this key is certified as a CA under <paramref name="subject"/>. A key is
-        /// certified as a CA once: false when it already was.
+        /// The certificate of the parent CA that certified this key as a CA, whose path PQC Only
+        /// judges when this key signs a certificate; null until then and for a self-signed root.
         /// </summary>
-        public bool TryCertify(X509Name subject)
+        public Guid? CertifiedBy { get; private set; }
+
+        /// <summary>
+        /// Records that this key is certified as a CA under <paramref name="subject"/>, by the parent
+        /// CA certificate <paramref name="certifiedBy"/> or by itself (null). A key is certified as a
+        /// CA once: false when it already was.
+        /// </summary>
+        public bool TryCertify(X509Name subject, Guid? certifiedBy = null)
         {
             lock (_gate)
             {
                 if (CertifiedSubject != null)
                     return false;
                 CertifiedSubject = subject;
+                CertifiedBy = certifiedBy;
                 return true;
             }
         }

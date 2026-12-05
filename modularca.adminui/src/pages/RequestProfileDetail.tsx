@@ -19,6 +19,8 @@ import { emptyForm, formFromProfile, formToCreateBody, formToUpdateBody, validat
 import { PROFILE_TYPES, profileDetailPath } from './profiles/profileRoutes';
 import { actionButtonDanger } from '@shared/components/actionButtons';
 import { CaScopeName } from '../components/CaScopeName';
+import { usePqcCaRows, usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { PQC_ONLY_R1, requestProfileInPqcOnly } from './pqcOnly';
 
 const REQUEST_TAB = PROFILE_TYPES.request.listPath;
 
@@ -61,6 +63,8 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
     const [deleting, setDeleting] = useState(false);
 
     const [editForm, setEditForm] = useState(emptyForm);
+    const { state: pqcOnly } = usePqcOnlyState();
+    const pqcCas = usePqcCaRows();
     const [initialForm, setInitialForm] = useState(emptyForm);
 
     const mode = isNew ? 'create' : 'edit';
@@ -185,12 +189,14 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
             {(viewMode) => viewMode === 'edit' ? (
                 <DetailSection title={isNew ? 'New Request Profile' : 'Edit Request Profile'}>
                     <SubmitBlockedHint reasons={blockedReasons} />
+                    {requestProfileInPqcOnly(pqcOnly, pqcCas, editForm.certificateAuthorityId) && <InlineNotice notice={PQC_ONLY_R1} severity="info" className="mb-2" />}
                     <RequestProfileForm value={editForm} onChange={setEditForm} mode={mode}
                         profileId={isNew ? undefined : id} parentProfiles={profiles} certProfiles={certProfiles}
                         authorities={authorities} />
                 </DetailSection>
             ) : (<>
                 <DetailSection title="Request Profile">
+                    {requestProfileInPqcOnly(pqcOnly, pqcCas, p.certificateAuthorityId) && <InlineNotice notice={PQC_ONLY_R1} severity="info" className="mb-2" />}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                         <DetailField label="ID" value={p.id} mono />
                         <DetailField label="Name" value={p.name} />

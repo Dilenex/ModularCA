@@ -43,16 +43,16 @@ describe('the key algorithm selector', () => {
             { value: 'ECDSA', label: 'ECDSA (recommended)' },
             { value: 'RSA', label: 'RSA' },
             { value: 'Ed25519', label: 'Ed25519 (not trusted by browsers as a root)' },
-            { value: 'ML-DSA', label: 'ML-DSA (FIPS 204 — Post-Quantum, no browser support)' },
-            { value: 'SLH-DSA', label: 'SLH-DSA (FIPS 205 — Post-Quantum, no browser support)' },
+            { value: 'ML-DSA', label: 'ML-DSA (FIPS 204 — Post-Quantum, few browsers)' },
+            { value: 'SLH-DSA', label: 'SLH-DSA (FIPS 205 — Post-Quantum, untested in browsers)' },
             { value: COMPOSITE, label: 'Composite ML-DSA (experimental)' },
         ]);
     });
 
     it('lists the post-quantum families first and marks the classical ones, once the default is post-quantum', () => {
         expect(rootKeyFamilyOptions('PostQuantum')).toEqual([
-            { value: 'ML-DSA', label: 'ML-DSA (FIPS 204 — Post-Quantum, no browser support)' },
-            { value: 'SLH-DSA', label: 'SLH-DSA (FIPS 205 — Post-Quantum, no browser support)' },
+            { value: 'ML-DSA', label: 'ML-DSA (FIPS 204 — Post-Quantum, few browsers)' },
+            { value: 'SLH-DSA', label: 'SLH-DSA (FIPS 205 — Post-Quantum, untested in browsers)' },
             { value: COMPOSITE, label: 'Composite ML-DSA (experimental)' },
             { value: 'ECDSA', label: 'ECDSA (classical)' },
             { value: 'RSA', label: 'RSA (classical)' },
@@ -105,6 +105,7 @@ describe('the wizard pages', () => {
         expect(rootStep).toContain("checked={defaultFamily === 'PostQuantum'}");
         expect(rootStep).toContain("onChange(withDefaultKeyFamily(data, e.target.checked ? 'PostQuantum' : 'Classical'))");
         expect(rootStep).toContain('{DEFAULT_TO_POST_QUANTUM_LABEL}');
-        expect(rootStep).toContain('rootKeyFamilyOptions(defaultFamily).map(');
+        // The options come from rootKeyFamilyOptions, narrowed to the post-quantum families only under PQC Only.
+        expect(rootStep).toContain('rootKeyFamilyChoices(defaultFamily, data.pqcOnly).map(');
     });
 });

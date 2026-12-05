@@ -732,13 +732,15 @@ public class AcmeOrderService(
     }
 
     /// <summary>
-    /// Whether a refusal is of the CSR itself: one that cannot be read, or whose signature does
-    /// not verify under the key it asks to have certified (both halves, for a Composite ML-DSA
-    /// key). RFC 8555 section 7.4 answers those with <c>badCSR</c>.
+    /// Whether a refusal is of the CSR itself: one that cannot be read, whose signature does not
+    /// verify under the key it asks to have certified (both halves, for a Composite ML-DSA key),
+    /// or that asks to certify a key that cannot sign (ML-KEM). RFC 8555 section 7.4 answers those
+    /// with <c>badCSR</c>.
     /// </summary>
     /// <param name="refusal">The refusal a finalize threw.</param>
     public static bool RefusesTheCsr(ModularCA.Shared.Errors.InvalidRequestException refusal)
-        => refusal.Code is ModularCA.Shared.Errors.ErrorCodes.CsrSignatureInvalid or ModularCA.Shared.Errors.ErrorCodes.CsrUnreadable;
+        => refusal.Code is ModularCA.Shared.Errors.ErrorCodes.CsrSignatureInvalid or ModularCA.Shared.Errors.ErrorCodes.CsrUnreadable
+            or ModularCA.Shared.Errors.ErrorCodes.CsrKeyCannotSign;
 
     private static byte[] Base64UrlDecode(string input)
     {

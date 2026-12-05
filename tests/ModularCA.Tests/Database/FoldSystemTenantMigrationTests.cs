@@ -129,8 +129,10 @@ public class FoldSystemTenantMigrationTests
         columns[sessionColumn] = nameof(SecurityPolicyEntity.MaxSessionLifetimeHours);
 
         var defaults = new SecurityPolicyEntity { MaxSessionLifetimeHours = 14 };
+        // Columns added after the fold, which it cannot name: 0.4.7's PqcOnlyMode adds PqcOnlySince, null on every row.
+        string[] addedSince = [nameof(SecurityPolicyEntity.PqcOnlySince)];
         var properties = typeof(SecurityPolicyEntity).GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.CanWrite).Select(p => p.Name).ToHashSet();
+            .Where(p => p.CanWrite && !addedSince.Contains(p.Name)).Select(p => p.Name).ToHashSet();
         Assert.Equal(properties.OrderBy(p => p), columns.OrderBy(c => c));
 
         for (var i = 0; i < columns.Count; i++)

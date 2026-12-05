@@ -7,8 +7,8 @@ namespace ModularCA.Tests.Core.Services.SchedulerJobs;
 
 /// <summary>
 /// Tests for <see cref="TlsRenewalJob.ResolveRenewalKey"/>: a scheduled Web TLS renewal keeps
-/// the key algorithm and size of the certificate it replaces. It used to generate ECDSA P-256
-/// whatever the administrator had chosen.
+/// the key algorithm and size of the certificate it replaces, an ML-DSA parameter set included.
+/// It used to generate ECDSA P-256 whatever the administrator had chosen.
 /// </summary>
 public class TlsRenewalKeyTests
 {
@@ -104,42 +104,73 @@ public class TlsRenewalKeyTests
     }
 
     /// <summary>
-    /// A post-quantum key is never chosen, however the row names it: no browser accepts a
-    /// post-quantum server certificate, so the renewal would lock every administrator out. Nor is
-    /// Ed25519 or Ed448. The default is used, which the job logs as a warning.
+    /// An ML-DSA key the row names is kept at its parameter set: the console certificate may have
+    /// one (the owner's decision of December 2026, after Edge opened a console over ML-DSA-65). A
+    /// family name resolves as the key generator resolves it, ML-DSA-65, and only with no size or
+    /// 65. With <c>keepMlDsa</c> false, as the replacement at start after a restore asks, it is not
+    /// kept and the default is used.
     /// </summary>
     [Theory]
-    [InlineData("ML-DSA", "65")]
-    [InlineData("ML-DSA", "")]
-    [InlineData("ML-DSA-44", "")]
-    [InlineData("ML-DSA-65", "0")]
-    [InlineData("ml-dsa-87", "")]
+    [InlineData("ML-DSA-44", "", "ML-DSA-44", 0)]
+    [InlineData("ML-DSA-65", "0", "ML-DSA-65", 0)]
+    [InlineData("ML-DSA-65", "65", "ML-DSA-65", 65)]
+    [InlineData("ml-dsa-87", "", "ML-DSA-87", 0)]
+    [InlineData("ML-DSA", "65", "ML-DSA-65", 65)]
+    [InlineData("ML-DSA", "", "ML-DSA-65", 0)]
+    [InlineData("Dilithium", "", "ML-DSA-65", 0)]
+    public void A_Stored_Ml_Dsa_Choice_Is_Kept_At_Its_Parameter_Set(string storedAlgorithm, string storedSize, string algorithm, int size)
+    {
+        Assert.Equal((algorithm, size, TlsRenewalJob.RenewalKeySource.StoredRequest),
+            TlsRenewalJob.ResolveRenewalKey(storedAlgorithm, storedSize, currentCert: null));
+        Assert.Equal(("ECDSA", 256, TlsRenewalJob.RenewalKeySource.Default),
+            TlsRenewalJob.ResolveRenewalKey(storedAlgorithm, storedSize, currentCert: null, keepMlDsa: false));
+    }
+
+    /// <summary>
+    /// An SLH-DSA, Ed25519 or Ed448 key is never kept, however the row names it, and neither is
+    /// an ML-DSA family name with the size of another parameter set (the key generated would be
+    /// ML-DSA-65): the default is used, which the job logs as a warning.
+    /// </summary>
+    [Theory]
+    [InlineData("ML-DSA", "44")]
+    [InlineData("ML-DSA", "87")]
     [InlineData("SLH-DSA", "128")]
     [InlineData("SLH-DSA-SHA2-128F", "")]
     [InlineData("SLH-DSA-SHA2-256S", "0")]
     [InlineData("SLH-DSA-SHAKE-192F", "")]
-    [InlineData("Dilithium", "")]
     [InlineData("SphincsPlus", "")]
     [InlineData("Ed25519", "0")]
     [InlineData("Ed25519", "")]
     [InlineData("Ed448", "")]
-    public void A_Stored_Post_Quantum_Or_EdDSA_Choice_Is_Never_Kept(string storedAlgorithm, string storedSize)
+    public void A_Stored_Slh_Dsa_Or_EdDSA_Choice_Is_Never_Kept(string storedAlgorithm, string storedSize)
     {
         var key = TlsRenewalJob.ResolveRenewalKey(storedAlgorithm, storedSize, currentCert: null);
 
         Assert.Equal(("ECDSA", 256, TlsRenewalJob.RenewalKeySource.Default), key);
     }
 
-    /// <summary>The same when the certificate in service itself carries such a key, with or without a row that says so.</summary>
+    /// <summary>A certificate in service with an ML-DSA key renews with the same parameter set, with or without a row; not when ML-DSA may not be kept.</summary>
     [Theory]
     [InlineData("ML-DSA-44")]
     [InlineData("ML-DSA-65")]
     [InlineData("ML-DSA-87")]
+    public void A_Certificate_With_An_Ml_Dsa_Key_Renews_With_The_Same_Parameter_Set(string algorithm)
+    {
+        using var cert = BouncyCastleCert(algorithm);
+
+        Assert.Equal((algorithm, 0, TlsRenewalJob.RenewalKeySource.Certificate), TlsRenewalJob.ResolveRenewalKey(null, null, cert));
+        Assert.Equal((algorithm, 0, TlsRenewalJob.RenewalKeySource.StoredRequest), TlsRenewalJob.ResolveRenewalKey(algorithm, "", cert));
+        Assert.Equal(("ECDSA", 256, TlsRenewalJob.RenewalKeySource.Default), TlsRenewalJob.ResolveRenewalKey(null, null, cert, keepMlDsa: false));
+        Assert.Equal(("ECDSA", 256, TlsRenewalJob.RenewalKeySource.Default), TlsRenewalJob.ResolveRenewalKey(algorithm, "0", cert, keepMlDsa: false));
+    }
+
+    /// <summary>A certificate in service with an SLH-DSA or EdDSA key gives the default, with or without a row that says so.</summary>
+    [Theory]
     [InlineData("SLH-DSA-SHA2-128F")]
     [InlineData("SLH-DSA-SHAKE-128F")]
     [InlineData("Ed25519")]
     [InlineData("Ed448")]
-    public void A_Certificate_With_A_Post_Quantum_Or_EdDSA_Key_Gives_The_Default(string algorithm)
+    public void A_Certificate_With_An_Slh_Dsa_Or_EdDSA_Key_Gives_The_Default(string algorithm)
     {
         using var cert = BouncyCastleCert(algorithm);
 
@@ -148,13 +179,15 @@ public class TlsRenewalKeyTests
         Assert.Equal(("ECDSA", 256, TlsRenewalJob.RenewalKeySource.Default), TlsRenewalJob.ResolveRenewalKey(algorithm, "0", cert));
     }
 
-    /// <summary>A row that names a post-quantum key beside an RSA or ECDSA certificate: the certificate decides.</summary>
+    /// <summary>A post-quantum key is never chosen when neither the row nor the certificate has one: a classical certificate decides.</summary>
     [Fact]
-    public void A_Stored_Post_Quantum_Choice_Falls_Back_To_An_Rsa_Or_Ecdsa_Certificate()
+    public void A_Classical_Certificate_Renews_Classical_And_A_Row_Of_Another_Kind_Does_Not_Make_It_Post_Quantum()
     {
         using var cert = EcCert(ECCurve.NamedCurves.nistP384);
 
-        Assert.Equal(("ECDSA", 384, TlsRenewalJob.RenewalKeySource.Certificate), TlsRenewalJob.ResolveRenewalKey("ML-DSA-65", "", cert));
+        Assert.Equal(("ECDSA", 384, TlsRenewalJob.RenewalKeySource.Certificate), TlsRenewalJob.ResolveRenewalKey("SLH-DSA-SHA2-128F", "", cert));
+        Assert.Equal(("ECDSA", 384, TlsRenewalJob.RenewalKeySource.Certificate), TlsRenewalJob.ResolveRenewalKey(null, null, cert));
+        Assert.Equal(("ECDSA", 384, TlsRenewalJob.RenewalKeySource.Certificate), TlsRenewalJob.ResolveRenewalKey("ML-DSA-65", "", cert, keepMlDsa: false));
     }
 
     /// <summary>Every RSA size and ECDSA curve the reissue form offers is still kept.</summary>
