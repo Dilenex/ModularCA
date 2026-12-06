@@ -271,7 +271,8 @@ removed, the refusal reason dropped from the wire) each caught by a test.
 - **Identity.** `--init-identity` creates the identity CA (ECDSA P-256, ten years) and the
   signer's server certificate; `--issue-node-identity` issues the node's client certificate (one
   year) and writes the server pin. Both sides check the SPKI pin and nothing else: no trust
-  store, no chain, no dates. Rotation is reissue and re-pin.
+  store, no chain, no dates. Rotation was reissue and re-pin until 0.4.7; see "Rotating the
+  channel identity (0.4.7)" below.
 - **Fail closed in the signer role**: an audit row that cannot be written refuses the operation
   before any result leaves; key generation records before the pending key becomes reachable. In
   process the stage 1 behaviour stays.
@@ -736,6 +737,59 @@ The types have no field for the PIN or a mapping's key id, so neither can be ask
 was added and nothing the node sends changes the answer. What it costs: a node, and so a
 compromised node, learns the module path, the slot and the key labels of its signer; it could
 already see the backend and, through `ListKeys`, which keys are on the token.
+
+## Rotating the channel identity (0.4.7)
+
+`docs/plans/ca-rekey-design.md`, section 9.2, as built. Before it, replacing the channel's keys
+meant `--init-identity --force` and `--issue-node-identity --apply`, which is safe only where both
+processes start together.
+
+- **Pin sets.** `Signer.PinnedServerSpki` and `Signer.PinnedClientSpki` hold a set
+  (`SpkiPin.NormalizeSet`): pins separated by commas, semicolons or line breaks, or by spaces when
+  an entry is not one pin as a whole. A single pin is a set of one, so every existing configuration
+  reads as before. A set with any entry that is not a pin matches nothing and the process refuses
+  to start, as a bad single pin did. The listener and the node's channel compare the peer with
+  every pin of the set, each in constant time. `SpkiPin.Matches(certificate, string)` keeps its
+  single-pin meaning (the ingress's upstream pin uses it).
+- **Three steps**, `--role signer --rekey-identity prepare|promote|finish --apply <node config.yaml>`
+  (`SignerIdentityRotation`). `prepare` writes the three `.next` files, each through a temporary
+  file and one rename, then adds the new server pin to the node's set and the new client pin to the
+  signer's, changing only that line of each file (`YamlSectionSplicer.SetKey`). `promote` replaces
+  each live file by its `.next` file with `File.Replace`, which keeps the old one as `.bak`: the
+  identity CA, then the server certificate, then the client certificate. `finish` cuts each set to
+  the live certificate's pin. Both processes restart after each step.
+- **Stopped part way.** Every state between two file writes leaves each process's live certificate
+  in the other's set, so both start and admit each other, and running the step again completes it.
+  A promote stopped after the identity CA took its new name leaves a server certificate issued by
+  the CA's `.bak` file; `--init-identity`, which the pod runs at every start, accepts that while a
+  `.next` file remains. `--issue-node-identity --apply` counts a channel as applied when each set
+  holds the live certificate's pin, so the pod's init container leaves a rotation alone.
+- **Order.** `promote` with no `.next` file is refused (or reported done when an old pin is still
+  in a set); `finish` while a `.next` file remains is refused; `prepare` while a set holds more
+  than the live pin and nothing is prepared is refused, since a rotation is promoted and not
+  finished.
+- **Records.** Each step appends `SignerIdentityRotated` to the signer's audit journal
+  (`SignerToolJournal.IdentityRotationStep`). At start the signer role writes a `KeyOperation`
+  (type 48, `keyOp` 7) to its issuance journal when its server key or admitted client keys differ
+  from the newest such record (`SignerChannelIdentityRecord`): `caKey` is the SHA-256 of the
+  server certificate's SubjectPublicKeyInfo and `admittedKeys` (key 75) the sorted SHA-256 values
+  of the admitted client keys; no `ca`. The newest record is found by reading the journal's
+  segments newest first, not through the key state index, which these records do not enter.
+- **Keys.** `SignerIdentity` takes the algorithm: ECDSA P-256 (the default) or P-384, chosen with
+  `--identity-key` on `--init-identity` and `--rekey-identity`; a rotation otherwise keeps the
+  current server certificate's. Nothing else is accepted, because Schannel fails the handshake on
+  an ML-DSA-signed certificate before the pin callback runs. To offer ML-DSA later: a TLS stack
+  that completes an ML-DSA (or composite) handshake on every supported platform (Q5.1), a value
+  in `SignerIdentityKeyAlgorithm` with its key generation and signer in `SignerIdentity` (the
+  `CertificateRequest` path is ECDSA-only), `KeyAlgorithmOf` reading the new key, and
+  `IssuedBy`, which builds a chain with the platform engine, judged by the managed validator for
+  such a certificate. The rotation itself does not change: it is how such an identity would be
+  introduced.
+- **Not done.** `--apply` is required; there is no print-only form for a node on another host.
+  On the packaged install the two directories belong to two accounts, so the steps run as root
+  and the `.next` files are given to their accounts before `promote`. The configuration files are
+  rewritten in place, as `--issue-node-identity --apply` does, not through a rename, so that they
+  keep their owners and modes.
 
 ## Secrets the node must keep, wrapped behind the signer (2026-09-18)
 

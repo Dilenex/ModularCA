@@ -109,4 +109,32 @@ public enum SigningPurpose
     /// a wrap of a new secret nor an unwrap. No secret is returned in the clear under it.
     /// </summary>
     SecretReseal,
+
+    /// <summary>
+    /// Sign the certificate that gives an existing intermediate CA of this instance a new key
+    /// (<c>docs/plans/ca-rekey-design.md</c>, section 7): the parent's active key signs a
+    /// <c>cA=TRUE</c> certificate over a key the signer generated for that re-key and still holds
+    /// uncommitted. It permits that signature and nothing else. The certificate repeats the CA's
+    /// current one: the same subject, byte for byte, a path length no wider, and every extension
+    /// with the same value except the key identifiers and where the issuer is found (subject and
+    /// authority key identifier, CRL distribution points, authority information access). A
+    /// ceremony the context names must be the approved <c>RekeyCa</c> ceremony the key was
+    /// generated under; one is required where the CA's scope requires a key ceremony. A signer
+    /// older than this purpose refuses a context that names it.
+    /// </summary>
+    CaRekey,
+
+    /// <summary>
+    /// Sign a cross-certificate between two root CAs of this instance
+    /// (<c>docs/plans/ca-rekey-design.md</c>, section 8): one root's active key signs a
+    /// <c>cA=TRUE</c> certificate over the other root's active key. It permits that signature and
+    /// nothing else. The certificate repeats the subject root's current one: its subject, byte for
+    /// byte, its subject key identifier, key usage and name constraints; the issuer is the signing
+    /// root's subject, the path length is present and no wider than either root allows, and no
+    /// policy mapping or policy constraint is added. A ceremony the context names must be the
+    /// approved <c>CrossCertifyCa</c> ceremony for these two roots; one is required where either
+    /// root's scope requires a key ceremony. A signer older than this purpose refuses a context
+    /// that names it.
+    /// </summary>
+    CaCrossCertification,
 }

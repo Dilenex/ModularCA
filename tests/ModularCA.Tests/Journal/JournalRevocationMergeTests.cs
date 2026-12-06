@@ -653,6 +653,46 @@ public class JournalRevocationMergeTests
         Assert.True((await bench.Signer.JournalInfoAsync())!.Verified);
     }
 
+    /// <summary>
+    /// The system key moved as a re-key of the system signing CA moves it
+    /// (<c>docs/plans/ca-rekey-design.md</c>, section 9.1 B3): the signer holds both system keys
+    /// and both checkpoint keys, so the journal records the change signed by the earlier ones.
+    /// What was recorded before the change, under checkpoint keys only the earlier system key
+    /// signed for, is still vouched for, through the earlier checkpoint key's signature over the
+    /// new one, and is merged.
+    /// </summary>
+    [Fact]
+    public async Task After_a_vouched_change_of_system_key_what_was_recorded_before_it_is_merged()
+    {
+        await using var bench = new Bench();
+        var before = bench.Row(S(0x81));
+        var after = bench.Row(S(0x82));
+        await bench.RevokedFact(S(0x81), CrlReason.KeyCompromise, T0);
+
+        var earlier = new[] { bench.Sandbox.SystemKey, bench.Sandbox.CheckpointKey };
+        bench.Sandbox.SystemKey = new TestJournalKey();
+        bench.Sandbox.CheckpointKey = new TestJournalKey();
+        bench.Change = o => o.FindHeldKey = hash => earlier.FirstOrDefault(k => JournalSignatures.KeyHash(k.PublicKey).AsSpan().SequenceEqual(hash));
+        await bench.RestartAsync();
+        await bench.RevokedFact(S(0x82), CrlReason.Superseded, T0.AddHours(1));
+        await bench.RestartAsync();
+
+        var change = CheckpointKeyChangedPayload.Decode(Assert.Single(bench.Sandbox.Records(), r => r.Record.Type == RecordType.CheckpointKeyChanged).Record.Payload);
+        Assert.NotNull(change.OldKeySignature);
+        Assert.NotNull(change.OldSystemKeySignature);
+        var verification = bench.Sandbox.Verify();
+        Assert.Null(verification.Fault);
+        Assert.Empty(verification.Unvouched);
+
+        var result = await bench.Merge.MergeAsync(bench.CaId);
+
+        Assert.True(result.State == JournalMergeState.Done, bench.State.Of(bench.CaId)?.Message);
+        Assert.Equal((JournalMergeState.Done, 2), (result.State, result.Merged));
+        Assert.Equal((true, "KeyCompromise", (DateTime?)T0), (bench.Reload(before).Revoked, bench.Reload(before).RevocationReason, bench.Reload(before).RevocationDate));
+        Assert.Equal((true, "Superseded"), (bench.Reload(after).Revoked, bench.Reload(after).RevocationReason));
+        Assert.True((await bench.Signer.JournalInfoAsync())!.Verified);
+    }
+
     [Fact]
     public async Task After_a_change_of_system_key_that_nothing_explains_the_signer_goes_on_and_later_records_are_merged()
     {

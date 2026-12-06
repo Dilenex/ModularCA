@@ -1863,6 +1863,435 @@ public class PostgresUpgradeHarnessTests
     }
 
     /// <summary>
+    /// <c>CaKeyGenerations</c> (0.4.7): <c>CaCertificates</c> gains <c>Kind</c>, <c>Primary</c> on
+    /// every row from before, and the table of the keys each CA has had appears, empty. Until the
+    /// start-time pass writes a CA's generation 1, every reader takes the CA's one key from its
+    /// row; the pass gives a root, an intermediate and a root renewed once each one active
+    /// generation over the key of its current certificate, with every certificate of that key
+    /// attributed to it, and changes nothing when run again. The database holds one active
+    /// generation per CA and the six states.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class CaKeyGenerations
+    {
+        /// <summary>The migration before <c>CaKeyGenerations</c>.</summary>
+        private const string Before = "PqcOnlyMode";
+        private const string Migration = "CaKeyGenerations";
+
+        /// <summary>A certificate row as an install of before holds it.</summary>
+        private static CertificateEntity Row(Org.BouncyCastle.X509.X509Certificate certificate, Guid? issuerCertificateId, bool isCa = true)
+        {
+            var row = new CertificateEntity
+            {
+                CertificateId = Guid.NewGuid(),
+                SerialNumber = ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(certificate.SerialNumber),
+                SubjectDN = certificate.SubjectDN.ToString(), Issuer = certificate.IssuerDN.ToString(), IsCA = isCa,
+                Pem = ModularCA.Shared.Utils.CertificateUtil.ConvertDerToPem(certificate.GetEncoded(), "CERTIFICATE"),
+                RawCertificate = certificate.GetEncoded(),
+                NotBefore = certificate.NotBefore, NotAfter = certificate.NotAfter,
+            };
+            row.IssuerCertificateId = issuerCertificateId ?? row.CertificateId;
+            return row;
+        }
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Each_ca_from_before_gets_one_active_generation_over_its_key_with_its_certificates()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                Assert.Equal("0", await TextAsync(app, "SELECT count(*)::text FROM information_schema.tables WHERE table_name = 'CaKeyGenerations'"));
+
+                // A root with its OCSP responder, an intermediate under it, and a root renewed once
+                // over the same key, with the history the renewal wrote.
+                var root = TestCaMaterial.CreateCa("CN=Upgrade Root, O=ModularCA");
+                var renewedRoot = TestCaMaterial.CreateCa("CN=Upgrade Renewed Root, O=ModularCA");
+                var rootRow = Row(root.Certificate, null);
+                var responderRow = Row(root.Issue(Org.BouncyCastle.Math.BigInteger.ValueOf(4), "CN=Upgrade Root OCSP, O=ModularCA"), rootRow.CertificateId, isCa: false);
+                var intermediateRow = Row(root.Issue(Org.BouncyCastle.Math.BigInteger.ValueOf(3), "CN=Upgrade Intermediate, O=ModularCA", isCa: true), rootRow.CertificateId);
+                var firstRow = Row(renewedRoot.Certificate, null);
+                var renewalRow = Row(renewedRoot.Issue(Org.BouncyCastle.Math.BigInteger.ValueOf(2), renewedRoot.SubjectDn, renewedRoot.KeyPair.Public, isCa: true), null);
+                var rootCa = Guid.NewGuid();
+                var intermediateCa = Guid.NewGuid();
+                var renewedCa = Guid.NewGuid();
+                var renewedKey = ModularCA.Core.Helpers.CaKeyRing.KeyIdOf(renewedRoot.Certificate)!;
+                var renewedOn = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+                await using (var older = CreateAppBeforeCaKeyGenerations(WithDatabase(server, appName)))
+                {
+                    older.SuppressSignerFacts = true;
+                    older.Certificates.AddRange(rootRow, responderRow, intermediateRow, firstRow, renewalRow);
+                    await older.SaveChangesAsync();
+                    older.CertificateAuthorities.Add(new CertificateAuthorityEntity
+                    {
+                        Id = rootCa, Name = "Upgrade Root", Label = "upgrade-root", Type = "Root", CertificateId = rootRow.CertificateId,
+                        OcspResponderCertificateId = responderRow.CertificateId, IsEnabled = true,
+                    });
+                    await older.SaveChangesAsync();
+                    older.CertificateAuthorities.AddRange(
+                        new CertificateAuthorityEntity
+                        {
+                            Id = intermediateCa, Name = "Upgrade Intermediate", Label = "upgrade-intermediate", Type = "Intermediate",
+                            CertificateId = intermediateRow.CertificateId, ParentCaId = rootCa, IsEnabled = true,
+                        },
+                        new CertificateAuthorityEntity
+                        {
+                            Id = renewedCa, Name = "Upgrade Renewed Root", Label = "upgrade-renewed-root", Type = "Root",
+                            CertificateId = renewalRow.CertificateId, IsEnabled = true,
+                        });
+                    older.CaCertificates.AddRange(
+                        new CaCertificateEntity
+                        {
+                            CertificateAuthorityId = renewedCa, CertificateId = firstRow.CertificateId, KeyId = renewedKey,
+                            Origin = CaCertificateEntity.OriginInitial, ActivatedAt = renewedOn.AddYears(-1), SupersededAt = renewedOn,
+                        },
+                        new CaCertificateEntity
+                        {
+                            CertificateAuthorityId = renewedCa, CertificateId = renewalRow.CertificateId, KeyId = renewedKey,
+                            Origin = CaCertificateEntity.OriginRenewal, ActivatedAt = renewedOn,
+                        });
+                    await older.SaveChangesAsync();
+                }
+
+                await MigrateThroughAsync(app, Migration);
+                // The model of the schema at this migration, before RekeyLinkCertificates.
+                await using var at = CreateAppBeforeRekeyLinkCertificates(WithDatabase(server, appName));
+
+                // Every row from before is a certificate its CA signs under; no generation is written by the migration.
+                Assert.Equal("Primary:2", await TextAsync(app, "SELECT string_agg(DISTINCT \"Kind\", ',') || ':' || count(*)::text FROM \"CaCertificates\""));
+                Assert.Equal("0", await TextAsync(app, "SELECT count(*)::text FROM \"CaKeyGenerations\""));
+
+                // Before the pass, each CA has the one key its row names.
+                Assert.Equal(new[] { renewalRow.CertificateId }, await ModularCA.Core.Helpers.CaKeyRing.InServiceHeadsAsync(at, renewedCa));
+                Assert.Equal(renewalRow.CertificateId, await ModularCA.Core.Helpers.IssuerChainResolver.CurrentSameKeyCertificateIdAsync(at, firstRow.CertificateId));
+                Assert.Equal(rootRow.CertificateId, await ModularCA.Core.Helpers.CaKeyRing.ResolveLabelAsync(at, "upgrade-root"));
+
+                // The start-time pass: the history's first rows for the two CAs that had none, then the generations.
+                Assert.Equal(2, await ModularCA.Core.Helpers.CaCertificateHistory.EnsureInitialRowsAsync(at));
+                Assert.Equal(3, await ModularCA.Core.Helpers.CaCertificateHistory.EnsureGenerationRowsAsync(at));
+                Assert.Equal(0, await ModularCA.Core.Helpers.CaCertificateHistory.EnsureGenerationRowsAsync(at));
+                at.ChangeTracker.Clear();
+
+                foreach (var (caId, head, material, certificates) in new[]
+                         {
+                             (rootCa, rootRow.CertificateId, root.Certificate, new[] { rootRow.CertificateId }),
+                             (intermediateCa, intermediateRow.CertificateId, new Org.BouncyCastle.X509.X509Certificate(intermediateRow.RawCertificate!), new[] { intermediateRow.CertificateId }),
+                             (renewedCa, renewalRow.CertificateId, renewedRoot.Certificate, new[] { firstRow.CertificateId, renewalRow.CertificateId }),
+                         })
+                {
+                    var generation = Assert.Single(await ModularCA.Core.Helpers.CaKeyRing.GenerationsAsync(at, caId));
+                    Assert.Equal((1, CaKeyGenerationEntity.StateActive, head, ModularCA.Core.Helpers.CaKeyRing.KeyIdOf(material), "Software"),
+                        (generation.Generation, generation.State, generation.HeadCertificateId, generation.KeyId, generation.KeyStorageType));
+                    Assert.Equal("RSA 2048", generation.KeyAlgorithm);
+                    Assert.Equal(certificates, await ModularCA.Core.Helpers.CaKeyRing.CertificateIdsAsync(at, generation));
+                    foreach (var certificate in certificates)
+                        Assert.Equal(generation.Id, (await ModularCA.Core.Helpers.CaKeyRing.GenerationOfCertificateAsync(at, certificate))?.Id);
+                    Assert.Equal(new[] { head }, await ModularCA.Core.Helpers.CaKeyRing.InServiceHeadsAsync(at, caId));
+                }
+                Assert.Equal(responderRow.CertificateId, (await ModularCA.Core.Helpers.CaKeyRing.ActiveAsync(at, rootCa))!.OcspResponderCertificateId);
+                Assert.Equal(renewedOn.AddYears(-1), (await ModularCA.Core.Helpers.CaKeyRing.ActiveAsync(at, renewedCa))!.ActivatedAt);
+
+                // With one generation each, the answers are the ones of before the pass.
+                Assert.Equal(renewalRow.CertificateId, await ModularCA.Core.Helpers.IssuerChainResolver.CurrentSameKeyCertificateIdAsync(at, firstRow.CertificateId));
+                Assert.Equal(rootRow.CertificateId, await ModularCA.Core.Helpers.CaKeyRing.ResolveLabelAsync(at, "upgrade-root"));
+
+                // One active generation per CA, and only the six states.
+                var second = await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(app,
+                    "INSERT INTO \"CaKeyGenerations\" (\"Id\",\"CertificateAuthorityId\",\"Generation\",\"KeyId\",\"KeyAlgorithm\",\"State\",\"HeadCertificateId\",\"KeyStorageType\") "
+                    + $"VALUES (gen_random_uuid(),'{rootCa}',2,'{new string('a', 64)}','RSA 2048','Active','{rootRow.CertificateId}','Software')"));
+                Assert.Equal(PostgresErrorCodes.UniqueViolation, second.SqlState);
+                var unknownState = await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(app,
+                    "INSERT INTO \"CaKeyGenerations\" (\"Id\",\"CertificateAuthorityId\",\"Generation\",\"KeyId\",\"KeyAlgorithm\",\"State\",\"HeadCertificateId\",\"KeyStorageType\") "
+                    + $"VALUES (gen_random_uuid(),'{rootCa}',2,'{new string('a', 64)}','RSA 2048','Current','{rootRow.CertificateId}','Software')"));
+                Assert.Equal(PostgresErrorCodes.CheckViolation, unknownState.SqlState);
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>RekeyLinkCertificates</c> (0.4.7): <c>CaKeyGenerations</c> gains <c>LinkInChains</c>,
+    /// true on every row from before, and <c>CaCertificates</c> gains <c>SignerKeyId</c> and
+    /// <c>WithdrawnAt</c>, null on every row from before, so nothing from before is a link
+    /// certificate's or withdrawn, and the active key's chain answers as before. A generation the
+    /// model writes with <c>LinkInChains</c> off keeps it off.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class RekeyLinkCertificates
+    {
+        /// <summary>The migration before <c>RekeyLinkCertificates</c>.</summary>
+        private const string Before = "CaKeyGenerations";
+        private const string Migration = "RekeyLinkCertificates";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Rows_from_before_keep_their_meaning_and_gain_the_defaults()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                var columnsBefore = int.Parse(await TextAsync(app, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'"));
+
+                var root = TestCaMaterial.CreateCa("CN=Upgrade Link Root, O=ModularCA");
+                var rootRow = new CertificateEntity
+                {
+                    CertificateId = Guid.NewGuid(),
+                    SerialNumber = ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(root.Certificate.SerialNumber),
+                    SubjectDN = root.Certificate.SubjectDN.ToString(), Issuer = root.Certificate.IssuerDN.ToString(), IsCA = true,
+                    Pem = ModularCA.Shared.Utils.CertificateUtil.ConvertDerToPem(root.Certificate.GetEncoded(), "CERTIFICATE"),
+                    RawCertificate = root.Certificate.GetEncoded(),
+                    NotBefore = root.Certificate.NotBefore, NotAfter = root.Certificate.NotAfter,
+                };
+                rootRow.IssuerCertificateId = rootRow.CertificateId;
+                var caId = Guid.NewGuid();
+                await using (var older = CreateAppBeforeRekeyLinkCertificates(WithDatabase(server, appName)))
+                {
+                    older.SuppressSignerFacts = true;
+                    older.Certificates.Add(rootRow);
+                    await older.SaveChangesAsync();
+                    older.CertificateAuthorities.Add(new CertificateAuthorityEntity
+                    {
+                        Id = caId, Name = "Upgrade Link Root", Label = "upgrade-link-root", Type = "Root", CertificateId = rootRow.CertificateId, IsEnabled = true,
+                    });
+                    await older.SaveChangesAsync();
+                    Assert.Equal(1, await ModularCA.Core.Helpers.CaCertificateHistory.EnsureInitialRowsAsync(older));
+                    Assert.Equal(1, await ModularCA.Core.Helpers.CaCertificateHistory.EnsureGenerationRowsAsync(older));
+                }
+
+                await MigrateThroughAsync(app, Migration);
+                app.ChangeTracker.Clear();
+
+                Assert.Equal(columnsBefore + 3, int.Parse(await TextAsync(app, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'")));
+                Assert.Equal("true", await TextAsync(app, $"SELECT \"LinkInChains\"::text FROM \"CaKeyGenerations\" WHERE \"CertificateAuthorityId\" = '{caId}'"));
+                Assert.Equal("0", await TextAsync(app, "SELECT count(*)::text FROM \"CaCertificates\" WHERE \"SignerKeyId\" IS NOT NULL OR \"WithdrawnAt\" IS NOT NULL"));
+
+                // The active key's answers are the ones of before; a root with one key has no rollover set and no bridge.
+                await using (var atThisSchema = CreateAppBeforeCrossCertificates(WithDatabase(server, appName)))
+                {
+                    Assert.Equal(new[] { rootRow.CertificateId }, await ModularCA.Core.Helpers.CaKeyRing.InServiceHeadsAsync(atThisSchema, caId));
+                    Assert.Empty(await ModularCA.Core.Helpers.CaKeyRing.RolloverSetAsync(atThisSchema, caId, DateTime.UtcNow));
+                    Assert.Null(await ModularCA.Core.Helpers.CaKeyRing.ChainBridgeAsync(atThisSchema, rootRow.CertificateId, DateTime.UtcNow));
+                    Assert.Equal(new[] { rootRow.CertificateId }, (await ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync(atThisSchema, rootRow.CertificateId)).Select(c => c.CertificateId));
+                }
+
+                // A row written with the switch off keeps it off (the column's default is true).
+                var generation = await app.CaKeyGenerations.SingleAsync(g => g.CertificateAuthorityId == caId);
+                app.CaKeyGenerations.Add(new CaKeyGenerationEntity
+                {
+                    Id = Guid.NewGuid(), CertificateAuthorityId = caId, Generation = 2, KeyId = new string('b', 64), KeyAlgorithm = generation.KeyAlgorithm,
+                    State = CaKeyGenerationEntity.StateAbandoned, HeadCertificateId = rootRow.CertificateId, KeyStorageType = generation.KeyStorageType,
+                    LinkInChains = false,
+                });
+                await app.SaveChangesAsync();
+                Assert.Equal("false", await TextAsync(app, $"SELECT \"LinkInChains\"::text FROM \"CaKeyGenerations\" WHERE \"CertificateAuthorityId\" = '{caId}' AND \"Generation\" = 2"));
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>SystemKeyNextPin</c> (0.4.7): <c>Keystores</c> gains a nullable
+    /// <c>NextSigningCaSpkiSha256</c>, the system key a move is under way to. A row from before
+    /// keeps its pin, its version 2 MAC and its count, and has no next pin, so no move is under
+    /// way after the upgrade and the loaders verify every file under the pin alone, as before.
+    /// A next pin the model writes is stored and read back.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class SystemKeyNextPin
+    {
+        /// <summary>The migration before <c>SystemKeyNextPin</c>.</summary>
+        private const string Before = "RekeyLinkCertificates";
+        private const string Migration = "SystemKeyNextPin";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task A_row_from_before_keeps_its_pin_and_mac_and_has_no_move_under_way()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                var columnsBefore = int.Parse(await TextAsync(app, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'"));
+                // A 0.4.6 row: a 33-byte version 2 MAC (0x02 and the HMAC) and a count.
+                await ExecAsync(app, """
+                    INSERT INTO "Keystores" ("Name", "Passblob", "ScryptN", "ScryptR", "ScryptP", "Salt", "CreatedAt", "Enabled",
+                                             "SigningCaSpkiSha256", "SigningCaSpkiSha256Mac", "EntryCount")
+                    VALUES ('ca-certs.keystore', '\x0102030405', 65536, 8, 1, 'c2FsdA==', now(), true,
+                            '9f2c4a1b8e7d6350f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708', decode('02' || repeat('cd', 32), 'hex'), 4);
+                    """);
+
+                await MigrateThroughAsync(app, Migration);
+                app.ChangeTracker.Clear();
+
+                Assert.Equal(columnsBefore + 1, int.Parse(await TextAsync(app, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'")));
+                Assert.Equal("YES", await TextAsync(app, "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'Keystores' AND column_name = 'NextSigningCaSpkiSha256'"));
+                var row = await app.Keystores.AsNoTracking().SingleAsync();
+                Assert.Null(row.NextSigningCaSpkiSha256);
+                Assert.Equal("9f2c4a1b8e7d6350f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708", row.SigningCaSpkiSha256);
+                Assert.Equal(new byte[] { 0x02 }.Concat(Enumerable.Repeat((byte)0xcd, 32)).ToArray(), row.SigningCaSpkiSha256Mac);
+                Assert.Equal(4, row.EntryCount);
+                Assert.Null(ModularCA.Keystore.Services.KeystoreService.GetNextSignerSpki(app, "ca-certs.keystore"));
+
+                var tracked = await app.Keystores.SingleAsync();
+                tracked.NextSigningCaSpkiSha256 = new string('e', 64);
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+                Assert.Equal(new string('e', 64), await TextAsync(app, "SELECT \"NextSigningCaSpkiSha256\" FROM \"Keystores\""));
+
+                // The migration has no SQL of its own: it writes no row and changes no pin.
+                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
+                var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
+                var migration = assembly.CreateMigration(type, app.Database.ProviderName!);
+                Assert.Empty(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>CrossCertificates</c> (0.4.7): <c>CaCertificates</c> gains a nullable
+    /// <c>IssuerCertificateAuthorityId</c> and an <c>InChains</c> that is false on every row from
+    /// before, so nothing from before is a cross-certificate or served as one, and a re-keyed
+    /// root's chain and rollover set answer as before. A cross-certificate the model writes keeps
+    /// its issuing CA and its switch.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class CrossCertificates
+    {
+        /// <summary>The migration before <c>CrossCertificates</c>.</summary>
+        private const string Before = "SystemKeyNextPin";
+        private const string Migration = "CrossCertificates";
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Rows_from_before_are_no_cross_certificates_and_the_chains_answer_as_before()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                var columnsBefore = int.Parse(await TextAsync(app, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'"));
+
+                var root = TestCaMaterial.CreateCa("CN=Upgrade Cross Root, O=ModularCA");
+                var rootRow = new CertificateEntity
+                {
+                    CertificateId = Guid.NewGuid(),
+                    SerialNumber = ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(root.Certificate.SerialNumber),
+                    SubjectDN = root.Certificate.SubjectDN.ToString(), Issuer = root.Certificate.IssuerDN.ToString(), IsCA = true,
+                    Pem = ModularCA.Shared.Utils.CertificateUtil.ConvertDerToPem(root.Certificate.GetEncoded(), "CERTIFICATE"),
+                    RawCertificate = root.Certificate.GetEncoded(),
+                    NotBefore = root.Certificate.NotBefore, NotAfter = root.Certificate.NotAfter,
+                };
+                rootRow.IssuerCertificateId = rootRow.CertificateId;
+                var caId = Guid.NewGuid();
+                await using (var older = CreateAppBeforeCrossCertificates(WithDatabase(server, appName)))
+                {
+                    older.SuppressSignerFacts = true;
+                    older.Certificates.Add(rootRow);
+                    await older.SaveChangesAsync();
+                    older.CertificateAuthorities.Add(new CertificateAuthorityEntity
+                    {
+                        Id = caId, Name = "Upgrade Cross Root", Label = "upgrade-cross-root", Type = "Root", CertificateId = rootRow.CertificateId, IsEnabled = true,
+                    });
+                    await older.SaveChangesAsync();
+                    Assert.Equal(1, await ModularCA.Core.Helpers.CaCertificateHistory.EnsureInitialRowsAsync(older));
+                    Assert.Equal(1, await ModularCA.Core.Helpers.CaCertificateHistory.EnsureGenerationRowsAsync(older));
+                }
+
+                await MigrateThroughAsync(app, Migration);
+                app.ChangeTracker.Clear();
+
+                Assert.Equal(columnsBefore + 2, int.Parse(await TextAsync(app, "SELECT count(*)::text FROM information_schema.columns WHERE table_schema = 'public'")));
+                Assert.Equal("YES", await TextAsync(app, "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'CaCertificates' AND column_name = 'IssuerCertificateAuthorityId'"));
+                Assert.Equal("0", await TextAsync(app, "SELECT count(*)::text FROM \"CaCertificates\" WHERE \"InChains\" OR \"IssuerCertificateAuthorityId\" IS NOT NULL"));
+
+                // The chain and the rollover set are the ones of before: a root with one key and no cross-certificate has no bridge.
+                Assert.Empty(await ModularCA.Core.Helpers.CaKeyRing.RolloverSetAsync(app, caId, DateTime.UtcNow));
+                Assert.Empty(await ModularCA.Core.Helpers.CaKeyRing.CrossCertificatesAsync(app, caId, DateTime.UtcNow));
+                Assert.Null(await ModularCA.Core.Helpers.CaKeyRing.ChainBridgeAsync(app, rootRow.CertificateId, DateTime.UtcNow));
+                Assert.Equal(new[] { rootRow.CertificateId }, (await ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync(app, rootRow.CertificateId)).Select(c => c.CertificateId));
+
+                // A cross row the model writes keeps its issuing CA and its switch.
+                var issuerCaId = Guid.NewGuid();
+                var history = await app.CaCertificates.AsNoTracking().SingleAsync(h => h.CertificateAuthorityId == caId);
+                var crossCertificate = TestCaMaterial.CreateCa("CN=Upgrade Cross Stand-in, O=ModularCA").Certificate;
+                var crossRow = new CertificateEntity
+                {
+                    CertificateId = Guid.NewGuid(),
+                    SerialNumber = ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(crossCertificate.SerialNumber),
+                    SubjectDN = crossCertificate.SubjectDN.ToString(), Issuer = crossCertificate.IssuerDN.ToString(), IsCA = true,
+                    Pem = ModularCA.Shared.Utils.CertificateUtil.ConvertDerToPem(crossCertificate.GetEncoded(), "CERTIFICATE"),
+                    RawCertificate = crossCertificate.GetEncoded(),
+                    NotBefore = crossCertificate.NotBefore, NotAfter = crossCertificate.NotAfter, IssuerCertificateId = rootRow.CertificateId,
+                };
+                app.SuppressSignerFacts = true;
+                app.Certificates.Add(crossRow);
+                app.CaCertificates.Add(new CaCertificateEntity
+                {
+                    CertificateAuthorityId = caId, CertificateId = crossRow.CertificateId,
+                    KeyId = history.KeyId, Origin = CaCertificateEntity.OriginCrossCertification, Kind = CaCertificateEntity.KindCross,
+                    SignerKeyId = new string('c', 64), IssuerCertificateAuthorityId = issuerCaId, InChains = true, ActivatedAt = DateTime.UtcNow,
+                });
+                await app.SaveChangesAsync();
+                app.ChangeTracker.Clear();
+                Assert.Equal($"{issuerCaId}|true", await TextAsync(app,
+                    "SELECT \"IssuerCertificateAuthorityId\"::text || '|' || \"InChains\"::text FROM \"CaCertificates\" WHERE \"Kind\" = 'Cross'"));
+                // Its issuing CA is no CA of the instance, so it is served as no bridge.
+                Assert.Null(await ModularCA.Core.Helpers.CaKeyRing.ChainBridgeAsync(app, rootRow.CertificateId, DateTime.UtcNow));
+
+                // The migration has no SQL of its own: it writes no row.
+                var assembly = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<IMigrationsAssembly>(app);
+                var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
+                var migration = assembly.CreateMigration(type, app.Database.ProviderName!);
+                Assert.Empty(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
     /// <c>StoredKeyWrapMarker</c> (0.4.7): <c>Certificates</c> and <c>CertificateRequests</c> gain
     /// a nullable <c>PrivateKeyWrap</c> and a partial index over the rows that hold a stored key
     /// with no marker. Rows from before keep every byte of their stored key and have no marker,
@@ -1999,6 +2428,8 @@ public class PostgresUpgradeHarnessTests
             try
             {
                 await using var app = CreateApp(WithDatabase(server, appName));
+                // The row is read through the model of before SystemKeyNextPin, the schema this test stops at.
+                await using var keystores = CreateAppBeforeSystemKeyNextPin(WithDatabase(server, appName));
                 await MigrateThroughAsync(app, Before);
                 // A 0.4.5 row: a 32-byte version 1 MAC and no count column.
                 await ExecAsync(app, """
@@ -2010,7 +2441,7 @@ public class PostgresUpgradeHarnessTests
 
                 await MigrateThroughAsync(app, Migration);
 
-                var row = await app.Keystores.AsNoTracking().SingleAsync();
+                var row = await keystores.Keystores.AsNoTracking().SingleAsync();
                 Assert.Null(row.EntryCount);
                 Assert.Equal("ca-certs.keystore", row.Name);
                 Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, row.Passblob);
@@ -2018,10 +2449,10 @@ public class PostgresUpgradeHarnessTests
                 Assert.Equal("9f2c4a1b8e7d6350f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708", row.SigningCaSpkiSha256);
                 Assert.Equal(Enumerable.Repeat((byte)0xab, 32).ToArray(), row.SigningCaSpkiSha256Mac);
 
-                var tracked = await app.Keystores.SingleAsync();
+                var tracked = await keystores.Keystores.SingleAsync();
                 tracked.EntryCount = 7;
-                await app.SaveChangesAsync();
-                app.ChangeTracker.Clear();
+                await keystores.SaveChangesAsync();
+                keystores.ChangeTracker.Clear();
                 Assert.Equal(7, await ScalarAsync(app, "SELECT \"EntryCount\" FROM \"Keystores\""));
 
                 await MigrateToLatestAsync(app, "application");
@@ -4171,6 +4602,9 @@ public class PostgresUpgradeHarnessTests
             modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.PrivateKeyWrap);
             AppBeforeRequestSubjectPublicKey.IgnoreRequestKeyColumns(modelBuilder);
             AppBeforePqcOnlyMode.IgnorePqcOnlyColumns(modelBuilder);
+            AppBeforeRekeyLinkCertificates.IgnoreRekeyLinkColumns(modelBuilder);
+            AppBeforeCrossCertificates.IgnoreCrossColumns(modelBuilder);
+            AppBeforeCaKeyGenerations.IgnoreCaKeyGenerations(modelBuilder);
         }
     }
 
@@ -4198,6 +4632,9 @@ public class PostgresUpgradeHarnessTests
             base.OnModelCreating(modelBuilder);
             IgnoreRequestKeyColumns(modelBuilder);
             AppBeforePqcOnlyMode.IgnorePqcOnlyColumns(modelBuilder);
+            AppBeforeRekeyLinkCertificates.IgnoreRekeyLinkColumns(modelBuilder);
+            AppBeforeCrossCertificates.IgnoreCrossColumns(modelBuilder);
+            AppBeforeCaKeyGenerations.IgnoreCaKeyGenerations(modelBuilder);
         }
     }
 
@@ -4223,6 +4660,109 @@ public class PostgresUpgradeHarnessTests
         {
             base.OnModelCreating(modelBuilder);
             IgnorePqcOnlyColumns(modelBuilder);
+            AppBeforeRekeyLinkCertificates.IgnoreRekeyLinkColumns(modelBuilder);
+            AppBeforeCrossCertificates.IgnoreCrossColumns(modelBuilder);
+            AppBeforeCaKeyGenerations.IgnoreCaKeyGenerations(modelBuilder);
+        }
+    }
+
+    /// <summary>
+    /// The application context as it was before <c>CaKeyGenerations</c> (0.4.7), for a test that
+    /// writes or reads <c>CaCertificates</c> through the model while the schema is at an earlier
+    /// migration: its model has no <c>CaKeyGenerations</c> table and no <c>CaCertificates.Kind</c>
+    /// column, and <c>CaKeyRing</c> reads it as a model without generations. A context type of its
+    /// own, as <see cref="CreateAppBeforeStoredKeyWrap"/> is.
+    /// </summary>
+    private static ModularCADbContext CreateAppBeforeCaKeyGenerations(string connectionString) =>
+        new AppBeforeCaKeyGenerations(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    private sealed class AppBeforeCaKeyGenerations(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
+    {
+        /// <summary>Leaves the table and the column of <c>CaKeyGenerations</c> out of a model.</summary>
+        public static void IgnoreCaKeyGenerations(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Ignore<CaKeyGenerationEntity>();
+            modelBuilder.Entity<CaCertificateEntity>().Ignore(h => h.Kind);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            AppBeforeRekeyLinkCertificates.IgnoreRekeyLinkColumns(modelBuilder);
+            AppBeforeCrossCertificates.IgnoreCrossColumns(modelBuilder);
+            IgnoreCaKeyGenerations(modelBuilder);
+        }
+    }
+
+    /// <summary>
+    /// The application context as it was before <c>RekeyLinkCertificates</c> (0.4.7), for a test
+    /// that reads <c>CaKeyGenerations</c> or <c>CaCertificates</c> through the model while the
+    /// schema is at <c>CaKeyGenerations</c>: its model has no <c>LinkInChains</c>,
+    /// <c>SignerKeyId</c> or <c>WithdrawnAt</c> column. A context type of its own, as
+    /// <see cref="CreateAppBeforeStoredKeyWrap"/> is.
+    /// </summary>
+    private static ModularCADbContext CreateAppBeforeRekeyLinkCertificates(string connectionString) =>
+        new AppBeforeRekeyLinkCertificates(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    private sealed class AppBeforeRekeyLinkCertificates(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
+    {
+        /// <summary>Leaves the three columns of <c>RekeyLinkCertificates</c> out of a model.</summary>
+        public static void IgnoreRekeyLinkColumns(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<CaKeyGenerationEntity>().Ignore(g => g.LinkInChains);
+            modelBuilder.Entity<CaCertificateEntity>().Ignore(h => h.SignerKeyId);
+            modelBuilder.Entity<CaCertificateEntity>().Ignore(h => h.WithdrawnAt);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            IgnoreRekeyLinkColumns(modelBuilder);
+            AppBeforeCrossCertificates.IgnoreCrossColumns(modelBuilder);
+        }
+    }
+
+    /// <summary>
+    /// The application context as it was before <c>SystemKeyNextPin</c> (0.4.7), for a test that
+    /// writes or reads <c>Keystores</c> through the model while the schema is at an earlier
+    /// migration: its model has no <c>NextSigningCaSpkiSha256</c> column. A context type of its
+    /// own, as <see cref="CreateAppBeforeStoredKeyWrap"/> is.
+    /// </summary>
+    private static ModularCADbContext CreateAppBeforeSystemKeyNextPin(string connectionString) =>
+        new AppBeforeSystemKeyNextPin(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    private sealed class AppBeforeSystemKeyNextPin(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<KeystoreEntryEntity>().Ignore(k => k.NextSigningCaSpkiSha256);
+            AppBeforeCrossCertificates.IgnoreCrossColumns(modelBuilder);
+        }
+    }
+
+    /// <summary>
+    /// The application context as it was before <c>CrossCertificates</c> (0.4.7), for a test that
+    /// writes or reads <c>CaCertificates</c> through the model while the schema is at an earlier
+    /// migration: its model has no <c>IssuerCertificateAuthorityId</c> or <c>InChains</c> column.
+    /// A context type of its own, as <see cref="CreateAppBeforeStoredKeyWrap"/> is.
+    /// </summary>
+    private static ModularCADbContext CreateAppBeforeCrossCertificates(string connectionString) =>
+        new AppBeforeCrossCertificates(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    private sealed class AppBeforeCrossCertificates(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
+    {
+        /// <summary>Leaves the two columns of <c>CrossCertificates</c> out of a model.</summary>
+        public static void IgnoreCrossColumns(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<CaCertificateEntity>().Ignore(h => h.IssuerCertificateAuthorityId);
+            modelBuilder.Entity<CaCertificateEntity>().Ignore(h => h.InChains);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            IgnoreCrossColumns(modelBuilder);
         }
     }
 

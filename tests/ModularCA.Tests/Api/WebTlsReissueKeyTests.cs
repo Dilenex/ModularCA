@@ -131,8 +131,9 @@ public sealed class WebTlsReissueKeyTests(ITestOutputHelper output)
     /// stack's to say: the certificate is presented once in a test handshake over loopback, and
     /// where that fails (as on the Windows host this was written on, where Schannel answered "do not
     /// possess a common algorithm") the answer is 500 and the certificate in service, its file and
-    /// its password are as they were. Where it completes, the ML-DSA certificate is in service.
-    /// Which branch ran is printed.
+    /// its password are as they were. The same 500 is given where the platform cannot load an
+    /// ML-DSA private key at all (Linux with an OpenSSL older than 3.5). Where the handshake
+    /// completes, the ML-DSA certificate is in service. Which branch ran is printed.
     /// </summary>
     [Theory]
     [InlineData("ML-DSA-44", 44, "ML-DSA-44")]
@@ -161,7 +162,7 @@ public sealed class WebTlsReissueKeyTests(ITestOutputHelper output)
             var error = body.GetProperty("error").GetString()!;
             output.WriteLine($"{algorithm} {size}: {status} {error}");
             Assert.Equal(500, status);
-            Assert.Contains("this server's TLS stack cannot present it", error);
+            Assert.True(error.Contains("this server's TLS stack cannot present it") || error.Contains("do not load on this server"), error);
             Assert.Contains("the current certificate stays in use", error);
             Assert.Equal(before, InService(w));
             Assert.Contains(w.Audit.Entries, e => e.Action == ModularCA.Shared.Enums.AuditActionType.CertificateReissued

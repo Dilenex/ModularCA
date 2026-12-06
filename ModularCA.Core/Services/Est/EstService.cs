@@ -92,37 +92,45 @@ public class EstService : IEstService, IEnrollmentProtocol
         _logger = logger;
     }
 
+    /// <summary>
+    /// EST <c>/cacerts</c> (RFC 7030 4.1): the CA certificates of the issuance path, from the
+    /// signing profile's issuer up to the root, excluding unrelated certificates such as the
+    /// system signing certificate. After a root re-key the root's rollover set (RFC 4210 4.4,
+    /// <see cref="ModularCA.Core.Helpers.CaKeyRing.RolloverSetAsync"/>) is added: the root's
+    /// certificate over each in-service key and the link certificates between them, so a client
+    /// holding either root certificate can move to the other. The root's cross-certificates in
+    /// service (<see cref="ModularCA.Core.Helpers.CaKeyRing.CrossCertificatesAsync"/>) are added
+    /// too, so a client that trusts the other root builds a path. With no signing profile issuer it
+    /// falls back to every trusted authority.
+    /// </summary>
     public async Task<byte[]> GetCaCertsAsync(string? caLabel = null)
     {
         var context = await _caResolver.ResolveAsync(caLabel, "EST");
         var signingProfile = await _db.SigningProfiles.FindAsync(context.SigningProfileId);
 
-        if (signingProfile?.IssuerId == null)
+        if (signingProfile?.IssuerId is not Guid issuerId)
         {
-            // No signing profile or issuer configured — fall back to all trusted authorities
             var allCerts = _keystore.GetTrustedAuthorities();
             return Pkcs7Util.BuildCertsOnly(allCerts);
         }
 
-        // Walk the issuer chain from the signing profile to collect only
-        // the CA certificates in the actual issuance path, excluding any
-        // unrelated certificates such as the system signing cert.
-        var caCerts = new List<X509Certificate>();
-        var visited = new HashSet<Guid>();
-        var issuerId = signingProfile.IssuerId;
-
-        while (issuerId.HasValue && visited.Add(issuerId.Value))
+        var rows = await ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync(_db, issuerId);
+        var root = rows.LastOrDefault(r => r.IssuerCertificateId == r.CertificateId || string.Equals(r.SubjectDN, r.Issuer, StringComparison.OrdinalIgnoreCase));
+        // A root the start-time pass has not given a key generation yet is found by its CA row.
+        var rootCaId = root == null
+            ? null
+            : (await ModularCA.Core.Helpers.CaKeyRing.GenerationOfCertificateAsync(_db, root.CertificateId))?.CertificateAuthorityId
+              ?? await _db.CertificateAuthorities.AsNoTracking()
+                  .Where(c => c.CertificateId == root.CertificateId && !c.IsSshCa)
+                  .Select(c => (Guid?)c.Id)
+                  .FirstOrDefaultAsync();
+        if (rootCaId is Guid caId)
         {
-            var issuerEntity = await _db.Certificates
-                .Include(c => c.SigningProfile)
-                .FirstOrDefaultAsync(c => c.CertificateId == issuerId.Value);
-            if (issuerEntity == null) break;
-
-            var issuerCert = CertificateUtil.ParseFromPem(issuerEntity.Pem);
-            caCerts.Add(issuerCert);
-            issuerId = issuerEntity.SigningProfile?.IssuerId;
+            rows.AddRange(await ModularCA.Core.Helpers.CaKeyRing.RolloverSetAsync(_db, caId, DateTime.UtcNow));
+            rows.AddRange((await ModularCA.Core.Helpers.CaKeyRing.CrossCertificatesAsync(_db, caId, DateTime.UtcNow)).Select(c => c.Certificate));
         }
-
+        var seen = new HashSet<Guid>();
+        var caCerts = rows.Where(r => seen.Add(r.CertificateId)).Select(r => CertificateUtil.ParseFromPem(r.Pem)).ToList();
         return Pkcs7Util.BuildCertsOnly(caCerts);
     }
 
@@ -686,7 +694,10 @@ public class EstService : IEstService, IEnrollmentProtocol
     /// Proves that a presented client certificate was issued by the CA being enrolled against, is
     /// on record with it, and has been neither revoked nor retired. A serial recorded as revoked
     /// with no certificate row (a tombstone) counts as revoked. Calls <paramref name="reject"/>
-    /// (which must throw) on any failure.
+    /// (which must throw) on any failure. The anchor is the signing profile's issuer and, when the
+    /// certificate does not chain to it, the head of each key of that CA still in service for
+    /// revocation (<see cref="ModularCA.Core.Helpers.CaKeyRing.InServiceHeadsWithAsync"/>; none
+    /// while the CA has one key); the revocation scope is that of the anchor it chained to.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -740,28 +751,54 @@ public class EstService : IEstService, IEnrollmentProtocol
         if (caCert == null)
             await reject("The issuing CA certificate could not be parsed, so issuance cannot be verified.");
 
+        // Honour the same operator switch the mTLS login path uses. When OCSP is not
+        // required, revocation is still caught by the database gate immediately below.
+        // When it is, the CA's own issuers are handed over as well, where this instance
+        // holds them, so the check has a complete chain to run on under an intermediate CA.
+        // A post-quantum chain is validated in managed code and cannot be checked online; the
+        // database gate below is then what decides its revocation, which the flag says.
+        var requireRevocationCheck = (await _securityPolicy.GetAsync()).RequireMtlsOcspCheck;
+        Guid? verifiedIssuer = null;
+        string? chainErrors;
         using (var anchorCert = caCert!)
         {
-            // Honour the same operator switch the mTLS login path uses. When OCSP is not
-            // required, revocation is still caught by the database gate immediately below.
-            // When it is, the CA's own issuers are handed over as well, where this instance
-            // holds them, so the check has a complete chain to run on under an intermediate CA.
-            // A post-quantum chain is validated in managed code and cannot be checked online; the
-            // database gate below is then what decides its revocation, which the flag says.
-            var requireRevocationCheck = (await _securityPolicy.GetAsync()).RequireMtlsOcspCheck;
             using var anchorIssuers = await ModularCA.Core.Helpers.AnchorIssuerPath.LoadAsync(
                 _db, caCertEntity!, requireRevocationCheck);
-            if (!X509ChainValidationUtil.ValidateAgainstAnchor(
+            if (X509ChainValidationUtil.ValidateAgainstAnchor(
                     clientCert, anchorCert, anchorIssuers.Certificates, requireRevocationCheck,
-                    revocationDecidedByCallerRecords: true, out var chainErrors))
+                    revocationDecidedByCallerRecords: true, out chainErrors))
+                verifiedIssuer = caCertEntity!.CertificateId;
+        }
+        // A client certificate issued before the CA was re-keyed chains to the head of a key the
+        // CA no longer issues with but keeps in service; none is tried while the CA has one key.
+        if (verifiedIssuer == null)
+        {
+            foreach (var headId in (await ModularCA.Core.Helpers.CaKeyRing.InServiceHeadsWithAsync(_db, caCertEntity!.CertificateId)).Skip(1))
             {
-                _logger.LogWarning(
-                    "EST chain validation failed for subject '{Subject}' against CA '{CaSubject}': {ChainErrors}",
-                    clientCert.Subject, caCertEntity!.SubjectDN, chainErrors);
-                await reject("Client certificate does not chain to the CA being enrolled against.");
+                var head = await _db.Certificates.AsNoTracking().FirstOrDefaultAsync(c => c.CertificateId == headId);
+                if (head == null || TryLoadIssuerCertificate(head) is not { } headCert)
+                    continue;
+                using (headCert)
+                {
+                    using var headIssuers = await ModularCA.Core.Helpers.AnchorIssuerPath.LoadAsync(_db, head, requireRevocationCheck);
+                    if (X509ChainValidationUtil.ValidateAgainstAnchor(
+                            clientCert, headCert, headIssuers.Certificates, requireRevocationCheck,
+                            revocationDecidedByCallerRecords: true, out _))
+                    {
+                        verifiedIssuer = head.CertificateId;
+                        break;
+                    }
+                }
             }
         }
-        var verifiedIssuerCertificateId = caCertEntity!.CertificateId;
+        if (verifiedIssuer == null)
+        {
+            _logger.LogWarning(
+                "EST chain validation failed for subject '{Subject}' against CA '{CaSubject}': {ChainErrors}",
+                clientCert.Subject, caCertEntity!.SubjectDN, chainErrors);
+            await reject("Client certificate does not chain to the CA being enrolled against.");
+        }
+        var verifiedIssuerCertificateId = verifiedIssuer!.Value;
 
         // Scoped to the issuer just verified: serial numbers are unique only within one issuer's
         // namespace. Rows with no IssuerCertificateId (legacy, pre-FK) are still considered so the
@@ -822,6 +859,13 @@ public class EstService : IEstService, IEnrollmentProtocol
             return System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(entity.Pem);
         throw new InvalidOperationException(
             $"CA certificate row {entity.CertificateId} contains neither DER nor PEM certificate data.");
+    }
+
+    /// <summary>As <see cref="LoadIssuerCertificate"/>, or null when the row cannot be read.</summary>
+    private static System.Security.Cryptography.X509Certificates.X509Certificate2? TryLoadIssuerCertificate(CertificateEntity entity)
+    {
+        try { return LoadIssuerCertificate(entity); }
+        catch (Exception) { return null; }
     }
 
     /// <summary>

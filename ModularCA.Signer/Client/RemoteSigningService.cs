@@ -19,7 +19,10 @@ namespace ModularCA.Signer.Client;
 /// </summary>
 /// <param name="Endpoint">The signer role's address, <c>https://host:port</c>.</param>
 /// <param name="ClientCertificate">The node's client certificate with its private key.</param>
-/// <param name="PinnedServerSpki">The signer's server certificate SPKI pin.</param>
+/// <param name="PinnedServerSpki">
+/// The signer's server certificate SPKI pin, or a set of them separated by commas
+/// (<see cref="SpkiPin.NormalizeSet"/>), two while the channel identity is rotated.
+/// </param>
 public sealed record RemoteSignerOptions(Uri Endpoint, X509Certificate2 ClientCertificate, string PinnedServerSpki)
 {
     /// <summary>How long a signature, decryption or key operation may take before the signer counts as unavailable.</summary>
@@ -62,8 +65,9 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
     private int _reportedUnreachable;
 
     /// <summary>
-    /// Opens the channel. The pin must normalise and the client certificate must carry its
-    /// private key; neither is checked against the signer until the first call.
+    /// Opens the channel. The pin set must normalise (<see cref="SpkiPin.NormalizeSet"/>) and the
+    /// client certificate must carry its private key; neither is checked against the signer until
+    /// the first call.
     /// </summary>
     /// <param name="options">The signer's address, this node's client certificate and the signer's pin.</param>
     /// <param name="logger">The log.</param>
@@ -72,8 +76,8 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        if (SpkiPin.Normalize(options.PinnedServerSpki) == null)
-            throw new ArgumentException("Signer.PinnedServerSpki is not a SHA-256 SPKI pin; the node would trust no signer.", nameof(options));
+        var pinned = SpkiPin.NormalizeSet(options.PinnedServerSpki)
+            ?? throw new ArgumentException("Signer.PinnedServerSpki is not a SHA-256 SPKI pin, or a set of them separated by commas; the node would trust no signer.", nameof(options));
         if (!options.ClientCertificate.HasPrivateKey)
             throw new ArgumentException("Signer.ClientCertificate has no private key; the node cannot authenticate to the signer.", nameof(options));
         if (options.Endpoint.Scheme != Uri.UriSchemeHttps)
@@ -95,7 +99,7 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
                 LocalCertificateSelectionCallback = (_, _, _, _, _) => options.ClientCertificate,
                 // The pin is the whole decision, as on the signer's side.
                 RemoteCertificateValidationCallback = (_, certificate, _, _) =>
-                    certificate is X509Certificate2 x509 && SpkiPin.Matches(x509, options.PinnedServerSpki),
+                    certificate is X509Certificate2 x509 && SpkiPin.Matches(x509, pinned),
             },
         };
         if (tlsObservations != null)
@@ -114,22 +118,41 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
     }
 
     /// <inheritdoc />
-    public Task<byte[]> SignAsync(KeyRef key, SignatureAlgorithm algorithm, byte[] data, SigningContext context, CancellationToken cancellationToken = default)
+    /// <remarks>
+    /// <see cref="SigningPurpose.CaRekey"/> and <see cref="SigningPurpose.CaCrossCertification"/>
+    /// were added in 0.4.7. A signer that predates one cannot read a context that names it and
+    /// answers gRPC <see cref="StatusCode.InvalidArgument"/>, which for those purposes comes back as a refusal,
+    /// <see cref="SigningRefusalReason.OperationUnsupported"/>, saying the signer is upgraded first.
+    /// </remarks>
+    public async Task<byte[]> SignAsync(KeyRef key, SignatureAlgorithm algorithm, byte[] data, SigningContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(context);
-        return CallAsync(async options =>
+        try
         {
-            var response = await _client.SignAsync(new Wire.SignRequest
+            return await CallAsync(async options =>
             {
-                Key = Wire.WireMapping.ToWire(key),
-                Algorithm = algorithm.Name,
-                Data = ByteString.CopyFrom(data),
-                Context = Wire.WireMapping.ToWire(context),
-            }, options);
-            return response.Signature.ToByteArray();
-        }, _options.CallTimeout, cancellationToken);
+                var response = await _client.SignAsync(new Wire.SignRequest
+                {
+                    Key = Wire.WireMapping.ToWire(key),
+                    Algorithm = algorithm.Name,
+                    Data = ByteString.CopyFrom(data),
+                    Context = Wire.WireMapping.ToWire(context),
+                }, options);
+                return response.Signature.ToByteArray();
+            }, _options.CallTimeout, cancellationToken);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.InvalidArgument && context.Purpose == SigningPurpose.CaRekey)
+        {
+            throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
+                $"The signer at {_options.Endpoint} predates CA re-key: it does not know the {SigningPurpose.CaRekey} purpose ({ex.Status.Detail}). Upgrade the signer first, then re-key.");
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.InvalidArgument && context.Purpose == SigningPurpose.CaCrossCertification)
+        {
+            throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
+                $"The signer at {_options.Endpoint} predates cross-certification: it does not know the {SigningPurpose.CaCrossCertification} purpose ({ex.Status.Detail}). Upgrade the signer first, then cross-certify.");
+        }
     }
 
     /// <inheritdoc />
@@ -295,6 +318,67 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
             throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
                 $"The signer at {_options.Endpoint} predates the re-wrap of stored keys: it has no call that moves one off RSA-OAEP. Upgrade the signer; the keys stay as they are until then.");
         }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The call was added in 0.4.7 with CA re-key. A signer that predates it answers gRPC
+    /// <see cref="StatusCode.Unimplemented"/>, which comes back as a refusal,
+    /// <see cref="SigningRefusalReason.OperationUnsupported"/>, whose message says the signer is
+    /// upgraded first. Nothing changes on either side then.
+    /// </remarks>
+    public async Task ActivateCaKeyAsync(KeyRef newKey, SigningContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(newKey);
+        ArgumentNullException.ThrowIfNull(context);
+        try
+        {
+            await CallAsync(async options =>
+            {
+                await _client.ActivateCaKeyAsync(new Wire.ActivateCaKeyRequest
+                {
+                    Key = Wire.WireMapping.ToWire(newKey),
+                    Context = Wire.WireMapping.ToWire(context),
+                }, options);
+                return true;
+            }, _options.CallTimeout, cancellationToken);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unimplemented)
+        {
+            throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
+                $"The signer at {_options.Endpoint} predates CA re-key: it has no call that activates a CA's new key. Upgrade the signer first, then re-key.");
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The call was added in 0.4.7 with the system signing CA's re-key. A signer that predates it
+    /// answers gRPC <see cref="StatusCode.Unimplemented"/>, which comes back as a refusal,
+    /// <see cref="SigningRefusalReason.OperationUnsupported"/>, saying the signer is upgraded first.
+    /// An outcome this build does not know is a refusal too, and changes nothing on this side.
+    /// </remarks>
+    public async Task<SystemKeyDesignationOutcome> DesignateSystemKeyAsync(KeyRef newKey, SigningContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(newKey);
+        ArgumentNullException.ThrowIfNull(context);
+        string outcome;
+        try
+        {
+            outcome = await CallAsync(async options => (await _client.DesignateSystemKeyAsync(new Wire.DesignateSystemKeyRequest
+            {
+                Key = Wire.WireMapping.ToWire(newKey),
+                Context = Wire.WireMapping.ToWire(context),
+            }, options)).Outcome, _options.CallTimeout, cancellationToken);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unimplemented)
+        {
+            throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
+                $"The signer at {_options.Endpoint} predates the system signing CA's re-key: it has no call that moves the system key. Upgrade the signer first.");
+        }
+        if (!Enum.TryParse<SystemKeyDesignationOutcome>(outcome, ignoreCase: false, out var parsed) || !Enum.IsDefined(parsed))
+            throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
+                $"The signer at {_options.Endpoint} answered the designation of the system key with '{outcome}', which this node does not know.");
+        return parsed;
     }
 
     /// <inheritdoc />

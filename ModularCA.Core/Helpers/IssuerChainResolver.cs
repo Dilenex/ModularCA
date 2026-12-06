@@ -93,6 +93,27 @@ public static class IssuerChainResolver
         => ResolveAboveAsync(db, cert, includeRoot: true);
 
     /// <summary>
+    /// The chain an enrollment answer and an EST <c>cacerts</c> carry for issuer certificate
+    /// <paramref name="issuerCertificateId"/>: it, then every certificate above it up to the root
+    /// (each hop by the certificate's own issuer link first, so a CA not yet re-certified after its
+    /// parent's re-key chains to the parent's earlier certificate), then, when the root is the
+    /// active head of a root, its one bridge (<see cref="CaKeyRing.ChainBridgeAsync"/>): the
+    /// <c>NewWithOld</c> link of a re-keyed root, or the cross-certificate the operator put in
+    /// chains. Empty when the issuer is not stored.
+    /// </summary>
+    public static async Task<List<CertificateEntity>> ServedChainAsync(ModularCADbContext db, Guid issuerCertificateId, CancellationToken ct = default)
+    {
+        var issuer = await db.Certificates.AsNoTracking().FirstOrDefaultAsync(c => c.CertificateId == issuerCertificateId, ct);
+        if (issuer == null)
+            return [];
+        var chain = new List<CertificateEntity> { issuer };
+        chain.AddRange(await ResolveIssuerPathAsync(db, issuer));
+        if (await CaKeyRing.ChainBridgeAsync(db, chain[^1].CertificateId, DateTime.UtcNow, ct) is { } bridge)
+            chain.Add(bridge);
+        return chain;
+    }
+
+    /// <summary>
     /// The issuer certificates above <paramref name="cert"/>, nearest first; the root is included
     /// when it is the direct issuer, or always with <paramref name="includeRoot"/>.
     /// </summary>
@@ -269,12 +290,15 @@ public static class IssuerChainResolver
 
     /// <summary>
     /// The certificate id under which the CA that owns <paramref name="caCertificateId"/> keeps
-    /// what belongs to its key: its CRL schedule and CRLs, its service URLs, its signing
-    /// profiles. That is the CA's current certificate when <paramref name="caCertificateId"/> is
-    /// that certificate or an earlier one over the same key; a renewal moves those rows to the
-    /// new certificate, and a caller that still holds the earlier id (a leaf's
-    /// <c>IssuerCertificateId</c>, a serial in an old URL) is brought to it here. Any other id
-    /// is returned as it is: a certificate no CA owns, or one over a different key, has its own.
+    /// what belongs to the key of <paramref name="caCertificateId"/>: its CRL schedule and CRLs,
+    /// its service URLs, and for the active key its signing profiles. That is the head of the
+    /// key generation holding that key (<see cref="CaKeyRing"/>): the CA's current certificate
+    /// when <paramref name="caCertificateId"/> is that certificate or an earlier one over the same
+    /// key, and the head of a key that is no longer active when it is one of that key's
+    /// certificates. A renewal moves those rows to the new certificate, and a caller that still
+    /// holds the earlier id (a leaf's <c>IssuerCertificateId</c>, a serial in an old URL) is
+    /// brought to it here. Any other id is returned as it is: a certificate no CA owns, or one
+    /// over a key no generation of its CA records, has its own.
     /// </summary>
     public static async Task<Guid> CurrentSameKeyCertificateIdAsync(ModularCADbContext db, Guid caCertificateId, CancellationToken ct = default)
     {
@@ -287,17 +311,27 @@ public static class IssuerChainResolver
             .Where(ca => ca.Id == owner.CaId)
             .Select(ca => ca.CertificateId)
             .FirstOrDefaultAsync(ct);
-        if (currentId is not Guid current)
-            return caCertificateId;
         var pems = await db.Certificates.AsNoTracking()
-            .Where(c => c.CertificateId == current || c.CertificateId == caCertificateId)
+            .Where(c => c.CertificateId == currentId || c.CertificateId == caCertificateId)
             .Select(c => new { c.CertificateId, c.Pem })
             .ToListAsync(ct);
         var mine = pems.FirstOrDefault(p => p.CertificateId == caCertificateId)?.Pem;
-        var theirs = pems.FirstOrDefault(p => p.CertificateId == current)?.Pem;
-        return mine != null && theirs != null && PublicKey(mine) is { } a && PublicKey(theirs) is { } b && a.AsSpan().SequenceEqual(b)
-            ? current
-            : caCertificateId;
+        var theirs = currentId is Guid id ? pems.FirstOrDefault(p => p.CertificateId == id)?.Pem : null;
+        if (mine != null && theirs != null && PublicKey(mine) is { } a && PublicKey(theirs) is { } b && a.AsSpan().SequenceEqual(b))
+            return currentId!.Value;
+
+        // A certificate over a key the CA no longer issues with belongs to that key's generation.
+        if (mine != null && CaKeyRing.IsMapped(db) && Parse(mine) is { } parsed
+            && await CaKeyRing.NonActiveGenerationOfAsync(db, owner.CaId, parsed, ct) is { } generation)
+            return generation.HeadCertificateId;
+        return caCertificateId;
+    }
+
+    /// <summary>A certificate from its PEM, or null when it cannot be read.</summary>
+    private static Org.BouncyCastle.X509.X509Certificate? Parse(string pem)
+    {
+        try { return CertificateUtil.ParseFromPem(pem); }
+        catch { return null; }
     }
 
     /// <summary>
@@ -327,11 +361,12 @@ public static class IssuerChainResolver
     }
 
     /// <summary>
-    /// The CA certificates CA <paramref name="caId"/> signs under: its current certificate first,
-    /// then every superseded CA certificate with the same subject that
+    /// The CA certificates CA <paramref name="caId"/> signs under, over every key it has had: its
+    /// current certificate first, then every superseded CA certificate with the same subject that
     /// <see cref="OwnerOf(ModularCADbContext, Guid)"/> assigns to it, and every certificate
-    /// <c>CaCertificates</c> records for it. Empty for an unknown CA or one without an X.509
-    /// certificate.
+    /// <c>CaCertificates</c> records for it, leaving out the link and cross-certificates it
+    /// records (any kind but <see cref="CaCertificateEntity.KindPrimary"/>), which certify its key
+    /// under another and sign nothing. Empty for an unknown CA or one without an X.509 certificate.
     /// </summary>
     public static async Task<List<Guid>> CaCertificateIdsAsync(ModularCADbContext db, Guid caId, CancellationToken ct = default)
     {
@@ -349,9 +384,10 @@ public static class IssuerChainResolver
                 .Where(c => c.IsCA && c.SubjectDN == ca.Subject && c.CertificateId != currentId)
                 .Select(c => c.CertificateId)
                 .ToListAsync(ct);
-            owned.AddRange(siblings.Where(id => OwnerOf(db, id)?.CaId == caId));
+            var notPrimary = await NotPrimaryAsync(db, siblings, ct);
+            owned.AddRange(siblings.Where(id => !notPrimary.Contains(id) && OwnerOf(db, id)?.CaId == caId));
         }
-        var recorded = await db.CaCertificates.AsNoTracking()
+        var recorded = await CaKeyRing.PrimaryCertificates(db)
             .Where(h => h.CertificateAuthorityId == caId)
             .Select(h => h.CertificateId)
             .ToListAsync(ct);
@@ -360,11 +396,28 @@ public static class IssuerChainResolver
     }
 
     /// <summary>
+    /// Those of <paramref name="certificateIds"/> that <c>CaCertificates</c> records as a kind
+    /// other than <see cref="CaCertificateEntity.KindPrimary"/>: certificates over a CA's key that
+    /// the CA does not sign under. Empty while every row is primary, and for a model without the column.
+    /// </summary>
+    private static async Task<HashSet<Guid>> NotPrimaryAsync(ModularCADbContext db, List<Guid> certificateIds, CancellationToken ct)
+    {
+        if (certificateIds.Count == 0 || !CaKeyRing.KindIsMapped(db))
+            return [];
+        return (await db.CaCertificates.AsNoTracking()
+            .Where(h => certificateIds.Contains(h.CertificateId) && h.Kind != CaCertificateEntity.KindPrimary)
+            .Select(h => h.CertificateId)
+            .ToListAsync(ct)).ToHashSet();
+    }
+
+    /// <summary>
     /// The issuer DN by which a legacy certificate row (one with no <c>IssuerCertificateId</c>)
     /// may be taken as issued under CA certificate <paramref name="caCertificateId"/>: its subject
     /// DN, when every other CA certificate carrying that subject belongs to the same CA. Null when
     /// one belongs to another CA or to none, since the DN alone cannot tell them apart, and for an
-    /// unknown certificate or an empty subject.
+    /// unknown certificate or an empty subject. Null as well for a certificate over a key of
+    /// generation 2 or later (<see cref="CaKeyRing"/>): a legacy row predates every re-key, so the
+    /// DN names generation 1 only (<c>docs/plans/ca-rekey-design.md</c>, section 1.4).
     /// </summary>
     public static async Task<string?> UnambiguousIssuerDnAsync(ModularCADbContext db, Guid caCertificateId, CancellationToken ct = default)
     {
@@ -373,6 +426,8 @@ public static class IssuerChainResolver
             .Select(c => c.SubjectDN)
             .FirstOrDefaultAsync(ct);
         if (string.IsNullOrEmpty(subject))
+            return null;
+        if (await CaKeyRing.GenerationOfCertificateAsync(db, caCertificateId, ct) is { Generation: > 1 })
             return null;
 
         var others = await db.Certificates.AsNoTracking()
@@ -453,6 +508,9 @@ public static class IssuerChainResolver
     /// A certificate issued under any of these was signed by the key that signs the CRL or OCSP
     /// response, so it is in that response's scope. A superseded CA certificate with a different key
     /// is left out: a CRL signed by the new key does not cover certificates issued by the old one.
+    /// So is a certificate over the same key that <c>CaCertificates</c> records as a link or
+    /// cross-certificate (any kind but <see cref="CaCertificateEntity.KindPrimary"/>): no
+    /// certificate names one as its issuer.
     /// </summary>
     /// <param name="db">The context to resolve through.</param>
     /// <param name="caCertificateId">The CA certificate whose scope is wanted.</param>
@@ -479,8 +537,11 @@ public static class IssuerChainResolver
             .Where(c => c.IsCA && c.SubjectDN == subject && c.CertificateId != caCertificateId)
             .Select(c => new { c.CertificateId, c.Pem })
             .ToListAsync(ct);
+        var notPrimary = await NotPrimaryAsync(db, siblings.Select(s => s.CertificateId).ToList(), ct);
         foreach (var sibling in siblings)
         {
+            if (notPrimary.Contains(sibling.CertificateId))
+                continue;
             if (string.IsNullOrWhiteSpace(sibling.Pem) || PublicKey(sibling.Pem) is not { } k || !k.AsSpan().SequenceEqual(key))
                 continue;
             if (OwnerOf(db, sibling.CertificateId)?.CaId == owner.CaId)

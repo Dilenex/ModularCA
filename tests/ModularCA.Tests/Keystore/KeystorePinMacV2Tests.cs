@@ -171,7 +171,7 @@ public sealed class KeystorePinMacV2Tests
 
     [Theory]
     [InlineData(31, 0x02)]
-    [InlineData(33, 0x03)]
+    [InlineData(33, 0x04)]
     [InlineData(34, 0x02)]
     public void A_mac_of_no_known_form_is_refused(int length, byte first)
     {

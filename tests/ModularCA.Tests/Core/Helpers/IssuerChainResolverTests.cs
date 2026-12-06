@@ -292,4 +292,55 @@ public sealed class IssuerChainResolverTests
         using var x509 = X509CertificateLoader.LoadCertificate(der);
         Assert.Equal(h.Int.SubjectDN, x509.Subject);
     }
+
+    // ── Key generations (docs/plans/ca-rekey-design.md, slice 1) ───────────────────────────
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task With_one_key_an_earlier_certificate_maps_to_the_current_one_with_or_without_its_generation_row(bool generationRow)
+    {
+        var w = RekeyedCa.Renewed(generationRow);
+        using var db = w.Open();
+
+        Assert.Equal(w.G1b.CertificateId, await IssuerChainResolver.CurrentSameKeyCertificateIdAsync(db, w.G1a.CertificateId));
+        Assert.Equal(w.G1b.CertificateId, await IssuerChainResolver.CurrentSameKeyCertificateIdAsync(db, w.G1b.CertificateId));
+        Assert.Equal(new[] { w.G1a.CertificateId, w.G1b.CertificateId }.Order(), (await IssuerChainResolver.SameKeyScopeAsync(db, w.G1b.CertificateId)).Order());
+        Assert.Equal(RekeyedCa.Subject.Replace(", ", ","), await IssuerChainResolver.UnambiguousIssuerDnAsync(db, w.G1b.CertificateId));
+    }
+
+    [Fact]
+    public async Task After_a_rekey_a_certificate_maps_to_the_head_of_its_own_key_and_never_across_keys()
+    {
+        var w = RekeyedCa.AfterRekey();
+        using var db = w.Open();
+
+        Assert.Equal(w.G1b.CertificateId, await IssuerChainResolver.CurrentSameKeyCertificateIdAsync(db, w.G1a.CertificateId));
+        Assert.Equal(w.G1b.CertificateId, await IssuerChainResolver.CurrentSameKeyCertificateIdAsync(db, w.G1b.CertificateId));
+        Assert.Equal(w.G2.CertificateId, await IssuerChainResolver.CurrentSameKeyCertificateIdAsync(db, w.G2.CertificateId));
+        Assert.Equal(new[] { w.G1a.CertificateId, w.G1b.CertificateId }.Order(), (await IssuerChainResolver.SameKeyScopeAsync(db, w.G1a.CertificateId)).Order());
+    }
+
+    [Fact]
+    public async Task A_link_certificate_is_the_cas_but_not_one_it_signs_under()
+    {
+        var w = RekeyedCa.AfterRekey();
+        using var db = w.Open();
+
+        // Same subject and same key as the new head, yet recorded as a link: out of the same-key scope.
+        Assert.Equal(new[] { w.G2.CertificateId }, await IssuerChainResolver.SameKeyScopeAsync(db, w.G2.CertificateId));
+        var signsUnder = await IssuerChainResolver.CaCertificateIdsAsync(db, w.CaId);
+        Assert.Equal(new[] { w.G1a.CertificateId, w.G1b.CertificateId, w.G2.CertificateId }.Order(), signsUnder.Order());
+        Assert.Equal(w.CaId, IssuerChainResolver.OwnerOf(db, w.Link.CertificateId)?.CaId);
+    }
+
+    [Fact]
+    public async Task The_issuer_name_of_a_legacy_row_names_generation_one_only()
+    {
+        var w = RekeyedCa.AfterRekey();
+        using var db = w.Open();
+
+        Assert.Equal(RekeyedCa.Subject.Replace(", ", ","), await IssuerChainResolver.UnambiguousIssuerDnAsync(db, w.G1b.CertificateId));
+        Assert.Null(await IssuerChainResolver.UnambiguousIssuerDnAsync(db, w.G2.CertificateId));
+    }
 }

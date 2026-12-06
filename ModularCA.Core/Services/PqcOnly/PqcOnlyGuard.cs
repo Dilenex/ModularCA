@@ -222,6 +222,105 @@ public sealed class PqcOnlyGuard(ModularCADbContext db, IEffectivePolicyResolver
     }
 
     /// <summary>
+    /// Refuses the re-key of a CA in a scope in the mode (the CA's or, for an intermediate, its
+    /// parent's) when the new key is not post-quantum (<see cref="PqcOnlyPolicy.AdmitsCaKey"/>) or
+    /// when the parent, which certifies the new key, or a CA above it has a classical key
+    /// (<c>docs/plans/pqc-only-design.md</c>, section 3). A CA whose present key is classical may
+    /// be re-keyed to a post-quantum one: that is how it comes into the mode. A root signs its new
+    /// certificate with the new key, so only that key is judged; its link certificates are judged
+    /// by <see cref="RekeyLinksAdmittedAsync"/>.
+    /// </summary>
+    /// <param name="ca">The CA being re-keyed.</param>
+    /// <param name="keyAlgorithm">The new key's algorithm.</param>
+    /// <param name="parent">The parent CA; null for a root.</param>
+    /// <param name="parentCertificate">The parent's current certificate row; null for a root.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="CertificatePolicyViolationException">The mode refuses the re-key.</exception>
+    public async Task EnsureCaRekeyAsync(CertificateAuthorityEntity ca, string keyAlgorithm, CertificateAuthorityEntity? parent,
+        CertificateEntity? parentCertificate, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(ca);
+        Guid?[] scopes = parent == null ? [ca.SpaceId] : [ca.SpaceId, parent.SpaceId];
+        if (await InModeAsync(scopes, ct) is not { } mode)
+            return;
+        if (!PqcOnlyPolicy.AdmitsCaKey(keyAlgorithm))
+            throw KeyRefusal(
+                $"CA '{ca.Name}' was not re-keyed: {Describe(mode)}, and the new key's algorithm {keyAlgorithm} is not post-quantum. "
+                + "Choose ML-DSA, SLH-DSA or Composite ML-DSA for the new key.");
+        if (parentCertificate != null && await ChainFindingAsync(parentCertificate, ct) is not null)
+            throw ChainRefusal(
+                $"CA '{ca.Name}' was not re-keyed: {Describe(mode)}, and its parent CA or a CA above it has a classical key, so it cannot "
+                + "certify the new key here. Create a post-quantum CA under a post-quantum root to take over its work.");
+    }
+
+    /// <summary>
+    /// Whether the mode admits the link certificates of a root re-key from a key of
+    /// <paramref name="earlierKeyPostQuantum"/> to a new key of <paramref name="newKeyAlgorithm"/>:
+    /// outside the mode, always; in it, only when both keys are post-quantum, since one link is
+    /// signed by the earlier key and the other certifies it (a link signed by a classical key, or
+    /// over one, is refused; <c>docs/plans/pqc-only-design.md</c>, section 3).
+    /// </summary>
+    /// <param name="ca">The root being re-keyed.</param>
+    /// <param name="earlierKeyPostQuantum">Whether the root's active key is post-quantum.</param>
+    /// <param name="newKeyAlgorithm">The new key's algorithm.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task<bool> RekeyLinksAdmittedAsync(CertificateAuthorityEntity ca, bool earlierKeyPostQuantum, string newKeyAlgorithm, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(ca);
+        if (await InModeAsync([ca.SpaceId], ct) is null)
+            return true;
+        return earlierKeyPostQuantum && PqcOnlyPolicy.AdmitsCaKey(newKeyAlgorithm);
+    }
+
+    /// <summary>
+    /// Refuses, in the mode, a link certificate of a root re-key that is signed by a classical key
+    /// or certifies one (<see cref="RekeyLinksAdmittedAsync"/>): the check made just before a link
+    /// is signed, in case the mode was turned on after the re-key was planned.
+    /// </summary>
+    /// <param name="ca">The root.</param>
+    /// <param name="signerCertificate">The certificate over the key that signs the link.</param>
+    /// <param name="subjectCertificate">The certificate over the key the link certifies.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="CertificatePolicyViolationException">The mode refuses the link.</exception>
+    public async Task EnsureRekeyLinkAsync(CertificateAuthorityEntity ca, CertificateEntity signerCertificate, CertificateEntity subjectCertificate, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(ca);
+        if (await InModeAsync([ca.SpaceId], ct) is not { } mode)
+            return;
+        foreach (var (row, role) in new[] { (signerCertificate, "signed by"), (subjectCertificate, "over") })
+            if (!KeyIsPostQuantum(row, out var description))
+                throw KeyRefusal(
+                    $"No link certificate of root CA '{ca.Name}' was signed: {Describe(mode)}, and the link would be {role} its {description} key, "
+                    + "which is not post-quantum.");
+    }
+
+    /// <summary>
+    /// Refuses, in the mode, a cross-certificate between two roots when either root's scope is in
+    /// it and either key is classical. A cross-certificate is in both roots' scopes
+    /// (<c>docs/plans/pqc-only-design.md</c>, section 1: signed by a CA of one, the certificate of a
+    /// CA of the other), and in a scope in the mode nothing is signed by or over a classical key.
+    /// </summary>
+    /// <param name="issuer">The root whose key signs the cross-certificate.</param>
+    /// <param name="issuerCertificate">The issuer's current certificate row.</param>
+    /// <param name="subject">The root whose key is certified.</param>
+    /// <param name="subjectCertificate">The subject's current certificate row.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="CertificatePolicyViolationException">The mode refuses the cross-certificate.</exception>
+    public async Task EnsureCrossCertificateAsync(CertificateAuthorityEntity issuer, CertificateEntity issuerCertificate,
+        CertificateAuthorityEntity subject, CertificateEntity subjectCertificate, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(issuer);
+        ArgumentNullException.ThrowIfNull(subject);
+        if (await InModeAsync([issuer.SpaceId, subject.SpaceId], ct) is not { } mode)
+            return;
+        foreach (var (row, role, ca) in new[] { (issuerCertificate, "signed by", issuer), (subjectCertificate, "over", subject) })
+            if (!KeyIsPostQuantum(row, out var description))
+                throw KeyRefusal(
+                    $"No cross-certificate of root CA '{subject.Name}' by root CA '{issuer.Name}' was signed: {Describe(mode)}, and it would be {role} "
+                    + $"the {description} key of '{ca.Name}', which is not post-quantum.");
+    }
+
+    /// <summary>
     /// Refuses, under decision D5, to reissue the OCSP responder, timestamp or CMP signer
     /// certificate of a CA in a scope in the mode whose key, or whose chain, is not post-quantum.
     /// The CA keeps signing CRLs and OCSP answers and timestamps with what it has.

@@ -61,7 +61,7 @@ public class KeyCeremonyService : IKeyCeremonyService
         Guid? spaceId = string.IsNullOrEmpty(parametersJson)
             ? null
             : ModularCA.Shared.Models.CeremonyParametersJson.ReadSpaceId(parametersJson);
-        var quorum = quorumOverride ?? await ResolveQuorumAsync(operationType, targetEntityId, spaceId);
+        var quorum = quorumOverride ?? await ResolveQuorumAsync(operationType, targetEntityId, spaceId, parametersJson);
 
         // Minimum quorum is 1: since self-approval is blocked, a quorum of 1 still
         // requires at least one other person to approve. A quorum of 0 would auto-approve
@@ -384,10 +384,17 @@ public class KeyCeremonyService : IKeyCeremonyService
     /// operations a null space means the instance, whose own CeremonyRequiredApprovals applies.
     /// The CA admin group is the CA's <c>Administrator</c>-template group holding <c>ca.manage</c>
     /// (the auto-generated one first); the CA's Operator group also holds <c>ca.manage</c> and
-    /// never sets the quorum. The caller clamps the result to a minimum of 1.
+    /// never sets the quorum. A <c>RenewCaCertificate</c>, <c>RekeyCa</c> or <c>RetireCaKey</c> ceremony
+    /// takes the stricter of the scope's quorum and the CA admin group's. A <c>CrossCertifyCa</c>
+    /// ceremony joins two roots and takes the strictest of both roots' scope quorums and both admin
+    /// groups' (<see cref="CrossCertificationQuorumAsync"/>). The caller clamps the result to a
+    /// minimum of 1.
     /// </summary>
-    private async Task<int> ResolveQuorumAsync(string operationType, string targetEntityId, Guid? spaceId)
+    private async Task<int> ResolveQuorumAsync(string operationType, string targetEntityId, Guid? spaceId, string? parametersJson)
     {
+        if (operationType == ModularCA.Shared.Models.CrossCertifyCeremonyParameters.OperationType)
+            return await CrossCertificationQuorumAsync(parametersJson);
+
         // For new CA creation, use the scope-level ceremony approval count since the target CA
         // (and its admin group) don't exist yet. SpacePolicyChange and InstancePolicyChange are
         // scope-level too and use the same quorum.
@@ -399,10 +406,13 @@ public class KeyCeremonyService : IKeyCeremonyService
                 return Math.Max(1, policy.CeremonyRequiredApprovals);
         }
 
-        // Renewing a CA's certificate is held to whichever is stricter: what creating a CA in its
-        // scope needs, or the quorum of the CA's own administrators.
+        // Renewing a CA's certificate, re-keying the CA or retiring one of its keys is held to
+        // whichever is stricter: what creating a CA in its scope needs, or the quorum of the CA's
+        // own administrators.
         var renewalFloor = 0;
-        if (operationType == ModularCA.Shared.Models.RenewCaCertificateCeremonyParameters.OperationType)
+        if (operationType is ModularCA.Shared.Models.RenewCaCertificateCeremonyParameters.OperationType
+            or ModularCA.Shared.Models.RekeyCaCeremonyParameters.OperationType
+            or ModularCA.Shared.Models.RetireCaKeyCeremonyParameters.OperationType)
         {
             var policy = await _policies.ResolveAsync(spaceId);
             if (policy.Found)
@@ -426,6 +436,49 @@ public class KeyCeremonyService : IKeyCeremonyService
         }
 
         return Math.Max(1, renewalFloor);
+    }
+
+    /// <summary>
+    /// The quorum of a <c>CrossCertifyCa</c> ceremony: the strictest of what each root's scope
+    /// requires of a CA ceremony (its <c>CeremonyRequiredApprovals</c>) and of each root's admin
+    /// group quorum, read from the ceremony's parameters. Parameters that do not read give 1, and
+    /// the service that opens the ceremony writes them.
+    /// </summary>
+    private async Task<int> CrossCertificationQuorumAsync(string? parametersJson)
+    {
+        ModularCA.Shared.Models.CrossCertifyCeremonyParameters? parameters;
+        try
+        {
+            parameters = string.IsNullOrEmpty(parametersJson)
+                ? null
+                : ModularCA.Shared.Models.CeremonyParametersJson.Read<ModularCA.Shared.Models.CrossCertifyCeremonyParameters>(parametersJson);
+        }
+        catch (JsonException)
+        {
+            parameters = null;
+        }
+        if (parameters == null)
+            return 1;
+        var quorum = 1;
+        foreach (var (caId, scope) in new[] { (parameters.SubjectCaId, parameters.SubjectSpaceId), (parameters.IssuerCaId, parameters.IssuerSpaceId) })
+        {
+            var policy = await _policies.ResolveAsync(scope);
+            if (policy.Found)
+                quorum = Math.Max(quorum, policy.CeremonyRequiredApprovals);
+            var adminQuorum = await _db.CaGroups
+                .AsNoTracking()
+                .Where(g => g.CertificateAuthorityId == caId
+                    && g.TemplateName == "Administrator"
+                    && g.Grants.Any(gr => gr.Capability == Capabilities.CaManage && gr.ResourceType == null))
+                .OrderByDescending(g => g.IsAutoGenerated)
+                .ThenBy(g => g.CreatedAt)
+                .ThenBy(g => g.Id)
+                .Select(g => (int?)g.RequiredQuorum)
+                .FirstOrDefaultAsync();
+            if (adminQuorum is int q)
+                quorum = Math.Max(quorum, q);
+        }
+        return quorum;
     }
 
     /// <summary>

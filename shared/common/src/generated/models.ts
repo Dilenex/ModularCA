@@ -876,6 +876,27 @@ export interface CrlExportScheduleOptions {
     crlId: string;
 }
 
+/** From `ModularCA.Shared/Models/CrossCertifyCeremonyParameters.cs`. */
+export interface CrossCertifyCeremonyParameters {
+    subjectCaId: string;
+    subjectCaName: string;
+    subjectCertificateId: string;
+    subjectSerialNumber: string;
+    subjectSpaceId?: string | null;
+    issuerCaId: string;
+    issuerCaName: string;
+    issuerCertificateId: string;
+    issuerSerialNumber: string;
+    issuerSpaceId?: string | null;
+    subjectPathLength: number;
+    reverse: boolean;
+    issuerPathLength?: number | null;
+    notAfter: string;
+    advisories: RenewalAdvisory[];
+    acknowledged: string[];
+    spaceId?: string | null;
+}
+
 /** From `ModularCA.Shared/Models/Csr/ParseCsrResponse.cs`. */
 export interface CsrRequestedExtensions {
     keyUsage: string[];
@@ -1547,6 +1568,24 @@ export interface ReissueCertificateRequestByCsrId {
     newSans?: string[] | null;
 }
 
+/** From `ModularCA.Shared/Models/RekeyCaCeremonyParameters.cs`. */
+export interface RekeyCaCeremonyParameters {
+    caId: string;
+    caName: string;
+    currentCertificateId: string;
+    currentSerialNumber: string;
+    keyAlgorithm: string;
+    keySize: number;
+    notAfter: string;
+    activateOnExecute: boolean;
+    issueNewWithOld: boolean;
+    issueOldWithNew: boolean;
+    linkNotAfter?: string | null;
+    advisories: RenewalAdvisory[];
+    acknowledged: string[];
+    spaceId?: string | null;
+}
+
 /** From `ModularCA.Shared/Models/RenewCaCertificateCeremonyParameters.cs`. */
 export interface RenewalAdvisory {
     reason: string;
@@ -1562,6 +1601,7 @@ export interface RenewCaCertificateCeremonyParameters {
     currentCertificateId: string;
     currentSerialNumber: string;
     notAfter: string;
+    recertification: boolean;
     advisories: RenewalAdvisory[];
     acknowledged: string[];
     spaceId?: string | null;
@@ -1606,6 +1646,18 @@ export interface RetainedAccountDto {
     deletedAt?: string | null;
     requests: number;
     approvals: number;
+}
+
+/** From `ModularCA.Shared/Models/RetireCaKeyCeremonyParameters.cs`. */
+export interface RetireCaKeyCeremonyParameters {
+    caId: string;
+    caName: string;
+    generation: number;
+    keyId: string;
+    headCertificateId: string;
+    headSerialNumber: string;
+    stillValid: number;
+    spaceId?: string | null;
 }
 
 /** From `ModularCA.Shared/Models/Revocation/RevokedSerialRequests.cs`. */

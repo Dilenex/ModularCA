@@ -24,6 +24,7 @@ import InfrastructureProfiles from '../components/InfrastructureProfiles';
 import RevokedSerialsPanel from '../components/RevokedSerialsPanel';
 import MissingFromCrlPanel from '../components/MissingFromCrlPanel';
 import CaCertificateRenewal from '../components/CaCertificateRenewal';
+import CaKeysPanel from '../components/CaKeysPanel';
 import BulkReissuePanel from '../components/BulkReissuePanel';
 import { TEXT as BULK_REISSUE_TEXT } from './bulkReissue';
 import { useAuth } from '../context/AuthContext';
@@ -246,6 +247,12 @@ const CaDetail: React.FC = () => {
                         <CaCertificateRenewal ca={ca} onRenewed={() => setReload((n) => n + 1)} />
                     </DetailSection>
                     </div>
+                )}
+
+                {cert && !ca.isSshCa && (
+                    <DetailSection title="Keys">
+                        <CaKeysPanel ca={ca} pqcOnly={isInPqcOnly(pqcOnly, ca.spaceId ?? null)} onChanged={() => setReload((n) => n + 1)} />
+                    </DetailSection>
                 )}
 
                 {ca.protocolConfigs && ca.protocolConfigs.length > 0 && (

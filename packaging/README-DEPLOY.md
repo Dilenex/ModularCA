@@ -2070,7 +2070,67 @@ install run them on the signer host as the signer's user, with `--role signer --
 read the node's backup key (`config/backup.key` or `config/backup-password.key`) nor write
 `backups/`, so there the scheduled or console backup is the one that works as installed. The
 node's client certificate lives one year; reissue it with `--issue-node-identity` and replace the
-file and the pin.
+file and the pin, or rotate the whole identity as the next section describes.
+
+### Rotating the channel identity
+
+`--rekey-identity` replaces the identity CA, the signer's server certificate and the node's client
+certificate without a moment in which one process refuses what the other presents. It is the way
+to replace the channel's keys on an install where the node and the signer do not start together
+(`--init-identity --force` followed by `--issue-node-identity --apply` is safe only where they do,
+as in the pod). Each side's pin setting holds a set during the rotation: `Signer.PinnedServerSpki`
+and `Signer.PinnedClientSpki` take several pins separated by commas, and a single pin, the form
+every existing configuration holds, is a set of one.
+
+It runs in three steps. Restart both processes, in either order, after each step and before the
+next. A step can be left for days.
+
+1. `prepare` writes a new identity CA, server certificate and client certificate beside the live
+   ones, as `signer-identity-ca.pfx.next`, `signer-server.pfx.next` and `signer-client.pfx.next`,
+   then adds the new server pin to the node's `PinnedServerSpki` and the new client pin to the
+   signer's `PinnedClientSpki`. After the restarts each process still presents its old certificate
+   and also accepts the other's new one.
+2. `promote` gives each `.next` file the live name in one replace and keeps the file it replaces
+   as `.bak`. After the restarts each process presents its new certificate, which the other
+   already accepts.
+3. `finish` removes the old pins from both sets. After the restarts the old certificates are
+   refused.
+
+Each step writes both sides, so it is given the node's `config.yaml` with `--apply`, and is run by
+an account that can write `config/` and `signer/`:
+
+    cd /opt/modularca
+    sudo ./ModularCA.API --role signer --signer-dir /opt/modularca/signer --rekey-identity prepare --apply /opt/modularca/config/config.yaml
+    sudo chown modularca-signer:modularca-signer signer/signer-identity-ca.pfx.next signer/signer-server.pfx.next
+    sudo chown modularca:modularca config/signer-client.pfx.next
+    sudo systemctl restart modularca-signer modularca
+
+    sudo ./ModularCA.API --role signer --signer-dir /opt/modularca/signer --rekey-identity promote --apply /opt/modularca/config/config.yaml
+    sudo systemctl restart modularca-signer modularca
+
+    sudo ./ModularCA.API --role signer --signer-dir /opt/modularca/signer --rekey-identity finish --apply /opt/modularca/config/config.yaml
+    sudo systemctl restart modularca-signer modularca
+
+On the packaged install the two directories belong to two accounts, so the steps run as root, and
+the `.next` files root wrote are given to their accounts before `promote` makes them the live files
+(the `chown` lines above). The configuration files are rewritten in place and keep their owners.
+In the pod, where one account writes both volumes, run the steps in a one-off container with the
+same mounts as the `node-identity` init container, then restart the pod.
+
+- **Repeating a step** that is done changes nothing and says so. A step stopped part way (a crash,
+  a kill) leaves both processes able to start and admit each other; run it again to complete it.
+- **Out of order** is refused and changes nothing: `promote` with nothing prepared, `finish` while
+  `.next` files remain, `prepare` while a promoted rotation is not finished.
+- **Keys.** The new identity keeps the algorithm of the current server certificate.
+  `--identity-key ecdsa-p256` or `--identity-key ecdsa-p384` chooses (also with `--init-identity`);
+  nothing else is accepted. A post-quantum (ML-DSA) identity is not offered yet: the Windows TLS
+  stack fails the handshake on an ML-DSA-signed certificate before the pin can be checked.
+- **The record.** Each step leaves a `SignerIdentityRotated` event in `signer/audit-journal/`, which
+  the node writes into the audit trail. At each start the signer also writes a `KeyOperation`
+  record to its issuance journal when the key of its server certificate or the set of client keys
+  it admits differs from the last such record, so the journal says which peer was admitted when.
+- Run `finish` only once both processes have restarted after `promote`: a process still running
+  on its old certificate is refused by a peer that restarts after `finish`.
 
 ### Moving an existing split install onto the signer's directory
 

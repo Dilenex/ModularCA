@@ -229,6 +229,18 @@ public class CaCreationService(
     }
 
     /// <summary>
+    /// The earliest sunset date the certificate policy sets for the key or signature algorithm
+    /// of CA certificate <paramref name="certificate"/>, or null when no rule names it or the
+    /// policy is off. A link certificate of a root re-key ends no later than this, since it
+    /// carries the earlier key.
+    /// </summary>
+    /// <param name="certificate">A CA certificate.</param>
+    public DateTime? CaSunsetOf(Org.BouncyCastle.X509.X509Certificate certificate)
+        => systemConfig.CertPolicy.Enabled
+            ? SchedulerJobs.ComplianceScanJob.OutlivedSunset(certificate, DateTime.MaxValue, AlgorithmSunsetRule.ParseAll(systemConfig.CertPolicy.AlgorithmSunsetRules))?.Date
+            : null;
+
+    /// <summary>
     /// Creates a new self-signed root CA. Generates a key pair, builds and self-signs the
     /// CA certificate, stores it in DB and keystore, creates the CertificateAuthorityEntity,
     /// seeds protocol configs, and registers the new CA in the runtime registry.
@@ -601,7 +613,8 @@ public class CaCreationService(
     /// inherits the same name constraints that were baked into the CA cert itself.
     /// </summary>
     /// <summary>
-    /// Creates a CA entity, per-CA signing profile, authorization groups, CRL schedule,
+    /// Creates a CA entity, its first certificate history row and first key generation
+    /// (<see cref="CaKeyRing.InitialGeneration"/>), per-CA signing profile, authorization groups, CRL schedule,
     /// service URLs, TSA/OCSP certs, and protocol configs for an already-issued CA certificate.
     /// The cert must already be stored in the database (via the issuance pipeline or direct
     /// insert for self-signed roots). The keys are committed to the signer after DB commit:
@@ -765,9 +778,13 @@ public class CaCreationService(
                 SpaceId = spaceId,
             };
             db.CertificateAuthorities.Add(caEntity);
-            // The first entry of the CA's certificate history, in the transaction that creates it.
-            if (CaCertificateHistory.InitialRow(caEntity.Id, certEntity, DateTime.UtcNow, ceremony.CeremonyId) is { } firstCertificate)
+            // The first entry of the CA's certificate history and its first key generation, in the
+            // transaction that creates it.
+            var createdAt = DateTime.UtcNow;
+            if (CaCertificateHistory.InitialRow(caEntity.Id, certEntity, createdAt, ceremony.CeremonyId) is { } firstCertificate)
                 db.CaCertificates.Add(firstCertificate);
+            if (CaKeyRing.InitialGeneration(caEntity, certEntity, createdAt) is { } firstKey)
+                db.CaKeyGenerations.Add(firstKey);
             await db.SaveChangesAsync();
 
             // Auto-generate per-CA authorization groups for all capability templates
@@ -1066,7 +1083,8 @@ public class CaCreationService(
 
 
     /// <summary>
-    /// Reissues a CA's delegated OCSP responder and/or TSA certificate, repoints the CA at the
+    /// Reissues a CA's delegated OCSP responder and/or TSA certificate, repoints the CA (and the
+    /// copy its active key generation keeps, <see cref="CaKeyRing.MirrorActiveAsync"/>) at the
     /// new certificate, writes the new key into the keystore, and registers the identity with the
     /// runtime registry.
     /// </summary>
@@ -1236,7 +1254,12 @@ public class CaCreationService(
             caEntity.OcspResponderCertificateId = previousOcspId;
             caEntity.TsaCertificateId = previousTsaId;
             caEntity.CmpSigningCertificateId = previousCmpId;
-            try { await db.SaveChangesAsync(); } catch { /* as above */ }
+            try
+            {
+                await CaKeyRing.MirrorActiveAsync(db, caEntity);
+                await db.SaveChangesAsync();
+            }
+            catch { /* as above */ }
             await RetireQuietlyAsync(ceremony, newKeys.Select(k => (KeyRef?)k.Key).ToArray());
             throw;
         }
@@ -1660,7 +1683,7 @@ public class CaCreationService(
 
     /// <summary>
     /// Compensation helper used when the keystore write fails after the DB
-    /// transaction has already committed. Deletes the CA row, its signing profile, any
+    /// transaction has already committed. Deletes the CA row, its key generation, its signing profile, any
     /// per-CA groups we auto-created, the CRL schedule, and the service URL row. Best
     /// effort: if any step fails the caller logs it for manual cleanup.
     /// </summary>
@@ -1691,7 +1714,9 @@ public class CaCreationService(
         Guid? tsaCertId = ca?.TsaCertificateId;
         Guid? cmpCertId = ca?.CmpSigningCertificateId;
 
-        // Remove CA entity + signing profile + cert row
+        // Remove the CA's key generation, CA entity + signing profile + cert row
+        var generations = await db.CaKeyGenerations.Where(g => g.CertificateAuthorityId == caEntityId).ToListAsync();
+        if (generations.Count > 0) db.CaKeyGenerations.RemoveRange(generations);
         if (ca != null) db.CertificateAuthorities.Remove(ca);
 
         var profile = await db.SigningProfiles.FirstOrDefaultAsync(p => p.Id == signingProfileId);
@@ -1890,6 +1915,7 @@ public class CaCreationService(
                 caEntity.OcspResponderCertificateId = issuedCertificateId;
             else if (role == InfrastructureCertProfiles.CmpSigner)
                 caEntity.CmpSigningCertificateId = issuedCertificateId;
+            await CaKeyRing.MirrorActiveAsync(db, caEntity);
             await db.SaveChangesAsync();
 
             // {Subject} is the full Subject DN, which already begins with "CN=" — don't prefix another

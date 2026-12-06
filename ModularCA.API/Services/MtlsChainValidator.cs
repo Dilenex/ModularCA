@@ -57,7 +57,9 @@ public static class MtlsChainValidator
 
     /// <summary>
     /// Loads the signing CA's <see cref="X509Certificate2"/> from the DB for the given
-    /// mTLS credential, then validates <paramref name="clientCert"/>'s chain against it.
+    /// mTLS credential, then validates <paramref name="clientCert"/>'s chain against it, and,
+    /// when that fails, against the head of each key generation of the CA that is still in
+    /// service (<see cref="CaKeyRing.InServiceHeadsAsync"/>; none while the CA has one key).
     /// Returns <c>true</c> on success.
     /// <para>
     /// With <paramref name="requireRevocationCheck"/> set and an intermediate signing CA, the CA's
@@ -92,19 +94,30 @@ public static class MtlsChainValidator
         if (KeyAlgorithmPolicy.ClientCertificateKeyRefusal(clientCert) != null)
             return false;
 
-        var caCertEntity = await db.CertificateAuthorities
-            .AsNoTracking()
-            .Where(c => c.Id == signingCaId)
-            .Select(c => new { c.CertificateId })
-            .FirstOrDefaultAsync(ct);
+        // The CA's current certificate, then the head of every key it no longer issues with but
+        // keeps in service (CaKeyRing): a credential issued before a re-key chains to that one.
+        foreach (var anchorId in await CaKeyRing.InServiceHeadsAsync(db, signingCaId, ct))
+        {
+            if (await ValidateAgainstAnchorCertificateAsync(db, anchorId, clientCert, requireRevocationCheck, ct))
+                return true;
+        }
+        return false;
+    }
 
-        if (caCertEntity?.CertificateId == null) return false;
-
+    /// <summary>
+    /// Validates <paramref name="clientCert"/> against the CA certificate row
+    /// <paramref name="anchorId"/>, with the CA's own issuers when <paramref name="requireRevocationCheck"/>
+    /// is set, as <see cref="ValidateAgainstCredentialCaAsync"/> describes. False when the row or its
+    /// certificate is missing.
+    /// </summary>
+    private static async Task<bool> ValidateAgainstAnchorCertificateAsync(
+        ModularCADbContext db, Guid anchorId, X509Certificate2 clientCert, bool requireRevocationCheck, CancellationToken ct)
+    {
         if (!requireRevocationCheck)
         {
             var caCertRow = await db.Certificates
                 .AsNoTracking()
-                .Where(c => c.CertificateId == caCertEntity.CertificateId)
+                .Where(c => c.CertificateId == anchorId)
                 .Select(c => new { c.RawCertificate })
                 .FirstOrDefaultAsync(ct);
 
@@ -117,7 +130,7 @@ public static class MtlsChainValidator
         // The whole row this time: the walk up to the root follows its issuer links.
         var caCertFull = await db.Certificates
             .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.CertificateId == caCertEntity.CertificateId, ct);
+            .FirstOrDefaultAsync(c => c.CertificateId == anchorId, ct);
 
         if (caCertFull?.RawCertificate == null) return false;
 

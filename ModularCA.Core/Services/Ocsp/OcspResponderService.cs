@@ -655,9 +655,17 @@ public class OcspResponderService : IOcspService
                 }
             }
 
+            // The key the request named is the CA's active key, answered for by the CA row, or one
+            // it no longer issues with, answered for by that key generation's own head and responder.
+            var generation = caEntity.Certificate != null && SameCertificate(caEntity.Certificate, caCert.GetEncoded())
+                ? null
+                : await CaKeyRing.NonActiveGenerationOfAsync(_db, caEntity.Id, caCert, ct);
+            var headCertificateId = generation?.HeadCertificateId ?? caEntity.CertificateId;
+            var responderCertificateId = generation != null ? generation.OcspResponderCertificateId : caEntity.OcspResponderCertificateId;
+
             // Prefer delegated responder;
             // fall back to CA-direct only when the config allows it.
-            var delegatedResult = await TryResolveDelegatedResponderAsync(caCert, caEntity, ct);
+            var delegatedResult = await TryResolveDelegatedResponderAsync(caCert, caEntity, responderCertificateId, ct);
             if (delegatedResult.Outcome == DelegatedOutcome.Ok)
             {
                 return new ResolveResult(ResolveOutcome.Ok)
@@ -667,7 +675,7 @@ public class OcspResponderService : IOcspService
                     SignerKey = delegatedResult.ResponderKey,
                     SigningContext = ContextFor(caEntity),
                     CaEntity = caEntity,
-                    CaCertificateId = caEntity.CertificateId,
+                    CaCertificateId = headCertificateId,
                     IsOurIssuer = true,
                     UsedDelegatedResponder = true,
                     CaLabel = caEntity.Label,
@@ -691,7 +699,7 @@ public class OcspResponderService : IOcspService
                 return new ResolveResult(ResolveOutcome.ResponderMisconfigured) { CaEntity = caEntity };
             }
 
-            var caKey = new KeyRef(caEntity.CertificateId.GetValueOrDefault());
+            var caKey = new KeyRef(headCertificateId.GetValueOrDefault());
             if (!await SignerHoldsKeyAsync(caEntity, caKey, ct))
             {
                 _logger.LogWarning("OCSP: matched signer '{Subject}' but the signer holds no key for CA-direct signing", caCert.SubjectDN);
@@ -707,7 +715,7 @@ public class OcspResponderService : IOcspService
                 SignerKey = caKey,
                 SigningContext = ContextFor(caEntity),
                 CaEntity = caEntity,
-                CaCertificateId = caEntity.CertificateId,
+                CaCertificateId = headCertificateId,
                 IsOurIssuer = true,
                 UsedDelegatedResponder = false,
                 CaLabel = caEntity.Label,
@@ -727,20 +735,22 @@ public class OcspResponderService : IOcspService
     /// verifies id-kp-OCSPSigning EKU, id-pkix-ocsp-nocheck extension (gated
     /// by <see cref="SecurityPolicyEntity.RequireNoCheckExtension"/>), validity
     /// window, that the CA issued and signed it (<see cref="OcspResponderRules.IssuerProblem"/>),
-    /// and the parent CA chain state (validity + revoked + enabled).
+    /// and the parent CA chain state (validity + revoked + enabled). The responder is
+    /// <paramref name="responderCertificateId"/>: the CA row's for its active key, the key
+    /// generation's for a key the CA no longer issues with.
     /// </summary>
-    private async Task<DelegatedResolveResult> TryResolveDelegatedResponderAsync(X509Certificate caCert, CertificateAuthorityEntity caEntity, CancellationToken ct)
+    private async Task<DelegatedResolveResult> TryResolveDelegatedResponderAsync(X509Certificate caCert, CertificateAuthorityEntity caEntity, Guid? responderCertificateId, CancellationToken ct)
     {
-        if (caEntity.OcspResponderCertificateId == null)
+        if (responderCertificateId == null)
             return new DelegatedResolveResult(DelegatedOutcome.NotConfigured);
 
         var responderCertEntity = await _db.Certificates
             .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.CertificateId == caEntity.OcspResponderCertificateId && !c.Revoked, ct);
+            .FirstOrDefaultAsync(c => c.CertificateId == responderCertificateId && !c.Revoked, ct);
 
         if (responderCertEntity == null)
         {
-            _logger.LogWarning("OCSP: delegated responder cert {Id} not found or revoked", caEntity.OcspResponderCertificateId);
+            _logger.LogWarning("OCSP: delegated responder cert {Id} not found or revoked", responderCertificateId);
             return new DelegatedResolveResult(DelegatedOutcome.ResponderInvalid);
         }
 
@@ -788,7 +798,7 @@ public class OcspResponderService : IOcspService
             return new DelegatedResolveResult(DelegatedOutcome.ResponderInvalid);
         }
 
-        var responderKey = new KeyRef(caEntity.OcspResponderCertificateId.Value);
+        var responderKey = new KeyRef(responderCertificateId.Value);
         if (!await SignerHoldsKeyAsync(caEntity, responderKey, ct))
         {
             _logger.LogWarning("OCSP: delegated responder cert '{Subject}' has no private key in the signer", responderCert.SubjectDN);

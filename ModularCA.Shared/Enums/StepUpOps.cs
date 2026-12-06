@@ -117,6 +117,13 @@ public static class StepUpOps
     /// </summary>
     public const string RenewCaCertificate = "renew-ca-certificate";
 
+    /// <summary>
+    /// Re-keying a CA: planning and staging a new key, activating it, abandoning it, or completing
+    /// a re-key that stopped part way. Gated at least as strictly as renewing the CA's certificate,
+    /// and bound to the CA.
+    /// </summary>
+    public const string RekeyCa = "rekey-ca";
+
     // Profile management
     public const string UpdateSigningProfile = "update-signing-profile";
     public const string DeleteSigningProfile = "delete-signing-profile";
@@ -320,7 +327,7 @@ public static class StepUpOps
         AssignRole, UnassignRole,
         ResetPassword, ResetMfa, ChangePassword, ChangeEmail,
         CreateBackup, RestoreBackup, SetBackupPassword, ChangeBackupEncryptionMode,
-        CreateCa, UpdateCa, RevokeCa, ReissueInfrastructureCerts, RenewCaCertificate, CreateSshCa, DisableSshCa,
+        CreateCa, UpdateCa, RevokeCa, ReissueInfrastructureCerts, RenewCaCertificate, RekeyCa, CreateSshCa, DisableSshCa,
         UpdateSigningProfile, DeleteSigningProfile,
         UpdateCertProfile, DeleteCertProfile,
         UpdateRequestProfile, DeleteRequestProfile,

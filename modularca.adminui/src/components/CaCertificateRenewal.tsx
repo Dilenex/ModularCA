@@ -204,7 +204,7 @@ const CaCertificateRenewal: React.FC<{ ca: any; onRenewed: () => void }> = ({ ca
                         <p key={note.reason} className={`rounded border p-3 text-xs ${advisoryBox('notice').box} ${advisoryBox('notice').text}`}>{note.message}</p>
                     ))}
                     <p className="text-xs text-ink-muted">
-                        Not offered here: a new key, a changed subject, a cross-certificate, or renewal on a schedule. A CA gets a new key only by creating a new CA.
+                        Not offered here: a new key, a changed subject, a cross-certificate, or renewal on a schedule. A new key is staged in the Keys section below.
                     </p>
                     <div className="flex items-center gap-2">
                         <button type="button" className={actionButtonPrimary} disabled={renewing || !!yearsProblem || unacknowledged.length > 0} onClick={() => setConfirming(true)}>

@@ -19,8 +19,9 @@ namespace ModularCA.API.Startup;
 /// <summary>
 /// The process that holds the keys and nothing else. <c>--role signer</c> unlocks the keystore
 /// exactly as the node did in stage 1, serves <see cref="ISigningService"/> over gRPC behind
-/// mutual TLS on <c>Signer.Listen</c>, admits the one client whose SPKI is
-/// <c>Signer.PinnedClientSpki</c>, and writes every decision to the signer audit before it
+/// mutual TLS on <c>Signer.Listen</c>, admits the clients whose SPKI pins
+/// <c>Signer.PinnedClientSpki</c> lists (one, or two while the identity is rotated), records a
+/// change of its channel identity in its journal at start, and writes every decision to the signer audit before it
 /// answers: a decision it cannot record is refused. No controller, console, scheduler or
 /// protocol endpoint is hosted; the database is opened for classification, ceremony
 /// verification and the audit, and for nothing else. With <c>--signer-dir</c> every file it
@@ -227,6 +228,8 @@ public static class SignerRole
                 // anything asks for a signature. Over an existing journal the start writes
                 // nothing to the directory: its segment begins with the first record.
                 builder.Services.AddHostedService<SignerAtStart>();
+                builder.Services.AddSingleton(options);
+                builder.Services.AddHostedService<ChannelIdentityAtStart>();
             });
         }
         catch (ArgumentException ex)
@@ -237,7 +240,7 @@ public static class SignerRole
 
         Console.WriteLine($"[SIGNER] Listening on {options.ListenAddress}:{options.ListenPort} (gRPC over mutual TLS, HTTP/2 only)");
         Console.WriteLine($"[SIGNER] Server SPKI pin: {SpkiPin.Compute(options.ServerCertificate)}");
-        Console.WriteLine($"[SIGNER] Admitting the client with SPKI pin: {SpkiPin.Normalize(options.PinnedClientSpki)}");
+        Console.WriteLine($"[SIGNER] Admitting the client with SPKI pin: {SpkiPin.FormatSet(SpkiPin.NormalizeSet(options.PinnedClientSpki) ?? [])}");
         Console.WriteLine(bootstrap.Unlocked
             ? "[SIGNER] Keystore unlocked; decisions are refused when the audit cannot record them."
             : "[SIGNER] Keystore LOCKED; every signature is refused until it is.");
@@ -279,6 +282,40 @@ public static class SignerRole
     private sealed class SignerAtStart(ISigningService signer) : IHostedService
     {
         public Task StartAsync(CancellationToken cancellationToken) => signer.HealthAsync(cancellationToken);
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Writes the channel identity this start listens with (the server certificate's key and the
+    /// admitted client keys) to the signer's journal when it differs from the newest record there
+    /// (<see cref="InProcessSigningService.RecordChannelIdentityAsync"/>). It runs beside the
+    /// start, not before it: the journal is read for the newest record, and a failure is logged
+    /// and stops nothing.
+    /// </summary>
+    private sealed class ChannelIdentityAtStart(ISigningService signer, SignerServerOptions options, ILogger<ChannelIdentityAtStart> logger) : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            if (signer is not InProcessSigningService inProcess)
+                return Task.CompletedTask;
+            var serverKey = Convert.FromHexString(SpkiPin.Compute(options.ServerCertificate));
+            var admitted = (SpkiPin.NormalizeSet(options.PinnedClientSpki) ?? []).Select(Convert.FromHexString).ToList();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (await inProcess.RecordChannelIdentityAsync(serverKey, admitted))
+                        logger.LogInformation("Signer journal: the channel identity changed and was recorded (server key {Server}, {Count} client key(s) admitted).",
+                            Convert.ToHexStringLower(serverKey), admitted.Count);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    logger.LogWarning("Signer journal: the channel identity could not be recorded: {Kind}: {Message}", ex.GetType().Name, ex.Message);
+                }
+            }, CancellationToken.None);
+            return Task.CompletedTask;
+        }
 
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }

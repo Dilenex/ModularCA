@@ -225,6 +225,10 @@ meaning** and is never reused; a member that is absent is left out, never writte
 | 65 | `id` | an identifier |
 | 66, 67, 68, 69 | `archive`, `archiveInstanceId`, `archiveCreatedAt`, `archiveHead` | a restore: the archive's file name, and from its manifest the instance identifier, the creation time and the journal head (map: 1 seq, 2 hash) |
 | 70, 71 | `oldIncarnation`, `newIncarnation` | the two hashes |
+| 72 | `keyOp` | what was done to a CA key: 1 committed, 2 activated, 3 revocation-only, 4 retired, 5 abandoned; 6 system key designated; 7 channel identity changed |
+| 73 | `relatedKey` | SHA-256 of the public key of the CA's other key the operation concerns: the key it replaced, or the key that replaces it |
+| 74 | `ceremony` | the key ceremony the operation ran under, its identifier as text |
+| 75 | `admittedKeys` | SHA-256 of each public key a party admits, in ascending byte order, concatenated (a multiple of 32 bytes): in a channel identity change, the node client keys the signer admits |
 
 Kinds: **token** 1 enrollment token, 2 CMP shared secret, 3 ACME external account binding, 4
 first administrator's claim. **answers** 0 none, 1 pending request, 2 ACME order, 3 enrollment
@@ -255,12 +259,33 @@ A number never changes meaning. Numbers not listed are free.
 | 16 | `Certificate` | 1, 2, 3, 4, 5; 30 and 17, from which the certificate is rebuilt; the index 32, 33, 34, 35, 36; and 37, 38, 39, 40 as the node passed them |
 | 17 | `Crl` | 1, 2, 3, 4, 5; 42, 43, 44, 17; and either 30, or 45 with 46; 47 for a delta |
 | 20 | `SshCertificate` | 1, 2, 4, 5; 50; and 37, 38, 39, 40 |
+| 48 | `KeyOperation` | 1, 2 (the key operated on), 4, 5, 61, 72; 73 and 74 when there are such; 42 for a retirement (its final CRL); for a channel identity change (72 = 7) 2, 5, 61, 72 and 75, and no 1 |
 
 - **A certificate is rebuilt** as `SEQUENCE { tbs, the AlgorithmIdentifier that is the
   to-be-signed certificate's own signature field, BIT STRING signature }`.
 - Every to-be-signed certificate the signer signs is recorded, whichever key signs it: a CA key,
   and a new CA's key before it is committed (its own certificate and its delegated signers').
   `ca` and `caCert` are absent where there is none yet: a root signs itself.
+- **A `KeyOperation`** is written when the signer commits the new key of a CA re-key (1),
+  activates it (2, after a 3 for the key it replaces) or abandons it (5). At start the signer
+  reads the newest operation on each key, and applies the more restrictive of that and the
+  database's state of the key's generation: a database taken back does not give a key back what
+  the signer took from it. A restore (type 35) later than the operation lets the database's
+  earlier state stand when the signer does not hold the key the operation names in `relatedKey`;
+  a retirement stands whatever follows. See `docs/plans/ca-rekey-design.md`, sections 6 and 7.
+- **A system key designation** (`keyOp` 6) is written when activation of the system signing
+  CA's new key designates it the system key (`caKey` the new key, `relatedKey` the key pinned
+  now, `ceremony` the re-key's). It changes no key state and does not enter the per-key state
+  index. The move itself happens at the signer's next start: `journal.keystore` gains a
+  checkpoint key of the new key's family, every keystore file is signed by the new key, and the
+  pins move; the next segment then records a `CheckpointKeyChanged` signed by both earlier keys
+  (`docs/plans/ca-rekey-design.md`, section 9.1).
+- **A channel identity change** (`keyOp` 7) is written by the signer role at start when the
+  SHA-256 of its server certificate's public key (`caKey`) or the set of client keys it admits
+  (`admittedKeys`) differs from the newest such record, found by reading the segments newest first.
+  It names no CA and no key state, and does not enter the per-key state index. With the
+  `PeerIdentity` of each decision it says which node was admitted when
+  (`docs/architecture/signer-separation.md`, "Rotating the channel identity").
 - **When a `Crl` carries the whole list:** when the revoked set differs from the previous CRL of
   the same kind (full or delta) for that `caKey`, and at the first such CRL of each `caKey` in
   every segment. Otherwise it points at a record in the same segment. Two CRLs have the same
@@ -284,8 +309,9 @@ A number never changes meaning. Numbers not listed are free.
   alone.
 
 **Not written by this version:** 5 `Pruned`, 18 `OcspSummary`, 19 `OtherSignature`, and the
-reserved 48 (key operations), 49 (secret wrap and unwrap), 50 (ceremonies), 51 (registry, lock,
-unlock, lease, term), 64 (refusals), 80 (`RestoreRecovered`).
+reserved 49 (secret wrap and unwrap), 50 (ceremonies), 51 (registry, lock, unlock, lease, term),
+64 (refusals), 80 (`RestoreRecovered`). Type 48 was reserved until 0.4.7; a reader older than
+that skips it.
 
 ## 6. What a reader does with what it does not know
 
@@ -843,8 +869,9 @@ in the lost time is not, and a hold that still stood is restored as a hold.
 
 > A record is believed when a `Checkpoint` follows it **in its own segment** that is signed by
 > a checkpoint key whose key block carries a signature by the system key **the signer holds
-> now**. A CRL record must also carry a signature that verifies under the CA's own public key
-> over its to-be-signed bytes.
+> now**, or by an earlier checkpoint key that a believed key holder vouched for (below). A CRL
+> record must also carry a signature that verifies under the CA's own public key over its
+> to-be-signed bytes.
 
 Nothing else about the journal decides it: not whether a change of system key in it was signed
 for or explained, and not which system key it was last written under. There is no bar on the
@@ -871,6 +898,16 @@ journal as a whole.
   not sign for, is not believed. What the signer records after it is. For a CA the merge has
   a source again once the signer has signed a full CRL for it under the key it holds; until
   then the answer for that CA is a refusal, and a refused CRL is cured by hand (section 9).
+- **After the system key moved by a re-key of the system signing CA** (0.4.7): the checkpoint
+  keys before the move were signed for by the earlier system key. An earlier checkpoint key is
+  believed too when it signed a `CheckpointKeyChanged` over a new key (`OldKeySignature`, which
+  the verifier checks under the key in force) and a checkpoint of a believed key follows that
+  change in its own segment; applied backwards until nothing more is believed. The signer that
+  moved the key holds both earlier keys and writes exactly that. Someone with only the files
+  holds no checkpoint key the signer used, and the change they could write is never followed in
+  its segment by a genuine checkpoint, so it vouches for nothing. Without the earlier
+  checkpoint key's signature the earlier records stay unbelieved, as after a change nobody
+  signed for.
 - **A whole genuine journal put in the place of another** (an older copy of this journal, or a
   set-aside journal of the same instance) is believed, as far as the held system key signed
   for its checkpoint keys: it is genuine. What it can bring back is a revocation this CA once

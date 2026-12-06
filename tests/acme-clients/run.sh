@@ -31,7 +31,7 @@ export MODULARCA_IMAGE
 DIRECTORY=https://ca.acme.test:8443/acme/ci-root/directory
 
 work="$(mktemp -d)"
-export SEED_DIR="$work/seed"
+SEED_DIR="$work/seed"
 mkdir -p "$SEED_DIR"
 
 # The database lives only as long as this run, so its superuser password is made here and
@@ -54,8 +54,6 @@ SqlAudit:
   Database: modularca-audit
   Username: modularca_audit
 EOF
-# The seed container reads these as root; the directory mktemp made is private to this user.
-chmod 0755 "$work" "$SEED_DIR"
 chmod 0644 "$SEED_DIR"/*.yaml
 
 compose() { docker compose --profile clients "$@"; }
@@ -121,7 +119,13 @@ run_traefik() {
 }
 
 echo "== Installing ModularCA unattended ($MODULARCA_IMAGE)"
-compose up -d db modularca tools
+# The files the containers read are copied into volumes through the tools container, not mounted
+# from here: where docker is an engine reached over a socket, it cannot see this directory.
+compose up -d tools
+compose cp "$SEED_DIR/." tools:/seed/
+compose cp Caddyfile tools:/conf/caddy/Caddyfile
+compose cp traefik/. tools:/conf/traefik/
+compose up -d db modularca
 
 # Bootstrap runs first and serves nothing; the root is downloadable once the node is up.
 fetch_root() {

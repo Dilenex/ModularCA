@@ -24,6 +24,12 @@ namespace ModularCA.Core.Services
     /// of the accounts holding it (<see cref="UserSessionTermination"/>), in the same save.
     /// </para>
     /// <para>
+    /// Revoking a root's certificate for good withdraws and revokes, in the same save, the
+    /// cross-certificates of its key, both those another root signed over it and those it signed
+    /// for another root, and generates the other roots' CRLs after
+    /// (<see cref="WithdrawCrossCertificatesAsync"/>).
+    /// </para>
+    /// <para>
     /// Every operation refuses a missing certificate with <see cref="ResourceNotFoundException"/>
     /// (404) and an ambiguous serial with <see cref="ResourceConflictException"/> (409,
     /// <see cref="ErrorCodes.CertificateSerialAmbiguous"/>); see <see cref="ResolveCertificateEntityAsync"/>.
@@ -138,6 +144,7 @@ namespace ModularCA.Core.Services
             bool quiet)
         {
             var certEntity = await ResolveCertificateEntityAsync(certificateId, certificateSerialNumber);
+            await EnsureIssuerKeyNotRetiredAsync(certEntity);
 
             var wasOnHold = RevocationStatus.IsOnHold(certEntity.Revoked, certEntity.RevocationReason);
             if (certEntity.Revoked && !wasOnHold)
@@ -160,7 +167,7 @@ namespace ModularCA.Core.Services
             // A CA's certificates over one key stand or fall together: what revokes one revokes
             // each of the others that is not already permanently revoked, with the same reason
             // and date, in this same save.
-            var siblings = await SameKeyCaSiblingsAsync(certEntity);
+            var siblings = await SameKeyCaSiblingsAsync(certEntity, reason);
             var alsoRevoked = new List<CertificateEntity>();
             foreach (var sibling in siblings)
             {
@@ -179,6 +186,9 @@ namespace ModularCA.Core.Services
                     sibling.InvalidityDate = siblingHoldDate.Value;
                 alsoRevoked.Add(sibling);
             }
+            var (crossRevoked, crossCrls) = reason == RevocationReason.CertificateHold
+                ? ([], [])
+                : await WithdrawCrossCertificatesAsync(certEntity, reason, siblings, now);
             var holders = await MtlsCredentialStatus.HoldersOfCertificateAsync(_db, certEntity.CertificateId);
             var ended = await UserSessionTermination.EndAllSessionsAsync(_db, holders, now);
             var mtlsRevoked = await MtlsCredentialStatus.MarkRevokedForCertificateAsync(_db, certEntity.CertificateId, now);
@@ -197,8 +207,12 @@ namespace ModularCA.Core.Services
                 catch (Exception notifyEx) { _logger.LogWarning(notifyEx, "Revocation notification failed for cert {CertId}", certEntity.SerialNumber); }
 
                 crlNumber = await TryRegenerateCrlAsync(certEntity);
+                foreach (var head in crossCrls)
+                    await TryRegenerateCrlOfAsync(head, $"the root that cross-certified CA certificate {certEntity.SerialNumber}");
             }
             await AuditSiblingsAsync(AuditActionType.CertificateRevoked, certEntity, alsoRevoked, reason.ToString(), actor);
+            await AuditSiblingsAsync(AuditActionType.CertificateRevoked, certEntity, crossRevoked, null, actor,
+                "A cross-certificate of a root's key is withdrawn and revoked with the root's certificate.");
 
             return new RevocationResult(
                 certEntity.CertificateId,
@@ -208,7 +222,106 @@ namespace ModularCA.Core.Services
                 now,
                 crlNumber,
                 wasOnHold ? RevocationReason.CertificateHold : null)
-            { AlsoSerialNumbers = alsoRevoked.Select(s => s.SerialNumber).ToList() };
+            { AlsoSerialNumbers = alsoRevoked.Concat(crossRevoked).Select(s => s.SerialNumber).ToList() };
+        }
+
+        /// <summary>
+        /// The cross-certificates (<c>docs/plans/ca-rekey-design.md</c>, section 8) that a permanent
+        /// revocation of <paramref name="certificate"/> ends, withdrawn in the caller's save. When
+        /// the certificate is itself a cross-certificate, its row is marked withdrawn (out of
+        /// chains) and nothing else changes. When it is a certificate a root signs under, over key
+        /// K, every cross-certificate not yet withdrawn over K (another root certifies it) or
+        /// signed by K (it certifies another root) is withdrawn, and revoked unless it already is
+        /// for good or is among <paramref name="siblings"/>: as cessation of operation, or for a
+        /// compromise with <paramref name="reason"/> for one over K and <c>cACompromise</c> for one K
+        /// signed. A link certificate changes nothing here.
+        /// </summary>
+        /// <returns>The certificates this revoked, and the CA certificates under which the other roots' CRLs that list a cross-certificate over K are kept.</returns>
+        private async Task<(List<CertificateEntity> Revoked, List<Guid> OtherCrls)> WithdrawCrossCertificatesAsync(
+            CertificateEntity certificate, RevocationReason reason, IReadOnlyCollection<CertificateEntity> siblings, DateTime now)
+        {
+            if (!certificate.IsCA || !CaKeyRing.CrossIsMapped(_db))
+                return ([], []);
+            var history = await _db.CaCertificates.FirstOrDefaultAsync(h => h.CertificateId == certificate.CertificateId);
+            if (history?.Kind == CaCertificateEntity.KindCross)
+            {
+                if (history.WithdrawnAt == null)
+                {
+                    history.WithdrawnAt = now;
+                    history.SupersededAt ??= now;
+                    history.InChains = false;
+                }
+                return ([], []);
+            }
+            if (history != null && history.Kind != CaCertificateEntity.KindPrimary)
+                return ([], []);
+            if (IssuerChainResolver.OwnerOf(_db, certificate) is not { } owner)
+                return ([], []);
+            var keyId = history?.KeyId ?? KeyIdOf(certificate);
+            if (keyId == null)
+                return ([], []);
+
+            var crosses = await CaKeyRing.CrossCertificatesOfKeyAsync(_db, owner.CaId, keyId);
+            var compromise = reason is RevocationReason.KeyCompromise or RevocationReason.CACompromise;
+            var revoked = new List<CertificateEntity>();
+            var otherCrls = new List<Guid>();
+            foreach (var cross in crosses)
+            {
+                cross.WithdrawnAt = now;
+                cross.SupersededAt ??= now;
+                cross.InChains = false;
+                var overKey = cross.CertificateAuthorityId == owner.CaId && cross.KeyId == keyId;
+                var row = siblings.FirstOrDefault(s => s.CertificateId == cross.CertificateId)
+                          ?? await _db.Certificates.FirstOrDefaultAsync(c => c.CertificateId == cross.CertificateId);
+                if (row != null && !siblings.Contains(row) && !RevocationStatus.IsPermanentlyRevoked(row.Revoked, row.RevocationReason))
+                {
+                    if (RevocationStatus.IsOnHold(row.Revoked, row.RevocationReason) && row.InvalidityDate == null)
+                        row.InvalidityDate = row.RevocationDate;
+                    row.Revoked = true;
+                    row.RevocationDate = now;
+                    row.RevocationReason = (compromise ? (overKey ? reason : RevocationReason.CACompromise) : RevocationReason.CessationOfOperation).ToString();
+                    revoked.Add(row);
+                }
+                if (overKey && await CaKeyRing.CrossCrlHeadAsync(_db, cross, row?.IssuerCertificateId) is Guid head && !otherCrls.Contains(head))
+                    otherCrls.Add(head);
+            }
+            if (crosses.Count > 0)
+                _logger.LogWarning("Revoking CA certificate {Serial} withdrew {Count} cross-certificate(s) of its key.", certificate.SerialNumber, crosses.Count);
+            return (revoked, otherCrls);
+        }
+
+        /// <summary>The key id (SHA-256 of the SubjectPublicKeyInfo, lower-case hex) of a stored certificate; null when it cannot be read.</summary>
+        private static string? KeyIdOf(CertificateEntity row)
+        {
+            try
+            {
+                var parsed = row.RawCertificate is { Length: > 0 }
+                    ? new Org.BouncyCastle.X509.X509Certificate(row.RawCertificate)
+                    : CertificateUtil.ParseFromPem(row.Pem);
+                return CaKeyRing.KeyIdOf(parsed);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Refuses a change of status of a certificate whose issuing key was retired
+        /// (<c>docs/plans/ca-rekey-design.md</c>, section 6): that key signs nothing ever again, so
+        /// its last CRL is final and no later CRL or OCSP answer could carry the change. Raises
+        /// <see cref="ResourceConflictException"/> with <see cref="ErrorCodes.CaKeyRetired"/>.
+        /// </summary>
+        private async Task EnsureIssuerKeyNotRetiredAsync(CertificateEntity certificate)
+        {
+            if (certificate.IssuerCertificateId is not Guid issuer
+                || await CaKeyRing.GenerationOfCertificateAsync(_db, issuer) is not { State: CaKeyGenerationEntity.StateRetired } generation)
+                return;
+            throw new ResourceConflictException(
+                $"Certificate {certificate.SerialNumber} was issued by key generation {generation.Generation} of its CA, which was retired"
+                + (generation.RetiredAt is DateTime at ? $" at {at:O}" : string.Empty)
+                + ". That key signs nothing ever again, so its last CRL is final and this certificate's revocation status can no longer change.",
+                ErrorCodes.CaKeyRetired);
         }
 
         /// <summary>
@@ -216,13 +329,27 @@ namespace ModularCA.Core.Services
         /// tracked for change: empty unless <paramref name="certificate"/> is a CA certificate that
         /// a CA owns, current or earlier (<see cref="IssuerChainResolver.SameKeyScopeAsync"/>). A CA
         /// whose certificate was renewed has more than one, and a compromised key compromises each.
+        /// A link certificate of a root re-key (<c>docs/plans/ca-rekey-design.md</c>, section 5.3)
+        /// stands alone unless <paramref name="reason"/> is a compromise; for a compromise the
+        /// CA's link certificates over the same key are among the siblings too.
         /// </summary>
-        private async Task<List<CertificateEntity>> SameKeyCaSiblingsAsync(CertificateEntity certificate)
+        private async Task<List<CertificateEntity>> SameKeyCaSiblingsAsync(CertificateEntity certificate, RevocationReason? reason = null)
         {
-            if (!certificate.IsCA || IssuerChainResolver.OwnerOf(_db, certificate) == null)
+            if (!certificate.IsCA || IssuerChainResolver.OwnerOf(_db, certificate) is not { } owner)
+                return [];
+            var compromise = reason is RevocationReason.KeyCompromise or RevocationReason.CACompromise;
+            var history = CaKeyRing.KindIsMapped(_db)
+                ? await _db.CaCertificates.AsNoTracking().FirstOrDefaultAsync(h => h.CertificateId == certificate.CertificateId)
+                : null;
+            if (history != null && history.Kind != CaCertificateEntity.KindPrimary && !compromise)
                 return [];
             var scope = await IssuerChainResolver.SameKeyScopeAsync(_db, certificate.CertificateId);
-            scope.Remove(certificate.CertificateId);
+            if (compromise && history != null)
+                scope.AddRange(await _db.CaCertificates.AsNoTracking()
+                    .Where(h => h.CertificateAuthorityId == owner.CaId && h.KeyId == history.KeyId && h.Kind != CaCertificateEntity.KindPrimary)
+                    .Select(h => h.CertificateId)
+                    .ToListAsync());
+            scope = scope.Distinct().Where(id => id != certificate.CertificateId).ToList();
             return scope.Count == 0 ? [] : await _db.Certificates.Where(c => scope.Contains(c.CertificateId)).ToListAsync();
         }
 
@@ -230,14 +357,17 @@ namespace ModularCA.Core.Services
         /// One audit row for each other certificate of the CA that the action on
         /// <paramref name="primary"/> also changed, naming <paramref name="actor"/> with the address
         /// and ceremony of the request, as the caller's own row for the primary does. A failure
-        /// to audit is logged and does not undo the change, which is committed.
+        /// to audit is logged and does not undo the change, which is committed. Each row says why
+        /// in <c>because</c>: by default that every certificate of a CA over one key changes
+        /// together. A null <c>reason</c> records each certificate's own.
         /// </summary>
-        private async Task AuditSiblingsAsync(string action, CertificateEntity primary, IReadOnlyList<CertificateEntity> siblings, string? reason, RevocationActor actor)
+        private async Task AuditSiblingsAsync(string action, CertificateEntity primary, IReadOnlyList<CertificateEntity> siblings, string? reason, RevocationActor actor,
+            string because = "Every certificate of a CA over one key is revoked, held and released together.")
         {
             if (siblings.Count == 0)
                 return;
-            _logger.LogWarning("{Action} of CA certificate {Serial} also applied to {Count} other certificate(s) of the same CA and key: {Serials}",
-                action, primary.SerialNumber, siblings.Count, string.Join(", ", siblings.Select(s => s.SerialNumber)));
+            _logger.LogWarning("{Action} of CA certificate {Serial} also applied to {Count} other certificate(s): {Serials}. {Because}",
+                action, primary.SerialNumber, siblings.Count, string.Join(", ", siblings.Select(s => s.SerialNumber)), because);
             if (_audit == null)
                 return;
             var owner = IssuerChainResolver.OwnerOf(_db, primary);
@@ -246,7 +376,7 @@ namespace ModularCA.Core.Services
                 try
                 {
                     await _audit.LogAsync(action, actor.UserId, actor.Username, "Certificate", sibling.CertificateId.ToString(),
-                        new { sibling.SerialNumber, Reason = reason, SameKeyAs = primary.SerialNumber, actor.CeremonyId, Because = "Every certificate of a CA over one key is revoked, held and released together." },
+                        new { sibling.SerialNumber, Reason = reason ?? sibling.RevocationReason, SameKeyAs = primary.SerialNumber, actor.CeremonyId, Because = because },
                         sourceIp: actor.SourceIp, certificateAuthorityId: owner?.CaId, spaceId: owner?.SpaceId);
                 }
                 catch (Exception ex)
@@ -270,6 +400,7 @@ namespace ModularCA.Core.Services
         public async Task<RevocationResult> HoldCertificateAsync(Guid? certificateId, string? certificateSerialNumber, RevocationActor actor)
         {
             var certEntity = await ResolveCertificateEntityAsync(certificateId, certificateSerialNumber);
+            await EnsureIssuerKeyNotRetiredAsync(certEntity);
 
             // Idempotent — already-held is a no-op.
             if (RevocationStatus.IsOnHold(certEntity.Revoked, certEntity.RevocationReason))
@@ -327,6 +458,7 @@ namespace ModularCA.Core.Services
         public async Task<RevocationResult> UnholdCertificateAsync(Guid? certificateId, string? certificateSerialNumber, RevocationActor actor)
         {
             var certEntity = await ResolveCertificateEntityAsync(certificateId, certificateSerialNumber);
+            await EnsureIssuerKeyNotRetiredAsync(certEntity);
 
             if (!certEntity.Revoked)
                 throw new CertificateRevocationStateException("Certificate is not revoked or on hold.", null);

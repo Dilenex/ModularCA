@@ -45,10 +45,12 @@ jobs:
         run: bash scripts/build-linux-dist.sh
 
       # The same build the release workflow pushes, so what is tested is what ships.
+      # --load: where the builder is not the engine itself, the image would otherwise stay in the
+      # builder's cache and the next step would look for it in a registry.
       - name: Build container image
         run: |
           dist="$(ls dist/modularca-*-linux-x64.tar.gz)"
-          docker build -f deploy/container/Containerfile --build-arg "DIST=$dist" -t modularca:ci .
+          docker build --load -f deploy/container/Containerfile --build-arg "DIST=$dist" -t modularca:ci .
 
       - name: Run the client matrix
         env:

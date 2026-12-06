@@ -175,10 +175,12 @@ Each of these is given with `--role signer`. `packaging/README-DEPLOY.md`, "Two 
 | Flag | Value | Description |
 |------|-------|-------------|
 | `--init-identity` | — | Creates the identity CA and the signer's server certificate for the channel between node and signer. An identity already in place is left alone. |
-| `--host` | name or address | With `--init-identity`: the name or address the node dials, for the server certificate, when it is not the host of `Signer.Listen`. |
+| `--host` | name or address | With `--init-identity`: the name or address the node dials, for the server certificate, when it is not the host of `Signer.Listen`. With `--rekey-identity prepare`: in place of the name the current server certificate carries. |
 | `--issue-node-identity` | output directory | Issues a node's client certificate into the directory, with the signer's pin beside it. |
-| `--client-password` | password | With `--issue-node-identity`: the password of the node's certificate file, when it is not `Signer.ClientCertificatePassword`. |
-| `--apply` | path to the node's `config.yaml` | With `--issue-node-identity`: writes the result into the configuration files instead of printing it. It does nothing when everything is already in place. |
+| `--client-password` | password | With `--issue-node-identity` or `--rekey-identity`: the password of the node's certificate file, when it is not `Signer.ClientCertificatePassword`. |
+| `--apply` | path to the node's `config.yaml` | With `--issue-node-identity`: writes the result into the configuration files instead of printing it. It does nothing when everything is already in place. Required with `--rekey-identity`. |
+| `--rekey-identity` | `prepare`, `promote` or `finish` | Replaces the channel identity in three steps, restarting both processes after each, without a moment in which either refuses the other. Each step repeated changes nothing; a step out of order is refused. |
+| `--identity-key` | `ecdsa-p256` or `ecdsa-p384` | With `--init-identity` or `--rekey-identity`: the key of the identity CA and its certificates. Nothing else is accepted. |
 | `--force` | — | With `--init-identity`: replaces an existing identity CA, which invalidates every node identity it issued. With `--issue-node-identity --apply`: reissues regardless. |
 | `--migrate-signer-dir` | — | With `--signer-dir`: copies the signer's files of an existing split install into the signer's own directory. It changes nothing under `config/`. |
 | `--journal-head` | — | Prints the head of the signer's issuance journal as one line of JSON. It reads only. |

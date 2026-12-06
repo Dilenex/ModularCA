@@ -274,6 +274,27 @@ not built.
 A system certificate from a very old install that carries the OCSP-signing usage would be
 refused by the signer, which signs no CA certificate with it.
 
+### Re-key of the system signing CA (0.4.7)
+
+From 0.4.7 the system signing CA can also be given a new key (`docs/plans/ca-rekey-design.md`,
+section 9.1): it is re-keyed as a root with no link certificates, never to a Composite ML-DSA
+key, and activation designates the new key the system key. The move happens at the signer's
+next start, before it serves. The same dependencies, after that start:
+
+| What | After a re-key, at the next start |
+|---|---|
+| Keystore file pins and signatures | every file re-signed by the new key (journal keystore first, `ca-certs` last), then every pin moves in one transaction; until then each row authenticates the next pin beside the current one (MAC version 3) and a file signed by either verifies |
+| Instance identifier (`Instance_Id`) | unchanged: stored once, never recomputed |
+| Hub `hello.instanceId` | unchanged |
+| Hub `hello.systemKey` | the new key |
+| Journal checkpoint key block | a new checkpoint key of the new key's family; the next segment records a `CheckpointKeyChanged` signed by both earlier keys, and what was recorded before it stays believed |
+| Wrapped settings and secrets | secrets sealed before keep naming the earlier key, which stays in the keystore and opens them; new seals name the new key |
+| The earlier key | revocation-only; not retired in this version, because sealed secrets keep naming it |
+| Certificates under it | none |
+| A separate signer | completes the move itself at its start; the node needs no change |
+| A restore of an archive from before the designation | the earlier key is the system key again and nothing moves |
+| A restore of an archive taken after activation and before the restart | the next start moves it again |
+
 ## Validity
 
 1 to 50 years. No standard that binds a private PKI caps the validity of a root or an

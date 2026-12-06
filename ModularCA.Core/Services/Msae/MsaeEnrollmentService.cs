@@ -437,10 +437,11 @@ public class MsaeEnrollmentService(
         var stored = await db.Certificates.AsNoTracking().FirstOrDefaultAsync(c => c.SerialNumber == serial);
         if (stored == null)
             throw await RefuseAsync(audit, context.Ca, $"The certificate to renew (serial {serial}) was not issued by this service.");
-        // Issued by this CA under its current certificate or an earlier one over the same key.
+        // Issued by this CA under its current certificate or an earlier one over the same key, or
+        // under a key the CA no longer issues with but keeps in service (none while it has one key).
         if (context.Ca!.CertificateId is Guid caCertificateId
             && (stored.IssuerCertificateId is not Guid storedIssuer
-                || !(await ModularCA.Core.Helpers.IssuerChainResolver.SameKeyScopeAsync(db, caCertificateId)).Contains(storedIssuer)))
+                || !await IssuedUnderAnyInServiceKeyAsync(context.Ca.Id, caCertificateId, storedIssuer)))
             throw await RefuseAsync(audit, context.Ca, $"The certificate to renew (serial {serial}) was not issued by CA '{context.Ca.Label}'.");
         if (stored.Revoked)
             throw await RefuseAsync(audit, context.Ca, $"The certificate to renew (serial {serial}) is revoked.");
@@ -455,6 +456,22 @@ public class MsaeEnrollmentService(
             throw await RefuseAsync(audit, context.Ca, $"The certificate to renew belongs to template {oldTemplate}, not the requested template.");
 
         return stored;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="storedIssuer"/> is in the same-key scope of CA
+    /// <paramref name="caId"/>'s current certificate <paramref name="caCertificateId"/>, or of the
+    /// head of any other key generation of the CA still in service
+    /// (<see cref="ModularCA.Core.Helpers.CaKeyRing.InServiceHeadsAsync"/>).
+    /// </summary>
+    private async Task<bool> IssuedUnderAnyInServiceKeyAsync(Guid caId, Guid caCertificateId, Guid storedIssuer)
+    {
+        if ((await ModularCA.Core.Helpers.IssuerChainResolver.SameKeyScopeAsync(db, caCertificateId)).Contains(storedIssuer))
+            return true;
+        foreach (var head in (await ModularCA.Core.Helpers.CaKeyRing.InServiceHeadsAsync(db, caId)).Where(h => h != caCertificateId))
+            if ((await ModularCA.Core.Helpers.IssuerChainResolver.SameKeyScopeAsync(db, head)).Contains(storedIssuer))
+                return true;
+        return false;
     }
 
     /// <summary>

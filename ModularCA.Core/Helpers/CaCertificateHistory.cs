@@ -52,11 +52,12 @@ public static class CaCertificateHistory
     /// Tells the node's registry of CA certificates the current certificate of every CA whose
     /// certificate was renewed. The keystore files carry the certificate each key was committed
     /// with, so a process that has just started knows a renewed CA by its earlier certificate
-    /// until this runs. Returns how many certificates were registered.
+    /// until this runs. Only certificates the CA signs under (<see cref="CaCertificateEntity.KindPrimary"/>)
+    /// are read. Returns how many certificates were registered.
     /// </summary>
     public static async Task<int> RegisterRenewedAsync(ModularCADbContext db, ModularCA.Shared.Interfaces.IKeystoreCertificates registry, CancellationToken ct = default)
     {
-        var renewed = await (from history in db.CaCertificates.AsNoTracking()
+        var renewed = await (from history in CaKeyRing.PrimaryCertificates(db)
                              join ca in db.CertificateAuthorities.AsNoTracking() on history.CertificateId equals ca.CertificateId
                              join certificate in db.Certificates.AsNoTracking() on history.CertificateId equals certificate.CertificateId
                              where history.SupersededAt == null && history.Origin == CaCertificateEntity.OriginRenewal
@@ -92,6 +93,48 @@ public static class CaCertificateHistory
             if (InitialRow(item.CaId, item.Certificate, created) is not { } row)
                 continue;
             db.CaCertificates.Add(row);
+            added++;
+        }
+        if (added > 0)
+            await db.SaveChangesAsync(ct);
+        return added;
+    }
+
+    /// <summary>
+    /// Gives every X.509 CA that has no <c>CaKeyGenerations</c> row its generation 1
+    /// (<c>docs/plans/ca-rekey-design.md</c>, section 1.6): active, over the key of the CA's current
+    /// certificate, with that certificate as its head and the CA row's helper certificates and
+    /// key storage (<see cref="CaKeyRing.InitialGeneration"/>), dated when the first of the CA's
+    /// certificates over that key became the CA's. The CA's certificates over that key are its certificates by their
+    /// <c>KeyId</c>. The migration cannot write these rows: the key id is a hash of the public key,
+    /// which SQL cannot compute. It adds rows and changes none, can be run again at any time, and
+    /// leaves a CA whose certificate cannot be read for the next run. Returns how many rows were added.
+    /// </summary>
+    public static async Task<int> EnsureGenerationRowsAsync(ModularCADbContext db, CancellationToken ct = default)
+    {
+        if (!CaKeyRing.IsMapped(db))
+            return 0;
+        var missing = await (from ca in db.CertificateAuthorities.IgnoreQueryFilters()
+                             join certificate in db.Certificates on ca.CertificateId equals certificate.CertificateId
+                             where !ca.IsSshCa && !db.CaKeyGenerations.Any(g => g.CertificateAuthorityId == ca.Id)
+                             select new { Ca = ca, Certificate = certificate }).AsNoTracking().ToListAsync(ct);
+        var added = 0;
+        foreach (var item in missing)
+        {
+            // A renewal keeps the key, so the key's own start is its earliest certificate's.
+            var keyId = await db.CaCertificates.AsNoTracking()
+                .Where(h => h.CertificateAuthorityId == item.Ca.Id && h.CertificateId == item.Certificate.CertificateId)
+                .Select(h => h.KeyId)
+                .FirstOrDefaultAsync(ct);
+            var activatedAt = (keyId == null
+                    ? null
+                    : await db.CaCertificates.AsNoTracking()
+                        .Where(h => h.CertificateAuthorityId == item.Ca.Id && h.KeyId == keyId)
+                        .MinAsync(h => (DateTime?)h.ActivatedAt, ct))
+                ?? (item.Certificate.CreatedAt == default ? item.Certificate.NotBefore : item.Certificate.CreatedAt);
+            if (CaKeyRing.InitialGeneration(item.Ca, item.Certificate, activatedAt) is not { } row)
+                continue;
+            db.CaKeyGenerations.Add(row);
             added++;
         }
         if (added > 0)

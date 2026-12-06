@@ -208,7 +208,8 @@ public static class BootstrapCertCreator
     /// <see cref="ModularCA.Shared.Errors.ConfigurationValidationException"/> naming both, rather
     /// than failing on the unique index, as does a label derived from the CA's name that
     /// <see cref="EnsureRootLabelUsable"/> refuses. An explicit <paramref name="label"/> may be reserved.
-    /// A CA created as the default clears the default on every other CA.
+    /// A CA created as the default clears the default on every other CA. The CA's first key
+    /// generation (<see cref="ModularCA.Core.Helpers.CaKeyRing.InitialGeneration"/>) is saved with it.
     /// </summary>
     public static void CreateCertificateAuthority(ModularCADbContext db, CertificateEntity caCertificateEntity,
         string type = "Root", bool isDefault = false, string? label = null, Guid? parentCaId = null, Guid? spaceId = null)
@@ -244,6 +245,9 @@ public static class BootstrapCertCreator
             foreach (var other in db.CertificateAuthorities.Where(c => c.IsDefault).ToList())
                 other.IsDefault = false;
         db.CertificateAuthorities.Add(caEntity);
+        // The CA's first key generation, saved with the CA row.
+        if (ModularCA.Core.Helpers.CaKeyRing.InitialGeneration(caEntity, caCertificateEntity, DateTime.UtcNow) is { } firstKey)
+            db.CaKeyGenerations.Add(firstKey);
         db.SaveChanges();
         Console.WriteLine($"✓ Certificate Authority '{caEntity.Name}' added (Type={caType}, Label={caEntity.Label}, IsDefault={caEntity.IsDefault}).");
     }
@@ -433,7 +437,8 @@ public static class BootstrapCertCreator
 
     /// <summary>
     /// Stores the pre-signed TSA certificate in the database and links it to the CA entity
-    /// via <see cref="CertificateAuthorityEntity.TsaCertificateId"/>.
+    /// via <see cref="CertificateAuthorityEntity.TsaCertificateId"/>, and in the copy its active
+    /// key generation keeps (<see cref="ModularCA.Core.Helpers.CaKeyRing.MirrorActive"/>).
     /// </summary>
     public static void StoreTsaCertificate(
         Org.BouncyCastle.X509.X509Certificate tsaCert,
@@ -447,6 +452,7 @@ public static class BootstrapCertCreator
             "TSA Certificate Profile", caEntity, "1.3.6.1.5.5.7.3.8", "TSA");
 
         caEntity.TsaCertificateId = certEntity.CertificateId;
+        ModularCA.Core.Helpers.CaKeyRing.MirrorActive(db, caEntity);
         db.SaveChanges();
 
         Console.WriteLine($"✓ TSA signer certificate issued (CN={tsaCert.SubjectDN}, SN={certEntity.SerialNumber})");
@@ -521,7 +527,8 @@ public static class BootstrapCertCreator
 
     /// <summary>
     /// Stores the pre-signed OCSP responder certificate in the database and links it to the CA
-    /// entity via <see cref="CertificateAuthorityEntity.OcspResponderCertificateId"/>.
+    /// entity via <see cref="CertificateAuthorityEntity.OcspResponderCertificateId"/>, and in the
+    /// copy its active key generation keeps (<see cref="ModularCA.Core.Helpers.CaKeyRing.MirrorActive"/>).
     /// </summary>
     public static void StoreOcspResponderCertificate(
         Org.BouncyCastle.X509.X509Certificate ocspCert,
@@ -535,6 +542,7 @@ public static class BootstrapCertCreator
             "OCSP Responder Certificate Profile", caEntity, "1.3.6.1.5.5.7.3.9", "OCSP Responder");
 
         caEntity.OcspResponderCertificateId = certEntity.CertificateId;
+        ModularCA.Core.Helpers.CaKeyRing.MirrorActive(db, caEntity);
         db.SaveChanges();
 
         Console.WriteLine($"✓ OCSP responder certificate issued (CN={ocspCert.SubjectDN}, SN={certEntity.SerialNumber})");

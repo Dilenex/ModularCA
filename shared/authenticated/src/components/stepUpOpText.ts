@@ -66,6 +66,7 @@ const TEXT: Record<string, string> = {
     'revoke-ca': 'Revoke a certificate authority',
     'reissue-infrastructure-certs': "Reissue a CA's OCSP or CMP signing certificates",
     'renew-ca-certificate': "Renew a certificate authority's own certificate",
+    'rekey-ca': "Give a certificate authority a new key",
     'update-signing-profile': 'Change a signing profile',
     'delete-signing-profile': 'Delete a signing profile',
     'update-cert-profile': 'Change a certificate profile',

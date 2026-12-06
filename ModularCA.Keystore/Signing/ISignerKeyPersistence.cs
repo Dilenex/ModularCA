@@ -61,4 +61,16 @@ public interface ISignerKeyPersistence
     /// for a write to the file in progress.
     /// </summary>
     string? MoveKeystoreFileAside(string name);
+
+    /// <summary>
+    /// Step B1 of the system key move: gives every keystore's row the next pin
+    /// <paramref name="nextSpkiSha256Hex"/> in one transaction, the pin of every row being
+    /// <paramref name="currentSpkiSha256Hex"/> (<see cref="Services.KeystoreService.DesignateNextSigner"/>).
+    /// The files are signed by the new key at the signer's next start. The default refuses: a
+    /// persistence that keeps no keystore files has no pins to move.
+    /// </summary>
+    /// <param name="currentSpkiSha256Hex">The system key's SPKI SHA-256 now.</param>
+    /// <param name="nextSpkiSha256Hex">The new system key's SPKI SHA-256.</param>
+    Services.NextSignerDesignation DesignateNextSystemKey(string currentSpkiSha256Hex, string nextSpkiSha256Hex)
+        => throw new NotSupportedException("This keystore persistence keeps no keystore files, so no system key can move.");
 }

@@ -134,7 +134,28 @@ public class CrlService : ICrlService
     /// stands in the health answer.
     /// </para>
     /// </remarks>
-    public async Task<string> GenerateCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
+    public Task<string> GenerateCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
+        => GenerateFullCrlAsync(caCertificateId, final: false, cancellationToken);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The CRL is generated as <see cref="GenerateCrlAsync"/> generates one, with three
+    /// differences: its signing context is marked final (<see cref="FinalCrl.Mark"/>), so the
+    /// signer holds it to what a key's last CRL must be and records it as final; its nextUpdate is
+    /// the latest notAfter among the certificates it lists, or the latest <c>ListedUntil</c> of a
+    /// serial revoked without its certificate, whichever is later (the schedule's next run when
+    /// it lists nothing); and it is generated even when the key's CRL schedule is disabled.
+    /// </remarks>
+    public async Task<CrlBlob> GenerateFinalCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
+    {
+        await GenerateFullCrlAsync(caCertificateId, final: true, cancellationToken);
+        _dbContext.ChangeTracker.Clear();
+        return await GetLatestCrlRawAsync(caCertificateId, cancellationToken)
+            ?? throw new InvalidOperationException($"The final CRL of CA certificate {caCertificateId} was signed and is not on record.");
+    }
+
+    /// <summary>The full CRL of <see cref="GenerateCrlAsync"/>, or with <paramref name="final"/> the last CRL of <see cref="GenerateFinalCrlAsync"/>.</summary>
+    private async Task<string> GenerateFullCrlAsync(Guid caCertificateId, bool final, CancellationToken cancellationToken)
     {
         ModularCA.Shared.Modes.InstanceModeGate.ThrowIfRefused(_modeGate, ModularCA.Shared.Modes.ModeOperation.Fact, "Signing a new CRL");
         // A CA whose certificate was renewed has one CRL, kept under its current certificate. A
@@ -144,7 +165,7 @@ public class CrlService : ICrlService
             await _merge.EnsureMergedAsync(caCertificateId, cancellationToken);
         try
         {
-            return await GenerateCrlNumberedAsync(caCertificateId, cancellationToken);
+            return await GenerateCrlNumberedAsync(caCertificateId, final, cancellationToken);
         }
         catch (SigningRefusedException ex) when (_merge != null && ex.Reason == SigningRefusalReason.CrlNotContinuous && !IsNumberBehindJournal(ex))
         {
@@ -155,21 +176,21 @@ public class CrlService : ICrlService
                 throw;
             _logger.LogWarning("The signer refused a CRL for CA certificate {CaId} because it left out revoked serials; {Count} revocation(s) were restored from the signer's journal and the CRL is generated again.",
                 caCertificateId, merged.Merged);
-            return await GenerateCrlNumberedAsync(caCertificateId, cancellationToken);
+            return await GenerateCrlNumberedAsync(caCertificateId, final, cancellationToken);
         }
     }
 
     /// <summary>Generates the CRL, and once more after raising the counters when the signer says its number is behind the journal.</summary>
-    private async Task<string> GenerateCrlNumberedAsync(Guid caCertificateId, CancellationToken cancellationToken)
+    private async Task<string> GenerateCrlNumberedAsync(Guid caCertificateId, bool final, CancellationToken cancellationToken)
     {
         try
         {
-            return await GenerateCrlOnceAsync(caCertificateId, cancellationToken);
+            return await GenerateCrlOnceAsync(caCertificateId, final, cancellationToken);
         }
         catch (SigningRefusedException ex) when (IsNumberBehindJournal(ex))
         {
             await RaiseNumbersPastJournalAsync(caCertificateId, ex, cancellationToken);
-            return await GenerateCrlOnceAsync(caCertificateId, cancellationToken);
+            return await GenerateCrlOnceAsync(caCertificateId, final, cancellationToken);
         }
     }
 
@@ -193,7 +214,8 @@ public class CrlService : ICrlService
             caCertificateId, refusal.Message, raised.Count, floor);
     }
 
-    private async Task<string> GenerateCrlOnceAsync(Guid caCertificateId, CancellationToken cancellationToken)
+    /// <summary>One attempt at the full CRL of <paramref name="caCertificateId"/>; with <paramref name="final"/>, its last CRL (<see cref="GenerateFinalCrlAsync"/>).</summary>
+    private async Task<string> GenerateCrlOnceAsync(Guid caCertificateId, bool final, CancellationToken cancellationToken)
     {
         ModularCA.Shared.Modes.InstanceModeGate.ThrowIfRefused(_modeGate, ModularCA.Shared.Modes.ModeOperation.Fact, "Signing a new CRL");
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -210,6 +232,8 @@ public class CrlService : ICrlService
             throw new InvalidOperationException($"CA certificate {caCertificateId} not found.");
 
         var (caPubKey, caKey, signingContext) = await ResolveCaKeyAsync(ca, cancellationToken);
+        if (final)
+            signingContext = FinalCrl.Mark(signingContext);
 
         // Look up the config by CaCertificateId — not SubjectDN — and
         // reject disabled configs.
@@ -220,7 +244,7 @@ public class CrlService : ICrlService
         if (crlJob == null)
             throw new InvalidOperationException($"No CRL configuration exists for CA certificate {caCertificateId}.");
 
-        if (!crlJob.Enabled)
+        if (!crlJob.Enabled && !final)
         {
             _logger.LogInformation("CRL config {TaskId} for CA {CaId} is disabled; skipping generation.",
                 crlJob.TaskId, caCertificateId);
@@ -274,7 +298,6 @@ public class CrlService : ICrlService
             var crlGen = new X509V2CrlGenerator();
             crlGen.SetIssuerDN(caPubKey.SubjectDN);
             crlGen.SetThisUpdate(now);
-            crlGen.SetNextUpdate(nextUpdate);
 
             // Filter by issuer certificate FK when set, fall back to
             // Issuer-DN match for legacy rows pre-migration. Exclude expired entries per
@@ -318,6 +341,18 @@ public class CrlService : ICrlService
                 AddTombstoneEntry(crlGen, tombstone);
                 revokedCount++;
             }
+
+            // A key's last CRL stands until the last thing it lists has expired.
+            if (final)
+            {
+                var latest = revokedCerts.Select(c => DateTime.SpecifyKind(c.NotAfter, DateTimeKind.Utc))
+                    .Concat(tombstones.Select(t => DateTime.SpecifyKind(t.ListedUntil, DateTimeKind.Utc)))
+                    .DefaultIfEmpty(DateTime.MinValue)
+                    .Max();
+                if (latest > now)
+                    nextUpdate = latest;
+            }
+            crlGen.SetNextUpdate(nextUpdate);
 
             crlGen.AddExtension(X509Extensions.CrlNumber, false, new DerInteger(BigInteger.ValueOf(newCrlNumber)));
 
@@ -413,6 +448,7 @@ public class CrlService : ICrlService
                     NextUpdate = nextUpdate,
                     RevokedCount = revokedCount,
                     IsDelta = false,
+                    IsFinal = final,
                 },
                 certificateAuthorityId: caAuthorityId);
         }
@@ -738,8 +774,9 @@ public class CrlService : ICrlService
     /// without round-tripping through the <c>SubjectDN</c> string (<c>RawCertificate</c> when
     /// present, else its PEM, else the keystore's public copy with the same subject and serial for
     /// legacy rows), together with the reference the
-    /// signer knows the CA key by and the context naming the CA and its space. The key itself is
-    /// never resolved here.
+    /// signer knows the CA key by and the context naming the CA and its space. The CA is the one
+    /// whose row names the certificate, or whose key generation that is no longer active has it
+    /// as its head (<see cref="CaKeyRing.HeadAsync"/>). The key itself is never resolved here.
     /// </summary>
     private async Task<(X509Certificate Cert, KeyRef Key, SigningContext Context)> ResolveCaKeyAsync(CertificateEntity ca, CancellationToken cancellationToken)
     {
@@ -771,14 +808,12 @@ public class CrlService : ICrlService
                 ?? throw new InvalidOperationException($"CA certificate {ca.CertificateId} not found in keystore.");
         }
 
-        var owner = await _dbContext.CertificateAuthorities
-            .AsNoTracking()
-            .Where(c => c.CertificateId == ca.CertificateId)
-            .Select(c => new { c.Id, c.SpaceId })
-            .FirstOrDefaultAsync(cancellationToken)
+        // The CA whose key it is: the one whose row names it (its active key), else the one with a
+        // key generation that is no longer active whose head it is.
+        var owner = await CaKeyRing.HeadAsync(_dbContext, ca.CertificateId, cancellationToken)
             ?? throw new InvalidOperationException($"No certificate authority record names CA certificate {ca.CertificateId}; the signer cannot attribute its key.");
 
-        return (caCert, new KeyRef(ca.CertificateId), SigningContext.ForCa(SignerCaller, SigningPurpose.Crl, owner.Id, owner.SpaceId));
+        return (caCert, new KeyRef(ca.CertificateId), SigningContext.ForCa(SignerCaller, SigningPurpose.Crl, owner.CaId, owner.SpaceId));
     }
 
     /// <summary>
@@ -1008,7 +1043,8 @@ public class CrlService : ICrlService
 
     /// <summary>
     /// Raw-DER variant of <see cref="GetLatestDeltaCrlAsync"/>, matched by configuration like
-    /// <see cref="GetLatestCrlRawAsync"/>.
+    /// <see cref="GetLatestCrlRawAsync"/>. A retired key has none: its last full CRL is final, and
+    /// a delta against an earlier base would only contradict it.
     /// </summary>
     public async Task<CrlBlob?> GetLatestDeltaCrlRawAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
     {
@@ -1018,6 +1054,9 @@ public class CrlService : ICrlService
             .FirstOrDefaultAsync(c => c.CertificateId == caCertificateId, cancellationToken);
 
         if (ca == null)
+            return null;
+        if (CaKeyRing.IsMapped(_dbContext)
+            && await _dbContext.CaKeyGenerations.AsNoTracking().AnyAsync(g => g.HeadCertificateId == caCertificateId && g.State == CaKeyGenerationEntity.StateRetired, cancellationToken))
             return null;
 
         var blob = await _dbContext.Crls

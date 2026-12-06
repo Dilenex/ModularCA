@@ -48,7 +48,8 @@ public class SignerConfig
     /// <summary>
     /// SHA-256 over the signer's server certificate SubjectPublicKeyInfo, hex, as
     /// <c>--issue-node-identity</c> writes it to <c>signer-pin.txt</c>. The node accepts no
-    /// other server certificate, whatever chain it presents.
+    /// other server certificate, whatever chain it presents. Several pins may be given, separated
+    /// by commas: <c>--rekey-identity</c> holds the old and the new one here between its steps.
     /// </summary>
     [Setting(SettingClass.HostLocal, SettingReload.Restart)]
     public string PinnedServerSpki { get; set; } = string.Empty;
@@ -70,7 +71,8 @@ public class SignerConfig
     /// <summary>
     /// SHA-256 over the node's client certificate SubjectPublicKeyInfo, hex, as
     /// <c>--issue-node-identity</c> prints it. The signer refuses every other client at the
-    /// TLS handshake.
+    /// TLS handshake. Several pins may be given, separated by commas: <c>--rekey-identity</c>
+    /// holds the old and the new one here between its steps.
     /// </summary>
     [Setting(SettingClass.SignerLocal, SettingReload.Restart)]
     public string PinnedClientSpki { get; set; } = string.Empty;

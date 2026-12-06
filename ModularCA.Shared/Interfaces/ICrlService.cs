@@ -8,6 +8,16 @@
         Task<string> GenerateCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Generates the last CRL of a CA key a re-key replaced, before the key is retired
+        /// (<c>docs/plans/ca-rekey-design.md</c>, section 6, step 4): a full CRL listing every
+        /// revoked certificate of the key that has not expired, whose nextUpdate is the latest
+        /// notAfter among them, signed under a context the signer records as final. Returns it as
+        /// stored. The default refuses: only the CRL service that signs builds one.
+        /// </summary>
+        Task<CrlBlob> GenerateFinalCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("This CRL service does not sign a key's final CRL.");
+
+        /// <summary>
         /// Generates a delta CRL containing only revocations since the last full CRL.
         /// RFC 5280 §5.2.4 — includes DeltaCRLIndicator extension.
         /// </summary>

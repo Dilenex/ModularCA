@@ -35,9 +35,14 @@ public sealed class TestPortsTests
             var refused = await Assert.ThrowsAnyAsync<SocketException>(() => client.ConnectAsync(IPAddress.Loopback, port));
             Assert.Equal(SocketError.ConnectionRefused, refused.SocketErrorCode);
 
-            var second = new TcpListener(IPAddress.Loopback, port);
-            var taken = Assert.ThrowsAny<SocketException>(second.Start);
-            Assert.True(TestPorts.IsAddressInUse(taken), taken.SocketErrorCode.ToString());
+            // Only Windows is held to this: on Linux a port that is bound and not listening can
+            // be bound again (seen on the CI runner), and nothing a test does relies on it there.
+            if (OperatingSystem.IsWindows())
+            {
+                var second = new TcpListener(IPAddress.Loopback, port);
+                var taken = Assert.ThrowsAny<SocketException>(second.Start);
+                Assert.True(TestPorts.IsAddressInUse(taken), taken.SocketErrorCode.ToString());
+            }
         }
 
         // Released: it can be bound again.

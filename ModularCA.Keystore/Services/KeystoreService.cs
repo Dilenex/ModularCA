@@ -23,9 +23,10 @@ namespace ModularCA.Keystore.Services;
 
 /// <summary>
 /// Manages encrypted keystore files including creation, saving, re-encryption, loading, and signature verification.
-/// Uses a single system CA signer for all keystore signatures.
+/// Uses a single system CA signer for all keystore signatures, and while the system key moves to
+/// a new key, the move itself (<c>KeystoreService.SystemKeyMove.cs</c>).
 /// </summary>
-public class KeystoreService : IDisposable
+public partial class KeystoreService : IDisposable
 {
     private readonly List<AddKeystoreEntry> _entries = new();
     private readonly string _keystorePath;
@@ -449,7 +450,7 @@ public class KeystoreService : IDisposable
         var row = VerifyKeystoreRow(db, keystoreName, secondary);
         var keystore = KeystoreFileParser.Parse(keystorePath);
         RequireNoRollback(row, keystore, keystoreName);
-        VerifyFileSignature(keystore, db, row.Pin);
+        var filePin = VerifyFileSignatureUnderRow(keystore, db, row);
         var mainBytes = LoadMainPassphraseBytes(db, keystoreName, secondary);
         byte[]? key = null;
         try
@@ -460,7 +461,7 @@ public class KeystoreService : IDisposable
             for (int i = 0; i < keystore.Entries.Count; i++)
             {
                 var entry = keystore.Entries[i];
-                DecryptAndVerifyEntry(keystore.FormatVersion, i, entry, key, db, row.Pin, decrypted =>
+                DecryptAndVerifyEntry(keystore.FormatVersion, i, entry, key, db, filePin, decrypted =>
                 {
                     verified.Add(convert(decrypted));
                 });
@@ -644,11 +645,12 @@ public class KeystoreService : IDisposable
         => VerifyKeystoreRow(db, keystoreName, secondaryPassphrase).Pin;
 
     /// <summary>
-    /// A keystore row whose pin MAC has verified: the pin, which MAC version it carried, and the
-    /// entry count it records. The count is authenticated only under version 2, so it is null for
-    /// a version 1 row.
+    /// A keystore row whose pin MAC has verified: the pin, which MAC version it carried, the
+    /// entry count it records and the next pin while the system key moves. The count is
+    /// authenticated only from version 2, so it is null for a version 1 row; the next pin only
+    /// under version 3, so it is null otherwise.
     /// </summary>
-    private sealed record VerifiedKeystoreRow(string Pin, int MacVersion, int? EntryCount);
+    private sealed record VerifiedKeystoreRow(string Pin, int MacVersion, int? EntryCount, string? NextPin = null);
 
     /// <summary>
     /// Reads the keystore's <c>Keystores</c> row and verifies its pin MAC under
@@ -663,7 +665,21 @@ public class KeystoreService : IDisposable
         var version = PinMacVersion(row!, secondary);
         if (version == 0)
             ThrowPinMacMismatch(db, keystoreName, secondary);
-        return new VerifiedKeystoreRow(row!.SigningCaSpkiSha256!, version, version >= 2 ? row.EntryCount : null);
+        return new VerifiedKeystoreRow(row!.SigningCaSpkiSha256!, version, version >= 2 ? row.EntryCount : null,
+            version == 3 ? row.NextSigningCaSpkiSha256!.ToLowerInvariant() : null);
+    }
+
+    /// <summary>
+    /// Verifies a file's signature against its verified row and returns the pin it verified
+    /// under, for the entry signatures: the current pin, or, while the system key moves, the next
+    /// one (<see cref="VerifiedKeystoreRow.NextPin"/>). A file signed by neither is refused.
+    /// </summary>
+    private static string VerifyFileSignatureUnderRow(KeystoreFile keystore, ModularCADbContext db, VerifiedKeystoreRow row)
+    {
+        if (row.NextPin != null && FindValidSigner(FileSignatureInput(keystore), keystore.FileSignature!, db, row.NextPin) != null)
+            return row.NextPin;
+        VerifyFileSignature(keystore, db, row.Pin);
+        return row.Pin;
     }
 
     /// <summary>
@@ -685,8 +701,9 @@ public class KeystoreService : IDisposable
     /// <summary>
     /// Verifies a parsed keystore file against its row, as every load does before anything is
     /// decrypted: the pin MAC under <paramref name="secondaryPassphrase"/>, the entry count
-    /// (<see cref="RequireNoRollback"/>) and the file signature against the pin. Returns the
-    /// pin, for the entry signatures. Rewrites nothing, so the break-glass Unlocker and a restore
+    /// (<see cref="RequireNoRollback"/>) and the file signature against the pin, or, while the
+    /// system key moves, against the authenticated next pin. Returns the pin the file verified
+    /// under, for the entry signatures. Rewrites nothing, so the break-glass Unlocker and a restore
     /// can use it on a database they must not change. Throws <see cref="SecurityException"/> for
     /// a row or file that does not verify, and <see cref="CryptographicException"/> for a
     /// secondary passphrase that does not open the row.
@@ -700,8 +717,7 @@ public class KeystoreService : IDisposable
         ArgumentNullException.ThrowIfNull(keystore);
         var row = VerifyKeystoreRow(db, keystoreName, secondaryPassphrase);
         RequireNoRollback(row, keystore, keystoreName);
-        VerifyFileSignature(keystore, db, row.Pin);
-        return row.Pin;
+        return VerifyFileSignatureUnderRow(keystore, db, row);
     }
 
     /// <summary>
@@ -1000,6 +1016,12 @@ public class KeystoreService : IDisposable
     /// <summary>Domain tag of the version 2 MAC: the HKDF info of its key, and the first field of what it covers.</summary>
     private const string KeystoreRowMacV2DomainTag = "ModularCA:KeystoreRowMac:v2";
 
+    /// <summary>The first byte of a version 3 pin MAC, the one a row carries while it has a next pin.</summary>
+    public const byte PinMacV3Prefix = 0x03;
+
+    /// <summary>Domain tag of the version 3 MAC, as <see cref="KeystoreRowMacV2DomainTag"/> is of version 2.</summary>
+    private const string KeystoreRowMacV3DomainTag = "ModularCA:KeystoreRowMac:v3";
+
     /// <summary>
     /// The version 2 pin MAC that every writer stores in <c>SigningCaSpkiSha256Mac</c>:
     /// <c>0x02 || HMAC-SHA256(k, m)</c>, 33 bytes, where <c>k</c> is HKDF-SHA256 over the secondary
@@ -1013,6 +1035,10 @@ public class KeystoreService : IDisposable
     /// </list>
     /// A row that changes any of these must be sealed again. The length and the prefix tell the
     /// versions apart (<see cref="PinMacVersion"/>); no column says which one a row carries.
+    /// A row with a next pin (<c>NextSigningCaSpkiSha256</c>, while the system key moves) gets
+    /// version 3 instead: <c>0x03 || HMAC</c> under a key and tag of its own
+    /// (<c>"ModularCA:KeystoreRowMac:v3"</c>), covering the same fields and then the lowercase hex
+    /// next pin. A row without one gets exactly the version 2 MAC.
     /// </summary>
     /// <param name="row">The row as it is to be stored; its pin and entry count must be set.</param>
     /// <param name="secondary">The keystore's secondary passphrase.</param>
@@ -1023,6 +1049,8 @@ public class KeystoreService : IDisposable
             throw new ArgumentException("A keystore row is sealed only with its pin set.", nameof(row));
         if (row.EntryCount is not int entryCount)
             throw new ArgumentException("A keystore row is sealed only with its entry count set.", nameof(row));
+        var next = string.IsNullOrEmpty(row.NextSigningCaSpkiSha256) ? null : row.NextSigningCaSpkiSha256.ToLowerInvariant();
+        var tag = next == null ? KeystoreRowMacV2DomainTag : KeystoreRowMacV3DomainTag;
 
         using var ms = new MemoryStream();
         void Field(byte[] bytes)
@@ -1038,7 +1066,7 @@ public class KeystoreService : IDisposable
             System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(buffer, value);
             ms.Write(buffer);
         }
-        Field(Encoding.ASCII.GetBytes(KeystoreRowMacV2DomainTag));
+        Field(Encoding.ASCII.GetBytes(tag));
         Field(Encoding.UTF8.GetBytes(row.Name ?? string.Empty));
         Field(Encoding.ASCII.GetBytes(row.SigningCaSpkiSha256.ToLowerInvariant()));
         Int(entryCount);
@@ -1047,14 +1075,16 @@ public class KeystoreService : IDisposable
         Int(row.ScryptR);
         Int(row.ScryptP);
         Field(SHA256.HashData(row.Passblob ?? Array.Empty<byte>()));
+        if (next != null)
+            Field(Encoding.ASCII.GetBytes(next));
 
         var secBytes = Encoding.UTF8.GetBytes(secondary ?? string.Empty);
         byte[]? key = null;
         try
         {
-            key = HKDF.DeriveKey(HashAlgorithmName.SHA256, secBytes, 32, Array.Empty<byte>(), Encoding.ASCII.GetBytes(KeystoreRowMacV2DomainTag));
+            key = HKDF.DeriveKey(HashAlgorithmName.SHA256, secBytes, 32, Array.Empty<byte>(), Encoding.ASCII.GetBytes(tag));
             var mac = new byte[1 + 32];
-            mac[0] = PinMacV2Prefix;
+            mac[0] = next == null ? PinMacV2Prefix : PinMacV3Prefix;
             HMACSHA256.HashData(key, ms.ToArray()).CopyTo(mac, 1);
             return mac;
         }
@@ -1067,27 +1097,33 @@ public class KeystoreService : IDisposable
 
     /// <summary>
     /// Which pin MAC version <paramref name="row"/> carries and verifies under
-    /// <paramref name="secondary"/>: 1 or 2, or 0 when it does not match. 32 bytes is a version 1
+    /// <paramref name="secondary"/>: 1, 2 or 3, or 0 when it does not match. 32 bytes is a version 1
     /// MAC (<see cref="ComputeLegacySpkiPinMac"/>), 33 bytes starting with
-    /// <see cref="PinMacV2Prefix"/> a version 2 one (<see cref="ComputeKeystoreRowMac"/>); any
-    /// other form is a <see cref="SecurityException"/>. The row's pin and MAC must be set.
+    /// <see cref="PinMacV2Prefix"/> a version 2 one and with <see cref="PinMacV3Prefix"/> a
+    /// version 3 one (<see cref="ComputeKeystoreRowMac"/>); any other form is a
+    /// <see cref="SecurityException"/>. A next pin counts only under version 3: a row that
+    /// carries one under an earlier MAC does not match, and neither does a version 3 MAC on a row
+    /// without one. The row's pin and MAC must be set.
     /// </summary>
     private static int PinMacVersion(ModularCA.Shared.Entities.KeystoreEntryEntity row, string secondary)
     {
         var stored = row.SigningCaSpkiSha256Mac!;
+        var hasNext = !string.IsNullOrEmpty(row.NextSigningCaSpkiSha256);
         byte[] expected;
         int version;
         if (stored.Length == 32)
         {
+            if (hasNext)
+                return 0;
             expected = ComputeLegacySpkiPinMac(row.SigningCaSpkiSha256!, secondary);
             version = 1;
         }
-        else if (stored.Length == 33 && stored[0] == PinMacV2Prefix)
+        else if (stored.Length == 33 && (stored[0] == PinMacV2Prefix || stored[0] == PinMacV3Prefix))
         {
-            if (row.EntryCount == null)
-                return 0; // a version 2 MAC covers the count; a row that lost it was altered
+            version = stored[0] == PinMacV2Prefix ? 2 : 3;
+            if (row.EntryCount == null || hasNext != (version == 3))
+                return 0; // the MAC covers the count, and version 3 exactly the next pin; a row that differs was altered
             expected = ComputeKeystoreRowMac(row, secondary);
-            version = 2;
         }
         else
         {
@@ -1434,6 +1470,7 @@ public class KeystoreService : IDisposable
 
                 row.SigningCaSpkiSha256 = spkiHex;
                 row.EntryCount = keystore.Entries.Count;
+                row.NextSigningCaSpkiSha256 = null;
                 row.SigningCaSpkiSha256Mac = ComputeKeystoreRowMac(row, secondary);
                 report.Backfilled.Add($"{row.Name} -> {spkiHex} (signed by {signer.SubjectDN}; {keystore.Entries.Count} entries verified; MAC written)");
             }
@@ -1845,7 +1882,10 @@ public class KeystoreService : IDisposable
     /// security policy's scrypt cost (<see cref="ApplySecurityPolicyScrypt"/>, which refuses a
     /// stored N that is not a power of two before anything is written). The pin and its MAC must
     /// exist and verify (<see cref="LoadVerifiedPinnedSpki"/>), and with
-    /// <paramref name="requiredSignerSpkiSha256Hex"/> the pin must be that signer.
+    /// <paramref name="requiredSignerSpkiSha256Hex"/> the pin must be that signer. With
+    /// <paramref name="toNextPin"/> the existing file is verified under the current pin and the
+    /// new one is written by the row's authenticated next pin, which must be
+    /// <paramref name="requiredSignerSpkiSha256Hex"/> (<see cref="ResignForNextSigner"/>).
     /// </summary>
     private static KeystoreSaveResult AppendEntriesInner(
         string keystorePath,
@@ -1854,7 +1894,8 @@ public class KeystoreService : IDisposable
         IReadOnlyCollection<byte[]> newPayloads,
         AsymmetricKeyParameter signer,
         ModularCADbContext db,
-        string? requiredSignerSpkiSha256Hex = null)
+        string? requiredSignerSpkiSha256Hex = null,
+        bool toNextPin = false)
     {
         {
             // Load existing keystore. Verify the SPKI-pin MAC
@@ -1862,8 +1903,16 @@ public class KeystoreService : IDisposable
             var secondary = KeystoreYamlLoader.LoadSecondaryPassphrase(yamlPath, keystoreName);
             var verifiedRow = VerifyKeystoreRow(db, keystoreName, secondary);
             var pinnedSpki = verifiedRow.Pin;
+            var writtenPin = pinnedSpki;
+            if (toNextPin)
+            {
+                if (verifiedRow.NextPin == null || !string.Equals(verifiedRow.NextPin, requiredSignerSpkiSha256Hex, StringComparison.OrdinalIgnoreCase))
+                    throw new SecurityException(
+                        $"Keystore '{keystoreName}' has no next pin for the key offered to re-sign it, so it is not moving to that key. Nothing was written.");
+                writtenPin = verifiedRow.NextPin;
+            }
             // Re-signing with another key than the pinned one would leave a file that no longer loads.
-            if (requiredSignerSpkiSha256Hex != null && !string.Equals(pinnedSpki, requiredSignerSpkiSha256Hex, StringComparison.OrdinalIgnoreCase))
+            else if (requiredSignerSpkiSha256Hex != null && !string.Equals(pinnedSpki, requiredSignerSpkiSha256Hex, StringComparison.OrdinalIgnoreCase))
                 throw new SecurityException(
                     $"Keystore '{keystoreName}' is pinned to another signer than the one offered to re-sign it. Nothing was written.");
             var keystore = KeystoreFileParser.Parse(keystorePath);
@@ -1913,7 +1962,7 @@ public class KeystoreService : IDisposable
                 // Sanity-check the freshly written file — if it doesn't parse,
                 // the previous content is still available at {path}.bak and callers can recover.
                 var verify = KeystoreFileParser.Parse(keystorePath);
-                VerifyFileSignature(verify, db, pinnedSpki);
+                VerifyFileSignature(verify, db, writtenPin);
                 // The row records the new count only after the file verified, so a stop in
                 // between leaves a count behind the file, which the next load catches up.
                 SealRow(db, keystoreName, secondary, verify.Entries.Count);

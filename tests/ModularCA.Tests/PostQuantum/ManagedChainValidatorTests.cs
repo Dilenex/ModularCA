@@ -346,6 +346,55 @@ public sealed class ManagedChainValidatorTests(ITestOutputHelper output)
     }
 
     /// <summary>
+    /// A root re-keyed from a classical key to ML-DSA (RFC 4210 section 4.4): OldWithOld,
+    /// NewWithNew and the two self-issued links. A leaf under each key is accepted with either
+    /// root certificate as the anchor when the link is in the pool, and not without it. The links
+    /// are not counted against the root's path length of 1, and the root's name constraints,
+    /// repeated in the link, still bind the leaf.
+    /// </summary>
+    [Fact]
+    public void A_rekeyed_roots_four_certificates_serve_either_anchor_through_a_self_issued_link()
+    {
+        var oldKeys = Key("root");
+        var newKeys = ChainForge.Keys(Pq.MlDsa65, "root-new");
+        CertSpec RootSpec() => Ca("Rekeyed Root", s => { s.PathLength = 1; s.Permitted.Add(ChainForge.Subtree("DNS:example.test")); });
+        var oldWithOld = SelfSigned(RootSpec(), oldKeys);
+        var newWithNew = SelfSigned(RootSpec(), newKeys);
+        var newWithOld = Under(oldWithOld, oldKeys, RootSpec(), newKeys);
+        var oldWithNew = Under(newWithNew, newKeys, RootSpec(), oldKeys);
+        Assert.Equal(newWithOld.SubjectDN.ToString(), newWithOld.IssuerDN.ToString());
+
+        var newIssuingKeys = Key("issuing");
+        var newIssuing = Under(newWithNew, newKeys, Ca("Rekeyed Issuing", s => s.PathLength = 0), newIssuingKeys);
+        var newLeaf = Under(newIssuing, newIssuingKeys, End("device-new", s => s.Sans.Add(ChainForge.Dns("new.example.test"))), Key("leaf"));
+        var oldIssuingKeys = Key("other");
+        var oldIssuing = Under(oldWithOld, oldKeys, Ca("Rekeyed Issuing", s => s.PathLength = 0), oldIssuingKeys);
+        var oldLeaf = Under(oldIssuing, oldIssuingKeys, End("device-old", s => s.Sans.Add(ChainForge.Dns("old.example.test"))), Key("leaf"));
+
+        Assert.True(Validate(newLeaf, newWithNew, newIssuing).IsValid);
+        var bridged = Validate(newLeaf, oldWithOld, newIssuing, newWithOld, oldWithNew, newWithNew);
+        Assert.True(bridged.IsValid, bridged.Reason);
+        Assert.Equal(new[] { newLeaf, newIssuing, newWithOld, oldWithOld }, bridged.Path);
+        AssertRefused(Validate(newLeaf, oldWithOld, newIssuing), "does not verify");
+
+        Assert.True(Validate(oldLeaf, oldWithOld, oldIssuing).IsValid);
+        var back = Validate(oldLeaf, newWithNew, oldIssuing, oldWithNew, newWithOld, oldWithOld);
+        Assert.True(back.IsValid, back.Reason);
+        Assert.Equal(new[] { oldLeaf, oldIssuing, oldWithNew, newWithNew }, back.Path);
+        Assert.False(Validate(oldLeaf, newWithNew, oldIssuing).IsValid);
+
+        // The same links under another name are counted: the root's path length of 1 is exceeded.
+        var renamed = Under(oldWithOld, oldKeys, Ca("Rekeyed Second", s => s.PathLength = 1), newKeys);
+        var underRenamed = Under(renamed, newKeys, Ca("Rekeyed Issuing", s => s.PathLength = 0), newIssuingKeys);
+        var leafOfRenamed = Under(underRenamed, newIssuingKeys, End("device-new", s => s.Sans.Add(ChainForge.Dns("new.example.test"))), Key("leaf"));
+        AssertRefused(Validate(leafOfRenamed, oldWithOld, underRenamed, renamed), "pathLenConstraint");
+
+        var outside = Under(newIssuing, newIssuingKeys, End("device-out", s => s.Sans.Add(ChainForge.Dns("host.elsewhere.test"))), Key("leaf"));
+        Assert.False(Validate(outside, oldWithOld, newIssuing, newWithOld).IsValid);
+        Assert.False(Validate(outside, newWithNew, newIssuing).IsValid);
+    }
+
+    /// <summary>
     /// The path ends at the anchor certificate itself. A self-signed certificate with the anchor's
     /// name and another key, offered as an intermediate, does not stand in for it, with key
     /// identifiers in the certificates and without.

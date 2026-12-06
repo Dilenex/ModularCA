@@ -285,7 +285,53 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
                 </div>
             )}
 
-            {params && family === 'CaCreation' && ceremony?.operationType !== 'RenewCaCertificate' && (
+            {params && ceremony?.operationType === 'RekeyCa' && (
+                <div>
+                    <span className="text-xs font-semibold text-ink-muted">CA Re-key</span>
+                    <DetailField label="CA" value={param(params, 'caName') || '-'} />
+                    <DetailField label="CA ID" value={param(params, 'caId') || '-'} mono />
+                    <DetailField label="Current Certificate (Serial)" value={param(params, 'currentSerialNumber') || '-'} mono />
+                    <DetailField label="New Key" value={`${algorithmDisplay(param(params, 'keyAlgorithm')) || '-'}${param(params, 'keySize') ? ` (${param(params, 'keySize')})` : ''}`} />
+                    <DetailField label="New Certificate Valid Until" value={param(params, 'notAfter') ? String(param(params, 'notAfter')).replace('T', ' ').replace(/\.\d+/, '') : '-'} />
+                    <DetailField label="On Execute" value={param(params, 'activateOnExecute') ? 'Staged and made active at once' : 'Staged; activated later from the CA'} />
+                    <p className="mt-1 text-xs text-ink-muted">
+                        The parent CA certifies a new key for this CA with its current subject and extensions. Until the new key is activated the CA issues with its earlier key; after that the earlier key signs revocation for what it issued and nothing new.
+                    </p>
+                </div>
+            )}
+
+            {params && ceremony?.operationType === 'RetireCaKey' && (
+                <div>
+                    <span className="text-xs font-semibold text-ink-muted">CA Key Retirement</span>
+                    <DetailField label="CA" value={param(params, 'caName') || '-'} />
+                    <DetailField label="CA ID" value={param(params, 'caId') || '-'} mono />
+                    <DetailField label="Key Generation" value={param(params, 'generation') || '-'} />
+                    <DetailField label="Key ID" value={param(params, 'keyId') || '-'} mono />
+                    <DetailField label="Certificate (Serial)" value={param(params, 'headSerialNumber') || '-'} mono />
+                    <DetailField label="Certificates Still Valid" value={String(param(params, 'stillValid') ?? 0)} />
+                    <p className="mt-1 text-xs text-crit">
+                        Irreversible. The certificates this key issued that are still valid are revoked, it signs its last CRL, and then it signs nothing ever again. Their status can no longer change.
+                    </p>
+                </div>
+            )}
+
+            {params && ceremony?.operationType === 'CrossCertifyCa' && (
+                <div>
+                    <span className="text-xs font-semibold text-ink-muted">Cross-certification</span>
+                    <DetailField label="Root Certified" value={param(params, 'subjectCaName') || '-'} />
+                    <DetailField label="Its Certificate (Serial)" value={param(params, 'subjectSerialNumber') || '-'} mono />
+                    <DetailField label="Root Signing" value={param(params, 'issuerCaName') || '-'} />
+                    <DetailField label="Its Certificate (Serial)" value={param(params, 'issuerSerialNumber') || '-'} mono />
+                    <DetailField label="Path Length" value={String(param(params, 'subjectPathLength') ?? '-')} />
+                    <DetailField label="Both Directions" value={param(params, 'reverse') ? `Yes; the reverse has path length ${String(param(params, 'issuerPathLength') ?? '-')}` : 'No'} />
+                    <DetailField label="Valid Until" value={param(params, 'notAfter') ? String(param(params, 'notAfter')).replace('T', ' ').replace(/\.\d+/, '') : '-'} />
+                    <p className="mt-1 text-xs text-ink-muted">
+                        Each root's active key certifies the other's, so clients that trust one root accept what the other issues. The signer signs only these roots, these certificates, this path length and this end of validity.
+                    </p>
+                </div>
+            )}
+
+            {params && family === 'CaCreation' && ceremony?.operationType !== 'RenewCaCertificate' && ceremony?.operationType !== 'RekeyCa' && ceremony?.operationType !== 'RetireCaKey' && ceremony?.operationType !== 'CrossCertifyCa' && (
                 <div>
                     <span className="text-xs font-semibold text-ink-muted">CA Parameters</span>
                     <DetailField label="Common Name" value={params.subjectCN || params.SubjectCN || '-'} />
@@ -450,6 +496,12 @@ const Ceremonies: React.FC = () => {
                     <p className="mt-2">
                         {ceremony.operationType === 'RenewCaCertificate'
                             ? 'This signs the CA’s new certificate over its existing key now. The earlier certificate stays valid and is not revoked. It cannot be re-run; a mistake means a new ceremony.'
+                            : ceremony.operationType === 'RekeyCa'
+                            ? 'This generates the CA’s new key and has its parent certify it now. A ceremony that stops part way can be executed again; once executed, a mistake means aborting the re-key and a new ceremony.'
+                            : ceremony.operationType === 'CrossCertifyCa'
+                            ? 'This has each root certify the other’s key now. A ceremony that stops part way can be executed again and signs no direction twice; a mistake means withdrawing the cross-certificate.'
+                            : ceremony.operationType === 'RetireCaKey'
+                            ? 'This revokes what the key issued that is still valid, signs its last CRL and retires it now. It is not undone; a ceremony that stops part way can be executed again.'
                             : isCa
                             ? 'This generates the CA’s key pair now. It cannot be re-run; a mistake means a new ceremony.'
                             : 'This applies the approved change now. It cannot be re-run; a mistake means a new ceremony.'}

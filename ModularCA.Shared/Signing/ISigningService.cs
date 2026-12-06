@@ -17,6 +17,14 @@ namespace ModularCA.Shared.Signing;
 /// CA's scope requires a key ceremony an approved <c>RenewCaCertificate</c> ceremony must name
 /// that CA, its current certificate and that expiry;
 /// </item>
+/// <item>
+/// a parent CA's active key signs, under <see cref="SigningPurpose.CaRekey"/> and nothing else
+/// under it, the certificate that gives its child a new key: a key the signer generated for that
+/// re-key (<see cref="KeySpec.RekeyUsage"/>) and still holds uncommitted, with the child's subject
+/// and extensions; <see cref="ActivateCaKeyAsync"/> makes that key the child's active key and its
+/// earlier key revocation-only, after which the earlier key signs CRLs, OCSP answers and an OCSP
+/// responder's certificate for what it issued, and nothing else;
+/// </item>
 /// <item>a delegated OCSP responder key signs OCSP responses for its own CA only;</item>
 /// <item>the TSA key signs timestamp tokens for its own CA only;</item>
 /// <item>a CMP protection key signs CMP responses for its own CA only;</item>
@@ -419,10 +427,59 @@ public interface ISigningService
     /// Retires a key: it is no longer available to sign with. For a generated key that was not
     /// committed this discards it, which is the undo of a ceremony that failed after generating
     /// it. Allowed only under a ceremony or infrastructure context, and for a generated SSH CA
-    /// key only under a ceremony context at instance scope.
+    /// key only under a ceremony context at instance scope. A committed CA key of a re-key that
+    /// was never activated (its key generation staged) is abandoned, under a ceremony context
+    /// naming its CA: the signer records that and the key signs nothing from then on. The committed
+    /// key of a CA that a re-key replaced (its generation revocation-only) is retired under a
+    /// ceremony context naming its CA, under the <c>RetireCaKey</c> ceremony for that generation and
+    /// key or the scope's waiver, once the key's newest CRL is its final one (<see cref="FinalCrl"/>):
+    /// the signer records the retirement with that CRL's number and refuses the key for everything
+    /// after. Either key stays in the keystore file, which has no removal.
     /// </summary>
-    /// <exception cref="SigningRefusedException">The key is unknown, the context is not a ceremony or infrastructure context, or the key is committed and cannot be retired.</exception>
+    /// <exception cref="SigningRefusedException">The key is unknown, the context is not a ceremony or infrastructure context, the key is committed and cannot be retired, or a retirement's ceremony or final CRL is missing.</exception>
     Task RetireKeyAsync(KeyRef key, SigningContext context, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Makes the staged key of a re-key the CA's active key, and the key that was active
+    /// revocation-only (<c>docs/plans/ca-rekey-design.md</c>, section 2.3, R3 step 1). The signer
+    /// checks that <paramref name="newKey"/> is the head certificate of the CA's staged key
+    /// generation and a key it holds, that the CA's active key is the one its row names, and the
+    /// ceremony: the approved or executed <c>RekeyCa</c> ceremony that staged the key, or the
+    /// scope's waiver. It records both changes in its journal before it answers, and from then on
+    /// refuses the earlier key for every certificate but an OCSP responder's. Calling it again
+    /// once the change is made succeeds and records nothing more, so a node that stopped before
+    /// recording the change can complete it.
+    /// </summary>
+    /// <param name="newKey">The head certificate of the staged key generation.</param>
+    /// <param name="context">Purpose <see cref="SigningPurpose.Ceremony"/>, naming the CA and, when one staged the key, the ceremony.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <remarks>The default refuses as a signer that predates the call does; a signer that holds keys overrides it.</remarks>
+    /// <exception cref="SigningRefusedException">As the summary says, or the signer in use predates the call (<see cref="SigningRefusalReason.OperationUnsupported"/>).</exception>
+    Task ActivateCaKeyAsync(KeyRef newKey, SigningContext context, CancellationToken cancellationToken = default)
+        => Task.FromException(new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
+            "This signer activates no re-keyed CA key: it predates CA re-key. Upgrade the signer first."));
+
+    /// <summary>
+    /// Designates the system signing CA's new active key as the system key
+    /// (<c>docs/plans/ca-rekey-design.md</c>, section 9.1 B): the key that signs the keystore
+    /// files, the journal's key block and, from then on, new sealed secrets. The signer checks
+    /// that <paramref name="newKey"/> is the head of the system signing CA's active key generation,
+    /// recorded active in its journal, that the key pinned now is an earlier key of the same CA,
+    /// that both are software keys it holds, that the instance identifier is stored, and that its
+    /// journal can take a record and holds no key change back for a restore marker. It records
+    /// the designation in its journal (a key operation, op 6), then gives every keystore row the
+    /// new key as its next pin in one transaction; the files are signed by the new key and the
+    /// pin promoted at the signer's next start, before it serves. Calling it again changes
+    /// nothing and says so.
+    /// </summary>
+    /// <param name="newKey">The head certificate of the system signing CA's active key generation.</param>
+    /// <param name="context">Purpose <see cref="SigningPurpose.Ceremony"/>, naming the system signing CA.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <remarks>The default refuses as a signer that predates the call does; a signer that holds keys overrides it.</remarks>
+    /// <exception cref="SigningRefusedException">As the summary says, or the signer in use predates the call (<see cref="SigningRefusalReason.OperationUnsupported"/>).</exception>
+    Task<SystemKeyDesignationOutcome> DesignateSystemKeyAsync(KeyRef newKey, SigningContext context, CancellationToken cancellationToken = default)
+        => Task.FromException<SystemKeyDesignationOutcome>(new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
+            "This signer moves no system key: it predates the system signing CA's re-key. Upgrade the signer first."));
 
     /// <summary>
     /// Reports whether the signer is unlocked, how many keys it holds and which backend holds them.

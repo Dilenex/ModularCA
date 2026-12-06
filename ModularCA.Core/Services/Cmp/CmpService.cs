@@ -210,6 +210,15 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         public X509Certificate? SignerIssuerCert { get; set; }
 
         /// <summary>
+        /// The certificates the addressed CA's served chain carries above the CA's own
+        /// (<see cref="ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync"/>): its parents
+        /// up to the root and the root's one bridge, a re-key link or a cross-certificate turned on.
+        /// Attached to <c>extraCerts</c> of a signed response after the signer and the CA, as EST
+        /// <c>cacerts</c> and enrollment chains carry them. Empty when no CA was addressed.
+        /// </summary>
+        public List<X509Certificate> ChainCerts { get; set; } = [];
+
+        /// <summary>
         /// SANs held by the signing certificate, in <c>TYPE:value</c> form, for signature-protected
         /// requests. What a request may ask for is bounded by these.
         /// </summary>
@@ -287,6 +296,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         var (caCert, caKey, signerIssuer) = await ResolveSignerForCaAsync(context)
             ?? throw new InvalidOperationException("No CA signer available for CMP.");
         reqCtx.SignerIssuerCert = signerIssuer;
+        reqCtx.ChainCerts = await ChainAboveCaAsync(context.Ca);
 
         PkiMessage request;
         try
@@ -1963,6 +1973,11 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         // needs to verify).
         if (reqCtx.SignerIssuerCert != null)
             builder.AddCmpCertificate(reqCtx.SignerIssuerCert);
+        // The rest of the CA's served chain, its bridge included, so a client that trusts the
+        // root under either key (or the other root of a cross-certification) builds the path.
+        foreach (var above in reqCtx.ChainCerts)
+            if (!above.Equals(caCert) && !above.Equals(reqCtx.SignerIssuerCert))
+                builder.AddCmpCertificate(above);
 
         // Sign through the signer with the algorithm the signing key's type calls for
         var sigAlg = CertificateUtil.NormalizeSigAlgName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(KeyCodec.PublicKeyOf(caCert)));
@@ -1970,6 +1985,30 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         var protectedMsg = builder.Build(sigFactory);
 
         return protectedMsg.ToAsn1Message().GetDerEncoded();
+    }
+
+    /// <summary>
+    /// The certificates above <paramref name="ca"/>'s own in the chain served for it
+    /// (<see cref="ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync"/>), nearest first,
+    /// the root's bridge last; empty for no CA, and, logged, when the chain cannot be read, which
+    /// leaves the response as it was before the chain was carried.
+    /// </summary>
+    private async Task<List<X509Certificate>> ChainAboveCaAsync(CertificateAuthorityEntity? ca)
+    {
+        if (ca?.CertificateId is not Guid head)
+            return [];
+        try
+        {
+            var served = await ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync(_db, head);
+            return served.Skip(1)
+                .Select(c => c.RawCertificate is { Length: > 0 } der ? new X509Certificate(der) : CertificateUtil.ParseFromPem(c.Pem))
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "CMP: the served chain of CA {CaLabel} could not be read; responses carry the CA certificate only.", ca.Label);
+            return [];
+        }
     }
 
     /// <summary>
@@ -2281,7 +2320,9 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         foreach (var signer in _keystore.GetSigners())
         {
             var spki = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(signer.PublicCertificate)).GetDerEncoded();
-            var info = caKeys.FirstOrDefault(k => k.Kind == KeyKind.Ca && k.CaId != null && k.PublicKeyDer.AsSpan().SequenceEqual(spki));
+            // A key a re-key replaced is listed too, and signs nothing new: only an active key serves.
+            var info = caKeys.FirstOrDefault(k => k.Kind == KeyKind.Ca && k.CaId != null && (k.State is null or ModularCA.Shared.Entities.CaKeyGenerationEntity.StateActive)
+                                                  && k.PublicKeyDer.AsSpan().SequenceEqual(spki));
             if (info != null)
                 return (signer.PublicCertificate, new CmpSignerKey(info.Key, SigningContext.ForCa(SignerCaller, SigningPurpose.Cmp, info.CaId!.Value, info.SpaceId)), null);
         }

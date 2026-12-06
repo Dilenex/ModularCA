@@ -13,6 +13,7 @@ using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Math;
 using Org.BouncyCastle.X509;
+using Org.BouncyCastle.X509.Extension;
 
 namespace ModularCA.Core.Services;
 
@@ -52,7 +53,8 @@ public sealed record CaRenewalResult(CertificateAuthorityEntity Ca, CertificateE
 /// certificate of everything the CA signs. What belongs to the CA's key and was kept under the
 /// old certificate's id moves to the new one in the same transaction: the signing profiles that
 /// issue from it, its CRL schedules (so the CRL number continues and one CRL covers both
-/// certificates), and its service URLs. Both certificates are recorded in <c>CaCertificates</c>.
+/// certificates), its service URLs, and the head of the key's generation
+/// (<see cref="CaKeyRing.MoveActiveHeadAsync"/>). Both certificates are recorded in <c>CaCertificates</c>.
 /// </para>
 /// <para>
 /// <b>What does not.</b> The earlier certificate stays as it is: valid until it expires, served
@@ -83,7 +85,8 @@ public sealed class CaCertificateRenewalService(
     ICaServiceUrlService caServiceUrls,
     ICrlService crlService,
     ILogger<CaCertificateRenewalService> logger,
-    ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null)
+    ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null,
+    ICaCertificateChangeListener? caCertificateChanges = null)
 {
     private const string SignerCaller = nameof(CaCertificateRenewalService);
 
@@ -149,11 +152,94 @@ public sealed class CaCertificateRenewalService(
 
         var now = DateTime.UtcNow;
         var plan = await LoadAsync(caId, Seconds(DateTime.SpecifyKind(notAfter, DateTimeKind.Utc)), now, mayNameParentIn, ct);
-        await pqcOnly.EnsureCaRenewalAsync(plan.Ca, plan.CurrentRow, plan.Parent, plan.ParentRow, ct);
         if (plan.ShortenedToParent)
             throw new ConfigurationValidationException(
                 $"The renewed certificate would end at {notAfter:yyyy-MM-dd}, after the certificate of its {ParentPhrase(plan.Parent!, mayNameParentIn)} ({plan.ParentCertificate!.NotAfter:yyyy-MM-dd}). Renew the parent first, or ask for a shorter validity.");
+        return await IssueAsync(plan, ceremonyId, actor, recertification: false, now, ct, mayNameParentIn);
+    }
 
+    /// <summary>
+    /// Works out the re-certification of CA <paramref name="caId"/> after its parent was re-keyed
+    /// (<c>docs/plans/ca-rekey-design.md</c>, R4): the same key, subject and extensions, certified
+    /// by the parent's active key, ending when the current certificate ends (or the parent's, if
+    /// that is sooner). No "must end later" rule applies.
+    /// </summary>
+    /// <exception cref="ConfigurationValidationException">
+    /// The CA is a root (its own new key certifies it), has no certificate or a revoked one, its
+    /// parent cannot sign, or its certificate is already signed by the parent's active key
+    /// (<see cref="ErrorCodes.CaRecertificationNotNeeded"/>).
+    /// </exception>
+    /// <exception cref="CertificatePolicyViolationException">PQC Only mode refuses it, as it refuses a renewal.</exception>
+    /// <param name="caId">The CA.</param>
+    /// <param name="now">The instant the plan is worked out at.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <param name="mayNameParentIn">As for <see cref="PlanAsync"/>.</param>
+    public async Task<CaRenewalPlan> PlanRecertificationAsync(Guid caId, DateTime now, CancellationToken ct = default, Func<Guid?, bool>? mayNameParentIn = null)
+    {
+        var plan = await LoadRecertificationAsync(caId, null, now, mayNameParentIn, ct);
+        await pqcOnly.EnsureCaRenewalAsync(plan.Ca, plan.CurrentRow, plan.Parent, plan.ParentRow, ct);
+        return plan;
+    }
+
+    /// <summary>
+    /// Re-certifies CA <paramref name="caId"/> as <see cref="PlanRecertificationAsync"/> works it
+    /// out, ending at <paramref name="notAfter"/> (under a ceremony, as it records) or, when null,
+    /// when the current certificate ends. The signer signs it as a renewal
+    /// (<see cref="SigningPurpose.CaCertificateRenewal"/>), which accepts a current certificate
+    /// signed by an earlier key of the parent. The CA row, its signing profiles, CRL schedules and
+    /// service URLs move to the new certificate as for a renewal; its history row is
+    /// <see cref="CaCertificateEntity.OriginRecertification"/>, and its authority key identifier
+    /// names the parent's active key.
+    /// </summary>
+    /// <exception cref="SigningRefusedException">The signer refused.</exception>
+    /// <param name="caId">The CA.</param>
+    /// <param name="notAfter">The end of validity; null for the current certificate's.</param>
+    /// <param name="ceremonyId">The approved <c>RenewCaCertificate</c> ceremony (with <c>Recertification</c>) this executes, when the scope requires one.</param>
+    /// <param name="actor">Who asked.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <param name="mayNameParentIn">As for <see cref="PlanAsync"/>.</param>
+    public async Task<CaRenewalResult> RecertifyAsync(Guid caId, DateTime? notAfter, Guid? ceremonyId, string? actor, CancellationToken ct = default,
+        Func<Guid?, bool>? mayNameParentIn = null)
+    {
+        ModularCA.Shared.Modes.InstanceModeGate.ThrowIfRefused(modeGate, ModularCA.Shared.Modes.ModeOperation.Frozen, "Re-certifying a CA");
+        var now = DateTime.UtcNow;
+        var plan = await LoadRecertificationAsync(caId, notAfter is DateTime end ? Seconds(DateTime.SpecifyKind(end, DateTimeKind.Utc)) : null, now, mayNameParentIn, ct);
+        if (notAfter != null && plan.ShortenedToParent)
+            throw new ConfigurationValidationException(
+                $"The re-certified certificate would end at {notAfter:yyyy-MM-dd}, after the certificate of its {ParentPhrase(plan.Parent!, mayNameParentIn)} ({plan.ParentCertificate!.NotAfter:yyyy-MM-dd}).");
+        return await IssueAsync(plan, ceremonyId, actor, recertification: true, now, ct, mayNameParentIn);
+    }
+
+    /// <summary>
+    /// The CAs under <paramref name="parentCaId"/> whose current certificate its active key did
+    /// not sign: what is left to re-certify after the parent was re-keyed.
+    /// </summary>
+    /// <param name="parentCaId">The parent CA.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task<List<CertificateAuthorityEntity>> ChildrenToRecertifyAsync(Guid parentCaId, CancellationToken ct = default)
+    {
+        var parent = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate).FirstOrDefaultAsync(c => c.Id == parentCaId, ct);
+        if (parent?.Certificate == null)
+            return [];
+        var parentKey = KeyCodec.PublicKeyOf(Parse(parent.Certificate));
+        var children = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate)
+            .Where(c => c.ParentCaId == parentCaId && !c.IsSshCa && c.Certificate != null)
+            .ToListAsync(ct);
+        return children.Where(c => !c.Certificate!.Revoked && !SignedBy(Parse(c.Certificate), parentKey)).ToList();
+    }
+
+    /// <summary>
+    /// Signs and records the new certificate of <paramref name="plan"/>: a renewal, or with
+    /// <paramref name="recertification"/> a re-certification. Where the current certificate was
+    /// signed by another key than the one signing now (the parent was re-keyed), the authority key
+    /// identifier names the signing key and the history row records it. PQC Only is asked first,
+    /// as it is for a renewal (decision D5). Once stored, the node's CA certificates and its mTLS
+    /// trust anchors (<see cref="ICaCertificateChangeListener"/>) learn the new certificate.
+    /// </summary>
+    private async Task<CaRenewalResult> IssueAsync(CaRenewalPlan plan, Guid? ceremonyId, string? actor, bool recertification, DateTime now, CancellationToken ct,
+        Func<Guid?, bool>? mayNameParentIn)
+    {
+        await pqcOnly.EnsureCaRenewalAsync(plan.Ca, plan.CurrentRow, plan.Parent, plan.ParentRow, ct);
         var ca = plan.Ca;
         var signingCa = plan.Parent ?? ca;
         var signingRow = plan.ParentRow ?? plan.CurrentRow;
@@ -184,6 +270,8 @@ public sealed class CaCertificateRenewalService(
         // intermediate those two extensions are written from the parent's URLs as they are now.
         var parentUrls = plan.IsRoot ? null : await caServiceUrls.ResolveForCaAsync(signingRow.CertificateId);
         var rewriteLocators = parentUrls != null && (parentUrls.CdpUrls.Count > 0 || parentUrls.OcspUrls.Count > 0 || parentUrls.CaIssuerUrls.Count > 0);
+        var signingKey = KeyCodec.PublicKeyOf(signingCertificate);
+        var otherSigner = !plan.IsRoot && !SignedBy(plan.Current, signingKey);
         var extensions = plan.Current.CertificateStructure.TbsCertificate.Extensions;
         if (extensions != null)
         {
@@ -192,13 +280,20 @@ public sealed class CaCertificateRenewalService(
                 if (rewriteLocators && (oid.Equals(X509Extensions.CrlDistributionPoints) || oid.Equals(X509Extensions.AuthorityInfoAccess)))
                     continue;
                 var extension = extensions.GetExtension(oid);
-                generator.AddExtension(oid, extension.IsCritical, Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(extension.Value.GetOctets()));
+                if (otherSigner && oid.Equals(X509Extensions.AuthorityKeyIdentifier))
+                    generator.AddExtension(oid, extension.IsCritical, X509ExtensionUtilities.CreateAuthorityKeyIdentifier(KeyCodec.SubjectPublicKeyInfoOf(signingKey)));
+                else
+                    generator.AddExtension(oid, extension.IsCritical, Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(extension.Value.GetOctets()));
             }
         }
         if (rewriteLocators)
             CaCreationService.AddCdpAndAiaFromResolved(generator, parentUrls!);
 
-        var caKey = SHA256.HashData(KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(signingCertificate)).GetDerEncoded());
+        // The certificate replaced is named by its serial and the key that signed it.
+        var replacedIssuer = otherSigner && plan.CurrentRow.IssuerCertificateId is Guid issuerId
+            ? await db.Certificates.AsNoTracking().FirstOrDefaultAsync(c => c.CertificateId == issuerId, ct)
+            : null;
+        var caKey = SHA256.HashData(KeyCodec.SubjectPublicKeyInfoOf(replacedIssuer != null ? KeyCodec.PublicKeyOf(Parse(replacedIssuer)) : signingKey).GetDerEncoded());
         var context = SigningContext.ForCa(SignerCaller, SigningPurpose.CaCertificateRenewal, signingCa.Id, signingCa.SpaceId) with
         {
             CeremonyId = ceremonyId,
@@ -206,7 +301,7 @@ public sealed class CaCertificateRenewalService(
                 Answers: new IssuanceAnswers(ModularCA.Journal.AnswersKind.None, ceremonyId?.ToString("D")),
                 Replaces: new IssuanceReplaces(plan.Current.SerialNumber.ToByteArrayUnsigned(), caKey),
                 Belongs: ca.SpaceId is Guid space ? new IssuanceBelongs(Space: space.ToString("D")) : null,
-                Protocol: "CaRenewal"),
+                Protocol: recertification ? "CaRecertification" : "CaRenewal"),
         };
         var algorithm = SignatureAlgorithm.FromName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(KeyCodec.PublicKeyOf(signingCertificate)));
         var renewed = generator.Generate(new SigningServiceSignatureFactory(signer, new KeyRef(signingRow.CertificateId), algorithm, context));
@@ -267,19 +362,26 @@ public sealed class CaCertificateRenewalService(
                 CertificateAuthorityId = ca.Id,
                 CertificateId = row.CertificateId,
                 KeyId = keyId,
-                Origin = CaCertificateEntity.OriginRenewal,
+                Origin = recertification ? CaCertificateEntity.OriginRecertification : CaCertificateEntity.OriginRenewal,
+                SignerKeyId = otherSigner ? CaKeyRing.KeyIdOf(signingCertificate) : null,
                 ActivatedAt = now,
                 CeremonyId = ceremonyId,
                 Actor = actor,
             });
+            // The key's generation keeps its key and is kept under the renewed certificate.
+            var keySince = await db.CaCertificates.AsNoTracking()
+                .Where(h => h.CertificateAuthorityId == ca.Id && h.KeyId == keyId)
+                .MinAsync(h => (DateTime?)h.ActivatedAt, ct);
+            await CaKeyRing.MoveActiveHeadAsync(db, tracked, row, keySince is DateTime since && since < history.ActivatedAt ? since : history.ActivatedAt, ct);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         }
 
-        // The node's view of its CAs learns the new certificate at once.
+        // The node's view of its CAs learns the new certificate at once, its mTLS trust anchors too.
         keystore.RegisterRenewedCaCertificate(renewed);
-        logger.LogInformation("CA '{Name}' ({CaId}): certificate renewed over the same key. Serial {Old} is superseded by {New}, valid until {NotAfter:O}.",
-            ca.Name, ca.Id, previous.SerialNumber, row.SerialNumber, plan.NotAfter);
+        caCertificateChanges?.CaCertificatesChanged();
+        logger.LogInformation("CA '{Name}' ({CaId}): certificate {What} over the same key. Serial {Old} is superseded by {New}, valid until {NotAfter:O}.",
+            ca.Name, ca.Id, recertification ? "re-certified by the parent's active key" : "renewed", previous.SerialNumber, row.SerialNumber, plan.NotAfter);
 
         try
         {
@@ -304,10 +406,11 @@ public sealed class CaCertificateRenewalService(
 
     /// <summary>
     /// Loads the CA, its certificate and its parent, refuses what cannot be renewed, and bounds
-    /// <paramref name="requested"/> by the parent's certificate. A refusal names the parent only
+    /// <paramref name="requested"/> by the parent's certificate; with <paramref name="extend"/>
+    /// (a renewal) a validity that does not end after the current certificate is refused. A refusal names the parent only
     /// where <paramref name="mayNameParentIn"/> admits its space.
     /// </summary>
-    private async Task<CaRenewalPlan> LoadAsync(Guid caId, DateTime requested, DateTime now, Func<Guid?, bool>? mayNameParentIn, CancellationToken ct)
+    private async Task<CaRenewalPlan> LoadAsync(Guid caId, DateTime requested, DateTime now, Func<Guid?, bool>? mayNameParentIn, CancellationToken ct, bool extend = true)
     {
         var ca = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate).FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa, ct)
             ?? throw new ResourceNotFoundException("Certificate authority", $"No X.509 certificate authority {caId} exists.", caId.ToString());
@@ -326,7 +429,8 @@ public sealed class CaCertificateRenewalService(
             if (!selfIssued)
                 throw new ConfigurationValidationException(
                     $"The certificate of CA '{ca.Name}' was issued by '{current.IssuerDN}', which is not a CA of this instance. Renewal by an outside CA is not built: this version has no way to send a request out and take a certificate back.");
-            return EnsureExtends(new CaRenewalPlan(ca, currentRow, current, true, null, null, null, requested, false), mayNameParentIn);
+            var rootPlan = new CaRenewalPlan(ca, currentRow, current, true, null, null, null, requested, false);
+            return extend ? EnsureExtends(rootPlan, mayNameParentIn) : rootPlan;
         }
 
         var parent = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate).FirstOrDefaultAsync(c => c.Id == ca.ParentCaId, ct);
@@ -340,7 +444,49 @@ public sealed class CaCertificateRenewalService(
 
         var parentEnd = parentCertificate.NotAfter.ToUniversalTime();
         var shortened = requested > parentEnd;
-        return EnsureExtends(new CaRenewalPlan(ca, currentRow, current, false, parent, parent.Certificate, parentCertificate, shortened ? parentEnd : requested, shortened), mayNameParentIn);
+        var plan = new CaRenewalPlan(ca, currentRow, current, false, parent, parent.Certificate, parentCertificate, shortened ? parentEnd : requested, shortened);
+        return extend ? EnsureExtends(plan, mayNameParentIn) : plan;
+    }
+
+    /// <summary>
+    /// Loads a re-certification (R4): an intermediate whose current certificate its parent's
+    /// active key did not sign, ending at <paramref name="requested"/> or the current
+    /// certificate's end, shortened to the parent's.
+    /// </summary>
+    private async Task<CaRenewalPlan> LoadRecertificationAsync(Guid caId, DateTime? requested, DateTime now, Func<Guid?, bool>? mayNameParentIn, CancellationToken ct)
+    {
+        var ca = await db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa, ct)
+            ?? throw new ResourceNotFoundException("Certificate authority", $"No X.509 certificate authority {caId} exists.", caId.ToString());
+        if (ca.ParentCaId == null)
+            throw new ConfigurationValidationException($"CA '{ca.Name}' is a root. A root is not re-certified: after its re-key its new key certifies itself.");
+        var plan = await LoadAsync(caId, DateTime.MaxValue, now, mayNameParentIn, ct, extend: false);
+        if (SignedBy(plan.Current, KeyCodec.PublicKeyOf(plan.ParentCertificate!)))
+            throw new ConfigurationValidationException(
+                $"The certificate of CA '{ca.Name}' is already signed by the active key of its {ParentPhrase(plan.Parent!, mayNameParentIn)}; there is nothing to re-certify.",
+                ErrorCodes.CaRecertificationNotNeeded);
+        var currentEnd = Seconds(plan.Current.NotAfter.ToUniversalTime());
+        var wanted = requested ?? currentEnd;
+        var parentEnd = Seconds(plan.ParentCertificate!.NotAfter.ToUniversalTime());
+        var shortened = wanted > parentEnd;
+        var notAfter = shortened ? parentEnd : wanted;
+        if (notAfter <= now)
+            throw new ConfigurationValidationException(
+                $"A re-certified certificate of '{ca.Name}' would end on {notAfter:yyyy-MM-dd}, which is no validity. Renew the {ParentPhrase(plan.Parent!, mayNameParentIn)} or this CA instead.");
+        return plan with { NotAfter = notAfter, ShortenedToParent = shortened };
+    }
+
+    /// <summary>Whether <paramref name="certificate"/>'s signature verifies under <paramref name="key"/>.</summary>
+    private static bool SignedBy(X509Certificate certificate, Org.BouncyCastle.Crypto.AsymmetricKeyParameter key)
+    {
+        try
+        {
+            SignatureVerification.VerifyCertificate(certificate, key);
+            return true;
+        }
+        catch (Exception ex) when (ex is Org.BouncyCastle.Security.GeneralSecurityException or InvalidOperationException or ArgumentException)
+        {
+            return false;
+        }
     }
 
     /// <summary>A renewal that would not end after the current certificate is refused: it renews nothing. The refusal names the parent only where <paramref name="mayNameParentIn"/> admits its space.</summary>

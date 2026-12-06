@@ -41,6 +41,15 @@ public partial class ModularCADbContext : DbContext
     /// <summary>The certificates of a bulk reissue its run has not reached yet.</summary>
     private const string BulkReissuePendingFilter = "\"Plan\" = 'WouldReissue' AND \"Outcome\" IS NULL";
 
+    /// <summary>The key generation of a CA that issues (<see cref="CaKeyGenerationEntity.StateActive"/>): one per CA.</summary>
+    private const string CaKeyGenerationActiveFilter = "\"State\" = 'Active'";
+
+    /// <summary>The key generations of a re-key under way (<see cref="CaKeyGenerationEntity.StatePending"/>, <see cref="CaKeyGenerationEntity.StateStaged"/>): one per CA.</summary>
+    private const string CaKeyGenerationInFlightFilter = "\"State\" IN ('Pending', 'Staged')";
+
+    /// <summary>The name of the check constraint that holds a key generation's state to <see cref="CaKeyGenerationEntity.States"/>.</summary>
+    public const string CaKeyGenerationStateCheck = "CK_CaKeyGenerations_State";
+
     /// <summary>Constructs the context over <paramref name="options"/>.</summary>
     public ModularCADbContext(DbContextOptions<ModularCADbContext> options) : base(options)
     {
@@ -213,6 +222,9 @@ public partial class ModularCADbContext : DbContext
 
     /// <summary>The certificates each CA has had over time (<c>docs/architecture/ca-certificate-renewal.md</c>).</summary>
     public DbSet<CaCertificateEntity> CaCertificates { get; set; }
+
+    /// <summary>The keys each CA has had, one row per key (<c>docs/plans/ca-rekey-design.md</c>, section 1.2).</summary>
+    public DbSet<CaKeyGenerationEntity> CaKeyGenerations { get; set; }
 
     /// <summary>The incarnation this database last saw; one row. See <c>docs/architecture/rollback-continuity.md</c>.</summary>
     public DbSet<InstanceIncarnationEntity> InstanceIncarnation { get; set; }
@@ -469,6 +481,31 @@ public partial class ModularCADbContext : DbContext
                   .WithMany()
                   .HasForeignKey(e => e.CertificateId)
                   .OnDelete(DeleteBehavior.Restrict);
+            // Every row written before the column existed is a certificate the CA signs under.
+            entity.Property(e => e.Kind).HasDefaultValue(CaCertificateEntity.KindPrimary);
+        });
+
+        // One row per key a CA has had. A number and a key appear once per CA; one generation of
+        // a CA is active and at most one re-key is under way, each decided by the database. The
+        // rows go with their CA.
+        modelBuilder.Entity<CaKeyGenerationEntity>(entity =>
+        {
+            entity.ToTable(t => t.HasCheckConstraint(CaKeyGenerationStateCheck,
+                "\"State\" IN (" + string.Join(", ", CaKeyGenerationEntity.States.Select(s => $"'{s}'")) + ")"));
+            entity.HasIndex(e => new { e.CertificateAuthorityId, e.Generation }).IsUnique();
+            entity.HasIndex(e => new { e.CertificateAuthorityId, e.KeyId }).IsUnique();
+            entity.HasIndex(e => e.CertificateAuthorityId, "IX_CaKeyGenerations_OneActivePerCa")
+                  .IsUnique()
+                  .HasFilter(CaKeyGenerationActiveFilter);
+            entity.HasIndex(e => e.CertificateAuthorityId, "IX_CaKeyGenerations_OneRekeyInFlightPerCa")
+                  .IsUnique()
+                  .HasFilter(CaKeyGenerationInFlightFilter);
+            // The sentinel is true, so a row inserted with false keeps false instead of the default.
+            entity.Property(e => e.LinkInChains).HasDefaultValue(true).HasSentinel(true);
+            entity.HasOne<CertificateAuthorityEntity>()
+                  .WithMany()
+                  .HasForeignKey(e => e.CertificateAuthorityId)
+                  .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<BulkReissueRunEntity>(entity =>

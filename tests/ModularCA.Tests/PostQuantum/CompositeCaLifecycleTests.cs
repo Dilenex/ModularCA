@@ -262,6 +262,83 @@ public class CompositeCaLifecycleTests
         Assert.Contains("the key of no CA's current certificate", refused.Message, StringComparison.Ordinal);
     }
 
+    // ── Re-key ──────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// A classical intermediate (ECDSA P-384) under a composite root is re-keyed to ML-DSA-65 and
+    /// to a composite key (<c>docs/plans/ca-rekey-design.md</c>, slice 2): the root's composite
+    /// key certifies the new key under <see cref="SigningPurpose.CaRekey"/>; once activated the CA
+    /// issues under the new key, its new OCSP responder has an ML-DSA key of the new key's level,
+    /// the earlier ECDSA key signs no leaf and still signs its CRL, and the signer lists both keys
+    /// with their states. Over the gRPC signer in <see cref="CompositeRemoteCaLifecycleTests"/>.
+    /// </summary>
+    [Theory]
+    [InlineData(Pq.MlDsa65)]
+    [InlineData(CompositeLane.MlDsa65EcdsaP384)]
+    public async Task A_classical_intermediate_under_a_composite_root_is_rekeyed_to_a_post_quantum_key(string algorithm)
+    {
+        var world = await WorldAsync(CompositeLane.MlDsa65EcdsaP384);
+        var rootCertificate = world.RootCertificate;
+        world.W.Db.ChangeTracker.Clear();
+        var classical = await world.W.Creation.CreateIntermediateAsync(world.Root, world.W.Db.Certificates.Single(c => c.CertificateId == world.Root.CertificateId),
+            "Classical Issuing", "Example Lab", null, null, null, "US", "ECDSA", 384, 3, null, world.W.SpaceId);
+        using (var db = world.W.World.OpenDb())
+        {
+            db.CaServiceUrls.Single(u => u.CaCertificateId == classical.CertificateId).PublicBaseUrl = "http://pki.example.test";
+            db.SaveChanges();
+        }
+        var oldHead = classical.CertificateId!.Value;
+        var oldCertificate = Stored(world, oldHead);
+        var (leafBefore, _) = await LeafAsync(world, classical, "before-rekey.example.test");
+
+        CaRekeyService Rekey()
+        {
+            world.W.Db.ChangeTracker.Clear();
+            return new CaRekeyService(world.W.Db, world.W.Signer, world.W.World.Keystore, new CaServiceUrlService(world.W.Db),
+                InstanceCeremonyEndpointTests.Fake<ICrlService>.Create(), world.W.Creation, NullLogger<CaRekeyService>.Instance);
+        }
+        var plan = await Rekey().PlanAsync(classical.Id, algorithm, 0, 2, DateTime.UtcNow);
+        var staged = await Rekey().StageAsync(classical.Id, plan.ToParameters(false, null), null, "tester");
+        var activation = await Rekey().ActivateAsync(classical.Id, "tester");
+
+        Assert.Empty(activation.Incomplete);
+        var newCertificate = staged.Certificate;
+        Assert.Equal(staged.Head.CertificateId, world.Reload(classical).CertificateId);
+        Assert.Equal(oldCertificate.SubjectDN.GetEncoded(), newCertificate.SubjectDN.GetEncoded());
+        CompositeLane.AssertSignedWith(CompositeLane.MlDsa65EcdsaP384, newCertificate);
+        SignatureVerification.VerifyCertificate(newCertificate, KeyCodec.PublicKeyOf(rootCertificate));
+        if (CompositeMlDsaAlgorithm.FindByName(algorithm) is not null)
+            CompositeLane.AssertSubjectKey(algorithm, newCertificate);
+        else
+            Assert.Equal("ML-DSA-65", Assert.IsType<MLDsaPublicKeyParameters>(KeyCodec.PublicKeyOf(newCertificate)).Parameters.Name, ignoreCase: true);
+
+        // The CA issues under the new key; the earlier leaf still verifies under the earlier key.
+        var (leafAfter, leafAfterRow) = await LeafAsync(world, classical, "after-rekey.example.test");
+        Assert.Equal(staged.Head.CertificateId, leafAfterRow.IssuerCertificateId);
+        SignatureVerification.VerifyCertificate(leafAfter, KeyCodec.PublicKeyOf(newCertificate));
+        SignatureVerification.VerifyCertificate(leafBefore, KeyCodec.PublicKeyOf(oldCertificate));
+        if (CompositeMlDsaAlgorithm.FindByName(algorithm) is not null)
+            CompositeLane.AssertSignedWith(algorithm, leafAfter);
+
+        // The new responder's key is ML-DSA of the new key's level.
+        var responder = Stored(world, world.Reload(classical).OcspResponderCertificateId);
+        Assert.Equal("ML-DSA-65", Assert.IsType<MLDsaPublicKeyParameters>(KeyCodec.PublicKeyOf(responder)).Parameters.Name, ignoreCase: true);
+        SignatureVerification.VerifyCertificate(responder, KeyCodec.PublicKeyOf(newCertificate));
+
+        // The earlier key signs no leaf, and signs its CRL.
+        var leafTbs = Signer.TypedSigningData.Certificate(oldCertificate.SubjectDN, CompositeLane.Keys(CompositeLane.EcdsaP256).Public, SignatureAlgorithm.ForPublicKey(KeyCodec.PublicKeyOf(oldCertificate)));
+        var refused = await Assert.ThrowsAsync<SigningRefusedException>(() => world.W.Signer.SignAsync(new KeyRef(oldHead), SignatureAlgorithm.ForPublicKey(KeyCodec.PublicKeyOf(oldCertificate)), leafTbs,
+            SigningContext.ForCa(nameof(CompositeCaLifecycleTests), SigningPurpose.Certificate, classical.Id, classical.SpaceId)));
+        Assert.Equal(SigningRefusalReason.PurposeNotPermitted, refused.Reason);
+        var oldRow = world.W.Db.CertificateAuthorities.AsNoTracking().Single(c => c.Id == classical.Id);
+        oldRow.CertificateId = oldHead;
+        SignatureVerification.VerifyCrl(CompositeCrlTests.Sign(world.W.Signer, oldRow, oldCertificate, number: 7, baseNumber: null), KeyCodec.PublicKeyOf(oldCertificate));
+
+        var keys = await world.W.Signer.ListKeysAsync(SigningContext.ForCa(nameof(CompositeCaLifecycleTests), SigningPurpose.Certificate, classical.Id, classical.SpaceId));
+        Assert.Equal(CaKeyGenerationEntity.StateActive, Assert.Single(keys, k => k.Key.CertificateId == staged.Head.CertificateId).State);
+        Assert.Equal(CaKeyGenerationEntity.StateRevocationOnly, Assert.Single(keys, k => k.Key.CertificateId == oldHead).State);
+    }
+
     // ── Reissue ─────────────────────────────────────────────────────────────────────────────
 
     /// <summary>

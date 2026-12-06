@@ -177,11 +177,15 @@ public sealed class EstTrustAnchorCache
             // must be present for the chain to terminate.
             // Disabled CAs anchor nothing. Disabling a CA is the operator's response to a
             // compromise, and its EST row may well still say enabled; the CA's own switch wins.
+            // Each CA by its current certificate, then by the head of every key it no longer
+            // issues with but keeps in service: a device enrolled before a re-key chains to that.
             var allCas = db.CertificateAuthorities
                 .AsNoTracking()
                 .Where(ca => ca.CertificateId != null && ca.IsEnabled)
                 .Select(ca => new { ca.Id, CertificateId = ca.CertificateId!.Value })
                 .ToList();
+            allCas.AddRange(ModularCA.Core.Helpers.CaKeyRing.RetainedHeads(db, allCas.Select(ca => ca.Id).ToList())
+                .Select(head => new { Id = head.CaId, CertificateId = head.HeadCertificateId }));
 
             var certIds = allCas.Select(c => c.CertificateId).Distinct().ToList();
             var rawById = db.Certificates

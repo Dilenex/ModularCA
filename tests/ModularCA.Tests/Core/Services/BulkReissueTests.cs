@@ -381,7 +381,8 @@ public sealed class BulkReissueTests
         var leaves = new List<CertificateEntity>();
         for (var i = 0; i < 4; i++)
             leaves.Add(await lane.IssueAsync(lane.Source, $"leaf{i}.example.test"));
-        var plan = await lane.PlanAsync(lane.Source, new BulkReissuePlanRequest { RevokeSuperseded = true });
+        // One a minute, so the pause after each certificate is always taken, however slow the machine.
+        var plan = await lane.PlanAsync(lane.Source, new BulkReissuePlanRequest { RevokeSuperseded = true, CertificatesPerMinute = 1 });
         await lane.Service.StartRunAsync(plan.Id, Alice);
 
         // The process stops after the first certificate of the step.
@@ -398,6 +399,7 @@ public sealed class BulkReissueTests
 
         // A new process: another service over the same rows.
         var resumed = lane.NewService();
+        resumed.Delay = (_, _) => Task.CompletedTask;
         while (await resumed.StepAsync(plan.Id) == BulkReissueStep.More) { }
 
         var run = lane.Run(plan.Id);
@@ -418,7 +420,7 @@ public sealed class BulkReissueTests
         var lane = await Lane.CreateAsync();
         for (var i = 0; i < 3; i++)
             await lane.IssueAsync(lane.Source, $"leaf{i}.example.test");
-        var plan = await lane.PlanAsync(lane.Source, new BulkReissuePlanRequest());
+        var plan = await lane.PlanAsync(lane.Source, new BulkReissuePlanRequest { CertificatesPerMinute = 1 });
         await lane.Service.StartRunAsync(plan.Id, Alice);
         var cancels = lane.NewService();
         lane.Service.Delay = async (_, _) =>

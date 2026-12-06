@@ -123,6 +123,8 @@ public class ErrorCodeCatalogTests
             "MCA-CFG-015", "MCA-CFG-016", "MCA-CFG-017", "MCA-CFG-018", "MCA-CFG-019",
             "MCA-CFG-020", "MCA-CFG-021", "MCA-CFG-022", "MCA-CFG-023", "MCA-CFG-024",
             "MCA-CFG-025", "MCA-CFG-026", "MCA-CFG-027", "MCA-CFG-028", "MCA-CFG-029",
+            "MCA-CFG-030", "MCA-CFG-031", "MCA-CFG-032", "MCA-CFG-033", "MCA-CFG-034",
+            "MCA-CFG-035", "MCA-CFG-036",
             "MCA-ISS-000", "MCA-ISS-001", "MCA-ISS-002", "MCA-ISS-003",
             "MCA-LIC-000", "MCA-LIC-001", "MCA-LIC-002", "MCA-LIC-003",
             "MCA-POL-000", "MCA-POL-001", "MCA-POL-002", "MCA-POL-003", "MCA-POL-004",
@@ -132,7 +134,8 @@ public class ErrorCodeCatalogTests
             "MCA-REQ-005", "MCA-REQ-006", "MCA-REQ-007",
             "MCA-RES-000", "MCA-RES-001", "MCA-RES-002", "MCA-RES-003", "MCA-RES-004",
             "MCA-RES-005", "MCA-RES-006", "MCA-RES-007", "MCA-RES-008", "MCA-RES-009",
-            "MCA-RES-010", "MCA-RES-011", "MCA-RES-012",
+            "MCA-RES-010", "MCA-RES-011", "MCA-RES-012", "MCA-RES-013", "MCA-RES-014",
+            "MCA-RES-015", "MCA-RES-016",
         ];
 
         var missing = pinned.Except(ErrorCodes.All, StringComparer.Ordinal).ToList();

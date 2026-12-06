@@ -125,4 +125,60 @@ public class YamlSectionSplicerTests
             Directory.Delete(directory, recursive: true);
         }
     }
+
+    [Fact]
+    public void SetKey_replaces_one_line_and_keeps_every_other_line_and_comment()
+    {
+        const string yaml = "# operator note\nSigner:\n  Mode: \"Remote\"  # the node's half\n  PinnedServerSpki: \"aa\"\n  Journal:\n    Checks: \"warn\"\n\nHttps:\n  PublicPort: 443\n";
+
+        var result = YamlSectionSplicer.SetKey(yaml, "Signer", "PinnedServerSpki", "aa, bb");
+
+        Assert.Equal("# operator note\nSigner:\n  Mode: \"Remote\"  # the node's half\n  PinnedServerSpki: \"aa, bb\"\n  Journal:\n    Checks: \"warn\"\n\nHttps:\n  PublicPort: 443\n", result);
+    }
+
+    [Fact]
+    public void SetKey_adds_a_missing_key_at_the_end_of_its_section_and_a_missing_section_at_the_end()
+    {
+        const string yaml = "Signer:\n    Listen: \"127.0.0.1:8446\"\n\nFeatures:\n  MSAE: true\n";
+
+        var added = YamlSectionSplicer.SetKey(yaml, "Signer", "PinnedClientSpki", "cc");
+        Assert.Equal("Signer:\n    Listen: \"127.0.0.1:8446\"\n    PinnedClientSpki: \"cc\"\n\nFeatures:\n  MSAE: true\n", added);
+
+        var appended = YamlSectionSplicer.SetKey("Features:\n  MSAE: true\n", "Signer", "PinnedClientSpki", "cc");
+        Assert.Equal("Features:\n  MSAE: true\n\nSigner:\n  PinnedClientSpki: \"cc\"\n", appended);
+    }
+
+    [Fact]
+    public void SetKey_replaces_a_value_spread_over_several_lines_and_refuses_a_flow_style_section()
+    {
+        const string yaml = "Signer:\n  PinnedServerSpki: >-\n    aa,\n    bb\n  Mode: Remote\n";
+
+        Assert.Equal("Signer:\n  PinnedServerSpki: \"cc\"\n  Mode: Remote\n", YamlSectionSplicer.SetKey(yaml, "Signer", "PinnedServerSpki", "cc"));
+        Assert.Throws<InvalidOperationException>(() => YamlSectionSplicer.SetKey("Signer: { Mode: Remote }\n", "Signer", "PinnedServerSpki", "cc"));
+    }
+
+    [Fact]
+    public void A_pin_set_written_by_SetKey_loads_back_as_written_and_a_single_pin_config_loads_unchanged()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "mca-splice-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "config.yaml");
+        var one = new string('a', 64);
+        var two = new string('b', 64);
+        try
+        {
+            File.WriteAllText(path, $"Signer:\n  Mode: Remote\n  PinnedServerSpki: \"{one}\"\n");
+            Assert.Equal(one, YamlConfigLoader.Load(path).Signer.PinnedServerSpki);
+
+            File.WriteAllText(path, YamlSectionSplicer.SetKey(File.ReadAllText(path), "Signer", "PinnedServerSpki", $"{one}, {two}"));
+
+            var loaded = YamlConfigLoader.Load(path).Signer;
+            Assert.True(loaded.IsRemote);
+            Assert.Equal($"{one}, {two}", loaded.PinnedServerSpki);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 }

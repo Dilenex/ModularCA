@@ -101,5 +101,66 @@ public sealed class ChainEngineDifferentialTests(ITestOutputHelper output)
         Assert.True(failures.Count == 0, string.Join("\n", failures));
     }
 
+    /// <summary>
+    /// A classical root re-keyed from ECDSA P-256 to ECDSA P-384, with its two self-issued links
+    /// (RFC 4210 section 4.4): a leaf under each key, anchored at either root certificate, with and
+    /// without the link in the pool. The managed validator gives the expected answer everywhere;
+    /// on Windows the engine gives the same.
+    /// </summary>
+    [Fact]
+    public void The_managed_validator_and_the_platform_engine_agree_on_a_rekeyed_classical_root()
+    {
+        const int caUsage = Org.BouncyCastle.Asn1.X509.KeyUsage.KeyCertSign | Org.BouncyCastle.Asn1.X509.KeyUsage.CrlSign;
+        CertSpec Ca(string name) => new() { Subject = $"O=Example Lab,CN={name}", IsCa = true, KeyUsage = caUsage, NotAfter = DateTime.UtcNow.AddDays(3650) };
+        CertSpec End(string name) => new() { Subject = $"O=Example Lab,CN={name}", KeyUsage = Org.BouncyCastle.Asn1.X509.KeyUsage.DigitalSignature, Eku = [ChainForge.ClientAuth] };
+        var oldKeys = ChainForge.Keys("P-256", "root");
+        var newKeys = ChainForge.Keys("P-384", "root-new");
+        var oldWithOld = ChainForge.Issue(Ca("Rekeyed Root"), oldKeys.Public, "O=Example Lab,CN=Rekeyed Root", oldKeys);
+        var newWithNew = ChainForge.Issue(Ca("Rekeyed Root"), newKeys.Public, "O=Example Lab,CN=Rekeyed Root", newKeys);
+        var newWithOld = ChainForge.Issue(Ca("Rekeyed Root"), newKeys.Public, "O=Example Lab,CN=Rekeyed Root", oldKeys);
+        var oldWithNew = ChainForge.Issue(Ca("Rekeyed Root"), oldKeys.Public, "O=Example Lab,CN=Rekeyed Root", newKeys);
+        var newIssuingKeys = ChainForge.Keys("P-256", "issuing");
+        var oldIssuingKeys = ChainForge.Keys("P-256", "other");
+        var newIssuing = ChainForge.Issue(Ca("Rekeyed Issuing"), newIssuingKeys.Public, "O=Example Lab,CN=Rekeyed Root", newKeys);
+        var oldIssuing = ChainForge.Issue(Ca("Rekeyed Issuing"), oldIssuingKeys.Public, "O=Example Lab,CN=Rekeyed Root", oldKeys);
+        var newLeaf = ChainForge.Issue(End("device-new"), ChainForge.Keys("P-256", "leaf").Public, "O=Example Lab,CN=Rekeyed Issuing", newIssuingKeys);
+        var oldLeaf = ChainForge.Issue(End("device-old"), ChainForge.Keys("P-256", "leaf").Public, "O=Example Lab,CN=Rekeyed Issuing", oldIssuingKeys);
+
+        var cases = new (string Name, Org.BouncyCastle.X509.X509Certificate Leaf, Org.BouncyCastle.X509.X509Certificate Anchor, Org.BouncyCastle.X509.X509Certificate[] Pool, bool Valid)[]
+        {
+            ("new-key leaf, new anchor", newLeaf, newWithNew, [newIssuing], true),
+            ("new-key leaf, old anchor, NewWithOld in the pool", newLeaf, oldWithOld, [newIssuing, newWithOld], true),
+            ("new-key leaf, old anchor, no link", newLeaf, oldWithOld, [newIssuing], false),
+            ("old-key leaf, old anchor", oldLeaf, oldWithOld, [oldIssuing], true),
+            ("old-key leaf, new anchor, OldWithNew in the pool", oldLeaf, newWithNew, [oldIssuing, oldWithNew], true),
+            ("old-key leaf, new anchor, no link", oldLeaf, newWithNew, [oldIssuing], false),
+        };
+        var failures = new List<string>();
+        foreach (var chain in cases)
+        {
+            var managed = ManagedChainValidator.Validate(chain.Leaf, chain.Anchor, chain.Pool, DateTime.UtcNow, ChainForge.ClientAuth, leafWithoutEkuIsUnrestricted: true);
+            using var leaf = ChainForge.Net(chain.Leaf);
+            using var anchor = ChainForge.Net(chain.Anchor);
+            var pool = chain.Pool.Select(ChainForge.Net).ToList();
+            bool engine;
+            string? engineErrors;
+            try
+            {
+                engine = X509ChainValidationUtil.ValidateWithPlatformEngine(leaf, anchor, anchorIssuers: null, requireRevocationCheck: false, out engineErrors, pool, ChainForge.ClientAuth);
+            }
+            finally
+            {
+                pool.ForEach(c => c.Dispose());
+            }
+            output.WriteLine($"{chain.Name} | expected: {Word(chain.Valid)} | managed: {Word(managed.IsValid)} | engine: {Word(engine)}"
+                + (managed.IsValid ? "" : $" | managed says: {managed.Reason}") + (engine ? "" : $" | engine says: {engineErrors}"));
+            if (managed.IsValid != chain.Valid)
+                failures.Add($"{chain.Name}: the managed validator {Word(managed.IsValid)} ({managed.Reason})");
+            if (OperatingSystem.IsWindows() && engine != managed.IsValid)
+                failures.Add($"{chain.Name}: the engine {Word(engine)} and the managed validator {Word(managed.IsValid)} ({engineErrors ?? managed.Reason})");
+        }
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
     private static string Word(bool valid) => valid ? "accepts" : "refuses";
 }

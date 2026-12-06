@@ -293,6 +293,32 @@ public static class AuditActionType
     public const string CaCreated = "CaCreated";
     /// <summary>A CA's certificate was renewed over the same key: a new serial and validity; the earlier certificate stays valid.</summary>
     public const string CaCertificateRenewed = "CaCertificateRenewed";
+    /// <summary>A re-key of a CA was asked for: the new key was planned and, where the CA's scope requires one, a <c>RekeyCa</c> ceremony opened; or the request was refused.</summary>
+    public const string CaRekeyRequested = "CaRekeyRequested";
+    /// <summary>A CA's new key was generated, certified by its parent and committed: staged, signing nothing yet.</summary>
+    public const string CaRekeyStaged = "CaRekeyStaged";
+    /// <summary>A CA's staged key became its active key; the key it replaced signs revocation for what it issued and nothing new.</summary>
+    public const string CaRekeyActivated = "CaRekeyActivated";
+    /// <summary>A CA's re-key was abandoned before activation: the new key signs nothing and its certificate is revoked.</summary>
+    public const string CaRekeyAborted = "CaRekeyAborted";
+    /// <summary>A CA's re-key that stopped part way was completed from what the signer had already done.</summary>
+    public const string CaRekeyReconciled = "CaRekeyReconciled";
+    /// <summary>A link certificate of a re-keyed root was withdrawn: revoked and no longer served. Nothing else was revoked.</summary>
+    public const string CaRekeyLinkWithdrawn = "CaRekeyLinkWithdrawn";
+    /// <summary>Whether enrollment chains carry a re-keyed root's NewWithOld link was changed for one of its key generations.</summary>
+    public const string CaRekeyLinkInChainsChanged = "CaRekeyLinkInChainsChanged";
+    /// <summary>A retirement of a CA's earlier key was asked for: planned and, where the CA's scope requires one, a <c>RetireCaKey</c> ceremony opened; or the request was refused.</summary>
+    public const string CaKeyRetirementRequested = "CaKeyRetirementRequested";
+    /// <summary>A CA's earlier key was retired: its certificates still valid were revoked, its last CRL signed, and the key signs nothing ever again.</summary>
+    public const string CaKeyRetired = "CaKeyRetired";
+    /// <summary>A cross-certification between two roots was asked for: planned and, where either root's scope requires one, a <c>CrossCertifyCa</c> ceremony opened; or the request was refused.</summary>
+    public const string CaCrossCertificationRequested = "CaCrossCertificationRequested";
+    /// <summary>A cross-certificate was signed by one root over another root's key and recorded.</summary>
+    public const string CaCrossCertificateIssued = "CaCrossCertificateIssued";
+    /// <summary>A cross-certificate was withdrawn: revoked, listed on the issuing root's CRL and no longer served. Nothing else was revoked.</summary>
+    public const string CaCrossCertificateWithdrawn = "CaCrossCertificateWithdrawn";
+    /// <summary>Whether enrollment chains under a root carry one of its cross-certificates as the bridge to the issuing root was changed.</summary>
+    public const string CaCrossCertificateInChainsChanged = "CaCrossCertificateInChainsChanged";
     // Placeholder constants for the future CA decommissioning
     // workflow. Adding them now means any later [HttpDelete] handler that forgets
     // the audit call has a compile-time candidate to reach for. CA removal is a
@@ -330,6 +356,12 @@ public static class AuditActionType
     /// alone. Counts and reasons only; nothing of a secret or an envelope.
     /// </summary>
     public const string SealedSecretResealRun = "SealedSecretResealRun";
+    /// <summary>
+    /// A step of <c>--role signer --rekey-identity</c> (prepare, promote or finish) ran on the
+    /// signer: the details name the step and its outcome (done, already done, or refused and why)
+    /// and the new pins it added or the old ones it removed. Pins only; nothing of a key or a password.
+    /// </summary>
+    public const string SignerIdentityRotated = "SignerIdentityRotated";
 
     // Trust anchors (cross-certification)
     public const string TrustAnchorImported = "TrustAnchorImported";

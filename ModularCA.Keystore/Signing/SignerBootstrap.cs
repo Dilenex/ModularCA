@@ -57,7 +57,8 @@ public sealed class SignerBootstrap
     /// at all: <c>ssh-ca.keystore</c>, when the install has one, is verified and decrypted
     /// beside the other two, and a failure in it fails the unlock as theirs would. Each SSH CA
     /// key is bound to the <c>SshCaKeys</c> row that carries its public key; a key no row
-    /// carries is left out.
+    /// carries is left out. When a system key move is designated, the files are then signed by
+    /// the new key and the pin promoted before anything is returned (<see cref="SystemKeyMoveAtStart"/>).
     /// </summary>
     /// <param name="yamlPath">The keystore configuration file.</param>
     /// <param name="keystorePath">The directory holding the keystore files.</param>
@@ -68,6 +69,7 @@ public sealed class SignerBootstrap
         using var db = new ModularCADbContext(database);
         var loaded = StartupKeystoreLoader.LoadAll(keystorePath, yamlPath, db);
         var sshKeys = StartupKeystoreLoader.LoadSshKeys(keystorePath, yamlPath, db);
+        SystemKeyMoveAtStart.Complete(yamlPath, keystorePath, db, loaded.FullCAs, Console.WriteLine);
         var signers = loaded.FullCAs
             .Select(x => (x.Cert, (IPrivateKeyHandle)new SoftwarePrivateKeyHandle(x.PrivateKey)))
             .ToList();

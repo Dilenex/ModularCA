@@ -70,9 +70,23 @@ public static class SignerIdentityCommands
     /// <summary>The file the server's SPKI pin is written to under the output directory.</summary>
     public const string PinFileName = "signer-pin.txt";
 
+    /// <summary>
+    /// The flag that rotates the channel identity in three steps; takes the step,
+    /// <c>prepare</c>, <c>promote</c> or <c>finish</c> (<see cref="SignerIdentityRotation"/>).
+    /// </summary>
+    public const string RekeyFlag = "--rekey-identity";
+
+    /// <summary>
+    /// Optional with <see cref="InitFlag"/> and <see cref="RekeyFlag"/>: the key of the identity CA
+    /// and of the certificates it issues, <c>ecdsa-p256</c> (the default of <see cref="InitFlag"/>)
+    /// or <c>ecdsa-p384</c> (<see cref="SignerIdentity.TryParseKeyAlgorithm"/>).
+    /// </summary>
+    public const string IdentityKeyFlag = "--identity-key";
+
     /// <summary>Whether the command line names one of the identity commands.</summary>
     public static bool IsIdentityCommand(IReadOnlyList<string> args)
-        => args.Any(a => a.Equals(InitFlag, StringComparison.OrdinalIgnoreCase) || a.Equals(IssueNodeFlag, StringComparison.OrdinalIgnoreCase));
+        => args.Any(a => a.Equals(InitFlag, StringComparison.OrdinalIgnoreCase) || a.Equals(IssueNodeFlag, StringComparison.OrdinalIgnoreCase)
+            || a.Equals(RekeyFlag, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Runs the identity command the arguments name in the shared layout under <paramref name="baseDirectory"/> and returns the exit code.</summary>
     public static int Run(IReadOnlyList<string> args, SignerConfig signer, string baseDirectory)
@@ -82,12 +96,15 @@ public static class SignerIdentityCommands
     /// Runs the identity command the arguments name and returns the exit code. The identity
     /// files resolve through <paramref name="paths"/>: under the application directory in the
     /// shared layout, into the signer's own directory with <c>--signer-dir</c>.
+    /// <see cref="RekeyFlag"/> goes to <see cref="SignerIdentityRotation.Run"/>.
     /// </summary>
     public static int Run(IReadOnlyList<string> args, SignerConfig signer, SignerPaths paths)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(signer);
         ArgumentNullException.ThrowIfNull(paths);
+        if (args.Any(a => a.Equals(RekeyFlag, StringComparison.OrdinalIgnoreCase)))
+            return SignerIdentityRotation.Run(args, signer, paths, Console.Out, Console.Error);
         try
         {
             if (args.Any(a => a.Equals(InitFlag, StringComparison.OrdinalIgnoreCase)))
@@ -102,10 +119,10 @@ public static class SignerIdentityCommands
     }
 
     /// <summary>
-    /// Creates the identity CA (ECDSA P-256, self-signed, ten years) and the server certificate
-    /// with the listen host as its SAN, into the paths <c>Signer.IdentityCa</c> and
-    /// <c>Signer.ServerCertificate</c> name. With <c>--signer-dir</c> both files go into the
-    /// signer's directory.
+    /// Creates the identity CA (ECDSA P-256, or P-384 with <see cref="IdentityKeyFlag"/>;
+    /// self-signed, ten years) and the server certificate with the listen host as its SAN, into
+    /// the paths <c>Signer.IdentityCa</c> and <c>Signer.ServerCertificate</c> name. With
+    /// <c>--signer-dir</c> both files go into the signer's directory. Any other key is refused.
     /// <para>
     /// Safe to repeat, which is what lets the pod run it as an init container on every start:
     /// when both files exist and agree (<see cref="CheckExisting"/>) it changes nothing and exits
@@ -120,6 +137,13 @@ public static class SignerIdentityCommands
         var caPath = paths.ResolveFile(signer.IdentityCa);
         var serverPath = paths.ResolveFile(signer.ServerCertificate);
         var force = args.Any(a => a.Equals(ForceFlag, StringComparison.OrdinalIgnoreCase));
+        var keyAlgorithm = SignerIdentityKeyAlgorithm.EcdsaP256;
+        if (args.Any(a => a.Equals(IdentityKeyFlag, StringComparison.OrdinalIgnoreCase))
+            && !SignerIdentity.TryParseKeyAlgorithm(ValueOf(args, IdentityKeyFlag), out keyAlgorithm, out var keyProblem))
+        {
+            Console.Error.WriteLine($"[FATAL] {IdentityKeyFlag}: {keyProblem}");
+            return 1;
+        }
 
         var host = ValueOf(args, HostFlag);
         string? hostProblem = null;
@@ -160,8 +184,8 @@ public static class SignerIdentityCommands
         }
 
         var now = DateTimeOffset.UtcNow;
-        using var ca = SignerIdentity.CreateIdentityCa(now);
-        using var server = SignerIdentity.IssueServerCertificate(ca, host, now);
+        using var ca = SignerIdentity.CreateIdentityCa(now, keyAlgorithm);
+        using var server = SignerIdentity.IssueServerCertificate(ca, host, now, keyAlgorithm);
         Pkcs12Files.Write(caPath, ca, null, signer.IdentityCaPassword);
         Pkcs12Files.Write(serverPath, server, new[] { ca }, signer.ServerCertificatePassword);
 
@@ -179,7 +203,11 @@ public static class SignerIdentityCommands
     /// it is whole: both files present and opening under their configured passwords, each with
     /// its private key, the CA being the identity CA and the server certificate issued and signed
     /// by it, neither expired, and the server certificate naming <paramref name="expectedHost"/>
-    /// when that is known. <paramref name="summary"/> describes a whole identity for the log.
+    /// when that is known. While a <c>--rekey-identity promote</c> is half done, a server
+    /// certificate issued by the identity CA's <c>.next</c> or <c>.bak</c> file also counts
+    /// (<see cref="SignerIdentityRotation.IssuedByCaBeingPromoted"/>), so the pod's init container
+    /// starts after a stop in the middle of it. <paramref name="summary"/> describes a whole
+    /// identity for the log.
     /// </summary>
     /// <param name="caPath">Where <c>Signer.IdentityCa</c> resolves.</param>
     /// <param name="serverPath">Where <c>Signer.ServerCertificate</c> resolves.</param>
@@ -225,7 +253,7 @@ public static class SignerIdentityCommands
                     return $"The identity CA at {caPath} expired on {ca.NotAfter:yyyy-MM-dd}.";
                 if (!server.HasPrivateKey)
                     return $"{serverPath} holds no private key, so the signer cannot listen with it.";
-                if (!IssuedBy(server, ca))
+                if (!IssuedBy(server, ca) && !SignerIdentityRotation.IssuedByCaBeingPromoted(server, caPath, serverPath, signer.IdentityCaPassword))
                     return $"The server certificate at {serverPath} was not issued by the identity CA at {caPath}.";
                 if (server.NotAfter.ToUniversalTime() <= now)
                     return $"The server certificate at {serverPath} expired on {server.NotAfter:yyyy-MM-dd}.";
@@ -277,7 +305,7 @@ public static class SignerIdentityCommands
     }
 
     /// <summary>The role arguments to repeat in a printed command: <c>--role signer</c>, with <c>--signer-dir</c> when one is in use.</summary>
-    private static string RoleArgs(SignerPaths paths)
+    internal static string RoleArgs(SignerPaths paths)
         => paths.IsDedicated ? $"--role signer {SignerPaths.Flag} {paths.SignerDirectory}" : "--role signer";
 
     /// <summary>
@@ -536,9 +564,11 @@ public static class SignerIdentityCommands
 
     /// <summary>
     /// Whether the node's file and the signer's already hold a channel that works: the node's
-    /// names a remote signer and pins the public key of the signer's server certificate, its
-    /// client certificate is beside it and opens under its password, and the signer's pins that
-    /// certificate's public key. Anything else, a pin left over from an identity CA that was
+    /// names a remote signer and its pin set holds the public key of the signer's server
+    /// certificate, its client certificate is beside it and opens under its password, and the
+    /// signer's pin set holds that certificate's public key; a set of two, which a rotation
+    /// (<see cref="SignerIdentityRotation"/>) leaves between its steps, counts as long as it holds
+    /// the live key. Anything else, a pin left over from an identity CA that was
     /// replaced included, is not applied, and the node is issued a certificate again.
     /// </summary>
     private static bool AlreadyAppliedApart(SignerConfig node, string nodeDir, SignerConfig signer, SignerPaths paths)
@@ -550,7 +580,7 @@ public static class SignerIdentityCommands
                 return false;
             using var server = Pkcs12Files.Load(paths.ResolveFile(signer.ServerCertificate), signer.ServerCertificatePassword);
             using var client = Pkcs12Files.Load(clientPath, node.ClientCertificatePassword);
-            return SpkiPin.Matches(server, node.PinnedServerSpki) && SpkiPin.Matches(client, signer.PinnedClientSpki);
+            return SpkiPin.MatchesSet(server, node.PinnedServerSpki) && SpkiPin.MatchesSet(client, signer.PinnedClientSpki);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
@@ -559,8 +589,8 @@ public static class SignerIdentityCommands
     }
 
     /// <summary>
-    /// Whether a config already names a remote signer with both pins set and the client
-    /// certificate present — the state <see cref="ApplyFlag"/> produces.
+    /// Whether a config already names a remote signer with both pins (or pin sets) set and the
+    /// client certificate present — the state <see cref="ApplyFlag"/> produces.
     /// </summary>
     private static bool AlreadyApplied(string configPath, string configDir)
     {
@@ -568,8 +598,8 @@ public static class SignerIdentityCommands
         {
             var signer = YamlConfigLoader.Load(configPath).Signer;
             return signer.IsRemote
-                && SpkiPin.Normalize(signer.PinnedClientSpki) is not null
-                && SpkiPin.Normalize(signer.PinnedServerSpki) is not null
+                && SpkiPin.NormalizeSet(signer.PinnedClientSpki) is not null
+                && SpkiPin.NormalizeSet(signer.PinnedServerSpki) is not null
                 && File.Exists(Path.Combine(configDir, ClientFileName));
         }
         catch
@@ -582,7 +612,7 @@ public static class SignerIdentityCommands
     /// The name the node dials, from the server certificate's subject alternative name: the
     /// DNS name or the IP address <c>--init-identity</c> put there. Null when it has none.
     /// </summary>
-    private static string? DialHostOf(X509Certificate2 server)
+    internal static string? DialHostOf(X509Certificate2 server)
     {
         var san = server.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault();
         if (san == null) return null;
@@ -594,7 +624,7 @@ public static class SignerIdentityCommands
     }
 
     /// <summary>The value following <paramref name="flag"/>, or null when the flag is absent or bare.</summary>
-    private static string? ValueOf(IReadOnlyList<string> args, string flag)
+    internal static string? ValueOf(IReadOnlyList<string> args, string flag)
     {
         for (var i = 0; i < args.Count - 1; i++)
         {

@@ -57,6 +57,17 @@ public class KeystoreEntryEntity
     public byte[]? SigningCaSpkiSha256Mac { get; set; }
 
     /// <summary>
+    /// The SPKI SHA-256 (lowercase hex) of the system signing CA's new key while the system key
+    /// moves to it (<c>docs/plans/ca-rekey-design.md</c>, section 9.1 B): from the designation
+    /// until the signer's next start has signed every keystore file with the new key and
+    /// promoted it to <see cref="SigningCaSpkiSha256"/>. While it is set a loader accepts a file
+    /// signed by either key. It counts only under a version 3 pin MAC, which covers it; a row
+    /// that carries it under an earlier MAC is refused as altered. Null otherwise.
+    /// </summary>
+    [MaxLength(64)]
+    public string? NextSigningCaSpkiSha256 { get; set; }
+
+    /// <summary>
     /// How many entries the keystore file held at its last verified write or load. A keystore
     /// only grows, so a file with fewer entries is an older copy (a <c>.bak</c>, a snapshot or
     /// an earlier backup) that would silently drop the keys added since, and it is refused.

@@ -222,6 +222,54 @@ public static class ErrorCodes
     /// </summary>
     public const string PqcOnlyImpactNotAcknowledged = "MCA-CFG-029";
 
+    /// <summary>
+    /// A re-key was asked for a CA this version does not re-key: the system signing CA (a later
+    /// slice of <c>docs/plans/ca-rekey-design.md</c>) or an SSH CA.
+    /// </summary>
+    public const string CaRekeyNotBuiltForCa = "MCA-CFG-030";
+
+    /// <summary>
+    /// A re-key was asked for a CA whose key is held on a PKCS#11 token. This version re-keys a CA
+    /// whose key the signer holds in software only.
+    /// </summary>
+    public const string CaRekeyHsmKeyUnsupported = "MCA-CFG-031";
+
+    /// <summary>
+    /// A re-key was asked for a CA with no public base URL. Without one its certificates carry no
+    /// CRL distribution point and its CRLs no issuing distribution point, so the CRLs of its two
+    /// keys, which share one issuer name, could not be told apart.
+    /// </summary>
+    public const string CaRekeyNeedsPublicBaseUrl = "MCA-CFG-032";
+
+    /// <summary>
+    /// A re-key was asked for a CA that still has certificates recorded with no issuer link, which
+    /// are attributed by issuer name, and an issuer name alone cannot say which of two keys signed
+    /// them. The issuer back-fill links them first.
+    /// </summary>
+    public const string CaRekeyUnlinkedCertificates = "MCA-CFG-033";
+
+    /// <summary>
+    /// A re-certification was asked for a CA whose current certificate is already signed by its
+    /// parent's active key: there is nothing to certify again. Re-certification follows a re-key
+    /// of the parent (<c>docs/plans/ca-rekey-design.md</c>, R4).
+    /// </summary>
+    public const string CaRecertificationNotNeeded = "MCA-CFG-034";
+
+    /// <summary>
+    /// A retirement of a CA's earlier key was refused because something still depends on it: a
+    /// child CA whose only certificate in service was signed by that key and has not been
+    /// certified again by the active key (<c>docs/plans/ca-rekey-design.md</c>, section 6, step 1).
+    /// </summary>
+    public const string CaKeyRetirementBlocked = "MCA-CFG-035";
+
+    /// <summary>
+    /// A cross-certification was asked for two CAs that cannot be cross-certified: each must be an
+    /// enabled X.509 root of this instance with a current, unrevoked certificate and a software
+    /// key, not the system signing CA, and the two must be distinct with distinct subjects
+    /// (<c>docs/plans/ca-rekey-design.md</c>, section 8).
+    /// </summary>
+    public const string CaCrossCertificationIneligible = "MCA-CFG-036";
+
     // ---- RES: missing resource, or collision with existing state ---------------------------
 
     /// <summary>A resource the request named does not exist or is not of the required kind.</summary>
@@ -286,6 +334,31 @@ public static class ErrorCodes
     /// planned again.
     /// </summary>
     public const string BulkReissuePlanState = "MCA-RES-012";
+
+    /// <summary>
+    /// A re-key of the CA is already under way: its new key is pending or staged. One runs at a
+    /// time for each CA; activate or abort it first.
+    /// </summary>
+    public const string CaRekeyInProgress = "MCA-RES-013";
+
+    /// <summary>
+    /// The CA's re-key is not in a state the action applies to: there is no staged key to
+    /// activate, nothing to abort, or the new key is already active and the change cannot be
+    /// taken back.
+    /// </summary>
+    public const string CaRekeyState = "MCA-RES-014";
+
+    /// <summary>
+    /// The certificate was issued by a CA key that has been retired. The key signs nothing ever
+    /// again, so its last CRL is final and the certificate's revocation status can no longer change.
+    /// </summary>
+    public const string CaKeyRetired = "MCA-RES-015";
+
+    /// <summary>
+    /// The cross-certificate is not in a state the action applies to: one over the same keys is
+    /// already in service, or it is already withdrawn.
+    /// </summary>
+    public const string CaCrossCertificateState = "MCA-RES-016";
 
     // ---- POL: deliberate certificate-policy limits ------------------------------------------
 

@@ -346,18 +346,28 @@ public static class WireMapping
             ? outcome
             : throw new ArgumentException($"'{response.Outcome}' is not an outcome of a re-wrap.", "outcome");
 
-    /// <summary>Maps a listed key to the wire.</summary>
-    public static KeyInfo ToWire(Shared.Signing.KeyInfo info) => new()
+    /// <summary>Maps a listed key to the wire; the generation and its state cross only when the key has them.</summary>
+    public static KeyInfo ToWire(Shared.Signing.KeyInfo info)
     {
-        Key = ToWire(info.Key),
-        PublicKeyDer = ByteString.CopyFrom(info.PublicKeyDer),
-        Kind = info.Kind.ToString(),
-        CaId = ToWire(info.CaId),
-        SpaceId = ToWire(info.SpaceId),
-        Backend = info.Backend,
-    };
+        var wire = new KeyInfo
+        {
+            Key = ToWire(info.Key),
+            PublicKeyDer = ByteString.CopyFrom(info.PublicKeyDer),
+            Kind = info.Kind.ToString(),
+            CaId = ToWire(info.CaId),
+            SpaceId = ToWire(info.SpaceId),
+            Backend = info.Backend,
+            State = info.State ?? string.Empty,
+        };
+        if (info.Generation is int generation)
+            wire.Generation = generation;
+        return wire;
+    }
 
-    /// <summary>Reads a listed key from the wire.</summary>
+    /// <summary>
+    /// Reads a listed key from the wire. A signer older than the generation fields omits them,
+    /// which reads as null: the state is not known, never assumed active.
+    /// </summary>
     public static Shared.Signing.KeyInfo FromWire(KeyInfo info)
     {
         if (!Enum.TryParse<KeyKind>(info.Kind, ignoreCase: false, out var kind) || !Enum.IsDefined(kind))
@@ -368,7 +378,9 @@ public static class WireMapping
             kind,
             ToNullableGuid(info.CaId, "keys.ca_id"),
             ToNullableGuid(info.SpaceId, "keys.space_id"),
-            info.Backend);
+            info.Backend,
+            info.HasGeneration ? info.Generation : null,
+            string.IsNullOrEmpty(info.State) ? null : info.State);
     }
 
     /// <summary>

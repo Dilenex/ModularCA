@@ -997,6 +997,1145 @@ namespace ModularCA.API.Controllers.v1.Admin
             }
         }
 
+        /// <summary>Request body for POST /authorities/{caId}/rekey.</summary>
+        public class RekeyCaRequest
+        {
+            /// <summary>The new key's algorithm: RSA, ECDSA, Ed25519, ML-DSA-44/65/87, an SLH-DSA set or a Composite ML-DSA name. The CA key policy and the profiles decide which are allowed.</summary>
+            [Required]
+            [StringLength(64)]
+            public string KeyAlgorithm { get; set; } = string.Empty;
+
+            /// <summary>The RSA size or ECDSA curve size; 0 for an algorithm that has none.</summary>
+            public int KeySize { get; set; }
+
+            /// <summary>Validity of the certificate over the new key in years from now, 1 to 50, shortened to the parent's certificate.</summary>
+            [Range(1, CaRekeyService.MaxValidityYears)]
+            public int ValidityYears { get; set; } = 5;
+
+            /// <summary>Whether the new key becomes the CA's active key as soon as it is staged. False, the default, stages it only.</summary>
+            public bool ActivateOnExecute { get; set; }
+
+            /// <summary>The reason codes of the warnings the administrator has read and accepts. Without them the call answers 409 with the warnings and changes nothing.</summary>
+            public List<string>? Acknowledge { get; set; }
+
+            /// <summary>A root only: whether the new key also signs a link certificate over the earlier key (<c>OldWithNew</c>). The link the other way (<c>NewWithOld</c>) is always signed. Ignored for an intermediate.</summary>
+            public bool IssueOldWithNew { get; set; } = true;
+
+            /// <summary>A root only: the validity of the link certificates in years, 1 to 3, shortened to the current root certificate and to the earlier algorithm's sunset date.</summary>
+            [Range(1, CaRekeyService.MaxLinkValidityYears)]
+            public int LinkValidityYears { get; set; } = 1;
+        }
+
+        /// <summary>
+        /// Whether the caller may re-key <paramref name="ca"/>, at least as strictly as a renewal:
+        /// a system administrator for a root or an instance CA, <c>ca.manage</c> in the space for an
+        /// intermediate of a space. Null when allowed, else the 403 to answer.
+        /// </summary>
+        private async Task<IActionResult?> RekeyForbiddenAsync(ModularCA.Shared.Entities.CertificateAuthorityEntity ca)
+        {
+            var userId = _currentUser.User!.Id;
+            if (await _groupAuth.IsSystemAdminAsync(userId))
+                return null;
+            if (ca.ParentCaId != null && ca.SpaceId != null && await _groupAuth.HasScopeCapabilityAsync(userId, ca.SpaceId, Capabilities.CaManage))
+                return null;
+            Log.Warning("Authorization denied for user {UserId} ({Username}) re-keying CA {CaId}", userId, _currentUser.User.Username, ca.Id);
+            return StatusCode(403, new { error = ca.ParentCaId == null || ca.SpaceId == null
+                ? "Re-keying a root or an instance CA needs a system administrator."
+                : "You need ca.manage for the CA's space to re-key it." });
+        }
+
+        /// <summary>The answer to a signer's refusal: 503 while it is locked or unreachable, else 400 with its reason.</summary>
+        private IActionResult SignerRefused(ModularCA.Shared.Signing.SigningRefusedException refused, string what)
+            => refused.Reason is ModularCA.Shared.Signing.SigningRefusalReason.SignerLocked or ModularCA.Shared.Signing.SigningRefusalReason.SignerUnavailable
+                ? StatusCode(503, new { error = refused.Message })
+                : BadRequest(new { error = $"The signer refused {what}: {refused.Message}", reason = refused.Reason.ToString() });
+
+        /// <summary>
+        /// Gives a CA a new key (<c>docs/plans/ca-rekey-design.md</c>): the CA keeps its name, label
+        /// and subject; its parent certifies a new key of <c>keyAlgorithm</c> and <c>keySize</c> for
+        /// <c>validityYears</c> (shortened to the parent's certificate). A root's new key certifies
+        /// itself, and once it is staged two link certificates are signed (RFC 4210 4.4):
+        /// <c>NewWithOld</c> (the new key, signed by the earlier) and, with <c>issueOldWithNew</c>,
+        /// <c>OldWithNew</c>, valid <c>linkValidityYears</c> (1 to 3). Under PQC Only no link is
+        /// signed by or over a classical key; that warning (<c>CaRekeyNoLinkCertificates</c>) has to
+        /// be acknowledged. The root's children keep their certificates until each is re-certified
+        /// (<c>POST .../recertify</c>). The new
+        /// key is staged: it signs nothing, and the CA goes on issuing with its earlier key, until
+        /// it is activated (<c>POST .../rekey/activate</c>, or <c>activateOnExecute</c>). Where the
+        /// CA's scope requires a key ceremony the call opens a <c>RekeyCa</c> ceremony instead
+        /// (<c>requiresCeremony: true</c>) that records the CA, its current certificate, the key and
+        /// the exact expiry, at the stricter of the scope's quorum and the CA administrators'; the
+        /// key is staged when the approved ceremony is executed. A warning (SCEP stopping at
+        /// activation, post-quantum TLS client certificates, a validity past what an RSA key under
+        /// 3072 bits is accepted for) answers 409 until its reason is sent in <c>acknowledge</c>.
+        /// The system signing CA is re-keyed as a root with no link certificates (it issues
+        /// nothing), never to a Composite ML-DSA key, and its plan carries the warning
+        /// <c>CaRekeySystemKeyMove</c>: activating its new key designates it the system key, and
+        /// the keystore files and the journal move to it at the signer's next restart.
+        /// Refused with 400 for a Composite ML-DSA key for the system signing CA, a key on a token, a CA with no
+        /// public base URL or with certificates not linked to their issuer, a disabled or revoked CA,
+        /// a parent that cannot sign a CA, and a key the policy, the profiles or PQC Only refuse; with
+        /// 409 while another re-key of the CA is under way. Needs a system administrator for an
+        /// instance CA, <c>ca.manage</c> in the space for a space's CA, and step-up MFA bound to the CA.
+        /// </summary>
+        /// <param name="caId">The CA to re-key.</param>
+        /// <param name="request">The new key and the validity asked for.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPost("{caId:guid}/rekey")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> Rekey(Guid caId, [FromBody] RekeyCaRequest request)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await RekeyForbiddenAsync(ca) is { } forbidden) return forbidden;
+
+            var userId = _currentUser.User.Id;
+            var systemAdmin = await _groupAuth.IsSystemAdminAsync(userId);
+            var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+            bool MayNameParentIn(Guid? spaceId) => systemAdmin || fence.Allows(spaceId);
+            var rekey = HttpContext.RequestServices.GetRequiredService<CaRekeyService>();
+
+            CaRekeyPlan plan;
+            try
+            {
+                plan = await rekey.PlanAsync(caId, request.KeyAlgorithm, request.KeySize, request.ValidityYears, DateTime.UtcNow, HttpContext.RequestAborted, MayNameParentIn,
+                    request.IssueOldWithNew, request.LinkValidityYears);
+            }
+            catch (RequestValidationException ex)
+            {
+                await _audit.LogAsync(AuditActionType.CaRekeyRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, request.KeyAlgorithm, request.KeySize, request.ValidityYears },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                throw;
+            }
+
+            var unacknowledged = plan.Advisories
+                .Where(a => a.Severity != CaKeyAdvisory.Notice && request.Acknowledge?.Contains(a.Reason, StringComparer.Ordinal) != true)
+                .ToList();
+            if (unacknowledged.Count > 0)
+                return Conflict(new
+                {
+                    error = "This re-key carries a warning that has to be acknowledged. Send its reason in 'acknowledge' to go ahead.",
+                    requiresAcknowledgement = true,
+                    advisories = unacknowledged,
+                    notAfter = plan.NotAfter,
+                });
+            var parameters = plan.ToParameters(request.ActivateOnExecute, request.Acknowledge);
+
+            var policy = await new EffectivePolicyResolver(_db).ResolveAsync(ca.SpaceId);
+            if (policy.RequireKeyCeremony)
+            {
+                var ceremony = await _ceremonySvc.InitiateAsync(
+                    RekeyCaCeremonyParameters.OperationType,
+                    $"Re-key CA '{ca.Name}': a new {plan.KeyAlgorithm} key, its certificate valid until {plan.NotAfter:yyyy-MM-dd}{(request.ActivateOnExecute ? ", active at once" : ", staged")}",
+                    ca.Id.ToString(),
+                    userId,
+                    _currentUser.User.Username ?? string.Empty,
+                    System.Text.Json.JsonSerializer.Serialize(parameters, SafeJsonOptions.Stored));
+                _ = _alertService.RaiseAlertAsync("KeyCeremonyInitiated", AlertSeverity.Critical,
+                    $"CA re-key ceremony created for {ca.Name} by {_currentUser.User.Username}",
+                    new { CeremonyId = ceremony.Id, CaId = ca.Id, plan.KeyAlgorithm, plan.NotAfter });
+                await _audit.LogAsync(AuditActionType.CaRekeyRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, plan.KeyAlgorithm, plan.KeySize, plan.NotAfter, CeremonyId = ceremony.Id },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                return Ok(new
+                {
+                    requiresCeremony = true,
+                    ceremonyId = ceremony.Id,
+                    ceremony.Status,
+                    ceremony.RequiredApprovals,
+                    notAfter = plan.NotAfter,
+                    shortenedToParent = plan.ShortenedToParent,
+                    advisories = plan.Advisories,
+                    message = $"Key ceremony required for {policy.Describe()}. A ceremony has been created and requires {ceremony.RequiredApprovals} approval(s).",
+                });
+            }
+
+            try
+            {
+                var staged = await rekey.StageAsync(caId, parameters, null, _currentUser.User.Username, HttpContext.RequestAborted, MayNameParentIn);
+                await _audit.LogAsync(AuditActionType.CaRekeyStaged, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, staged.Generation.Generation, staged.Generation.KeyAlgorithm, staged.Generation.KeyId, NewSerial = staged.Head.SerialNumber, staged.Head.NotAfter, staged.Resumed },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                CaRekeyActivationResult? activated = null;
+                if (request.ActivateOnExecute)
+                    activated = await ActivateAndAuditAsync(rekey, ca);
+                return Ok(new
+                {
+                    requiresCeremony = false,
+                    caId = ca.Id,
+                    generation = staged.Generation.Generation,
+                    state = activated == null ? staged.Generation.State : activated.Active.State,
+                    certificateId = staged.Head.CertificateId,
+                    serialNumber = staged.Head.SerialNumber,
+                    notBefore = staged.Head.NotBefore,
+                    notAfter = staged.Head.NotAfter,
+                    shortenedToParent = plan.ShortenedToParent,
+                    advisories = plan.Advisories,
+                    links = (staged.Links ?? []).Select(LinkView),
+                    incomplete = activated?.Incomplete ?? [],
+                    message = activated == null
+                        ? $"The new key of CA '{ca.Name}' is staged (key generation {staged.Generation.Generation}). The CA still issues with its earlier key until the new one is activated."
+                        : $"The new key of CA '{ca.Name}' is active (key generation {activated.Active.Generation}). The earlier key signs revocation for what it issued and nothing new.",
+                });
+            }
+            catch (Exception ex) when (ex is RequestValidationException or ModularCA.Shared.Signing.SigningRefusedException)
+            {
+                await _audit.LogAsync(AuditActionType.CaRekeyStaged, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, request.KeyAlgorithm, request.KeySize, request.ValidityYears },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                if (ex is ModularCA.Shared.Signing.SigningRefusedException refused)
+                    return SignerRefused(refused, "the re-key");
+                throw;
+            }
+        }
+
+        /// <summary>Activates the staged key of <paramref name="ca"/> and audits it, success or failure.</summary>
+        private async Task<CaRekeyActivationResult> ActivateAndAuditAsync(CaRekeyService rekey, ModularCA.Shared.Entities.CertificateAuthorityEntity ca)
+        {
+            try
+            {
+                var result = await rekey.ActivateAsync(ca.Id, _currentUser.User!.Username, HttpContext.RequestAborted);
+                await _audit.LogAsync(AuditActionType.CaRekeyActivated, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", ca.Id.ToString(),
+                    new { ca.Name, ca.Label, Active = result.Active.Generation, Replaced = result.Replaced.Generation, NewCertificateId = result.Ca.CertificateId, result.Incomplete },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                return result;
+            }
+            catch (Exception ex) when (ex is RequestValidationException or ModularCA.Shared.Signing.SigningRefusedException)
+            {
+                await _audit.LogAsync(AuditActionType.CaRekeyActivated, _currentUser.User!.Id, _currentUser.User.Username, "CertificateAuthority", ca.Id.ToString(),
+                    new { ca.Name, ca.Label }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Makes the staged new key of a CA its active key: the signer first, which from then on
+        /// refuses the earlier key for everything but its CRLs, OCSP answers and OCSP responder; then
+        /// the CA, its signing profiles, a copy of its CRL schedules and service URLs move to the
+        /// new key's certificate; then the new key gets its OCSP responder, timestamp and CMP
+        /// signers, and both keys sign a CRL (<c>incomplete</c> lists what did not finish; reconcile
+        /// repeats it). The earlier key keeps its CRL at <c>/crl/{label}</c> (or <c>/crl/{label}.gN</c>
+        /// for a later key) and its OCSP responder. No second ceremony: the one that staged the key
+        /// approved the change. For the system signing CA no helpers are issued, and the signer is
+        /// then asked to designate the new key the system key (<c>incomplete</c> says when it
+        /// refused; reconcile asks again): the keystore files and the journal move to it at the
+        /// signer's next restart, which the administrator must then do. 409 when the CA has no
+        /// staged key. Same rights and step-up as the re-key.
+        /// </summary>
+        /// <param name="caId">The CA.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPost("{caId:guid}/rekey/activate")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> ActivateRekey(Guid caId)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await RekeyForbiddenAsync(ca) is { } forbidden) return forbidden;
+            try
+            {
+                var result = await ActivateAndAuditAsync(HttpContext.RequestServices.GetRequiredService<CaRekeyService>(), ca);
+                return Ok(new
+                {
+                    caId = ca.Id,
+                    generation = result.Active.Generation,
+                    certificateId = result.Ca.CertificateId,
+                    replacedGeneration = result.Replaced.Generation,
+                    incomplete = result.Incomplete,
+                    message = $"The new key of CA '{ca.Name}' is active (key generation {result.Active.Generation}). Key generation {result.Replaced.Generation} signs revocation for what it issued and nothing new.",
+                });
+            }
+            catch (ModularCA.Shared.Signing.SigningRefusedException refused)
+            {
+                return SignerRefused(refused, "the activation");
+            }
+        }
+
+        /// <summary>
+        /// Abandons a CA's re-key before activation: the signer records the new key abandoned (it
+        /// signs nothing from then on and stays in the keystore), the key generation becomes
+        /// abandoned and the certificate the parent signed for it is revoked (cessation of
+        /// operation). The CA keeps issuing with its key. 409 when no re-key is under way, or when
+        /// the signer has already activated the new key (reconcile it instead). Same rights and
+        /// step-up as the re-key; no ceremony, since it takes nothing into use.
+        /// </summary>
+        /// <param name="caId">The CA.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPost("{caId:guid}/rekey/abort")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> AbortRekey(Guid caId)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await RekeyForbiddenAsync(ca) is { } forbidden) return forbidden;
+            try
+            {
+                var result = await HttpContext.RequestServices.GetRequiredService<CaRekeyService>().AbortAsync(caId, _currentUser.User.Username, HttpContext.RequestAborted);
+                await _audit.LogAsync(AuditActionType.CaRekeyAborted, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, result.Generation.Generation, result.Generation.KeyId, result.RevokedSerial },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                return Ok(new
+                {
+                    caId = ca.Id,
+                    generation = result.Generation.Generation,
+                    state = result.Generation.State,
+                    revokedSerialNumber = result.RevokedSerial,
+                    message = $"The re-key of CA '{ca.Name}' was abandoned: key generation {result.Generation.Generation} signs nothing. The CA keeps issuing with its key.",
+                });
+            }
+            catch (Exception ex) when (ex is RequestValidationException or ModularCA.Shared.Signing.SigningRefusedException)
+            {
+                await _audit.LogAsync(AuditActionType.CaRekeyAborted, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                if (ex is ModularCA.Shared.Signing.SigningRefusedException refused)
+                    return SignerRefused(refused, "the abandonment");
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Completes a CA re-key that stopped part way: a staged key the signer had already
+        /// activated is recorded active (with its after-steps), and an active later key that lacks
+        /// its OCSP responder, timestamp or CMP signer gets them. Nothing changes when there is
+        /// nothing to complete; the answer says what was found. The node runs the same at start.
+        /// Same rights and step-up as the re-key.
+        /// </summary>
+        /// <param name="caId">The CA.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPost("{caId:guid}/rekey/reconcile")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> ReconcileRekey(Guid caId)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await RekeyForbiddenAsync(ca) is { } forbidden) return forbidden;
+            try
+            {
+                var result = await HttpContext.RequestServices.GetRequiredService<CaRekeyService>().ReconcileAsync(caId, _currentUser.User.Username, HttpContext.RequestAborted);
+                if (result.Changed)
+                    await _audit.LogAsync(AuditActionType.CaRekeyReconciled, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                        new { ca.Name, ca.Label, result.Outcome, result.Incomplete },
+                        HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                return Ok(new { caId = ca.Id, changed = result.Changed, incomplete = result.Incomplete, message = result.Outcome });
+            }
+            catch (ModularCA.Shared.Signing.SigningRefusedException refused)
+            {
+                return SignerRefused(refused, "the reconcile");
+            }
+        }
+
+        /// <summary>
+        /// The keys a CA has had (its key generations), by number: each with its state
+        /// (<c>Pending</c>, <c>Staged</c>, <c>Active</c>, <c>RevocationOnly</c>, <c>Retired</c>,
+        /// <c>Abandoned</c>), key id (SHA-256 of the public key), algorithm, head certificate and its
+        /// serial, when it was staged, activated and superseded, and <c>linkInChains</c> (whether
+        /// enrollment chains carry the root's <c>NewWithOld</c> link once the key is active). Each
+        /// generation's entry carries the link certificates to or from its key. For the system
+        /// signing CA, <c>isSystemKey</c> marks the key the keystores are pinned to and
+        /// <c>nextSystemKey</c> the key they are moving to, which the signer completes at its next
+        /// restart (both read from the <c>Keystores</c> row for display). Empty for a CA the
+        /// start-time pass has not reached yet.
+        /// </summary>
+        /// <param name="caId">The CA.</param>
+        [HttpGet("{caId:guid}/keys")]
+        [Authorize(Policy = "CaAuditor")]
+        public async Task<IActionResult> GetKeyGenerations(Guid caId)
+        {
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+            if (!fence.InstanceWide && !fence.Allows(ca.SpaceId))
+                return NotFound(new { error = "Certificate authority not found." });
+            var rekey = HttpContext.RequestServices.GetRequiredService<CaRekeyService>();
+            var generations = await rekey.GenerationsAsync(caId, HttpContext.RequestAborted);
+            var links = await rekey.LinksAsync(caId, HttpContext.RequestAborted);
+            var systemCa = string.Equals(ca.Label, ModularCA.Core.Services.PostQuantumReadinessService.SystemSigningCaLabel, StringComparison.OrdinalIgnoreCase);
+            var pins = systemCa
+                ? await _db.Keystores.AsNoTracking().Where(k => k.Name == ModularCA.Shared.Signing.KeyRef.DefaultKeystore)
+                    .Select(k => new { k.SigningCaSpkiSha256, k.NextSigningCaSpkiSha256 }).FirstOrDefaultAsync(HttpContext.RequestAborted)
+                : null;
+            return Ok(generations.Select(g => new
+            {
+                g.Generation.Generation,
+                g.Generation.State,
+                g.Generation.KeyId,
+                g.Generation.KeyAlgorithm,
+                g.Generation.HeadCertificateId,
+                HeadSerialNumber = g.HeadSerial,
+                g.Generation.RekeyCeremonyId,
+                g.Generation.StagedAt,
+                g.Generation.ActivatedAt,
+                g.Generation.SupersededAt,
+                g.Generation.Actor,
+                g.Generation.LinkInChains,
+                g.Generation.RetireCeremonyId,
+                g.Generation.RetiredAt,
+                g.Generation.FinalCrlNumber,
+                g.Generation.FinalCrlNextUpdate,
+                IsRoot = ca.ParentCaId == null,
+                IsSystemKey = pins != null && string.Equals(pins.SigningCaSpkiSha256, g.Generation.KeyId, StringComparison.OrdinalIgnoreCase),
+                NextSystemKey = pins != null && string.Equals(pins.NextSigningCaSpkiSha256, g.Generation.KeyId, StringComparison.OrdinalIgnoreCase),
+                Links = links.Where(l => l.History.KeyId == g.Generation.KeyId && l.History.SignerKeyId != null).Select(LinkView),
+            }));
+        }
+
+        /// <summary>
+        /// What retiring key generation <paramref name="generation"/> of a CA would do, a dry run
+        /// (<c>docs/plans/ca-rekey-design.md</c>, section 6): the certificates the key issued that
+        /// are still valid, each with the reason it would be revoked with (<c>Superseded</c> for a
+        /// leaf or the key's timestamp or CMP signer, <c>CessationOfOperation</c> for a child CA's
+        /// certificate or a link certificate); what stops the retirement now (<c>blocking</c>: a
+        /// child CA not yet certified again by the active key); the nextUpdate the key's last CRL
+        /// would carry; and when its OCSP responder certificate ends. 409 for a generation that is
+        /// not revocation-only, 400 for the system signing CA or a key on a token. Same rights as
+        /// the re-key; nothing changes.
+        /// </summary>
+        /// <param name="caId">The CA.</param>
+        /// <param name="generation">The key generation.</param>
+        [HttpGet("{caId:guid}/keys/{generation:int}/retirement")]
+        [Authorize]
+        public async Task<IActionResult> PlanKeyRetirement(Guid caId, int generation)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await RekeyForbiddenAsync(ca) is { } forbidden) return forbidden;
+            var plan = await HttpContext.RequestServices.GetRequiredService<CaRekeyService>()
+                .PlanRetirementAsync(caId, generation, DateTime.UtcNow, HttpContext.RequestAborted);
+            var policy = await new EffectivePolicyResolver(_db).ResolveAsync(ca.SpaceId);
+            return Ok(RetirementPlanView(plan, policy.RequireKeyCeremony));
+        }
+
+        /// <summary>What the API shows of a retirement plan.</summary>
+        private static object RetirementPlanView(CaKeyRetirementPlan plan, bool requiresCeremony) => new
+        {
+            caId = plan.Ca.Id,
+            generation = plan.Generation.Generation,
+            state = plan.Generation.State,
+            keyId = plan.Generation.KeyId,
+            headCertificateId = plan.Generation.HeadCertificateId,
+            headSerialNumber = plan.HeadSerialNumber,
+            stillValid = plan.StillValid,
+            ownCertificates = plan.OwnCertificates,
+            blocking = plan.Blocking,
+            finalCrlNextUpdate = plan.FinalCrlNextUpdate,
+            ocspResponderNotAfter = plan.OcspResponderNotAfter,
+            requiresCeremony,
+        };
+
+        /// <summary>
+        /// Retires key generation <paramref name="generation"/> of a CA, a key a re-key replaced
+        /// (<c>docs/plans/ca-rekey-design.md</c>, section 6). Irreversible: every certificate the key
+        /// issued that is still valid is revoked (as in the dry run), its link certificates are
+        /// withdrawn, it signs its last CRL (every unexpired revoked certificate it issued, valid
+        /// until the latest of their expiry dates), and the signer then refuses the key for
+        /// everything, ever. The last CRL stays served at the key's CRL address; its OCSP responder
+        /// keeps answering until its certificate ends; the status of a certificate it issued can no
+        /// longer change. Where the CA's scope requires a key ceremony the call opens a
+        /// <c>RetireCaKey</c> ceremony for exactly this generation and key instead
+        /// (<c>requiresCeremony: true</c>), at the stricter of the scope's quorum and the CA
+        /// administrators'; the key is retired when the approved ceremony is executed. 409 when the
+        /// generation is not revocation-only or is already retired; 400 when a child CA still has
+        /// only a certificate signed by the key (<c>MCA-CFG-035</c>), for the system signing CA, a
+        /// key on a token, or a signer refusal. Same rights and step-up as the re-key.
+        /// </summary>
+        /// <param name="caId">The CA.</param>
+        /// <param name="generation">The key generation.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPost("{caId:guid}/keys/{generation:int}/retire")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> RetireKey(Guid caId, int generation)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await RekeyForbiddenAsync(ca) is { } forbidden) return forbidden;
+            var userId = _currentUser.User.Id;
+            var rekey = HttpContext.RequestServices.GetRequiredService<CaRekeyService>();
+
+            CaKeyRetirementPlan plan;
+            try
+            {
+                plan = await rekey.PlanRetirementAsync(caId, generation, DateTime.UtcNow, HttpContext.RequestAborted);
+                if (plan.Blocking.Count > 0)
+                    throw new ConfigurationValidationException(
+                        $"Key generation {generation} of CA '{ca.Name}' is not retired yet: {string.Join(" ", plan.Blocking)}", ErrorCodes.CaKeyRetirementBlocked);
+            }
+            catch (RequestValidationException ex)
+            {
+                await _audit.LogAsync(AuditActionType.CaKeyRetirementRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, Generation = generation }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                throw;
+            }
+
+            var policy = await new EffectivePolicyResolver(_db).ResolveAsync(ca.SpaceId);
+            if (policy.RequireKeyCeremony)
+            {
+                var parameters = plan.ToParameters();
+                var ceremony = await _ceremonySvc.InitiateAsync(
+                    RetireCaKeyCeremonyParameters.OperationType,
+                    $"Retire key generation {generation} of CA '{ca.Name}': {plan.StillValid.Count} certificate(s) still valid are revoked, its last CRL is signed and the key signs nothing ever again",
+                    ca.Id.ToString(),
+                    userId,
+                    _currentUser.User.Username ?? string.Empty,
+                    System.Text.Json.JsonSerializer.Serialize(parameters, SafeJsonOptions.Stored));
+                _ = _alertService.RaiseAlertAsync("KeyCeremonyInitiated", AlertSeverity.Critical,
+                    $"CA key retirement ceremony created for {ca.Name} by {_currentUser.User.Username}",
+                    new { CeremonyId = ceremony.Id, CaId = ca.Id, Generation = generation });
+                await _audit.LogAsync(AuditActionType.CaKeyRetirementRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, Generation = generation, plan.Generation.KeyId, StillValid = plan.StillValid.Count, CeremonyId = ceremony.Id },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                return Ok(new
+                {
+                    requiresCeremony = true,
+                    ceremonyId = ceremony.Id,
+                    ceremony.Status,
+                    ceremony.RequiredApprovals,
+                    message = $"Key ceremony required for {policy.Describe()}. A ceremony has been created and requires {ceremony.RequiredApprovals} approval(s).",
+                });
+            }
+
+            try
+            {
+                var result = await rekey.RetireKeyAsync(caId, generation, null, _currentUser.User.Username, HttpContext.RequestAborted);
+                await _audit.LogAsync(AuditActionType.CaKeyRetired, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, Generation = generation, result.Generation.KeyId, result.Revoked, result.FinalCrlNumber, result.FinalCrlNextUpdate, result.Resumed, result.Incomplete },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                return Ok(RetirementView(ca, result));
+            }
+            catch (Exception ex) when (ex is RequestValidationException or ModularCA.Shared.Signing.SigningRefusedException)
+            {
+                await _audit.LogAsync(AuditActionType.CaKeyRetired, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, Generation = generation }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                if (ex is ModularCA.Shared.Signing.SigningRefusedException refused)
+                    return SignerRefused(refused, "the retirement");
+                throw;
+            }
+        }
+
+        /// <summary>What the API shows of a retired key.</summary>
+        internal static object RetirementView(ModularCA.Shared.Entities.CertificateAuthorityEntity ca, CaKeyRetirementResult result) => new
+        {
+            requiresCeremony = false,
+            caId = ca.Id,
+            generation = result.Generation.Generation,
+            state = result.Generation.State,
+            revoked = result.Revoked,
+            finalCrlNumber = result.FinalCrlNumber,
+            finalCrlNextUpdate = result.FinalCrlNextUpdate,
+            resumed = result.Resumed,
+            incomplete = result.Incomplete,
+            message = $"Key generation {result.Generation.Generation} of CA '{ca.Name}' is retired: it signs nothing ever again. Its last CRL (number {result.FinalCrlNumber}) stays served until {result.FinalCrlNextUpdate:yyyy-MM-dd}.",
+        };
+
+        /// <summary>What the API shows of a root re-key's link certificate.</summary>
+        private static object LinkView(CaRekeyLink link) => new
+        {
+            kind = link.Kind,
+            certificateId = link.Row.CertificateId,
+            serialNumber = link.Row.SerialNumber,
+            subjectKeyId = link.History.KeyId,
+            signerKeyId = link.History.SignerKeyId,
+            notBefore = link.Row.NotBefore,
+            notAfter = link.Row.NotAfter,
+            revoked = link.Row.Revoked,
+            withdrawnAt = link.History.WithdrawnAt,
+            expired = link.Row.NotAfter <= DateTime.UtcNow,
+            pem = link.Row.Pem,
+        };
+
+        /// <summary>
+        /// Withdraws one link certificate of a re-keyed root (<c>docs/plans/ca-rekey-design.md</c>,
+        /// section 5.3): it is revoked (cessation of operation), leaves the EST bundle and enrollment
+        /// chains, is no longer served at <c>/ca/{serial}</c>, and the CRL of the key that signed it is
+        /// generated. Nothing else is revoked. 404 for a certificate that is not one of the CA's
+        /// links; 409 when it is already withdrawn. Same rights and step-up as the re-key.
+        /// </summary>
+        /// <param name="caId">The root CA.</param>
+        /// <param name="certificateId">The link certificate.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPost("{caId:guid}/links/{certificateId:guid}/withdraw")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> WithdrawLink(Guid caId, Guid certificateId)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await RekeyForbiddenAsync(ca) is { } forbidden) return forbidden;
+            var (link, incomplete) = await HttpContext.RequestServices.GetRequiredService<CaRekeyService>()
+                .WithdrawLinkAsync(caId, certificateId, _currentUser.User.Username, HttpContext.RequestAborted);
+            await _audit.LogAsync(AuditActionType.CaRekeyLinkWithdrawn, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                new { ca.Name, ca.Label, link.Kind, link.Row.SerialNumber, CertificateId = certificateId, incomplete },
+                HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+            return Ok(new
+            {
+                caId = ca.Id,
+                link = LinkView(link),
+                incomplete,
+                message = $"The {link.Kind} link certificate {link.Row.SerialNumber} of CA '{ca.Name}' was withdrawn and revoked. Nothing else was revoked.",
+            });
+        }
+
+        /// <summary>Request body for PUT /authorities/{caId}/keys/{generation}/link-in-chains.</summary>
+        public class LinkInChainsRequest
+        {
+            /// <summary>Whether enrollment chains carry the root's <c>NewWithOld</c> link while this key is active.</summary>
+            public bool LinkInChains { get; set; } = true;
+        }
+
+        /// <summary>
+        /// Whether enrollment chains carry a re-keyed root's <c>NewWithOld</c> link while key
+        /// generation <paramref name="generation"/> is active (on by default). The link stays in the
+        /// EST bundle and at <c>/ca/{serial}</c> either way. Same rights and step-up as the re-key.
+        /// </summary>
+        /// <param name="caId">The root CA.</param>
+        /// <param name="generation">The key generation.</param>
+        /// <param name="request">The switch.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPut("{caId:guid}/keys/{generation:int}/link-in-chains")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> SetLinkInChains(Guid caId, int generation, [FromBody] LinkInChainsRequest request)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await RekeyForbiddenAsync(ca) is { } forbidden) return forbidden;
+            var row = await HttpContext.RequestServices.GetRequiredService<CaRekeyService>()
+                .SetLinkInChainsAsync(caId, generation, request.LinkInChains, HttpContext.RequestAborted);
+            await _audit.LogAsync(AuditActionType.CaRekeyLinkInChainsChanged, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                new { ca.Name, ca.Label, row.Generation, row.LinkInChains },
+                HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+            return Ok(new { caId = ca.Id, generation = row.Generation, linkInChains = row.LinkInChains });
+        }
+
+        /// <summary>
+        /// The rollover set of a re-keyed root as PEM (RFC 4210 4.4): its certificate over each key
+        /// that is active, revocation-only or staged, and the link certificates between them that
+        /// are not withdrawn, revoked or expired, as the EST <c>cacerts</c> answer carries them.
+        /// 404 when the CA has none (an intermediate, or a root with one key).
+        /// </summary>
+        /// <param name="caId">The root CA.</param>
+        [HttpGet("{caId:guid}/rollover-bundle")]
+        [Authorize(Policy = "CaAuditor")]
+        public async Task<IActionResult> GetRolloverBundle(Guid caId)
+        {
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+            if (!fence.InstanceWide && !fence.Allows(ca.SpaceId))
+                return NotFound(new { error = "Certificate authority not found." });
+            var set = await ModularCA.Core.Helpers.CaKeyRing.RolloverSetAsync(_db, caId, DateTime.UtcNow, HttpContext.RequestAborted);
+            if (set.Count == 0)
+                return NotFound(new { error = "This CA has no rollover set: it is not a root with more than one key in service." });
+            var pem = string.Join("", set.Select(c => c.Pem.TrimEnd() + "\n"));
+            var name = ModularCA.Shared.Utils.DownloadFilenameUtil.SafeDownloadFilename($"{ca.Label}-rollover", fallback: "rollover");
+            return File(System.Text.Encoding.UTF8.GetBytes(pem), "application/x-pem-file", $"{name}.pem");
+        }
+
+        /// <summary>Request body for POST /authorities/{caId}/cross-certify.</summary>
+        public class CrossCertifyRequest
+        {
+            /// <summary>The other root of this instance, whose active key signs the cross-certificate over this root's key.</summary>
+            [Required]
+            public Guid IssuerCaId { get; set; }
+
+            /// <summary>Whether this root also certifies the other root's key (both directions).</summary>
+            public bool Reverse { get; set; }
+
+            /// <summary>Validity of each cross-certificate in years from now, 1 to 10, shortened to both root certificates.</summary>
+            [Range(1, CaCrossCertificationService.MaxValidityYears)]
+            public int ValidityYears { get; set; } = 3;
+
+            /// <summary>The path length of the cross-certificate over this root's key; by default the depth of this root's hierarchy.</summary>
+            [Range(0, 16)]
+            public int? PathLength { get; set; }
+
+            /// <summary>With <see cref="Reverse"/>, the path length of the cross-certificate over the other root's key; by default the depth of its hierarchy.</summary>
+            [Range(0, 16)]
+            public int? ReversePathLength { get; set; }
+
+            /// <summary>The reason codes of the warnings the administrator has read and accepts. Without them the call answers 409 with the warnings and changes nothing.</summary>
+            public List<string>? Acknowledge { get; set; }
+        }
+
+        /// <summary>
+        /// Whether the caller may cross-certify, withdraw a cross-certificate or change where one is
+        /// served: a system administrator, since a cross-certification joins two roots and may join
+        /// two spaces. Null when allowed, else the 403 to answer.
+        /// </summary>
+        private async Task<IActionResult?> CrossForbiddenAsync(Guid caId)
+        {
+            var userId = _currentUser.User!.Id;
+            if (await _groupAuth.IsSystemAdminAsync(userId))
+                return null;
+            Log.Warning("Authorization denied for user {UserId} ({Username}) cross-certifying CA {CaId}", userId, _currentUser.User.Username, caId);
+            return StatusCode(403, new { error = "Cross-certification joins two roots and needs a system administrator." });
+        }
+
+        /// <summary>What the API shows of a cross-certificate, naming the other root only where <paramref name="mayName"/> admits its space.</summary>
+        private static object CrossView(CaCrossCertificate cross, Guid caId, IReadOnlyDictionary<Guid, (string Name, Guid? SpaceId)> cas, Func<Guid?, bool> mayName)
+        {
+            var subjectId = cross.History.CertificateAuthorityId;
+            var issuerId = cross.History.IssuerCertificateAuthorityId ?? Guid.Empty;
+            string? NameOf(Guid id) => cas.TryGetValue(id, out var ca) && (id == caId || mayName(ca.SpaceId)) ? ca.Name : null;
+            return new
+            {
+                certificateId = cross.Row.CertificateId,
+                serialNumber = cross.Row.SerialNumber,
+                role = subjectId == caId ? "Subject" : "Issuer",
+                subjectCaId = subjectId,
+                subjectCaName = NameOf(subjectId),
+                issuerCaId = issuerId,
+                issuerCaName = NameOf(issuerId),
+                subjectKeyId = cross.History.KeyId,
+                signerKeyId = cross.History.SignerKeyId,
+                notBefore = cross.Row.NotBefore,
+                notAfter = cross.Row.NotAfter,
+                revoked = cross.Row.Revoked,
+                withdrawnAt = cross.History.WithdrawnAt,
+                expired = cross.Row.NotAfter <= DateTime.UtcNow,
+                inChains = cross.History.InChains,
+                ceremonyId = cross.History.CeremonyId,
+                pem = cross.Row.Pem,
+            };
+        }
+
+        /// <summary>The names and spaces of the CAs <paramref name="crosses"/> name, for <see cref="CrossView"/>.</summary>
+        private async Task<Dictionary<Guid, (string Name, Guid? SpaceId)>> CrossCasAsync(IEnumerable<CaCrossCertificate> crosses)
+        {
+            var ids = crosses.SelectMany(c => new[] { c.History.CertificateAuthorityId, c.History.IssuerCertificateAuthorityId ?? Guid.Empty }).Distinct().ToList();
+            return (await _db.CertificateAuthorities.AsNoTracking().Where(c => ids.Contains(c.Id)).Select(c => new { c.Id, c.Name, c.SpaceId }).ToListAsync(HttpContext.RequestAborted))
+                .ToDictionary(c => c.Id, c => (c.Name, c.SpaceId));
+        }
+
+        /// <summary>
+        /// Cross-certifies this root by another root of the instance
+        /// (<c>docs/plans/ca-rekey-design.md</c>, section 8): the other root's active key signs a
+        /// <c>cA=TRUE</c> certificate over this root's active key, repeating this root's subject,
+        /// subject key identifier, key usage and name constraints, with a path length (by default
+        /// the depth of this root's hierarchy), valid <c>validityYears</c> (shortened to both root
+        /// certificates). With <c>reverse</c> this root certifies the other's key too. A client that
+        /// trusts the other root then builds a path to what this root issues, once the
+        /// cross-certificate is in its chains or bundle. A cross-certificate is served in this
+        /// root's EST <c>cacerts</c> and at <c>/ca/{serial}</c>; enrollment chains carry it only
+        /// once it is turned on (<c>PUT .../cross-certificates/{id}/in-chains</c>). A warning (a
+        /// classical key joined to a post-quantum root, a path length shorter than the hierarchy)
+        /// answers 409 until its reason is sent in <c>acknowledge</c>. Where either root's scope
+        /// requires a key ceremony the call opens a <c>CrossCertifyCa</c> ceremony of the instance
+        /// instead (<c>requiresCeremony: true</c>), at the strictest quorum of both scopes and both
+        /// roots' administrators; it is issued when the approved ceremony is executed by a system
+        /// administrator. Refused with 400 when either CA is not an enabled root of this instance
+        /// with a software key and a current, unrevoked certificate, is the system signing CA, or
+        /// both have one subject (<c>MCA-CFG-036</c>), for a path length out of bounds, and when
+        /// PQC Only refuses a classical key on either side (<c>MCA-POL-002</c>); with 409 when a
+        /// cross-certificate over the same keys is in service (<c>MCA-RES-016</c>). Needs a system
+        /// administrator and step-up MFA bound to this CA.
+        /// </summary>
+        /// <param name="caId">The root whose key is certified.</param>
+        /// <param name="request">The other root, the directions, the validity and the path lengths.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPost("{caId:guid}/cross-certify")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> CrossCertify(Guid caId, [FromBody] CrossCertifyRequest request)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await CrossForbiddenAsync(caId) is { } forbidden) return forbidden;
+            var userId = _currentUser.User.Id;
+            var cross = HttpContext.RequestServices.GetRequiredService<CaCrossCertificationService>();
+
+            CaCrossCertificationPlan plan;
+            try
+            {
+                plan = await cross.PlanAsync(caId, request.IssuerCaId, request.Reverse, request.ValidityYears, request.PathLength, request.ReversePathLength,
+                    DateTime.UtcNow, HttpContext.RequestAborted);
+            }
+            catch (RequestValidationException ex)
+            {
+                await _audit.LogAsync(AuditActionType.CaCrossCertificationRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, request.IssuerCaId, request.Reverse, request.ValidityYears, request.PathLength, request.ReversePathLength },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                throw;
+            }
+
+            var unacknowledged = plan.Advisories
+                .Where(a => a.Severity != CaKeyAdvisory.Notice && request.Acknowledge?.Contains(a.Reason, StringComparer.Ordinal) != true)
+                .ToList();
+            if (unacknowledged.Count > 0)
+                return Conflict(new
+                {
+                    error = "This cross-certification carries a warning that has to be acknowledged. Send its reason in 'acknowledge' to go ahead.",
+                    requiresAcknowledgement = true,
+                    advisories = unacknowledged,
+                    notAfter = plan.NotAfter,
+                });
+            var parameters = plan.ToParameters(request.Acknowledge);
+
+            var resolver = new EffectivePolicyResolver(_db);
+            var subjectPolicy = await resolver.ResolveAsync(plan.Subject.SpaceId);
+            var issuerPolicy = await resolver.ResolveAsync(plan.Issuer.SpaceId);
+            if (subjectPolicy.RequireKeyCeremony || issuerPolicy.RequireKeyCeremony)
+            {
+                var ceremony = await _ceremonySvc.InitiateAsync(
+                    CrossCertifyCeremonyParameters.OperationType,
+                    $"Cross-certify root CA '{plan.Subject.Name}' by '{plan.Issuer.Name}'{(plan.Reverse ? " and the reverse" : "")}, valid until {plan.NotAfter:yyyy-MM-dd}",
+                    ca.Id.ToString(),
+                    userId,
+                    _currentUser.User.Username ?? string.Empty,
+                    System.Text.Json.JsonSerializer.Serialize(parameters, SafeJsonOptions.Stored));
+                _ = _alertService.RaiseAlertAsync("KeyCeremonyInitiated", AlertSeverity.Critical,
+                    $"Cross-certification ceremony created for {plan.Subject.Name} and {plan.Issuer.Name} by {_currentUser.User.Username}",
+                    new { CeremonyId = ceremony.Id, SubjectCaId = plan.Subject.Id, IssuerCaId = plan.Issuer.Id, plan.Reverse, plan.NotAfter });
+                await _audit.LogAsync(AuditActionType.CaCrossCertificationRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, IssuerCaId = plan.Issuer.Id, IssuerName = plan.Issuer.Name, plan.Reverse, plan.NotAfter, plan.SubjectPathLength, plan.IssuerPathLength, CeremonyId = ceremony.Id },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                return Ok(new
+                {
+                    requiresCeremony = true,
+                    ceremonyId = ceremony.Id,
+                    ceremony.Status,
+                    ceremony.RequiredApprovals,
+                    notAfter = plan.NotAfter,
+                    advisories = plan.Advisories,
+                    message = $"Key ceremony required by {(subjectPolicy.RequireKeyCeremony ? subjectPolicy.Describe() : issuerPolicy.Describe())}. A ceremony of the instance has been created and requires {ceremony.RequiredApprovals} approval(s).",
+                });
+            }
+
+            try
+            {
+                var issued = await cross.IssueAsync(parameters, null, _currentUser.User.Username, HttpContext.RequestAborted);
+                foreach (var certificate in issued)
+                    await _audit.LogAsync(AuditActionType.CaCrossCertificateIssued, userId, _currentUser.User.Username, "CertificateAuthority", certificate.History.CertificateAuthorityId.ToString(),
+                        new { SubjectCaId = certificate.History.CertificateAuthorityId, IssuerCaId = certificate.History.IssuerCertificateAuthorityId, certificate.Row.SerialNumber, certificate.Row.CertificateId, certificate.Row.NotAfter },
+                        HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: certificate.History.CertificateAuthorityId,
+                        spaceId: certificate.History.CertificateAuthorityId == plan.Subject.Id ? plan.Subject.SpaceId : plan.Issuer.SpaceId);
+                var names = await CrossCasAsync(issued);
+                return Ok(new
+                {
+                    requiresCeremony = false,
+                    caId = ca.Id,
+                    notAfter = plan.NotAfter,
+                    advisories = plan.Advisories,
+                    crossCertificates = issued.Select(c => CrossView(c, caId, names, _ => true)),
+                    message = plan.Reverse
+                        ? $"Root CAs '{plan.Subject.Name}' and '{plan.Issuer.Name}' now certify each other."
+                        : $"Root CA '{plan.Subject.Name}' is now certified by '{plan.Issuer.Name}'.",
+                });
+            }
+            catch (Exception ex) when (ex is RequestValidationException or ModularCA.Shared.Signing.SigningRefusedException)
+            {
+                await _audit.LogAsync(AuditActionType.CaCrossCertificateIssued, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, IssuerCaId = plan.Issuer.Id, plan.Reverse, plan.NotAfter },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                if (ex is ModularCA.Shared.Signing.SigningRefusedException refused)
+                    return SignerRefused(refused, "the cross-certificate");
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// The other roots of this instance this root may be cross-certified by, for the console's
+        /// form: enabled X.509 roots with a current certificate, other than this one and the system
+        /// signing CA, each with its key algorithm and whether it is post-quantum. Whether a pair
+        /// is eligible in full is decided by <c>POST .../cross-certify</c>. System administrators only.
+        /// </summary>
+        /// <param name="caId">The root.</param>
+        [HttpGet("{caId:guid}/cross-certify/candidates")]
+        [Authorize]
+        public async Task<IActionResult> GetCrossCertifyCandidates(Guid caId)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            if (await CrossForbiddenAsync(caId) is { } forbidden) return forbidden;
+            var roots = await _db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate)
+                .Where(c => c.Id != caId && c.ParentCaId == null && !c.IsSshCa && !c.IsDeleted && c.IsEnabled && c.Certificate != null
+                            && c.Label != ModularCA.Core.Services.PostQuantumReadinessService.SystemSigningCaLabel)
+                .OrderBy(c => c.Name)
+                .ToListAsync(HttpContext.RequestAborted);
+            return Ok(roots.Select(r =>
+            {
+                var certificate = CertificateUtil.ParseFromPem(r.Certificate!.Pem);
+                var key = ModularCA.Shared.Signing.KeyCodec.PublicKeyOf(certificate);
+                return new
+                {
+                    caId = r.Id,
+                    name = r.Name,
+                    spaceId = r.SpaceId,
+                    keyAlgorithm = AlgorithmFamily.Describe(key),
+                    postQuantum = PqcOnlyPolicy.IsPostQuantum(key),
+                    notAfter = r.Certificate.NotAfter,
+                };
+            }));
+        }
+
+        /// <summary>
+        /// The cross-certificates a root takes part in, newest first, withdrawn ones included: those
+        /// over its key (<c>role: Subject</c>, issued by another root) and those its key signed
+        /// (<c>role: Issuer</c>). Each with its serial, both roots (the other one named only where
+        /// the caller's fence admits its space), the key ids, its validity, whether it is revoked,
+        /// withdrawn, expired or in chains, and its PEM.
+        /// </summary>
+        /// <param name="caId">The root.</param>
+        [HttpGet("{caId:guid}/cross-certificates")]
+        [Authorize(Policy = "CaAuditor")]
+        public async Task<IActionResult> GetCrossCertificates(Guid caId)
+        {
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+            if (!fence.InstanceWide && !fence.Allows(ca.SpaceId))
+                return NotFound(new { error = "Certificate authority not found." });
+            var crosses = await HttpContext.RequestServices.GetRequiredService<CaCrossCertificationService>().ListAsync(caId, HttpContext.RequestAborted);
+            var names = await CrossCasAsync(crosses);
+            return Ok(crosses.Select(c => CrossView(c, caId, names, space => fence.InstanceWide || fence.Allows(space))));
+        }
+
+        /// <summary>
+        /// Withdraws one cross-certificate a root takes part in, as subject or issuer
+        /// (<c>docs/plans/ca-rekey-design.md</c>, sections 5.3 and 8): it is revoked (cessation of
+        /// operation), the CRL of the root that signed it is generated and lists it, it leaves the
+        /// EST bundle and enrollment chains, and it is no longer served at <c>/ca/{serial}</c>.
+        /// Nothing else is revoked. 404 for a certificate that is not one of the root's
+        /// cross-certificates; 409 when it is already withdrawn (<c>MCA-RES-016</c>). Needs a system
+        /// administrator and step-up MFA bound to the CA.
+        /// </summary>
+        /// <param name="caId">The root.</param>
+        /// <param name="certificateId">The cross-certificate.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPost("{caId:guid}/cross-certificates/{certificateId:guid}/withdraw")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> WithdrawCrossCertificate(Guid caId, Guid certificateId)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await CrossForbiddenAsync(caId) is { } forbidden) return forbidden;
+            CaCrossCertificate withdrawn;
+            IReadOnlyList<string> incomplete;
+            try
+            {
+                (withdrawn, incomplete) = await HttpContext.RequestServices.GetRequiredService<CaCrossCertificationService>()
+                    .WithdrawAsync(caId, certificateId, _currentUser.User.Username, HttpContext.RequestAborted);
+            }
+            catch (RequestValidationException ex)
+            {
+                await _audit.LogAsync(AuditActionType.CaCrossCertificateWithdrawn, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, CertificateId = certificateId }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                throw;
+            }
+            await _audit.LogAsync(AuditActionType.CaCrossCertificateWithdrawn, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                new { ca.Name, ca.Label, withdrawn.Row.SerialNumber, CertificateId = certificateId, SubjectCaId = withdrawn.History.CertificateAuthorityId,
+                      IssuerCaId = withdrawn.History.IssuerCertificateAuthorityId, incomplete },
+                HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+            var names = await CrossCasAsync([withdrawn]);
+            return Ok(new
+            {
+                caId = ca.Id,
+                crossCertificate = CrossView(withdrawn, caId, names, _ => true),
+                incomplete,
+                message = $"Cross-certificate {withdrawn.Row.SerialNumber} was withdrawn and revoked. Nothing else was revoked.",
+            });
+        }
+
+        /// <summary>Request body for PUT /authorities/{caId}/cross-certificates/{certificateId}/in-chains.</summary>
+        public class CrossInChainsRequest
+        {
+            /// <summary>Whether the chains served under the root carry this cross-certificate as their bridge to the other root.</summary>
+            public bool InChains { get; set; }
+        }
+
+        /// <summary>
+        /// Whether the chains served under a root (ACME, EST, SCEP, CMP and MSAE enrollment
+        /// answers, SCEP GetCACert, EST <c>cacerts</c>) carry one of its cross-certificates as the
+        /// bridge to the root that signed it; off when issued. One bridge is served per root:
+        /// turning a cross-certificate on turns off the root's other cross-certificates and its
+        /// re-key link (<c>linkInChains</c>), and turning a re-key link on turns this off. It stays
+        /// in the EST bundle and at <c>/ca/{serial}</c> either way. 404 unless the root is the
+        /// cross-certificate's subject; 409 to turn on a withdrawn one. Needs a system
+        /// administrator and step-up MFA bound to the CA.
+        /// </summary>
+        /// <param name="caId">The root the cross-certificate certifies.</param>
+        /// <param name="certificateId">The cross-certificate.</param>
+        /// <param name="request">The switch.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPut("{caId:guid}/cross-certificates/{certificateId:guid}/in-chains")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        public async Task<IActionResult> SetCrossInChains(Guid caId, Guid certificateId, [FromBody] CrossInChainsRequest request)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            if (await CrossForbiddenAsync(caId) is { } forbidden) return forbidden;
+            CaCrossCertificate changed;
+            try
+            {
+                changed = await HttpContext.RequestServices.GetRequiredService<CaCrossCertificationService>()
+                    .SetInChainsAsync(caId, certificateId, request.InChains, HttpContext.RequestAborted);
+            }
+            catch (RequestValidationException ex)
+            {
+                await _audit.LogAsync(AuditActionType.CaCrossCertificateInChainsChanged, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, CertificateId = certificateId, request.InChains }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                throw;
+            }
+            await _audit.LogAsync(AuditActionType.CaCrossCertificateInChainsChanged, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                new { ca.Name, ca.Label, changed.Row.SerialNumber, CertificateId = certificateId, changed.History.InChains },
+                HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+            return Ok(new { caId = ca.Id, certificateId, inChains = changed.History.InChains });
+        }
+
+        /// <summary>Request body for POST /authorities/{caId}/recertify.</summary>
+        public class RecertifyCaRequest
+        {
+            /// <summary>The reason codes of the warnings the administrator has read and accepts.</summary>
+            public List<string>? Acknowledge { get; set; }
+        }
+
+        /// <summary>
+        /// Re-certifies an intermediate CA after its parent was re-keyed (<c>docs/plans/ca-rekey-design.md</c>,
+        /// R4): the parent's active key signs a certificate over the same key, subject and
+        /// extensions, ending when the current certificate ends (shortened to the parent's). The CA
+        /// then chains to the parent's new certificate; the earlier certificate stays valid and is
+        /// not revoked. Where the scope requires a key ceremony a <c>RenewCaCertificate</c> ceremony
+        /// marked <c>recertification</c> is opened instead. Refused with 400 for a root, and with
+        /// <c>MCA-CFG-034</c> when the certificate is already signed by the parent's active key.
+        /// Same rights and step-up as a renewal.
+        /// </summary>
+        /// <param name="caId">The CA to re-certify.</param>
+        /// <param name="request">The acknowledgements.</param>
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+        [HttpPost("{caId:guid}/recertify")]
+        [Authorize]
+        [RequireStepUp(StepUpOps.RenewCaCertificate, "caId")]
+        public async Task<IActionResult> Recertify(Guid caId, [FromBody] RecertifyCaRequest? request)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User == null) return Unauthorized();
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            var userId = _currentUser.User.Id;
+            var systemAdmin = await _groupAuth.IsSystemAdminAsync(userId);
+            if (!systemAdmin && !(ca.ParentCaId != null && await _groupAuth.HasScopeCapabilityAsync(userId, ca.SpaceId, Capabilities.CaManage)))
+                return StatusCode(403, new { error = "You need ca.manage for the CA's space to re-certify it." });
+            var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+            bool MayNameParentIn(Guid? spaceId) => systemAdmin || fence.Allows(spaceId);
+            var renewal = HttpContext.RequestServices.GetRequiredService<CaCertificateRenewalService>();
+            var plan = await renewal.PlanRecertificationAsync(caId, DateTime.UtcNow, HttpContext.RequestAborted, MayNameParentIn);
+
+            var policy = await new EffectivePolicyResolver(_db).ResolveAsync(ca.SpaceId);
+            if (policy.RequireKeyCeremony)
+            {
+                var parametersJson = System.Text.Json.JsonSerializer.Serialize(new ModularCA.Shared.Models.RenewCaCertificateCeremonyParameters
+                {
+                    CaId = ca.Id,
+                    CaName = ca.Name,
+                    CurrentCertificateId = plan.CurrentRow.CertificateId,
+                    CurrentSerialNumber = plan.CurrentRow.SerialNumber,
+                    NotAfter = plan.NotAfter,
+                    SpaceId = ca.SpaceId,
+                    Recertification = true,
+                    Acknowledged = request?.Acknowledge ?? [],
+                }, ModularCA.Shared.Utils.SafeJsonOptions.Stored);
+                var ceremony = await _ceremonySvc.InitiateAsync(
+                    ModularCA.Shared.Models.RenewCaCertificateCeremonyParameters.OperationType,
+                    $"Re-certify CA '{ca.Name}' by its parent's active key, valid until {plan.NotAfter:yyyy-MM-dd}",
+                    ca.Id.ToString(), userId, _currentUser.User.Username ?? string.Empty, parametersJson);
+                _ = _alertService.RaiseAlertAsync("KeyCeremonyInitiated", AlertSeverity.Critical,
+                    $"CA re-certification ceremony created for {ca.Name} by {_currentUser.User.Username}",
+                    new { CeremonyId = ceremony.Id, CaId = ca.Id, plan.NotAfter });
+                return Ok(new
+                {
+                    requiresCeremony = true,
+                    ceremonyId = ceremony.Id,
+                    ceremony.Status,
+                    ceremony.RequiredApprovals,
+                    notAfter = plan.NotAfter,
+                    message = $"Key ceremony required for {policy.Describe()}. A ceremony has been created and requires {ceremony.RequiredApprovals} approval(s).",
+                });
+            }
+
+            try
+            {
+                var result = await renewal.RecertifyAsync(caId, null, null, _currentUser.User.Username, HttpContext.RequestAborted, MayNameParentIn);
+                await _audit.LogAsync(AuditActionType.CaCertificateRenewed, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { result.Ca.Name, result.Ca.Label, PreviousSerial = result.Previous.SerialNumber, NewSerial = result.Renewed.SerialNumber,
+                        result.Renewed.NotBefore, result.Renewed.NotAfter, SameKey = true, Recertification = true },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                return Ok(new
+                {
+                    requiresCeremony = false,
+                    caId = result.Ca.Id,
+                    certificateId = result.Renewed.CertificateId,
+                    serialNumber = result.Renewed.SerialNumber,
+                    previousSerialNumber = result.Previous.SerialNumber,
+                    notAfter = result.Renewed.NotAfter,
+                    message = $"CA '{result.Ca.Name}' was re-certified by its parent's active key. The earlier certificate (serial {result.Previous.SerialNumber}) stays valid until it expires and was not revoked.",
+                });
+            }
+            catch (ModularCA.Shared.Signing.SigningRefusedException refused)
+            {
+                await _audit.LogAsync(AuditActionType.CaCertificateRenewed, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
+                    new { ca.Name, ca.Label, Recertification = true }, HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    success: false, errorMessage: refused.Message, certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+                return SignerRefused(refused, "the re-certification");
+            }
+        }
+
+        /// <summary>
+        /// The CAs under a CA whose current certificate its active key did not sign: what is left
+        /// to re-certify after it was re-keyed. Each with its id, name and current serial.
+        /// </summary>
+        /// <param name="caId">The parent CA.</param>
+        [HttpGet("{caId:guid}/children-to-recertify")]
+        [Authorize(Policy = "CaAuditor")]
+        public async Task<IActionResult> GetChildrenToRecertify(Guid caId)
+        {
+            var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
+            if (ca == null) return NotFound(new { error = "Certificate authority not found." });
+            var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+            if (!fence.InstanceWide && !fence.Allows(ca.SpaceId))
+                return NotFound(new { error = "Certificate authority not found." });
+            var children = await HttpContext.RequestServices.GetRequiredService<CaCertificateRenewalService>().ChildrenToRecertifyAsync(caId, HttpContext.RequestAborted);
+            return Ok(children.Where(c => fence.InstanceWide || fence.Allows(c.SpaceId))
+                .Select(c => new { caId = c.Id, c.Name, c.Label, serialNumber = c.Certificate!.SerialNumber, notAfter = c.Certificate.NotAfter }));
+        }
+
         /// <summary>
         /// The certificates a CA has had, newest first: the current one and every earlier one a
         /// renewal superseded. Each carries its serial, validity, SHA-256 thumbprint, the id of its

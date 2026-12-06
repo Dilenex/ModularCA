@@ -45,6 +45,70 @@ public static class YamlSectionSplicer
     }
 
     /// <summary>
+    /// Returns the text with one scalar key of a top-level section set to <paramref name="value"/>,
+    /// double-quoted, and every other line as it was, comments and the other keys of the section
+    /// included. The key's line is replaced where it is, with the lines indented below it (a
+    /// value spread over several lines); a key the section lacks is added after its last line; a
+    /// section the file lacks is appended. The section is delimited as in <see cref="Replace"/>,
+    /// and its keys are those at the indent of its first key.
+    /// </summary>
+    /// <param name="yaml">The existing file contents.</param>
+    /// <param name="section">The top-level key, such as <c>Signer</c>.</param>
+    /// <param name="key">The key inside the section, such as <c>PinnedServerSpki</c>.</param>
+    /// <param name="value">The value to write.</param>
+    /// <returns>The new file contents, LF-terminated lines.</returns>
+    /// <exception cref="InvalidOperationException">The section is written in flow style (<c>Signer: { ... }</c>).</exception>
+    public static string SetKey(string yaml, string section, string key, string value)
+    {
+        ArgumentNullException.ThrowIfNull(yaml);
+        ArgumentNullException.ThrowIfNull(value);
+        var quoted = "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        var lines = yaml.Replace("\r\n", "\n").Split('\n').ToList();
+        var header = section + ":";
+        var start = lines.FindIndex(l => l.StartsWith(header, StringComparison.Ordinal));
+        if (start < 0)
+            return yaml.Replace("\r\n", "\n").TrimEnd('\n') + "\n\n" + header + "\n  " + key + ": " + quoted + "\n";
+        var rest = lines[start][header.Length..].Trim();
+        if (rest.Length > 0 && !rest.StartsWith('#'))
+            throw new InvalidOperationException($"The {section}: section is written on one line; set {section}.{key} by hand.");
+
+        var end = start + 1;
+        while (end < lines.Count && (lines[end].Length == 0 || char.IsWhiteSpace(lines[end][0])))
+            end++;
+
+        string? indent = null;
+        for (var i = start + 1; i < end; i++)
+        {
+            var trimmed = lines[i].TrimStart();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+                continue;
+            indent = lines[i][..(lines[i].Length - trimmed.Length)];
+            break;
+        }
+        indent ??= "  ";
+        var line = indent + key + ": " + quoted;
+
+        for (var i = start + 1; i < end; i++)
+        {
+            if (!lines[i].StartsWith(indent + key + ":", StringComparison.Ordinal)
+                || (lines[i].Length > indent.Length && char.IsWhiteSpace(lines[i][indent.Length])))
+                continue;
+            var last = i + 1;
+            while (last < end && lines[last].Length > indent.Length && lines[last][..(indent.Length + 1)].All(char.IsWhiteSpace))
+                last++;
+            lines.RemoveRange(i, last - i);
+            lines.Insert(i, line);
+            return string.Join("\n", lines);
+        }
+
+        var insertAt = end;
+        while (insertAt > start + 1 && lines[insertAt - 1].Trim().Length == 0)
+            insertAt--;
+        lines.Insert(insertAt, line);
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>
     /// Returns the text without the named top-level section, or unchanged when there is none.
     /// The block is delimited as in <see cref="Replace"/>.
     /// </summary>

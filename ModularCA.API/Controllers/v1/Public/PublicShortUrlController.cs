@@ -25,31 +25,38 @@ public class PublicShortUrlController(
 {
     /// <summary>
     /// Resolves a CA certificate by serial number or CA label.
-    /// Falls back to label-based lookup if serial lookup fails.
+    /// Falls back to label-based lookup if serial lookup fails. A label names the certificate of
+    /// the key the CA was created with, and <c>{label}.g{n}</c> that of its generation n
+    /// (<see cref="ModularCA.Core.Helpers.CaKeyRing.ResolveLabelAsync"/>).
     /// Returns null (→ 404) when a cert is found but is not a CA. The
     /// previous behaviour let an attacker distinguish leaf serials from CA serials by the
-    /// response code.
+    /// response code. A certificate withdrawn from service (a link certificate of a root re-key,
+    /// or a certificate of an abandoned root re-key) is not served: null.
     /// </summary>
     private async Task<CertificateInfoModel?> ResolveCaCertAsync(string serialOrLabel)
     {
         var cert = await certStore.GetCertificateInfoAsync(serialOrLabel);
         // Only return when IsCA; non-CA matches fall through to the label
         // lookup or eventually return null so leaf enumeration is not possible.
-        if (cert != null && cert.IsCA) return cert;
+        if (cert != null && cert.IsCA)
+            return await WithdrawnAsync(cert.CertificateId) ? null : cert;
 
         // Try by CA label
-        var ca = await db.CertificateAuthorities
-            .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.Label == serialOrLabel && c.CertificateId != null);
-        if (ca?.CertificateId != null)
+        if (await ModularCA.Core.Helpers.CaKeyRing.ResolveLabelAsync(db, serialOrLabel, HttpContext?.RequestAborted ?? default) is Guid caCertificateId)
         {
-            var caCert = await certStore.GetCertificateByIdAsync(ca.CertificateId.Value);
-            if (caCert != null && caCert.IsCA)
+            var caCert = await certStore.GetCertificateByIdAsync(caCertificateId);
+            if (caCert != null && caCert.IsCA && !await WithdrawnAsync(caCert.CertificateId))
                 return caCert;
         }
 
         return null;
     }
+
+    /// <summary>Whether the CA's history records certificate <paramref name="certificateId"/> as withdrawn.</summary>
+    private Task<bool> WithdrawnAsync(Guid certificateId)
+        => ModularCA.Core.Helpers.CaKeyRing.LinksAreMapped(db)
+            ? db.CaCertificates.AsNoTracking().AnyAsync(h => h.CertificateId == certificateId && h.WithdrawnAt != null, HttpContext?.RequestAborted ?? default)
+            : Task.FromResult(false);
 
     /// <summary>GET /ca/{serialOrLabel} — Download CA certificate by serial number or CA label. Returns DER (.crt) by default, PEM (.pem) if Accept header requests it.
     /// Filename sanitization routes through <see cref="DownloadFilenameUtil"/>.</summary>

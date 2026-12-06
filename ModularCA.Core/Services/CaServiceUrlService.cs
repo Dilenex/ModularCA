@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using ModularCA.Core.Helpers;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Interfaces;
@@ -11,7 +12,8 @@ namespace ModularCA.Core.Services;
 /// CDP, OCSP, and AIA URLs at cert-build time. The data model only stores the base URL — the
 /// three endpoint URLs are always derived as <c>{base}/crl/{label}</c>, <c>{base}/ocsp</c>, and
 /// <c>{base}/ca/{label}</c> by appending the standard short-URL paths from
-/// <c>PublicShortUrlController</c>.
+/// <c>PublicShortUrlController</c>; for a key of the CA's generation 2 or later the label is
+/// <c>{label}.g{n}</c> (<see cref="CaKeyRing.PathSegment"/>).
 /// </summary>
 public class CaServiceUrlService(ModularCADbContext db) : ICaServiceUrlService
 {
@@ -79,18 +81,16 @@ public class CaServiceUrlService(ModularCADbContext db) : ICaServiceUrlService
         // PublicShortUrlController.ResolveCaCertAsync accepts both label and serial. Label is
         // human-readable and stable across reissue. Fall back to the certificate serial only if
         // the label is missing for some reason (shouldn't happen for a properly bootstrapped CA).
-        var caLabel = await _db.CertificateAuthorities
-            .AsNoTracking()
-            .Where(ca => ca.CertificateId == caCertificateId)
-            .Select(ca => ca.Label)
-            .FirstOrDefaultAsync();
+        // A key of generation 2 or later is named {label}.g{n}: the label alone stays with the
+        // key the CA was created with, whose certificates carry it (CaKeyRing.PathSegment).
+        var head = await CaKeyRing.HeadAsync(_db, caCertificateId);
         var caSerial = await _db.Certificates
             .AsNoTracking()
             .Where(c => c.CertificateId == caCertificateId)
             .Select(c => c.SerialNumber)
             .FirstOrDefaultAsync();
 
-        var identifier = !string.IsNullOrEmpty(caLabel) ? caLabel : caSerial;
+        var identifier = !string.IsNullOrEmpty(head?.Label) ? CaKeyRing.PathSegment(head.Label, head.Generation) : caSerial;
         if (string.IsNullOrEmpty(identifier))
             return new ResolvedCaServiceUrls(new List<string>(), new List<string>(), new List<string>());
 

@@ -10,7 +10,9 @@ namespace ModularCA.Core.Services;
 /// <summary>
 /// Records the first certificate of every CA that has none in <c>CaCertificates</c>
 /// (<see cref="CaCertificateHistory.EnsureInitialRowsAsync"/>): the CAs made before the table
-/// existed and those made by bootstrap. It runs in the background after the node has started,
+/// existed and those made by bootstrap; then the first key generation of every CA that has none in
+/// <c>CaKeyGenerations</c> (<see cref="CaCertificateHistory.EnsureGenerationRowsAsync"/>): the CAs
+/// made before that table existed. It runs in the background after the node has started,
 /// as the journal's revocation merge does, and like it waits out DR mode: an instance in DR
 /// mode changes nothing by itself, so nothing is written until the mode is changed, and it
 /// comes back every <see cref="Interval"/> to see whether it has been. In full, restricted and
@@ -59,6 +61,9 @@ public sealed class CaCertificateHistoryService(IServiceScopeFactory scopes, IIn
             var added = await CaCertificateHistory.EnsureInitialRowsAsync(db, cancellationToken);
             if (added > 0)
                 logger.LogInformation("Recorded the first certificate of {Count} CA(s) in the certificate history.", added);
+            var generations = await CaCertificateHistory.EnsureGenerationRowsAsync(db, cancellationToken);
+            if (generations > 0)
+                logger.LogInformation("Recorded the key of {Count} CA(s) as its first key generation.", generations);
             return false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

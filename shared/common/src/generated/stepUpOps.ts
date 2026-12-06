@@ -59,6 +59,7 @@ export const StepUpOps = {
     RevokeCa: 'revoke-ca',
     ReissueInfrastructureCerts: 'reissue-infrastructure-certs',
     RenewCaCertificate: 'renew-ca-certificate',
+    RekeyCa: 'rekey-ca',
     UpdateSigningProfile: 'update-signing-profile',
     DeleteSigningProfile: 'delete-signing-profile',
     UpdateCertProfile: 'update-cert-profile',

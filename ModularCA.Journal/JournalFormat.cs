@@ -130,8 +130,14 @@ public static class RecordType
     /// <summary>Something was disabled.</summary>
     public const ushort Disabled = 37;
 
-    /// <summary>Reserved: key operations.</summary>
-    public const ushort ReservedKeyOperations = 48;
+    /// <summary>
+    /// A key operation the signer made (<see cref="KeyOperationPayload"/>): a CA key committed,
+    /// activated, made revocation-only, retired or abandoned. Written with flags 0. A reader
+    /// older than it checks the record in the chain and skips it.
+    /// </summary>
+    public const ushort KeyOperation = 48;
+    /// <summary>The name type 48 had while it was reserved; the same number as <see cref="KeyOperation"/>.</summary>
+    public const ushort ReservedKeyOperations = KeyOperation;
     /// <summary>Reserved: secret wrap and unwrap.</summary>
     public const ushort ReservedSecretWrap = 49;
     /// <summary>Reserved: ceremonies.</summary>
@@ -171,6 +177,7 @@ public static class RecordType
         RestoreMarker => nameof(RestoreMarker),
         ContinuityEvent => nameof(ContinuityEvent),
         Disabled => nameof(Disabled),
+        KeyOperation => nameof(KeyOperation),
         _ => type.ToString(System.Globalization.CultureInfo.InvariantCulture),
     };
 }

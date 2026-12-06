@@ -126,6 +126,55 @@ public static class JournalKeys
     public const ulong OldIncarnation = 70;
     /// <summary>The incarnation hash after, 32 bytes.</summary>
     public const ulong NewIncarnation = 71;
+
+    // Key operations.
+    /// <summary><c>keyOp</c>: what was done to the key (<see cref="KeyOperationKind"/>), unsigned.</summary>
+    public const ulong KeyOp = 72;
+    /// <summary><c>relatedKey</c>: SHA-256 of the public key (SubjectPublicKeyInfo) of the CA's other key the operation concerns, 32 bytes.</summary>
+    public const ulong RelatedKey = 73;
+    /// <summary><c>ceremony</c>: the key ceremony the operation ran under, its identifier as text.</summary>
+    public const ulong Ceremony = 74;
+    /// <summary>
+    /// <c>admittedKeys</c>: the SHA-256 of each public key (SubjectPublicKeyInfo) a party admits,
+    /// in ascending byte order, concatenated: a multiple of 32 bytes. In a channel identity
+    /// change (<see cref="KeyOperationKind.ChannelIdentityChanged"/>), the node client keys the
+    /// signer admits.
+    /// </summary>
+    public const ulong AdmittedKeys = 75;
+}
+
+/// <summary>What a <c>KeyOperation</c> record says was done to a key.</summary>
+public static class KeyOperationKind
+{
+    /// <summary>A CA's new key was committed: durable in the keystore, staged, signing nothing yet.</summary>
+    public const ulong Committed = 1;
+    /// <summary>The key became its CA's active key.</summary>
+    public const ulong Activated = 2;
+    /// <summary>The key, active until now, signs revocation for what it issued and nothing new.</summary>
+    public const ulong RevocationOnly = 3;
+    /// <summary>The key's last CRL is signed; it signs nothing.</summary>
+    public const ulong Retired = 4;
+    /// <summary>A re-key was abandoned before its key was activated; the key signs nothing.</summary>
+    public const ulong Abandoned = 5;
+    /// <summary>Reserved: the system key was designated (<c>docs/plans/ca-rekey-design.md</c>, Q1.3).</summary>
+    public const ulong SystemKeyDesignated = 6;
+    /// <summary>
+    /// The signer channel's identity changed, as the signer found it at start: <c>caKey</c> is the
+    /// SHA-256 of its server certificate's public key, <c>admittedKeys</c> those of the node client
+    /// keys it admits. Names no CA and no key generation state.
+    /// </summary>
+    public const ulong ChannelIdentityChanged = 7;
+
+    /// <summary>The key generation state a key is in after the operation; null for an operation that names no such state.</summary>
+    public static string? StateAfter(ulong operation) => operation switch
+    {
+        Committed => "Staged",
+        Activated => "Active",
+        RevocationOnly => "RevocationOnly",
+        Retired => "Retired",
+        Abandoned => "Abandoned",
+        _ => null,
+    };
 }
 
 /// <summary>Why a journal begins.</summary>
@@ -603,6 +652,44 @@ public sealed record DisabledPayload(ulong Kind, string Id, long Time)
     {
         var m = CborMap.Decode(payload);
         return new(m.RequireUInt(JournalKeys.Kind), m.RequireText(JournalKeys.Id), m.RequireInt(JournalKeys.Time));
+    }
+}
+
+/// <summary>
+/// <c>KeyOperation</c> (type 48): what the signer did to a CA key. The CA, the key operated on
+/// (<c>caKey</c>), the operation (<see cref="KeyOperationKind"/>), the CA's other key it concerns
+/// when there is one (the key it replaced, or the key that replaces it), the ceremony it ran under,
+/// the context, the version and the time; for a retirement, the number of the key's final CRL; and,
+/// for a channel identity change, the client keys admitted (<see cref="JournalKeys.AdmittedKeys"/>).
+/// </summary>
+public sealed record KeyOperationPayload(string? Ca, byte[] CaKey, ulong KeyOp, long Time, byte[]? RelatedKey = null, string? Ceremony = null,
+    SigningContextInfo? Context = null, string? Version = null, ulong? CrlNumber = null, byte[]? AdmittedKeys = null)
+{
+    /// <summary>The payload's deterministic encoding.</summary>
+    public byte[] Encode() => new CborMapBuilder()
+        .Text(JournalKeys.Ca, Ca).Bytes(JournalKeys.CaKey, CaKey).Map(JournalKeys.Context, Context?.ToMap()).Text(JournalKeys.Version, Version)
+        .UInt(JournalKeys.CrlNumber, CrlNumber).Int(JournalKeys.Time, Time)
+        .UInt(JournalKeys.KeyOp, KeyOp).Bytes(JournalKeys.RelatedKey, RelatedKey).Text(JournalKeys.Ceremony, Ceremony)
+        .Bytes(JournalKeys.AdmittedKeys, AdmittedKeys)
+        .Encode();
+
+    /// <summary>Decodes a <c>KeyOperation</c> payload.</summary>
+    /// <exception cref="FormatException">The payload is not a map with a 32-byte <c>caKey</c>, an operation and a time, or its <c>admittedKeys</c> is not a whole number of 32-byte hashes.</exception>
+    public static KeyOperationPayload Decode(byte[] payload)
+    {
+        var m = CborMap.Decode(payload);
+        var caKey = m.RequireBytes(JournalKeys.CaKey);
+        if (caKey.Length != JournalFormat.HashLength)
+            throw new FormatException("caKey is a SHA-256: 32 bytes.");
+        var related = m.Bytes(JournalKeys.RelatedKey);
+        if (related != null && related.Length != JournalFormat.HashLength)
+            throw new FormatException("relatedKey is a SHA-256: 32 bytes.");
+        var admitted = m.Bytes(JournalKeys.AdmittedKeys);
+        if (admitted != null && (admitted.Length == 0 || admitted.Length % JournalFormat.HashLength != 0))
+            throw new FormatException("admittedKeys is one or more SHA-256 values: a multiple of 32 bytes.");
+        return new(m.Text(JournalKeys.Ca), caKey, m.RequireUInt(JournalKeys.KeyOp), m.RequireInt(JournalKeys.Time), related,
+            m.Text(JournalKeys.Ceremony), SigningContextInfo.From(m.Map(JournalKeys.Context)), m.Text(JournalKeys.Version), m.UInt(JournalKeys.CrlNumber),
+            admitted);
     }
 }
 

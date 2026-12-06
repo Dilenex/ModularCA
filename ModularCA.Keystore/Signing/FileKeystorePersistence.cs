@@ -116,6 +116,14 @@ public sealed class FileKeystorePersistence : ISignerKeyPersistence
     }
 
     /// <inheritdoc />
+    public NextSignerDesignation DesignateNextSystemKey(string currentSpkiSha256Hex, string nextSpkiSha256Hex)
+    {
+        using var scope = _scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
+        return KeystoreService.DesignateNextSigner(db, _yamlPath, _keystoresDirectory, currentSpkiSha256Hex, nextSpkiSha256Hex);
+    }
+
+    /// <inheritdoc />
     public IReadOnlyList<string> ListKeystoreFiles()
     {
         if (!Directory.Exists(_keystoresDirectory))

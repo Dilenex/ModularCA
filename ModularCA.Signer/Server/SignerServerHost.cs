@@ -15,14 +15,18 @@ using ModularCA.Signer.Identity;
 namespace ModularCA.Signer.Server;
 
 /// <summary>
-/// How the signer role listens: one address, one server certificate, one pinned client. The
+/// How the signer role listens: one address, one server certificate, the pinned client keys. The
 /// listener speaks HTTP/2 over TLS only, requires a client certificate on every connection,
 /// and accepts a client by the SPKI pin alone; there is no trust store and no chain check.
 /// </summary>
 /// <param name="ListenAddress">The interface to bind; loopback on a single host.</param>
 /// <param name="ListenPort">The port to bind; 0 lets the operating system pick one, which a test reads back from the started host.</param>
 /// <param name="ServerCertificate">The signer's server certificate with its private key, issued by the signer's identity CA.</param>
-/// <param name="PinnedClientSpki">The node's client certificate SPKI pin; every other client is refused at the handshake.</param>
+/// <param name="PinnedClientSpki">
+/// The node's client certificate SPKI pin, or a set of them separated by commas
+/// (<see cref="SpkiPin.NormalizeSet"/>), two while the channel identity is rotated; every other
+/// client is refused at the handshake.
+/// </param>
 public sealed record SignerServerOptions(IPAddress ListenAddress, int ListenPort, X509Certificate2 ServerCertificate, string PinnedClientSpki)
 {
     /// <summary>The largest message either direction carries; a whole keystore file crosses on a backup.</summary>
@@ -82,8 +86,8 @@ public static class SignerServerHost
         ArgumentNullException.ThrowIfNull(configure);
         if (!options.ServerCertificate.HasPrivateKey)
             throw new ArgumentException("The signer's server certificate has no private key.", nameof(options));
-        if (SpkiPin.Normalize(options.PinnedClientSpki) == null)
-            throw new ArgumentException("Signer.PinnedClientSpki is not a SHA-256 SPKI pin; the signer refuses to listen with no client to admit.", nameof(options));
+        var admitted = SpkiPin.NormalizeSet(options.PinnedClientSpki)
+            ?? throw new ArgumentException("Signer.PinnedClientSpki is not a SHA-256 SPKI pin, or a set of them separated by commas; the signer refuses to listen with no client to admit.", nameof(options));
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [NoConfigReloadArgument] });
 
@@ -103,7 +107,7 @@ public static class SignerServerHost
                     // The pin is the whole decision: chain errors are expected, since the
                     // identity CA is in no store, and a certificate with the pinned key is
                     // the node whatever else it carries.
-                    https.ClientCertificateValidation = (certificate, _, _) => SpkiPin.Matches(certificate, options.PinnedClientSpki);
+                    https.ClientCertificateValidation = (certificate, _, _) => SpkiPin.Matches(certificate, admitted);
                     https.HandshakeTimeout = TimeSpan.FromSeconds(10);
                 });
                 listen.UseTlsObservation(TlsConnectionKind.Signer);

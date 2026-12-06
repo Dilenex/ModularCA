@@ -62,6 +62,18 @@ service Signer {
   // A signer that predates it answers UNIMPLEMENTED, which the client reports as a refusal
   // saying the signer must be upgraded.
   rpc ResealSecret (ResealSecretRequest) returns (ResealSecretResponse);
+  // Added in 0.4.7 with CA re-key (docs/plans/ca-rekey-design.md). Makes the staged new key of a
+  // CA its active key and the key it replaces revocation-only; the signer records both in its
+  // journal before it answers. A signer that predates it answers UNIMPLEMENTED, which the client
+  // reports as a refusal saying the signer must be upgraded first; such a signer also refuses the
+  // "ca-rekey" key usage and the CaRekey purpose, so no re-key gets as far as this call.
+  rpc ActivateCaKey (ActivateCaKeyRequest) returns (ActivateCaKeyResponse);
+  // Added in 0.4.7 with the system signing CA's re-key (docs/plans/ca-rekey-design.md, section
+  // 9.1 B). Designates the system signing CA's new active key as the system key: the signer
+  // records it in its journal, then gives every keystore row the next pin; its next start signs
+  // the keystore files with the new key and moves the pin. A signer that predates it answers
+  // UNIMPLEMENTED, which the client reports as a refusal saying the signer must be upgraded first.
+  rpc DesignateSystemKey (DesignateSystemKeyRequest) returns (DesignateSystemKeyResponse);
 }
 
 // A reference to a stored key: the certificate id and the keystore name. An SSH CA key has no
@@ -386,6 +398,11 @@ message KeyInfo {
   string ca_id = 4;
   string space_id = 5;
   string backend = 6;
+  // Added in 0.4.7 with CA re-key: the number of the CA key generation the key belongs to, and
+  // the state the signer reports for it (Active, Staged, RevocationOnly, Abandoned, Retired, ...).
+  // Absent from a signer that predates them, which the node reads as "not known".
+  optional int32 generation = 7;
+  string state = 8;
 }
 
 message ListKeysResponse {
@@ -398,6 +415,28 @@ message RetireKeyRequest {
 }
 
 message RetireKeyResponse {
+}
+
+// The head certificate of the CA's staged key generation, and a context with purpose Ceremony
+// naming the CA and, when one staged the key, the RekeyCa ceremony.
+message ActivateCaKeyRequest {
+  KeyRef key = 1;
+  SigningContext context = 2;
+}
+
+message ActivateCaKeyResponse {
+}
+
+// The head certificate of the system signing CA's active key generation, and a context with
+// purpose Ceremony naming that CA.
+message DesignateSystemKeyRequest {
+  KeyRef key = 1;
+  SigningContext context = 2;
+}
+
+// What the signer found and did: "Designated", "AlreadyDesignated" or "AlreadyMoved".
+message DesignateSystemKeyResponse {
+  string outcome = 1;
 }
 
 // A secret the node has to keep but cannot hold in the clear. No key is named: the kind says

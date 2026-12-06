@@ -163,6 +163,10 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// then PQC Only mode for a certificate (<see cref="JudgePqcOnlySignatureAsync"/>), then the
     /// bytes: <see cref="JudgeData"/> parses them as the structure the purpose and
     /// the key sign and refuses anything else, so the purpose label constrains what is signed.
+    /// A CA renewal, a re-key certificate or link certificate, a cross-certificate between two
+    /// roots, and the self-signed certificate of a root's new key are then judged against the CA
+    /// they are for, and a CRL asked to be a key's
+    /// last against what a last CRL must be (<see cref="JudgeFinalCrlAsync"/>).
     /// A key in <see cref="KeyRef.SshKeystore"/> signs nothing here.
     /// With a journal, a CRL is first held to the newest one journaled for the CA key and an
     /// OCSP response to the newest journaled CRL (<see cref="JudgeJournalAsync"/>), and the
@@ -188,6 +192,16 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         refusal ??= JudgeCompositeAlgorithm(resolved.Handle, key, algorithm);
         if (refusal == null && context.Purpose == SigningPurpose.CaCertificateRenewal)
             refusal = await JudgeCaCertificateRenewalAsync(resolved.Owner!, key, algorithm, data, context, cancellationToken);
+        if (refusal == null && context.Purpose == SigningPurpose.CaRekey)
+            refusal = await JudgeCaRekeyAsync(resolved.Owner!, key, algorithm, data, context, cancellationToken);
+        if (refusal == null && context.Purpose == SigningPurpose.CaCrossCertification)
+            refusal = await JudgeCaCrossCertificationAsync(resolved.Owner!, algorithm, data, context, cancellationToken);
+        if (refusal == null && resolved.Pending is { RekeyOfCaId: not null } rekeyKey && SignedDataTypes.TbsCertificate(data) is { } rekeyTbs)
+            refusal = await JudgeRekeyKeyCertificateAsync(rekeyKey, key, algorithm, rekeyTbs, context, cancellationToken);
+        FinalCrlSigned? finalCrl = null;
+        var crlOwner = context.Purpose == SigningPurpose.Crl && resolved.Owner is { Kind: KeyKind.Ca } caOwner ? caOwner : null;
+        if (refusal == null && crlOwner != null && SignedDataTypes.TbsCertList(data) is { } crlTbs)
+            (finalCrl, refusal) = await JudgeFinalCrlAsync(crlOwner, key, crlTbs, context, cancellationToken);
         Func<byte[], Task>? journalRecord = null;
         if (refusal == null && _journal != null)
             (journalRecord, refusal) = await JudgeJournalAsync(resolved, data, context, cancellationToken);
@@ -208,6 +222,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
                 throw unrecorded;
             }
         }
+        if (crlOwner != null)
+            NoteCrlSigned(crlOwner, finalCrl);
         await RecordAsync("Sign", context, key, algorithm, allowed: true, reason: null, dataHash, cancellationToken);
         return signature;
     }
@@ -265,7 +281,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         {
             var certificate = pending != null
                 ? (SignedDataTypes.CertificationRequestInfo(data) == null ? SignedDataTypes.TbsCertificate(data) : null)
-                : owner!.Kind == KeyKind.Ca && context.Purpose is SigningPurpose.Certificate or SigningPurpose.CaCertificateRenewal ? SignedDataTypes.TbsCertificate(data) : null;
+                : owner!.Kind == KeyKind.Ca && context.Purpose is SigningPurpose.Certificate or SigningPurpose.CaCertificateRenewal or SigningPurpose.CaRekey or SigningPurpose.CaCrossCertification ? SignedDataTypes.TbsCertificate(data) : null;
             if (certificate != null)
             {
                 journal.EnsureAvailable();
@@ -307,9 +323,13 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             if (owner is { Kind: KeyKind.Ca or KeyKind.OcspResponder } && context.Purpose == SigningPurpose.Ocsp
                 && SignedDataTypes.OcspResponseData(data) is { } response)
             {
+                // A responder answers under the key of its own generation: the CA row's for the
+                // active key, the generation's head for a key the CA no longer issues with.
                 var caKey = owner.Kind == KeyKind.Ca
                     ? KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(owner.Certificate)).GetDerEncoded()
-                    : await CaPublicKeyAsync(owner.CaId, cancellationToken);
+                    : owner.Generation is { State: not CaKeyGenerationEntity.StateActive } generation
+                        ? await HeadPublicKeyAsync(generation.HeadCertificateId, cancellationToken)
+                        : await CaPublicKeyAsync(owner.CaId, cancellationToken);
                 var problem = caKey == null ? null : await journal.JudgeOcspAsync(caKey, response);
                 if (problem != null)
                 {
@@ -331,8 +351,10 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
     /// <summary>
     /// The public key (SubjectPublicKeyInfo) of the CA <paramref name="caId"/> names, from its
-    /// current certificate row; cached like a classification. Null when the CA or its
-    /// certificate cannot be read.
+    /// current certificate row: the key of its active key generation, which the CA row names
+    /// (<see cref="SignerKeyGeneration"/>). Its callers ask for the CA of an OCSP responder the CA
+    /// row names and for the CA's journaled revocations, both the active key's. Cached like a
+    /// classification. Null when the CA or its certificate cannot be read.
     /// </summary>
     private async Task<byte[]?> CaPublicKeyAsync(Guid? caId, CancellationToken cancellationToken)
     {
@@ -553,9 +575,13 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// at instance scope only, held to a <c>CreateSshCa</c> ceremony or the instance's waiver,
     /// limited to the SSH algorithms (<see cref="JudgeSshKeySpec"/>, <see cref="JudgeSshKey"/>),
     /// and held pending apart from every other key, under a reference in
-    /// <see cref="KeyRef.SshKeystore"/>. Any usage but that and <see cref="KeySpec.X509Usage"/>
-    /// is refused. In a scope in PQC Only mode a key that is not a post-quantum signing key is
-    /// refused (<see cref="JudgePqcOnlyKeyGenerationAsync"/>).
+    /// <see cref="KeyRef.SshKeystore"/>. A spec whose usage is <see cref="KeySpec.RekeyUsage"/> is
+    /// the new key of an existing intermediate CA: generated under a ceremony context naming that
+    /// CA, held to a <c>RekeyCa</c> ceremony for it (whose algorithm and size it must be) or the
+    /// scope's waiver (<see cref="JudgeRekeyKeySpecAsync"/>), and held pending as a key that is
+    /// certified only under <see cref="SigningPurpose.CaRekey"/>. Any other usage but
+    /// <see cref="KeySpec.X509Usage"/> is refused. In a scope in PQC Only mode a key that is not a
+    /// post-quantum signing key is refused (<see cref="JudgePqcOnlyKeyGenerationAsync"/>).
     /// </remarks>
     public async Task<GeneratedKey> GenerateKeyAsync(KeySpec spec, SigningContext context, CancellationToken cancellationToken = default)
     {
@@ -564,16 +590,19 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
         var usage = spec.Usage ?? KeySpec.X509Usage;
         var ssh = string.Equals(usage, KeySpec.SshUsage, StringComparison.Ordinal);
+        var rekey = string.Equals(usage, KeySpec.RekeyUsage, StringComparison.Ordinal);
         var refusal = JudgeKeyManagement(context);
-        if (refusal == null && !ssh && usage != KeySpec.X509Usage)
+        if (refusal == null && !ssh && !rekey && usage != KeySpec.X509Usage)
             refusal = new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
-                $"The signer generates keys for X.509 (no usage) or SSH ('{KeySpec.SshUsage}'), not for usage '{usage}'.");
+                $"The signer generates keys for X.509 (no usage), SSH ('{KeySpec.SshUsage}') or a CA re-key ('{KeySpec.RekeyUsage}'), not for usage '{usage}'.");
         if (refusal == null && spec.Label != null)
             refusal = new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
                 "The signer generates software keys only; a labelled key would be an on-device (PKCS#11) key, which nothing generates yet.");
         if (refusal == null && ssh)
             refusal = JudgeSshKeyManagement(context) ?? JudgeSshKeySpec(spec);
-        refusal ??= await JudgeCeremonyAsync(context, cancellationToken, licensing: ssh ? SshKeyCeremonies : X509KeyCeremonies);
+        if (refusal == null && rekey)
+            refusal = await JudgeRekeyKeySpecAsync(spec, context, cancellationToken);
+        refusal ??= await JudgeCeremonyAsync(context, cancellationToken, licensing: ssh ? SshKeyCeremonies : rekey ? RekeyKeyCeremonies : X509KeyCeremonies);
         refusal ??= await JudgePqcOnlyKeyGenerationAsync(spec, context, ssh, cancellationToken);
         if (refusal != null)
         {
@@ -598,7 +627,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
         // Recorded before the key becomes reachable: a signer that fails closed on its audit
         // then holds nothing a caller could name.
-        var pending = PendingKey.From(keyPair, context);
+        var pending = PendingKey.From(keyPair, context, rekeyOfCaId: rekey ? context.CaId : null);
         await RecordAsync("GenerateKey", context, pending.Ref, null, allowed: true, reason: null, SHA256.HashData(pending.PublicKeyDer), cancellationToken);
         _pending[pending.Ref.CertificateId] = pending;
         return new GeneratedKey(pending.Ref, pending.PublicKeyDer);
@@ -683,6 +712,10 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// A key generated for a CA is committed only to a certificate that CA owns, and a key
     /// managed under an infrastructure context only to the OCSP responder, TSA or CMP signer
     /// certificate of the CA and scope the context names (<see cref="JudgeCommitOwnerAsync"/>).
+    /// The new key of a re-key is committed only under a ceremony context, licensed by a
+    /// <c>RekeyCa</c> ceremony or the scope's waiver, only to the head certificate of its CA's
+    /// pending key generation, once its parent certified it; the commit is recorded in the
+    /// journal as a key operation (<see cref="RecordRekeyCommitAsync"/>).
     /// A reference in <see cref="KeyRef.SshKeystore"/> is an SSH CA key and takes
     /// <see cref="CommitSshKeyAsync"/>, where <paramref name="certificateId"/> is the
     /// <c>SshCaKeys</c> row id. The two kinds of pending key are held apart, so a key generated
@@ -700,10 +733,17 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         }
 
         var committed = new KeyRef(certificateId, key.Keystore);
-        var refusal = JudgeKeyManagement(context) ?? await JudgeCeremonyAsync(context, cancellationToken, certificateId, X509KeyCeremonies);
+        // The new key of a re-key is licensed by the RekeyCa ceremony it was generated under, and
+        // no other key by one.
+        _pending.TryGetValue(key.CertificateId, out var awaiting);
+        var rekey = awaiting?.RekeyOfCaId != null;
+        var refusal = JudgeKeyManagement(context) ?? await JudgeCeremonyAsync(context, cancellationToken, certificateId, rekey ? RekeyKeyCeremonies : X509KeyCeremonies);
         PendingKey? pending = null;
         if (refusal == null && !_pending.TryGetValue(key.CertificateId, out pending))
             refusal = new SigningRefusedException(SigningRefusalReason.UnknownKey, $"No generated key awaits commit under {key}.");
+        if (refusal == null && pending!.RekeyOfCaId != null && context.Purpose != SigningPurpose.Ceremony)
+            refusal = new SigningRefusedException(SigningRefusalReason.PurposeNotPermitted,
+                $"The generated key {key} is the new key of a re-key of CA {pending.RekeyOfCaId}; it is committed only under a ceremony context, not {context.Purpose}.");
         if (refusal == null)
             refusal = HoldPendingToContext(pending!, context, key);
 
@@ -727,6 +767,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         await RecordAsync("CommitKey", context, committed, null, allowed: true, reason: null, SHA256.HashData(pending!.PublicKeyDer), cancellationToken);
         Persist(pending.Handle, certificate!, committed);
         _pending.TryRemove(key.CertificateId, out _);
+        if (pending.RekeyOfCaId is Guid rekeyedCa)
+            await RecordRekeyCommitAsync(rekeyedCa, pending.PublicKeyDer, context, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -791,9 +833,12 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// <inheritdoc />
     /// <remarks>
     /// A pending key is discarded: it was never written anywhere, so retiring it is the whole
-    /// undo of a ceremony that failed after generating it. A committed key cannot be retired in
-    /// this stage; revoking its certificate is what takes it out of service. A pending SSH CA
-    /// key is discarded the same way, by <see cref="RetireSshKeyAsync"/>.
+    /// undo of a ceremony that failed after generating it. A committed CA key of a re-key that was
+    /// never activated is abandoned (<see cref="AbandonStagedKeyAsync"/>); the committed key of a
+    /// CA that a re-key replaced (its generation revocation-only) is retired once its last CRL is
+    /// signed (<see cref="RetireCaKeyAsync"/>). Any other committed key cannot be retired; revoking
+    /// its certificate is what takes it out of service.
+    /// A pending SSH CA key is discarded the same way, by <see cref="RetireSshKeyAsync"/>.
     /// </remarks>
     public async Task RetireKeyAsync(KeyRef key, SigningContext context, CancellationToken cancellationToken = default)
     {
@@ -810,7 +855,20 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         PendingKey? pending = null;
         if (refusal == null && !_pending.TryGetValue(key.CertificateId, out pending))
         {
+            _owners.TryRemove(key.CertificateId, out _);
             var owner = await ClassifyAsync(key.CertificateId, cancellationToken);
+            if (owner is { Kind: KeyKind.Ca, Generation.State: CaKeyGenerationEntity.StatePending or CaKeyGenerationEntity.StateStaged }
+                && _keystore.GetPrivateKeyFor(owner.Certificate) != null)
+            {
+                await AbandonStagedKeyAsync(owner, key, context, cancellationToken);
+                return;
+            }
+            if (owner is { Kind: KeyKind.Ca, Generation.State: CaKeyGenerationEntity.StateRevocationOnly or CaKeyGenerationEntity.StateRetired }
+                && _keystore.GetPrivateKeyFor(owner.Certificate) != null)
+            {
+                await RetireCaKeyAsync(owner, key, context, cancellationToken);
+                return;
+            }
             refusal = owner != null && _keystore.GetPrivateKeyFor(owner.Certificate) != null
                 ? new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
                     $"The key {key} is committed to its certificate and cannot be retired; revoke the certificate instead.")
@@ -953,7 +1011,13 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
     /// <inheritdoc />
     /// <remarks>
-    /// The keys of certificates a CA row names come first, classified as the row says. The SSH
+    /// The keys of certificates a CA row names come first, classified as the row says: the keys of
+    /// each CA's active key generation, whose head and helper certificates the CA row names. The
+    /// keys of the CA's other generations follow (staged, revocation-only, abandoned, retired):
+    /// each generation's head as a CA key and its helpers by their kind. Each carries its
+    /// generation's number and the state the signer reports for it: the later of the database's
+    /// and what the signer itself did (<see cref="ReportedState"/>), so a key the signer activated
+    /// before the database recorded it is listed as active. The SSH
     /// CA keys follow, each with kind <see cref="KeyKind.SshCa"/> and a reference in
     /// <see cref="KeyRef.SshKeystore"/> (<see cref="ListSshKeysAsync"/>): only those whose
     /// <c>SshCaKeys</c> row still carries the public key the signer holds for it.
@@ -972,12 +1036,31 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             cas = cas.Where(ca => ca.Id == caId);
 
         var owners = new Dictionary<Guid, KeyOwner>();
-        foreach (var ca in await cas.ToListAsync(cancellationToken))
+        var listed = new Dictionary<Guid, ListedGeneration>();
+        var caRows = await cas.ToListAsync(cancellationToken);
+        var generations = await ListedGenerationsAsync(db, caRows.Select(ca => ca.Id).ToList(), cancellationToken);
+        foreach (var ca in caRows)
         {
-            if (ca.CertificateId is Guid c) owners[c] = new KeyOwner(KeyKind.Ca, ca.Id, ca.SpaceId);
-            if (ca.OcspResponderCertificateId is Guid o) owners[o] = new KeyOwner(KeyKind.OcspResponder, ca.Id, ca.SpaceId);
-            if (ca.TsaCertificateId is Guid t) owners[t] = new KeyOwner(KeyKind.Tsa, ca.Id, ca.SpaceId);
-            if (ca.CmpSigningCertificateId is Guid m) owners[m] = new KeyOwner(KeyKind.CmpSigner, ca.Id, ca.SpaceId);
+            var active = generations.FirstOrDefault(g => g.CertificateAuthorityId == ca.Id && g.State == CaKeyGenerationEntity.StateActive);
+            var activeEntry = active == null ? null : new ListedGeneration(active.Generation, active.State, active.KeyId);
+            void Add(Guid? certificateId, KeyKind kind, ListedGeneration? generation)
+            {
+                if (certificateId is not Guid id || owners.ContainsKey(id)) return;
+                owners[id] = new KeyOwner(kind, ca.Id, ca.SpaceId);
+                if (generation != null) listed[id] = generation;
+            }
+            Add(ca.CertificateId, KeyKind.Ca, activeEntry);
+            Add(ca.OcspResponderCertificateId, KeyKind.OcspResponder, activeEntry);
+            Add(ca.TsaCertificateId, KeyKind.Tsa, activeEntry);
+            Add(ca.CmpSigningCertificateId, KeyKind.CmpSigner, activeEntry);
+            foreach (var other in generations.Where(g => g.CertificateAuthorityId == ca.Id && g.State != CaKeyGenerationEntity.StateActive))
+            {
+                var entry = new ListedGeneration(other.Generation, other.State, other.KeyId);
+                Add(other.HeadCertificateId, KeyKind.Ca, entry);
+                Add(other.OcspResponderCertificateId, KeyKind.OcspResponder, entry);
+                Add(other.TsaCertificateId, KeyKind.Tsa, entry);
+                Add(other.CmpSigningCertificateId, KeyKind.CmpSigner, entry);
+            }
         }
         var keys = new List<KeyInfo>();
         var ids = owners.Keys.ToList();
@@ -994,11 +1077,23 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             var handle = _keystore.GetPrivateKeyFor(cert);
             if (handle == null) continue;
             var owner = owners[row.CertificateId];
+            int? number = null;
+            string? state = null;
+            if (listed.TryGetValue(row.CertificateId, out var generation))
+            {
+                number = generation.Number;
+                state = ReportedState(generation.State, await RecordedStateAsync(generation.KeyId));
+            }
+            else if (owner.Kind == KeyKind.Ca && KeyIdOf(cert) is { } keyId && (await RecordedStateAsync(keyId)).State is { } recorded)
+            {
+                state = recorded;
+            }
             keys.Add(new KeyInfo(
                 new KeyRef(row.CertificateId),
                 KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(cert)).GetDerEncoded(),
                 owner.Kind, owner.CaId, owner.SpaceId,
-                handle is Pkcs11PrivateKeyHandle ? SignerHealth.Pkcs11Backend : SignerHealth.SoftwareBackend));
+                handle is Pkcs11PrivateKeyHandle ? SignerHealth.Pkcs11Backend : SignerHealth.SoftwareBackend,
+                number, state));
         }
         keys.AddRange(await ListSshKeysAsync(db, context, cancellationToken));
         return keys;
@@ -1106,7 +1201,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         var permitted = owner.Kind switch
         {
             KeyKind.Ca => context.Purpose is SigningPurpose.Certificate or SigningPurpose.Crl or SigningPurpose.Ocsp
-                                             or SigningPurpose.Scep or SigningPurpose.Cmp or SigningPurpose.CaCertificateRenewal,
+                                             or SigningPurpose.Scep or SigningPurpose.Cmp or SigningPurpose.CaCertificateRenewal
+                                             or SigningPurpose.CaRekey or SigningPurpose.CaCrossCertification,
             KeyKind.OcspResponder => context.Purpose is SigningPurpose.Ocsp,
             KeyKind.Tsa => context.Purpose is SigningPurpose.Tsa,
             KeyKind.CmpSigner => context.Purpose is SigningPurpose.Cmp,
@@ -1119,7 +1215,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         if (!permitted)
             return new SigningRefusedException(SigningRefusalReason.PurposeNotPermitted,
                 $"A {owner.Kind} key does not sign for purpose {context.Purpose}.");
-        return HoldToOwner(owner, context, key);
+        return HoldToOwner(owner, context, key) ?? JudgeKeyState(owner, context.Purpose, key);
     }
 
     /// <summary>
@@ -1134,7 +1230,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         if (owner.Kind != KeyKind.Ca || context.Purpose != SigningPurpose.Scep)
             return new SigningRefusedException(SigningRefusalReason.PurposeNotPermitted,
                 $"A {owner.Kind} key does not decrypt for purpose {context.Purpose}; only a CA key opens SCEP envelopes.");
-        return HoldToOwner(owner, context, key);
+        return HoldToOwner(owner, context, key) ?? JudgeKeyState(owner, context.Purpose, key);
     }
 
     /// <summary>
@@ -1173,6 +1269,10 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             (KeyKind.Ca, SigningPurpose.Certificate) => JudgeCertificate(owner, key, algorithm, data),
             // Typed by JudgeCaCertificateRenewalAsync, which reads the CA being renewed.
             (KeyKind.Ca, SigningPurpose.CaCertificateRenewal) => null,
+            // Typed by JudgeCaRekeyAsync, which reads the CA being re-keyed.
+            (KeyKind.Ca, SigningPurpose.CaRekey) => null,
+            // Typed by JudgeCaCrossCertificationAsync, which reads both roots.
+            (KeyKind.Ca, SigningPurpose.CaCrossCertification) => null,
             (KeyKind.Ca, SigningPurpose.Crl) => JudgeCrl(owner, algorithm, data),
             (KeyKind.Ca or KeyKind.OcspResponder, SigningPurpose.Ocsp) => JudgeOcspResponse(owner, data),
             (KeyKind.Ca, SigningPurpose.Scep) => SignedDataTypes.SignedAttributes(data, SignedDataTypes.IdData, SignedDataTypes.ScepMessageType) != null
@@ -1280,6 +1380,12 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             return new SigningRefusedException(SigningRefusalReason.IssuerMismatch,
                 $"The certificate names issuer '{tbs.Issuer}', not '{owner.Certificate.SubjectDN}', the CA whose key would sign it.");
 
+        // A key a re-key replaced certifies one thing: an OCSP responder of its own CA, generated
+        // by this signer and still uncommitted (checked below), so it can keep answering for what it issued.
+        if (owner.AppliedState == CaKeyGenerationEntity.StateRevocationOnly && (shape!.IsCa || !shape.OcspSigning))
+            return new SigningRefusedException(SigningRefusalReason.PurposeNotPermitted,
+                $"The key {key} of CA {owner.CaId} was replaced by a re-key and is revocation-only: it signs CRLs, OCSP answers and its OCSP responder's certificate for what it issued, and no {(shape!.IsCa ? "CA" : "other")} certificate. Issue from the CA's active key.");
+
         if (shape!.IsCa)
         {
             var issuerPathLength = owner.Certificate.GetBasicConstraints();
@@ -1292,6 +1398,9 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             if (subject is not { MayBecomeCa: true })
                 return new SigningRefusedException(SigningRefusalReason.EvidenceRequired,
                     "A cA=TRUE certificate is signed only for a key this signer generated under a ceremony for a new CA and still holds uncommitted; the subject key of this certificate is not one.");
+            if (subject.RekeyOfCaId != null)
+                return new SigningRefusedException(SigningRefusalReason.EvidenceRequired,
+                    $"The generated key {subject.Ref} is the new key of a re-key of CA {subject.RekeyOfCaId}; its certificate is signed only under {SigningPurpose.CaRekey}, which holds it to that CA's subject and extensions.");
             return subject.TryCertify(tbs.Subject, key.CertificateId)
                 ? null
                 : new SigningRefusedException(SigningRefusalReason.EvidenceRequired,
@@ -1359,7 +1468,9 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
     /// <summary>
     /// What a pending key signs, under the context that generated it. Any pending key signs a
-    /// certification request for its own public key. A key that may become a CA also signs its
+    /// certification request for its own public key. The new key of a re-key signs at most the
+    /// self-signed certificate of a root over it, judged by <see cref="JudgeRekeyKeyCertificateAsync"/>.
+    /// A key that may become a CA also signs its
     /// own self-signed <c>cA=TRUE</c> certificate, once, which records it as certified; once
     /// certified, by itself or a parent, it signs the non-CA certificates of the keys the signer
     /// generated under the same ceremony and scope, with its certified subject as the issuer.
@@ -1378,6 +1489,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         var tbs = SignedDataTypes.TbsCertificate(data);
         if (tbs == null)
             return Untyped(pending.Purpose, "a certification request for the generated key, or a certificate of the CA it is being created for");
+        if (pending.RekeyOfCaId != null)
+            return null; // judged by JudgeRekeyKeyCertificateAsync, which reads the CA being re-keyed
         var refusal = JudgeCertificateShape(tbs, algorithm, out var shape);
         if (refusal != null)
             return refusal;
@@ -1444,7 +1557,10 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     }
 
     /// <summary>The ceremony operation types that manage a CA key; no other ceremony licenses a key operation.</summary>
-    private static readonly HashSet<string> KeyManagementCeremonies = new(StringComparer.Ordinal) { "CreateRootCA", "CreateIntermediateCA", "CreateSshCa" };
+    private static readonly HashSet<string> KeyManagementCeremonies = new(StringComparer.Ordinal)
+    {
+        "CreateRootCA", "CreateIntermediateCA", "CreateSshCa", RekeyCaCeremonyParameters.OperationType, RetireCaKeyCeremonyParameters.OperationType,
+    };
 
     /// <summary>The ceremonies that license a key of an X.509 CA. A <c>CreateSshCa</c> ceremony is not one.</summary>
     private static readonly HashSet<string> X509KeyCeremonies = new(StringComparer.Ordinal) { "CreateRootCA", "CreateIntermediateCA" };
@@ -2115,7 +2231,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
     /// <summary>
     /// Holds a commit to the CA that owns <paramref name="certificateId"/>, soft-deleted or not.
-    /// A key generated for a CA binds only to a certificate of that CA
+    /// The new key of a re-key binds only to the head of its CA's pending key generation
+    /// (<see cref="JudgeRekeyCommitOwnerAsync"/>). Any other key generated for a CA binds only to a certificate of that CA
     /// (<see cref="SigningRefusalReason.CaMismatch"/>). Under an infrastructure context the
     /// certificate must be the OCSP responder, TSA or CMP signer certificate of a CA
     /// (<see cref="SigningRefusalReason.PurposeNotPermitted"/> otherwise), and that CA is held to
@@ -2130,6 +2247,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
         using var scope = _scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
+        if (pending.RekeyOfCaId is Guid rekeyed)
+            return await JudgeRekeyCommitOwnerAsync(db, pending, rekeyed, certificateId, key, cancellationToken);
         var owner = await db.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking()
             .Where(c => c.CertificateId == certificateId || c.OcspResponderCertificateId == certificateId
                      || c.TsaCertificateId == certificateId || c.CmpSigningCertificateId == certificateId)
@@ -2202,9 +2321,14 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     }
 
     /// <summary>
-    /// Works out what kind of key a certificate's is and which CA owns it, from the database.
+    /// Works out what kind of key a certificate's is and which CA owns it, from the database, and
+    /// the key generation it belongs to with that generation's state
+    /// (<see cref="ReadKeyGenerationAsync"/>). The kind is decided as before generations existed:
+    /// by the CA row that names the certificate, so a key of a generation that is not active is
+    /// classified as any certificate no CA row names, and signs nothing.
     /// Cached for <see cref="ClassificationTtl"/>; a certificate that is not known is not cached,
-    /// since the row it lacks may be written a moment later.
+    /// since the row it lacks may be written a moment later, and neither is a key whose state the
+    /// signer recorded ahead of the database, which is about to follow.
     /// </summary>
     private async Task<CachedOwner?> ClassifyAsync(Guid certificateId, CancellationToken cancellationToken)
     {
@@ -2243,8 +2367,15 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         else
             owner = new KeyOwner(KeyKind.CmpSigner, ca.Id, ca.SpaceId);
 
-        var entry = new CachedOwner(owner.Kind, owner.CaId, owner.SpaceId, cert, DateTime.UtcNow + ClassificationTtl);
-        _owners[certificateId] = entry;
+        var (generation, generationKeyId) = await ReadKeyGenerationAsync(db, certificateId, ca, cancellationToken);
+        // A certificate no CA row names may be the head or a helper of a key the CA no longer
+        // issues with (or does not issue with yet): it has that role's kind, and its state decides.
+        if (ca == null && generation != null)
+            owner = await NonActiveOwnerAsync(db, generation, certificateId, owner, cancellationToken);
+        var (applied, settled) = await AppliedStateAsync(owner, cert, generation, generationKeyId, ca);
+        var entry = new CachedOwner(owner.Kind, owner.CaId, owner.SpaceId, cert, DateTime.UtcNow + ClassificationTtl, generation, applied);
+        if (settled)
+            _owners[certificateId] = entry;
         return entry;
     }
 
@@ -2299,24 +2430,43 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
     private readonly record struct KeyOwner(KeyKind Kind, Guid? CaId, Guid? SpaceId);
 
-    private sealed record CachedOwner(KeyKind Kind, Guid? CaId, Guid? SpaceId, X509Certificate Certificate, DateTime ExpiresAt);
+    /// <summary>
+    /// A classified key: its kind, owning CA and space, certificate, when the classification
+    /// expires, its key generation when one is recorded, and the state the signer applies to its
+    /// key (<see cref="AppliedStateAsync"/>): null for a key that is not a CA's or its helper's,
+    /// <c>Active</c> for the key a CA issues with, and the restricting state of any other.
+    /// </summary>
+    private sealed record CachedOwner(KeyKind Kind, Guid? CaId, Guid? SpaceId, X509Certificate Certificate, DateTime ExpiresAt,
+        SignerKeyGeneration? Generation = null, string? AppliedState = null);
 
     /// <summary>
     /// A key generated but not yet committed: the reference the signer minted for it, the handle
     /// it signs with, its public half, and the context that generated it, which is the only
     /// context it signs under.
     /// </summary>
-    private sealed record PendingKey(KeyRef Ref, SoftwarePrivateKeyHandle Handle, byte[] PublicKeyDer, SigningPurpose Purpose, Guid? SpaceId, Guid? CaId, bool InstanceScope, Guid? CeremonyId)
+    /// <param name="Ref">The reference the signer minted for the key.</param>
+    /// <param name="Handle">The key.</param>
+    /// <param name="PublicKeyDer">Its public half, DER SubjectPublicKeyInfo.</param>
+    /// <param name="Purpose">The purpose of the context that generated it.</param>
+    /// <param name="SpaceId">The space that context stated.</param>
+    /// <param name="CaId">The CA that context named.</param>
+    /// <param name="InstanceScope">Whether that context stated the instance.</param>
+    /// <param name="CeremonyId">The ceremony that context named.</param>
+    /// <param name="RekeyOfCaId">For the new key of a re-key (<see cref="KeySpec.RekeyUsage"/>), the CA being re-keyed; null for any other key.</param>
+    private sealed record PendingKey(KeyRef Ref, SoftwarePrivateKeyHandle Handle, byte[] PublicKeyDer, SigningPurpose Purpose, Guid? SpaceId, Guid? CaId, bool InstanceScope, Guid? CeremonyId,
+        Guid? RekeyOfCaId = null)
     {
         private readonly object _gate = new();
 
         /// <summary>
         /// Whether this key may be certified as a CA: it was generated under a ceremony context
-        /// naming no existing CA, which is how CA creation generates a CA's key, and which the
-        /// ceremony check held to the scope's ceremony or waiver. Delegated keys, generated under
-        /// an infrastructure context or a ceremony context naming their CA, never may.
+        /// naming no existing CA, which is how CA creation generates a CA's key, or it is the new
+        /// key of a re-key of the CA the context named; the ceremony check held either to the
+        /// scope's ceremony or waiver. Delegated keys, generated under an infrastructure context or
+        /// a ceremony context naming their CA without the re-key usage, never may. A re-key key is
+        /// certified only under <see cref="SigningPurpose.CaRekey"/>.
         /// </summary>
-        public bool MayBecomeCa => Purpose == SigningPurpose.Ceremony && CaId == null;
+        public bool MayBecomeCa => Purpose == SigningPurpose.Ceremony && (CaId == null || RekeyOfCaId != null);
 
         /// <summary>The subject this key was certified under as a CA, by its own self-signature or a parent's; null until then.</summary>
         public X509Name? CertifiedSubject { get; private set; }
@@ -2344,11 +2494,11 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             }
         }
 
-        /// <summary>Holds a fresh key pair pending under a new reference.</summary>
-        public static PendingKey From(AsymmetricCipherKeyPair keyPair, SigningContext context) => new(
+        /// <summary>Holds a fresh key pair pending under a new reference; <paramref name="rekeyOfCaId"/> marks the new key of a re-key of that CA.</summary>
+        public static PendingKey From(AsymmetricCipherKeyPair keyPair, SigningContext context, Guid? rekeyOfCaId = null) => new(
             new KeyRef(Guid.NewGuid()),
             new SoftwarePrivateKeyHandle(keyPair.Private),
             KeyCodec.SubjectPublicKeyInfoOf(keyPair.Public).GetDerEncoded(),
-            context.Purpose, context.SpaceId, context.CaId, context.InstanceScope, context.CeremonyId);
+            context.Purpose, context.SpaceId, context.CaId, context.InstanceScope, context.CeremonyId, rekeyOfCaId);
     }
 }

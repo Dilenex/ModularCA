@@ -631,17 +631,37 @@ namespace ModularCA.Database.Migrations
                     b.Property<Guid>("CertificateId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("InChains")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("IssuerCertificateAuthorityId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("KeyId")
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Primary");
 
                     b.Property<string>("Origin")
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("SignerKeyId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<DateTime?>("SupersededAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("WithdrawnAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
@@ -757,6 +777,115 @@ namespace ModularCA.Database.Migrations
                         .IsUnique();
 
                     b.ToTable("CaGroupMembers");
+                });
+
+            modelBuilder.Entity("ModularCA.Shared.Entities.CaKeyGenerationEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ActivatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Actor")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<Guid>("CertificateAuthorityId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CmpSigningCertificateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("FinalCrlNextUpdate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("FinalCrlNumber")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Generation")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("HeadCertificateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("HsmKeyLabel")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("KeyAlgorithm")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("KeyId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("KeyStorageType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<bool>("LinkInChains")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<Guid?>("OcspResponderCertificateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PendingKeyRef")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PlanJson")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("RekeyCeremonyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RetireCeremonyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("RetiredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("StagedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime?>("SupersededAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("TsaCertificateId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CertificateAuthorityId", "Generation")
+                        .IsUnique();
+
+                    b.HasIndex("CertificateAuthorityId", "KeyId")
+                        .IsUnique();
+
+                    b.HasIndex(new[] { "CertificateAuthorityId" }, "IX_CaKeyGenerations_OneActivePerCa")
+                        .IsUnique()
+                        .HasFilter("\"State\" = 'Active'");
+
+                    b.HasIndex(new[] { "CertificateAuthorityId" }, "IX_CaKeyGenerations_OneRekeyInFlightPerCa")
+                        .IsUnique()
+                        .HasFilter("\"State\" IN ('Pending', 'Staged')");
+
+                    b.ToTable("CaKeyGenerations", t =>
+                        {
+                            t.HasCheckConstraint("CK_CaKeyGenerations_State", "\"State\" IN ('Pending', 'Staged', 'Active', 'RevocationOnly', 'Retired', 'Abandoned')");
+                        });
                 });
 
             modelBuilder.Entity("ModularCA.Shared.Entities.CaProtocolConfigEntity", b =>
@@ -2310,6 +2439,10 @@ namespace ModularCA.Database.Migrations
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("citext");
+
+                    b.Property<string>("NextSigningCaSpkiSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<byte[]>("Passblob")
                         .IsRequired()
@@ -4755,6 +4888,15 @@ namespace ModularCA.Database.Migrations
                     b.Navigation("Group");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("ModularCA.Shared.Entities.CaKeyGenerationEntity", b =>
+                {
+                    b.HasOne("ModularCA.Shared.Entities.CertificateAuthorityEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CertificateAuthorityId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("ModularCA.Shared.Entities.CaProtocolConfigEntity", b =>

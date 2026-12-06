@@ -14,7 +14,11 @@ namespace ModularCA.Core.Services;
 /// The CA certificates a node knows when it holds no keystore: the node role with a remote
 /// signer never decrypts the keystore files, so the certificates the keystore used to supply
 /// come from the database instead. <see cref="GetSigners"/> is the certificate of every CA
-/// row that has one; <see cref="GetTrustedAuthorities"/> is every CA certificate row plus
+/// row that has one, then the head of every key generation in
+/// <see cref="CaKeyGenerationEntity.StateRevocationOnly"/> or <see cref="CaKeyGenerationEntity.StateRetired"/>
+/// of those CAs (<see cref="ModularCA.Core.Helpers.CaKeyRing.RetainedHeads"/>), so OCSP finds a key a
+/// CA no longer issues with, and the responder of a retired key keeps answering until it expires;
+/// <see cref="GetTrustedAuthorities"/> is every CA certificate row plus
 /// every enabled trust anchor, which is what the trust keystore held. Both are refreshed at
 /// most once a minute; a trust anchor registered at runtime joins the list at once, as it
 /// did in the keystore registry.
@@ -101,10 +105,16 @@ public sealed class DatabaseKeystoreCertificates : IKeystoreCertificates
             using var scope = _scopes.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
 
-            var caCertificateIds = db.CertificateAuthorities.AsNoTracking()
+            var cas = db.CertificateAuthorities.AsNoTracking()
                 .Where(ca => !ca.IsDeleted && ca.CertificateId != null)
-                .Select(ca => ca.CertificateId!.Value)
+                .Select(ca => new { ca.Id, CertificateId = ca.CertificateId!.Value })
                 .ToList();
+            // Each CA's active key by its current certificate, then the head of every key it no
+            // longer issues with but still answers revocation for, retired ones included.
+            var caCertificateIds = cas.Select(ca => ca.CertificateId).ToList();
+            foreach (var (_, head) in ModularCA.Core.Helpers.CaKeyRing.RetainedHeads(db, cas.Select(ca => ca.Id).ToList(), includeRetired: true))
+                if (!caCertificateIds.Contains(head))
+                    caCertificateIds.Add(head);
             var caRows = db.Certificates.AsNoTracking()
                 .Where(c => c.IsCA)
                 .ToList();

@@ -1038,7 +1038,7 @@ if (ModularCA.API.Startup.SignerIdentityCommands.IsIdentityCommand(args))
     // its half from the operator. These need the Signer section and nothing else.
     if (processRoles != ModularCA.API.Startup.ProcessRole.Signer)
     {
-        Console.Error.WriteLine("[FATAL] --init-identity and --issue-node-identity run on the signer role: add --role signer.");
+        Console.Error.WriteLine("[FATAL] --init-identity, --issue-node-identity and --rekey-identity run on the signer role: add --role signer.");
         Environment.Exit(1);
     }
     Log.Information("Operator triggered a signer identity command ({Args})", string.Join(' ', args));
@@ -1392,6 +1392,10 @@ if (!isSetupMode && controlActive)
 // the background after the start and never while the instance is in DR mode.
 if (!isSetupMode && controlActive)
     builder.Services.AddHostedService<ModularCA.Core.Services.CaCertificateHistoryService>();
+// A CA re-key that stopped between the signer's activation and the database's is completed in the
+// background after the start, never while the instance is in DR mode.
+if (!isSetupMode && controlActive)
+    builder.Services.AddHostedService<ModularCA.Core.Services.CaRekeyReconcileService>();
 
 // The scheduler runs where a role that owns jobs runs: the control plane, or an enrollment
 // process for its protocol sweeps. A validation-only process hosts none. The lease is the
@@ -1526,6 +1530,8 @@ builder.Services.AddScoped<ModularCA.Core.Services.IApiKeyService, ModularCA.Cor
 builder.Services.AddScoped<CaCreationService>();
 builder.Services.AddScoped<CaLifecycleService>();
 builder.Services.AddScoped<CaCertificateRenewalService>();
+builder.Services.AddScoped<CaRekeyService>();
+builder.Services.AddScoped<CaCrossCertificationService>();
 
 // Use the already-loaded config instance instead of building a temporary provider
 var loadedConfig = config;
@@ -1937,8 +1943,8 @@ if (signerIsRemote)
                 ModularCA.Shared.Models.Config.SignerConfig.ResolvePath(config.Signer.ClientCertificate, AppContext.BaseDirectory),
                 config.Signer.ClientCertificatePassword),
             config.Signer.PinnedServerSpki);
-        if (ModularCA.Signer.Identity.SpkiPin.Normalize(remoteSigner.PinnedServerSpki) == null)
-            throw new ArgumentException("Signer.PinnedServerSpki is not a SHA-256 SPKI pin; copy it from the signer-pin.txt that --issue-node-identity wrote.");
+        if (ModularCA.Signer.Identity.SpkiPin.NormalizeSet(remoteSigner.PinnedServerSpki) == null)
+            throw new ArgumentException("Signer.PinnedServerSpki is not a SHA-256 SPKI pin, or a set of them separated by commas; copy it from the signer-pin.txt that --issue-node-identity wrote.");
     }
     catch (Exception ex) when (ex is ArgumentException or UriFormatException or FileNotFoundException or System.Security.Cryptography.CryptographicException)
     {
@@ -2310,9 +2316,12 @@ if (activeRoles.Has(ModularCA.API.Startup.ProcessRole.Ingress))
     ModularCA.API.Ingress.IngressHosting.AddIngress(builder.Services, config.Ingress, ingressRoutes, ingressTrust);
 }
 
-// The mTLS trust anchors, loaded once for both the handshake below and MtlsMiddleware.
+// The mTLS trust anchors, loaded once for both the handshake below and MtlsMiddleware; a set
+// seeded from the database is read again when a re-key or re-certification changes the CA
+// certificates (ICaCertificateChangeListener).
 var mtlsAnchors = MtlsTrustAnchors.Load(config, appConnStr, isSetupMode);
 builder.Services.AddSingleton(mtlsAnchors);
+builder.Services.AddSingleton<ModularCA.Shared.Interfaces.ICaCertificateChangeListener>(mtlsAnchors);
 
 // Set when a configured Web TLS certificate is missing and a temporary one is served instead;
 // written to the audit trail once the services are up.
@@ -2862,7 +2871,7 @@ else
                                 // refusal that comes with a reason is logged with it, since the
                                 // client sees only a TLS alert.
                                 var trusted = ModularCA.Core.Services.MtlsHandshakeValidator.IsTrusted(
-                                    x509, mtlsTrustedCas, chain?.ChainPolicy.ExtraStore, out var refusal);
+                                    x509, mtlsAnchors.Current, chain?.ChainPolicy.ExtraStore, out var refusal);
                                 if (refusal != null)
                                     Log.Warning(
                                         "[mTLS] Client certificate rejected at handshake on {Sni}: subject {Subject}, issuer {Issuer}. {Reason}",

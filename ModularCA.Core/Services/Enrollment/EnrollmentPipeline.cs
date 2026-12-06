@@ -356,24 +356,15 @@ public class EnrollmentPipeline : IEnrollmentPipeline
     }
 
     /// <summary>
-    /// The issuer chain above the leaf, walked through the signing profile's issuer links, nearest
-    /// issuer first. The visited set is what stops a cycle in the links from walking forever.
+    /// The issuer chain above the leaf, nearest issuer first, from the signing profile's issuer up
+    /// to the root (<see cref="ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync"/>):
+    /// each hop by the certificate's own issuer link, and after a root re-key the root's
+    /// <c>NewWithOld</c> link last, so a relying party that trusts only the earlier root
+    /// certificate still builds a path.
     /// </summary>
     private async Task<IReadOnlyList<string>> ChainAsync(
         SigningProfileEntity signingProfile, CancellationToken cancellationToken)
-    {
-        var chain = new List<string>();
-        var visited = new HashSet<Guid>();
-        var issuerId = signingProfile.IssuerId;
-        while (issuerId.HasValue && visited.Add(issuerId.Value))
-        {
-            var issuer = await _db.Certificates
-                .Include(c => c.SigningProfile)
-                .FirstOrDefaultAsync(c => c.CertificateId == issuerId.Value, cancellationToken);
-            if (issuer == null) break;
-            chain.Add(issuer.Pem);
-            issuerId = issuer.SigningProfile?.IssuerId;
-        }
-        return chain;
-    }
+        => signingProfile.IssuerId is Guid issuerId
+            ? (await ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync(_db, issuerId, cancellationToken)).Select(c => c.Pem).ToList()
+            : [];
 }

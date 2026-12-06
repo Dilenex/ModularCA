@@ -33,6 +33,21 @@ public static class Pkcs12Files
     }
 
     /// <summary>
+    /// <see cref="Write"/> through a temporary file beside <paramref name="path"/> that takes the
+    /// name in one rename once it is whole: a stop in the middle leaves the old file or none,
+    /// never a part of the new one. A leftover temporary file from an earlier stop is replaced.
+    /// </summary>
+    public static void WriteAtomically(string path, X509Certificate2 certificate, IEnumerable<X509Certificate2>? chain, string password)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var temporary = path + ".tmp";
+        if (File.Exists(temporary))
+            File.Delete(temporary);
+        Write(temporary, certificate, chain, password);
+        File.Move(temporary, path, overwrite: true);
+    }
+
+    /// <summary>
     /// Loads the certificate with the private key from <paramref name="path"/>. Throws
     /// <see cref="FileNotFoundException"/> when the file is missing, so the caller can say
     /// which configured path it is.

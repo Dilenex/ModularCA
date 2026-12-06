@@ -60,8 +60,11 @@ public sealed partial class InProcessSigningService
     /// </para>
     /// <para>
     /// Who signs is held to the hierarchy: a CA renews itself only when its current certificate
-    /// is self-issued, and otherwise the signing CA must be the parent the CA row names and the
-    /// key that signed the current certificate (<see cref="SigningRefusalReason.CaMismatch"/>,
+    /// is self-issued, and otherwise the signing CA must be the parent the CA row names, and the
+    /// current certificate must have been signed by the signing key or, after the parent was
+    /// re-keyed, by an earlier key of the parent (<see cref="SignedByEarlierKeyAsync"/>: the
+    /// re-certification of R4); the signing key is the parent's active key, since a key a re-key
+    /// replaced signs nothing under this purpose (<see cref="SigningRefusalReason.CaMismatch"/>,
     /// <see cref="SigningRefusalReason.EvidenceRequired"/>).
     /// </para>
     /// <para>
@@ -142,15 +145,12 @@ public sealed partial class InProcessSigningService
                 return new SigningRefusedException(SigningRefusalReason.CaMismatch,
                     $"CA {owner.CaId} is not the parent of CA {renewed.Id}; a CA certificate is renewed by the parent that issued it.");
         }
-        try
-        {
-            SignatureVerification.VerifyCertificate(current, KeyCodec.PublicKeyOf(owner.Certificate));
-        }
-        catch (Exception ex) when (ex is GeneralSecurityException or InvalidOperationException or ArgumentException)
-        {
+        if (!SignedBy(current, KeyCodec.PublicKeyOf(owner.Certificate))
+            && (selfRenewal || !await SignedByEarlierKeyAsync(db, current, owner.CaId!.Value, cancellationToken)))
             return new SigningRefusedException(SigningRefusalReason.EvidenceRequired,
-                $"The current certificate of CA {renewed.Id} was not signed by the key of CA {owner.CaId}; a renewal is signed by the key that signed the certificate it renews.");
-        }
+                selfRenewal
+                    ? $"The current certificate of CA {renewed.Id} was not signed by the key of CA {owner.CaId}; a renewal is signed by the key that signed the certificate it renews."
+                    : $"The current certificate of CA {renewed.Id} was not signed by a key of CA {owner.CaId}; a renewal is signed by the parent that signed the certificate it renews, with its active key.");
 
         // Path length: never wider than the current certificate's, and below the parent's.
         var currentPathLength = current.GetBasicConstraints();
@@ -194,6 +194,39 @@ public sealed partial class InProcessSigningService
 
         return await JudgePqcOnlyRenewalAsync(db, owner, key, renewed, current, cancellationToken)
             ?? await JudgeRenewalCeremonyAsync(db, renewed, notAfter, context, cancellationToken);
+    }
+
+    /// <summary>Whether <paramref name="certificate"/>'s signature verifies under <paramref name="key"/>.</summary>
+    private static bool SignedBy(X509Certificate certificate, Org.BouncyCastle.Crypto.AsymmetricKeyParameter key)
+    {
+        try
+        {
+            SignatureVerification.VerifyCertificate(certificate, key);
+            return true;
+        }
+        catch (Exception ex) when (ex is GeneralSecurityException or InvalidOperationException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="certificate"/> was signed by an earlier key of CA
+    /// <paramref name="caId"/>: one of its key generations that was active once (now
+    /// revocation-only or retired). This is the re-certification of a child after its parent was
+    /// re-keyed (<c>docs/plans/ca-rekey-design.md</c>, R4): the child's certificate is signed by
+    /// the parent's earlier key, and its new one by the parent's active key.
+    /// </summary>
+    private async Task<bool> SignedByEarlierKeyAsync(ModularCADbContext db, X509Certificate certificate, Guid caId, CancellationToken cancellationToken)
+    {
+        foreach (var generation in await ListedGenerationsAsync(db, [caId], cancellationToken))
+        {
+            if (generation.State is not (CaKeyGenerationEntity.StateRevocationOnly or CaKeyGenerationEntity.StateRetired))
+                continue;
+            if (await HeadPublicKeyAsync(generation.HeadCertificateId, cancellationToken) is { } spki && SignedBy(certificate, KeyCodec.PublicKey(spki)))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>

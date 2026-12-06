@@ -162,7 +162,10 @@ public class ScepService : IScepService, IEnrollmentProtocol
     }
 
     /// <summary>
-    /// Answers GetCACert with the addressed CA's certificate and its issuers. Refused, after an
+    /// Answers GetCACert with the addressed CA's certificate and its issuers, each by its own
+    /// issuer link (<see cref="ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync"/>, so
+    /// a CA not yet re-certified after its parent's re-key answers with the parent's earlier
+    /// certificate). Refused, after an
     /// unsuccessful audit row, when SCEP cannot run on that CA; see <see cref="EnsureScepCanRunAsync"/>.
     /// </summary>
     public async Task<(byte[] data, bool isPkcs7)> GetCaCertAsync(string? caLabel = null, string? sourceIp = null)
@@ -170,29 +173,12 @@ public class ScepService : IScepService, IEnrollmentProtocol
         var context = await ResolveForScepAsync(caLabel, GetCaCertOperation, sourceIp);
 
         // If a CA entity is resolved, return its certificate chain
-        if (context.Ca != null)
+        if (context.Ca?.CertificateId is Guid caCertificateId)
         {
-            var certEntity = await _db.Certificates.FindAsync(context.Ca.CertificateId);
-            if (certEntity != null)
+            var served = await ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync(_db, caCertificateId);
+            if (served.Count > 0)
             {
-                var caCert = CertificateUtil.ParseFromPem(certEntity.Pem);
-                var caCerts = new List<X509Certificate> { caCert };
-
-                var signingProfile = await _db.SigningProfiles.FindAsync(context.SigningProfileId);
-                if (signingProfile?.IssuerId != null)
-                {
-                    var visited = new HashSet<Guid>();
-                    var issuerId = signingProfile.IssuerId;
-                    while (issuerId.HasValue && visited.Add(issuerId.Value))
-                    {
-                        var issuerEntity = await _db.Certificates
-                            .Include(c => c.SigningProfile)
-                            .FirstOrDefaultAsync(c => c.CertificateId == issuerId.Value);
-                        if (issuerEntity == null) break;
-                        caCerts.Add(CertificateUtil.ParseFromPem(issuerEntity.Pem));
-                        issuerId = issuerEntity.SigningProfile?.IssuerId;
-                    }
-                }
+                var caCerts = served.Select(c => CertificateUtil.ParseFromPem(c.Pem)).ToList();
 
                 // Deduplicate by serial number (self-signed root appears as both leaf and issuer)
                 var seen = new HashSet<string>();
@@ -447,8 +433,31 @@ public class ScepService : IScepService, IEnrollmentProtocol
                 // an enrollment path, and the DB gate is authoritative for certificates we issued.
                 // The CA's own issuers are therefore not loaded: the validator uses them for an
                 // online revocation check alone, and issuance is decided without them.
-                if (X509ChainValidationUtil.ValidateAgainstAnchor(
-                        signerCert2, anchorCert2, requireRevocationCheck: false, out var chainErrors))
+                var chained = X509ChainValidationUtil.ValidateAgainstAnchor(
+                    signerCert2, anchorCert2, requireRevocationCheck: false, out var chainErrors);
+                // A signer issued before the CA was re-keyed chains to the head of a key the CA no
+                // longer issues with but keeps in service; none is tried while the CA has one key.
+                Guid? retainedHead = null;
+                if (!chained && context.Ca != null)
+                {
+                    foreach (var headId in (await ModularCA.Core.Helpers.CaKeyRing.InServiceHeadsAsync(_db, context.Ca.Id)).Skip(1))
+                    {
+                        var headRaw = await _db.Certificates.AsNoTracking()
+                            .Where(c => c.CertificateId == headId)
+                            .Select(c => c.RawCertificate)
+                            .FirstOrDefaultAsync();
+                        if (headRaw is not { Length: > 0 })
+                            continue;
+                        using var headCert = X509Loader.LoadCertificate(headRaw);
+                        if (X509ChainValidationUtil.ValidateAgainstAnchor(signerCert2, headCert, requireRevocationCheck: false, out _))
+                        {
+                            chained = true;
+                            retainedHead = headId;
+                            break;
+                        }
+                    }
+                }
+                if (chained)
                 {
                     isRenewal = true;
 
@@ -463,7 +472,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
                     var signerSerial = CertificateUtil.FormatSerialNumber(cmsSignerCert.SerialNumber);
                     // The issuer is the CA's key: every certificate the CA has had over it, since a
                     // renewed CA issued the signer's certificate under the earlier one.
-                    var issuerScope = context.Ca?.CertificateId is Guid issuerCertId
+                    var issuerScope = (retainedHead ?? context.Ca?.CertificateId) is Guid issuerCertId
                         ? await ModularCA.Core.Helpers.IssuerChainResolver.SameKeyScopeAsync(_db, issuerCertId)
                         : new List<Guid>();
                     var signerStanding = await ModularCA.Core.Helpers.PresentedCertificateRecord.ReadAsync(_db, signerSerial, issuerScope);
@@ -1274,7 +1283,9 @@ public class ScepService : IScepService, IEnrollmentProtocol
         foreach (var signer in _keystore.GetSigners())
         {
             var spki = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(signer.PublicCertificate)).GetDerEncoded();
-            var info = caKeys.FirstOrDefault(k => k.Kind == KeyKind.Ca && k.CaId != null && k.PublicKeyDer.AsSpan().SequenceEqual(spki));
+            // A key a re-key replaced is listed too, and signs nothing new: only an active key serves.
+            var info = caKeys.FirstOrDefault(k => k.Kind == KeyKind.Ca && k.CaId != null && (k.State is null or ModularCA.Shared.Entities.CaKeyGenerationEntity.StateActive)
+                                                  && k.PublicKeyDer.AsSpan().SequenceEqual(spki));
             if (info != null)
                 return (signer.PublicCertificate, new ScepSignerKey(info.Key, SigningContext.ForCa(SignerCaller, SigningPurpose.Scep, info.CaId!.Value, info.SpaceId)));
         }

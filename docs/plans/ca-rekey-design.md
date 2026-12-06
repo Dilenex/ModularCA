@@ -1,8 +1,8 @@
 # CA re-key, cross-certification and system key re-key: design
 
-Status: **proposed** (2026-12-04). Roadmap items Q1.1, Q1.2 and Q1.3 of
-`docs/plans/post-quantum-roadmap.md`. Nothing here is built. The decisions in section 11 are the
-owner's; the build order is section 10. Written from a read of the code on `0.4.7-dev`; where it
+Status: **decided** (2026-12-05; the owner accepted the recommendation of each of D1 to D6,
+section 11). Roadmap items Q1.1, Q1.2 and Q1.3 of `docs/plans/post-quantum-roadmap.md`. The build
+order is section 10. Written from a read of the code on `0.4.7-dev`; where it
 says how the code works today it names the type and method, and what could not be determined is
 marked "not verified".
 
@@ -264,7 +264,7 @@ A responder key belongs to a generation: under `RevocationOnly` or `Retired` it 
 3. The old key issues its responder one last certificate, valid to the date in step 4 (bounded by the old CA certificate's end).
 4. The old key signs its last CRL: every unexpired revoked serial, `nextUpdate` = the latest `notAfter` among them. The node passes a marker in the context; the signer records the CRL as final.
 5. `RetireKeyAsync(new KeyRef(oldHead), ceremony context)`: the signer requires a final CRL in the key's stream, journals `KeyOperation` retired with that CRL's number, and from then on refuses the key for everything.
-6. Database: `State = Retired`, `FinalCrlNumber`, `FinalCrlNextUpdate`; the old schedules are disabled; `/crl/{label}` keeps serving the stored last CRL.
+6. Database: `State = Retired`, `FinalCrlNumber`, `FinalCrlNextUpdate`; for an intermediate, its own certificates over the key that have not expired are revoked in the same transaction (cessation of operation) and the parent's CRL is generated (owner decision, 2026-12-05); the old schedules are disabled; `/crl/{label}` keeps serving the stored last CRL.
 
 Each step is repeatable; a stop before step 5 leaves a `RevocationOnly` key with more revocations, which is safe.
 
@@ -325,6 +325,8 @@ Each step is repeatable; a stop before step 5 leaves a `RevocationOnly` key with
 
 **Is it needed?** Not for "a root whose key must change": Q1.1 covers roots, and the roadmap sentence that calls cross-certification "the route" for that is superseded. It is needed for the first row of table 5.1 when those clients still enroll. Even then two unrelated roots with both distributed work; the cross-certificates only spare relying parties the second anchor. Recommendation: build it last, in this reduced form (two CAs of the instance, no outside key), on the pieces Q1.1 leaves behind (`Kind`, single-certificate withdrawal, the bridge switch, the typed judgment). It is roughly a week once Q1.1 exists. Cross-certifying a CA outside the instance (request in, certificate out) stays unbuilt until the signer can verify approvals (`docs/architecture/signer-hardening.md`, Item 1, kind `ca.cross-certify`).
 
+**As built (slice 6, 2026-12-05).** As above, with these differences. The request names one end of validity for both directions and a path length for each; the default path length is the depth of the certified root's hierarchy, capped by its own limit and below the signing root's, and a shorter one is a warning to acknowledge (`CaCrossPathLengthShort`). Outside PQC Only, joining a classical key to a post-quantum root is a warning to acknowledge (`CaCrossMixedKeyFamilies`); in a scope in the mode, nothing is signed by or over a classical key, on the node and in the signer (strict reading). The signer leaves CDP and AIA free, as for a re-key; the node writes the signing root's, and leaves the certified root's out when the signing root has none. The signer checks that the AKI names the signing key, not that it equals the issuer's AKI, and does not check the certified root's hierarchy depth. Policy mappings, policy constraints and inhibit any-policy are refused even when the certified root's certificate has them, and the node leaves them out. The ceremony is one of the instance (`SpaceId` null), targets the certified root, and is approved as other instance ceremonies are (system administrators and system operators); executing it needs a system administrator. Step-up reuses `rekey-ca`, bound to the CA in the path. `CaCertificates.InChains` is the cross-certificate's own switch, off when issued; turning one on turns off the root's other cross-certificates and its generations' `LinkInChains`, and turning a link on turns the cross-certificates off. EST `cacerts` carries every cross-certificate in service whatever the switch. A cross-certificate stops being served when it is withdrawn, revoked or expired, when the signing root is deleted or its signing certificate revoked, when the certified root's current certificate is revoked, or when the certified root moves to another key. Not built: the cascade from revoking a root's own certificate to the cross-certificates over its key; ACME alternate chains (the product has none) and LDAP `crossCertificatePair`; a CA outside the instance. A stop after the signer signed and before the rows were written leaves the certificate in the journal only; the rerun signs another, since the signer's once-only check reads the rows.
+
 ## 9. Q1.3 System signing CA and signer identity CA
 
 ### 9.1 The system signing CA
@@ -347,6 +349,8 @@ Doing B2 at start, and only there, makes the recovery path the only path: a stop
 - B5, K1's end: `RevocationOnly` since A; retired (section 6) only when no stored blob names K1 and the change record is checkpointed. It stays in the keystore.
 
 **What else changes.** The hub sees a new `systemKey` at `hello`; the journal it reads carries the old key's signature over it, which the journal document already treats as accepted. `JournalCommands` passes `ExpectedSystemKey`, which is the key the journal *begins* under: after a re-key an operator verifying from the start passes the first key, and the command should gain a check of the key in force at the head. A restore of an archive from before B puts K1's pin back with K1-signed files; the journal then sees the system key go back without holding K2 and follows its existing restore-marker path.
+
+**As built (slice 5, 2026-12-05).** A and B1-B3 as above, with these differences. The designation is not a separate endpoint: activation of the system CA's new key asks the signer to designate it (`DesignateSystemKeyAsync`, purpose `Ceremony`, under the re-key's ceremony and rights), and reconcile asks again after a stop; a distinct `SystemKeyChange` purpose was not added. The journal keeps earlier records believed after the move through the earlier checkpoint key's signature over the new one (`SignerJournal.VouchThroughEarlierKeys`). B4: Q2.5 had landed, so no `RewrapSecret` was built; sealed secrets keep naming K1 (a v3 blob is not re-sealed when the key it names changes), K1 stays in the keystore and opens them. B5: because of that, retirement of the system CA's keys stays refused in this version. `JournalCommands` does not yet check the key in force at the head.
 
 **A split deployment.** Everything in B happens inside the signer process and its own directory. The node only calls A's operations and `DesignateSystemKeyAsync`, and reads `Keystores` for `hello`. The channel's pins are unrelated to the system key, so the channel is not touched; the signer restart in B2 is an ordinary one.
 
@@ -386,6 +390,10 @@ An HA pair has one channel per member; each rotates on its own.
 Slice 1 is the largest risk reducer: it changes the many single-certificate assumptions while there is still only one key to be wrong about.
 
 ## 11. Risks and decisions for the owner
+
+Decided by the owner on 2026-12-05: "1: agreed. 2: agreed. 3: agreed. 4: agreed. 5: agreed. 6:
+agreed". Each row's recommendation is what is built. D6's condition "after Q2.5" is already met:
+the sealed-secret work is in.
 
 | # | Decision | Recommendation | Cost of the alternative |
 |---|---|---|---|

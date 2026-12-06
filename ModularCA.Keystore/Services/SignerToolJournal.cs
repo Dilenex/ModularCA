@@ -4,7 +4,8 @@ using ModularCA.Shared.Models.Config;
 namespace ModularCA.Keystore.Services;
 
 /// <summary>
-/// The record the signer's command-line tools leave. <c>--backup</c> and <c>--restore</c> run
+/// The record the signer's command-line tools leave. <c>--backup</c>, <c>--restore</c> and the
+/// steps of <c>--rekey-identity</c> run
 /// with <c>--role signer --signer-dir &lt;dir&gt;</c> are a process of their own, beside the
 /// signer and with the signer's files; they cannot reach the audit database any more than the
 /// signer can. They append to the keystore audit journal in the signer's directory
@@ -61,6 +62,19 @@ public static class SignerToolJournal
         => RunAsync(journal, AuditActionType.BackupRestored, restore, outcome =>
             $"Command-line restore run on the signer from {FileName(archivePath)}: {outcome}; "
             + (restoreAudit ? "asked to replace the audit history with the archive copy" : "asked to keep the audit history"));
+
+    /// <summary>
+    /// Appends the outcome of one step of <c>--rekey-identity</c> to <paramref name="journal"/> as
+    /// <see cref="AuditActionType.SignerIdentityRotated"/>; with no journal it writes nothing.
+    /// </summary>
+    /// <param name="journal">The signer's journal, or null in the shared layout.</param>
+    /// <param name="step">The step: prepare, promote or finish.</param>
+    /// <param name="success">Whether the step is done (now or before); false when it was refused or failed.</param>
+    /// <param name="outcome">What happened, in a line: pins and file names, never a password.</param>
+    /// <returns>Whether the event was written.</returns>
+    public static bool IdentityRotationStep(KeystoreAuditJournal? journal, string step, bool success, string outcome)
+        => journal?.Append(AuditActionType.SignerIdentityRotated, keystoreName: null, success,
+            $"Signer channel identity rotation, step {step}, run on the signer: {outcome}") ?? false;
 
     /// <summary>
     /// Runs <paramref name="operation"/> and appends one event saying how it ended: the exit

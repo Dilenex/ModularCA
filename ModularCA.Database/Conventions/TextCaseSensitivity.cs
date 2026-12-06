@@ -194,6 +194,11 @@ public static class TextCaseSensitivity
             [new(typeof(TotpRecoveryCodeEntity), nameof(TotpRecoveryCodeEntity.CodeHash))] =
                 "A hash standing in for a single-use credential. Compared exactly.",
 
+            [new(typeof(CaKeyGenerationEntity), nameof(CaKeyGenerationEntity.KeyId))] =
+                "A SHA-256 of the key's SubjectPublicKeyInfo, in lower-case hex we render "
+                + "ourselves, as the journal's caKey and CaCertificates.KeyId are: only one casing "
+                + "is ever stored, and a key is compared exactly.",
+
             [new(typeof(OIDOptionEntity), nameof(OIDOptionEntity.OID))] =
                 "An object identifier: digits and dots, so there is no case to be sensitive to.",
 

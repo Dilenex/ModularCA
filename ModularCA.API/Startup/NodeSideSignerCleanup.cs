@@ -490,8 +490,8 @@ public static class NodeSideSignerCleanup
     /// Why the signer's identity in its own directory does not stand in for the node's copies, or
     /// null when it does: the node names a remote signer; the identity CA and the server
     /// certificate there open and belong together (<see cref="SignerIdentityCommands.CheckExisting"/>);
-    /// the node pins that server certificate; and the node's client certificate opens, was issued
-    /// by that identity CA, and is the one <c>signer.yaml</c> pins.
+    /// the node's pin set holds that server certificate's key; and the node's client certificate
+    /// opens, was issued by that identity CA, and is one <c>signer.yaml</c> pins.
     /// </summary>
     private static string? IdentityProblem(SignerConfig node, SignerConfig signer, SignerPaths paths)
     {
@@ -506,11 +506,11 @@ public static class NodeSideSignerCleanup
         {
             using var ca = Pkcs12Files.Load(caPath, signer.IdentityCaPassword);
             using var server = Pkcs12Files.Load(serverPath, signer.ServerCertificatePassword);
-            if (!SpkiPin.Matches(server, node.PinnedServerSpki))
+            if (!SpkiPin.MatchesSet(server, node.PinnedServerSpki))
                 return $"the node's PinnedServerSpki is not the public key of {serverPath}.";
             var clientPath = SignerConfig.ResolvePath(node.ClientCertificate, paths.BaseDirectory);
             using var client = Pkcs12Files.Load(clientPath, node.ClientCertificatePassword);
-            if (!SpkiPin.Matches(client, signer.PinnedClientSpki))
+            if (!SpkiPin.MatchesSet(client, signer.PinnedClientSpki))
                 return $"the PinnedClientSpki in {paths.ConfigPath} is not the public key of {clientPath}.";
             if (!SignerIdentityCommands.IssuedBy(client, ca))
                 return $"{clientPath} was not issued by the identity CA at {caPath}.";

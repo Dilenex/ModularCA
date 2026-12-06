@@ -28,6 +28,7 @@ services:
 
   # Puts the two files an unattended install reads into the config volume. It mounts the volume
   # first, so Docker fills it from the image, and the files the image ships there are kept.
+  # run.sh copies the two files into the seed volume before this runs.
   seed:
     image: ${MODULARCA_IMAGE:?set MODULARCA_IMAGE to the image under test}
     user: "0"
@@ -39,7 +40,7 @@ services:
         && chmod 0600 /opt/modularca/config/setup-database.yaml
     volumes:
       - config:/opt/modularca/config
-      - ${SEED_DIR:?run.sh sets SEED_DIR}:/seed:ro
+      - seed:/seed:ro
 
   modularca:
     image: ${MODULARCA_IMAGE:?set MODULARCA_IMAGE to the image under test}
@@ -58,7 +59,9 @@ services:
       - backups:/opt/modularca/backups
 
   # A shell on the network for run.sh: it waits for ModularCA, fetches the root, reads the
-  # certificates the file-based clients wrote, and makes the TLS requests to the proxies.
+  # certificates the file-based clients wrote, and makes the TLS requests to the proxies. run.sh
+  # also copies the files the other containers read into their volumes through it, so nothing is
+  # mounted from the directory run.sh runs in: an engine reached over a socket cannot see it.
   tools:
     image: ${CURL_IMAGE:-docker.io/curlimages/curl:latest}
     user: "0"
@@ -67,6 +70,9 @@ services:
       - trust:/trust
       - certbot:/certs/certbot:ro
       - acmesh:/certs/acmesh:ro
+      - seed:/seed
+      - caddyconf:/conf/caddy
+      - traefikconf:/conf/traefik
 
   certbot:
     image: ${CERTBOT_IMAGE:-docker.io/certbot/certbot:latest}
@@ -116,7 +122,7 @@ services:
       default:
         aliases: [caddy.acme.test]
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddyconf:/etc/caddy:ro
       - trust:/trust:ro
 
   traefik:
@@ -131,8 +137,7 @@ services:
     tmpfs:
       - /acme
     volumes:
-      - ./traefik/traefik.yaml:/etc/traefik/traefik.yaml:ro
-      - ./traefik/dynamic.yaml:/etc/traefik/dynamic.yaml:ro
+      - traefikconf:/etc/traefik:ro
       - trust:/trust:ro
 
 volumes:
@@ -143,3 +148,6 @@ volumes:
   trust:
   certbot:
   acmesh:
+  seed:
+  caddyconf:
+  traefikconf:

@@ -264,6 +264,7 @@ public class JournalFormatTests
             ["RevocationReason"] = 60, ["Time"] = 61, ["Known"] = 62, ["Form"] = 63, ["Kind"] = 64, ["Id"] = 65,
             ["Archive"] = 66, ["ArchiveInstanceId"] = 67, ["ArchiveCreatedAt"] = 68, ["ArchiveHead"] = 69,
             ["OldIncarnation"] = 70, ["NewIncarnation"] = 71,
+            ["KeyOp"] = 72, ["RelatedKey"] = 73, ["Ceremony"] = 74, ["AdmittedKeys"] = 75,
         };
 
         var actual = typeof(JournalKeys).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)

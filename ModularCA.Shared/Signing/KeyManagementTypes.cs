@@ -10,7 +10,11 @@ public enum KeyKind
     /// <summary>Nothing in the database says what this key is for. It signs nothing.</summary>
     Unknown,
 
-    /// <summary>The key of a certificate authority: a <c>CertificateAuthorities</c> row names its certificate.</summary>
+    /// <summary>
+    /// The key of a certificate authority: a <c>CertificateAuthorities</c> row names its
+    /// certificate, or a key generation of the CA that is not active names it as its head. What
+    /// such a key signs depends on its state as well (<c>docs/plans/ca-rekey-design.md</c>, section 6).
+    /// </summary>
     Ca,
 
     /// <summary>The key of a CA's delegated OCSP responder certificate.</summary>
@@ -47,7 +51,8 @@ public enum KeyKind
 /// What the key is for: <see cref="X509Usage"/> (empty, the default) for a key that will belong
 /// to an X.509 certificate, <see cref="SshUsage"/> for an SSH CA key, which is minted in
 /// <see cref="KeyRef.SshKeystore"/> and may only be Ed25519, ECDSA P-256, P-384 or P-521, or
-/// RSA of at least 2048 bits. Any other value is refused.
+/// RSA of at least 2048 bits, <see cref="RekeyUsage"/> for the new key of an existing CA. Any
+/// other value is refused.
 /// </param>
 public sealed record KeySpec(string Algorithm, string SizeOrCurve, string? Label = null, string Usage = KeySpec.X509Usage)
 {
@@ -56,6 +61,15 @@ public sealed record KeySpec(string Algorithm, string SizeOrCurve, string? Label
 
     /// <summary>The usage of an SSH CA key.</summary>
     public const string SshUsage = "ssh";
+
+    /// <summary>
+    /// The usage of the new key of an existing X.509 CA (<c>docs/plans/ca-rekey-design.md</c>,
+    /// section 7): generated under a ceremony context that names the CA being re-keyed, held
+    /// pending, certified only under <see cref="SigningPurpose.CaRekey"/> and committed only to the
+    /// head certificate of that CA's pending key generation. A signer older than this usage
+    /// refuses it before generating anything.
+    /// </summary>
+    public const string RekeyUsage = "ca-rekey";
 }
 
 /// <summary>
@@ -146,7 +160,19 @@ public sealed record ExportWrap(string Format, string Password, IReadOnlyList<by
 /// <param name="CaId">The <c>CertificateAuthorities</c> row that owns the key, when one does.</param>
 /// <param name="SpaceId">The space the owning CA belongs to, when one does.</param>
 /// <param name="Backend">Where the key lives: <see cref="SignerHealth.SoftwareBackend"/> or <see cref="SignerHealth.Pkcs11Backend"/>.</param>
-public sealed record KeyInfo(KeyRef Key, byte[] PublicKeyDer, KeyKind Kind, Guid? CaId, Guid? SpaceId, string Backend);
+/// <param name="Generation">
+/// The number of the CA key generation the key belongs to (1 for the key the CA was created with),
+/// when one is recorded; null for a key of no generation and from a signer older than the field.
+/// </param>
+/// <param name="State">
+/// The state the signer applies to that generation (<c>Active</c>, <c>Staged</c>,
+/// <c>RevocationOnly</c>, <c>Abandoned</c> and so on, as <c>CaKeyGenerationEntity.States</c> names
+/// them): the later of what the database records and what the signer itself did, so a signer that
+/// activated a key ahead of the database says <c>Active</c>. Null when no generation is recorded
+/// and from a signer older than the field, which a caller reads as "not known".
+/// </param>
+public sealed record KeyInfo(KeyRef Key, byte[] PublicKeyDer, KeyKind Kind, Guid? CaId, Guid? SpaceId, string Backend,
+    int? Generation = null, string? State = null);
 
 /// <summary>
 /// Which table holds a stored end-entity key: the private key the CA generated before

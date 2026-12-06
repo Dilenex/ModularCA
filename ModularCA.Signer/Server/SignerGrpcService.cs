@@ -166,6 +166,36 @@ public sealed class SignerGrpcService : Wire.Signer.SignerBase
             return new RetireKeyResponse();
         }, "RetireKey");
 
+    /// <summary>
+    /// Has the signer make the staged new key of a CA its active key. A missing key reference or
+    /// context is <see cref="StatusCode.InvalidArgument"/>; everything else is the signer's
+    /// decision, audited and journaled there.
+    /// </summary>
+    public override Task<ActivateCaKeyResponse> ActivateCaKey(ActivateCaKeyRequest request, ServerCallContext context)
+        => GuardAsync(async () =>
+        {
+            await _signer.ActivateCaKeyAsync(
+                WireMapping.FromWire(request.Key),
+                ContextFrom(request.Context, context),
+                context.CancellationToken);
+            return new ActivateCaKeyResponse();
+        }, "ActivateCaKey");
+
+    /// <summary>
+    /// Has the signer designate the system signing CA's new active key as the system key. A
+    /// missing key reference or context is <see cref="StatusCode.InvalidArgument"/>; everything
+    /// else is the signer's decision, audited and journaled there.
+    /// </summary>
+    public override Task<DesignateSystemKeyResponse> DesignateSystemKey(DesignateSystemKeyRequest request, ServerCallContext context)
+        => GuardAsync(async () =>
+        {
+            var outcome = await _signer.DesignateSystemKeyAsync(
+                WireMapping.FromWire(request.Key),
+                ContextFrom(request.Context, context),
+                context.CancellationToken);
+            return new DesignateSystemKeyResponse { Outcome = outcome.ToString() };
+        }, "DesignateSystemKey");
+
     /// <inheritdoc />
     public override Task<WrapSecretResponse> WrapSecret(WrapSecretRequest request, ServerCallContext context)
         => GuardAsync(async () =>

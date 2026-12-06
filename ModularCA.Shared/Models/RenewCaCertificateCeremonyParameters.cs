@@ -27,6 +27,13 @@ public class RenewCaCertificateCeremonyParameters
     public DateTime NotAfter { get; set; }
 
     /// <summary>
+    /// Whether this is a re-certification (<c>docs/plans/ca-rekey-design.md</c>, R4): the CA's
+    /// unchanged key certified by its parent's new key after the parent was re-keyed, ending no
+    /// later than the current certificate, rather than a renewal that extends it.
+    /// </summary>
+    public bool Recertification { get; set; }
+
+    /// <summary>
     /// What the initiator was told about the validity chosen, for the approvers to read before
     /// they approve: a validity longer than common practice (a notice), and an RSA key under
     /// 3072 bits past 2030 (a warning). The signer does not judge these; it holds the

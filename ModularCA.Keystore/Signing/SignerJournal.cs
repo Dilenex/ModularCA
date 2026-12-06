@@ -80,6 +80,8 @@ public sealed class SignerJournal : IAsyncDisposable
     private readonly object _gate = new();
     private readonly ConcurrentDictionary<string, CrlStream> _crls = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CrlRefusal> _refusals = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, KeyOperationEntry> _keyOperations = new(StringComparer.Ordinal);
+    private long _lastRestoreSeq;
     private (long At, int Count, long Bytes) _setAside = (-1, 0, 0);
     private volatile JournalTrust _trust = JournalTrust.Pending;
     private JournalWriter? _writer;
@@ -202,6 +204,26 @@ public sealed class SignerJournal : IAsyncDisposable
     /// <summary>Whether a record can be taken now; a certificate or CRL is not signed when it cannot.</summary>
     /// <exception cref="JournalUnavailableException">The journal cannot take a record, with the reason.</exception>
     public void EnsureAvailable() => Writer();
+
+    /// <summary>
+    /// Why the system key cannot be moved now (<c>docs/plans/ca-rekey-design.md</c>, section 9.1,
+    /// precondition 4), or null: the journal cannot take a record, or it holds a key change back
+    /// until a restore marker explains it.
+    /// </summary>
+    public string? SystemKeyChangeBlocker()
+    {
+        try
+        {
+            var status = Writer().Status;
+            return status.AwaitingRestoreMarkerUntil is { } until
+                ? $"the journal holds a key change back until a restore marker explains it (until {until:yyyy-MM-dd HH:mm} UTC)"
+                : null;
+        }
+        catch (JournalUnavailableException ex)
+        {
+            return $"the journal cannot take a record ({ex.Message})";
+        }
+    }
 
     /// <summary>The journal as the signer reports it to the node.</summary>
     public SignerJournalInfo Info()
@@ -371,6 +393,8 @@ public sealed class SignerJournal : IAsyncDisposable
     {
         var normalized = NodeFacts.Normalize(type, payload);
         var appended = await Writer().AppendAsync(type, JournalFormat.FlagNodeAsserted, normalized).ConfigureAwait(false);
+        if (type == RecordType.RestoreMarker)
+            NoteRestoreMarker(appended.Seq);
         // A revocation or a released hold the signer has just recorded is part of what it can
         // give back to a node whose database has gone back in time.
         if (FactOf(type, appended.Seq, normalized, vouched: true) is { } fact)
@@ -384,6 +408,83 @@ public sealed class SignerJournal : IAsyncDisposable
         }
         return appended;
     }
+
+    /// <summary>
+    /// Records a key operation the signer made (<see cref="RecordType.KeyOperation"/>, flags 0),
+    /// and keeps it as the newest operation on that key. Returns after the flush that covers the
+    /// record.
+    /// </summary>
+    /// <param name="payload">The operation.</param>
+    /// <exception cref="ModularCA.Journal.JournalUnavailableException">The journal cannot take the record.</exception>
+    public async Task<JournalAppended> RecordKeyOperationAsync(KeyOperationPayload payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        var appended = await Writer().AppendAsync(RecordType.KeyOperation, 0, payload.Encode()).ConfigureAwait(false);
+        NoteKeyOperation(Convert.ToHexStringLower(payload.CaKey), new KeyOperationEntry(appended.Seq, payload.KeyOp,
+            payload.RelatedKey == null ? null : Convert.ToHexStringLower(payload.RelatedKey)));
+        return appended;
+    }
+
+    /// <summary>
+    /// The state of a CA key generation the journal says the key is in after the newest key
+    /// operation recorded on it (<see cref="KeyOperationKind.StateAfter"/>), or null when it holds
+    /// none, or when a restore explains a database that is behind it: the newest
+    /// <c>RestoreMarker</c> is later than the operation, the operation is not a retirement (a
+    /// retired key is never brought back), and the signer does not hold the other key the
+    /// operation names (<paramref name="holdsKey"/>), which is what a keystore restored from before
+    /// the re-key looks like (<c>docs/plans/ca-rekey-design.md</c>, section 2.4). Waits for the
+    /// reading of the journal at start.
+    /// </summary>
+    /// <param name="keyId">SHA-256 of the key's SubjectPublicKeyInfo, lower-case hex.</param>
+    /// <param name="holdsKey">Whether the signer holds the key with this id (the same form).</param>
+    /// <returns>The state, and the other key the operation names (lower-case hex) when it names one.</returns>
+    public async ValueTask<(string? State, string? RelatedKey)> KeyStateAsync(string keyId, Func<string, bool> holdsKey)
+    {
+        ArgumentNullException.ThrowIfNull(holdsKey);
+        try
+        {
+            Writer();
+            await _index.ConfigureAwait(false);
+        }
+        catch (JournalUnavailableException)
+        {
+            // What this run recorded is still known; what the files hold is not.
+        }
+        if (!_keyOperations.TryGetValue(keyId, out var entry))
+            return (null, null);
+        var restoredSince = (ulong)Interlocked.Read(ref _lastRestoreSeq) > entry.Seq;
+        if (restoredSince && entry.KeyOp != KeyOperationKind.Retired && entry.RelatedKey != null && !holdsKey(entry.RelatedKey))
+            return (null, null);
+        return (KeyOperationKind.StateAfter(entry.KeyOp), entry.RelatedKey);
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="entry"/> as the newest operation on <paramref name="keyId"/> unless a
+    /// later one is kept already. An operation that names no key generation state (the system key
+    /// designated, the channel identity changed) is not kept: it says nothing of the key's state.
+    /// </summary>
+    private void NoteKeyOperation(string keyId, KeyOperationEntry entry)
+    {
+        if (KeyOperationKind.StateAfter(entry.KeyOp) == null)
+            return;
+        _keyOperations.AddOrUpdate(keyId, entry, (_, kept) => kept.Seq >= entry.Seq ? kept : entry);
+    }
+
+    /// <summary>Keeps <paramref name="seq"/> as the newest restore marker's sequence unless a later one is kept already.</summary>
+    private void NoteRestoreMarker(ulong seq)
+    {
+        long seen;
+        do
+        {
+            seen = Interlocked.Read(ref _lastRestoreSeq);
+            if ((ulong)seen >= seq)
+                return;
+        }
+        while (Interlocked.CompareExchange(ref _lastRestoreSeq, (long)seq, seen) != seen);
+    }
+
+    /// <summary>The newest key operation recorded on a key: its sequence, the operation and the other key it names.</summary>
+    private sealed record KeyOperationEntry(ulong Seq, ulong KeyOp, string? RelatedKey);
 
     /// <summary>A <c>Revocation</c> or <c>Unrevocation</c> record as the revocation list of its CA key needs it; null for any other record.</summary>
     private static (string CaKey, RevocationFact Entry)? FactOf(ushort type, ulong seq, byte[] payload, bool vouched)
@@ -513,6 +614,23 @@ public sealed class SignerJournal : IAsyncDisposable
     }
 
     /// <summary>
+    /// The number and nextUpdate of the newest CRL journaled for a CA key when that CRL is a
+    /// final one (its context named <see cref="FinalCrl.Protocol"/>); null when the key has no CRL
+    /// or a later CRL, full or delta, followed the final one. Read from the journal on disk at
+    /// start and kept as CRLs are recorded, so it survives a restart of the signer.
+    /// </summary>
+    /// <param name="caPublicKey">The CA key's SubjectPublicKeyInfo.</param>
+    public async Task<(long Number, DateTime? NextUpdate)?> FinalCrlAsync(byte[] caPublicKey)
+    {
+        Writer();
+        await _index.ConfigureAwait(false);
+        if (!_crls.TryGetValue(Key(caPublicKey), out var stream))
+            return null;
+        lock (stream)
+            return stream.Final is { } final && final.Number == stream.LastNumber ? final : null;
+    }
+
+    /// <summary>
     /// Records a CRL the signer signed. It carries the whole to-be-signed CRL when its revoked
     /// set differs from the previous CRL of the same kind (full or delta) for that CA key, and
     /// at the first such CRL of the key in a segment; otherwise it points at the record in the
@@ -561,6 +679,8 @@ public sealed class SignerJournal : IAsyncDisposable
                     _refusals.TryRemove(Convert.ToHexStringLower(caKey), out _);
                     stream.Facts.RemoveAll(f => f.Seq < place.Seq);
                 }
+                if (crl.Number >= stream.LastNumber)
+                    stream.Final = !crl.Delta && FinalCrl.IsFinal(context) ? (crl.Number, crl.NextUpdate) : null;
                 stream.LastNumber = Math.Max(stream.LastNumber, crl.Number);
                 return payload;
             }
@@ -623,12 +743,32 @@ public sealed class SignerJournal : IAsyncDisposable
             var segments = JournalReader.ListSegments(directory);
             var candidates = new Dictionary<string, Candidate>(StringComparer.Ordinal);
             var numbers = new Dictionary<string, long>(StringComparer.Ordinal);
+            var finals = new Dictionary<string, (long Number, DateTime? NextUpdate)?>(StringComparer.Ordinal);
             var facts = new Dictionary<string, List<RevocationFact>>(StringComparer.Ordinal);
             foreach (var segment in segments)
             {
                 var holders = new Dictionary<ulong, CrlPayload>();
                 JournalReader.Skim(segment, (type, seq, load) =>
                 {
+                    if (type == RecordType.KeyOperation)
+                    {
+                        try
+                        {
+                            var operation = KeyOperationPayload.Decode(load());
+                            NoteKeyOperation(Convert.ToHexStringLower(operation.CaKey), new KeyOperationEntry(seq, operation.KeyOp,
+                                operation.RelatedKey == null ? null : Convert.ToHexStringLower(operation.RelatedKey)));
+                        }
+                        catch (FormatException)
+                        {
+                            // Not a payload this build reads: it says nothing here.
+                        }
+                        return;
+                    }
+                    if (type == RecordType.RestoreMarker)
+                    {
+                        NoteRestoreMarker(seq);
+                        return;
+                    }
                     if (type is RecordType.Revocation or RecordType.Unrevocation)
                     {
                         if (FactOf(type, seq, load(), vouched: false) is not { } fact)
@@ -662,6 +802,10 @@ public sealed class SignerJournal : IAsyncDisposable
                         return;
                     }
                     var key = Convert.ToHexStringLower(record.CaKey);
+                    if ((long)record.CrlNumber >= numbers.GetValueOrDefault(key, -1))
+                        finals[key] = !record.Delta && string.Equals(record.Context?.Protocol, FinalCrl.Protocol, StringComparison.Ordinal)
+                            ? ((long)record.CrlNumber, record.NextUpdate is long next ? JournalFormat.FromMicros(next).UtcDateTime : null)
+                            : null;
                     numbers[key] = Math.Max(numbers.GetValueOrDefault(key, -1), (long)record.CrlNumber);
                     candidates[key + (record.Delta ? "/d" : "/f")] = new Candidate(record, holder, holderSeq, seq, segment.FirstSeq);
                     // The facts before a full CRL are in it or were released before it.
@@ -690,7 +834,12 @@ public sealed class SignerJournal : IAsyncDisposable
             {
                 var stream = _crls.GetOrAdd(key, _ => new CrlStream());
                 lock (stream)
+                {
+                    // A CRL the signer signed while this reading ran decides finality itself.
+                    if (number > stream.LastNumber)
+                        stream.Final = finals.GetValueOrDefault(key);
                     stream.LastNumber = Math.Max(stream.LastNumber, number);
+                }
             }
             foreach (var (key, ofKey) in facts)
             {
@@ -711,6 +860,28 @@ public sealed class SignerJournal : IAsyncDisposable
         {
             _logger.LogError(ex, "Signer journal: the journaled CRLs could not be read; the CRL and OCSP checks know only the CRLs signed since this start.");
         }
+    }
+
+    /// <summary>
+    /// Extends <paramref name="believedKeys"/> backwards through the attestations: an earlier
+    /// checkpoint key that signed a change to a new one, where the change is fixed by a checkpoint
+    /// of a believed key in its own segment, is believed, until nothing more is; then the records
+    /// that waited for a checkpoint of a key now believed are vouched for.
+    /// </summary>
+    private static void VouchThroughEarlierKeys(HashSet<string> believedKeys, List<(string OldKey, string FixedBy)> attestations,
+        Dictionary<string, List<ulong>> waitingFor, HashSet<ulong> vouched)
+    {
+        var grew = true;
+        while (grew)
+        {
+            grew = false;
+            foreach (var (oldKey, fixedBy) in attestations)
+                if (believedKeys.Contains(fixedBy) && believedKeys.Add(oldKey))
+                    grew = true;
+        }
+        foreach (var (key, seqs) in waitingFor)
+            if (believedKeys.Contains(key))
+                vouched.UnionWith(seqs);
     }
 
     /// <summary>
@@ -750,6 +921,17 @@ public sealed class SignerJournal : IAsyncDisposable
     /// The CRL check and the OCSP check use every record, vouched for or not: they can only
     /// refuse.
     /// </para>
+    /// <para>
+    /// <b>After the system key moved</b> (<c>docs/plans/ca-rekey-design.md</c>, section 9.1 B3),
+    /// the checkpoint keys before the move were signed for by the earlier system key, so the rule
+    /// above alone would vouch for nothing before it. A checkpoint key is believed too when a
+    /// <c>CheckpointKeyChanged</c> signed by it (its signature over the new key, which the
+    /// verifier checks under the key in force) is followed in its own segment by a checkpoint
+    /// of a believed key (<see cref="VouchThroughEarlierKeys"/>): the signer that holds a believed
+    /// key attested, with the earlier key itself, that the earlier key was its own. Whoever holds
+    /// only the files, or only a broken earlier system key, makes no such record: they hold no
+    /// checkpoint key the signer used.
+    /// </para>
     /// </remarks>
     private void VerifyAndVouch(string directory, byte[] heldSystemPublicKey, string instanceId)
     {
@@ -758,6 +940,10 @@ public sealed class SignerJournal : IAsyncDisposable
         var believedKeys = new HashSet<string>(StringComparer.Ordinal);
         var vouched = new HashSet<ulong>();
         var waiting = new List<ulong>();
+        var waitingFor = new Dictionary<string, List<ulong>>(StringComparer.Ordinal);
+        var attestations = new List<(string OldKey, string FixedBy)>();
+        var unfixed = new List<string>();
+        string? keyInForce = null;
         SegmentFile? current = null;
 
         void Consider(KeyBlock block)
@@ -773,6 +959,7 @@ public sealed class SignerJournal : IAsyncDisposable
             {
                 // What a segment left after its last believed checkpoint stays unvouched.
                 waiting.Clear();
+                unfixed.Clear();
                 current = file;
             }
             try
@@ -780,21 +967,40 @@ public sealed class SignerJournal : IAsyncDisposable
                 switch (record.Type)
                 {
                     case RecordType.SegmentStart:
-                        Consider(SegmentStartPayload.Decode(record.Payload).CheckpointKey);
+                        var start = SegmentStartPayload.Decode(record.Payload).CheckpointKey;
+                        Consider(start);
+                        keyInForce = Convert.ToHexStringLower(JournalSignatures.KeyHash(start.Key));
                         break;
                     case RecordType.Genesis:
-                        Consider(GenesisPayload.Decode(record.Payload).CheckpointKey);
+                        var genesis = GenesisPayload.Decode(record.Payload).CheckpointKey;
+                        Consider(genesis);
+                        keyInForce = Convert.ToHexStringLower(JournalSignatures.KeyHash(genesis.Key));
                         break;
                     case RecordType.CheckpointKeyChanged:
-                        Consider(CheckpointKeyChangedPayload.Decode(record.Payload).NewKey);
+                        var change = CheckpointKeyChangedPayload.Decode(record.Payload);
+                        Consider(change.NewKey);
+                        // The verifier checked this signature under the key in force before the change.
+                        if (change.OldKeySignature != null && keyInForce != null)
+                            unfixed.Add(keyInForce);
+                        keyInForce = Convert.ToHexStringLower(JournalSignatures.KeyHash(change.NewKey.Key));
                         break;
                     case RecordType.Checkpoint:
                         // The verifier has checked its signature under the key in force, whose hash this is.
-                        if (believedKeys.Contains(Convert.ToHexStringLower(CheckpointPayload.Decode(record.Payload).KeyHash)))
+                        var signedBy = Convert.ToHexStringLower(CheckpointPayload.Decode(record.Payload).KeyHash);
+                        foreach (var old in unfixed)
+                            attestations.Add((old, signedBy));
+                        unfixed.Clear();
+                        if (believedKeys.Contains(signedBy))
                         {
                             foreach (var seq in waiting)
                                 vouched.Add(seq);
                             waiting.Clear();
+                        }
+                        else if (waiting.Count > 0)
+                        {
+                            if (!waitingFor.TryGetValue(signedBy, out var list))
+                                waitingFor[signedBy] = list = new List<ulong>();
+                            list.AddRange(waiting);
                         }
                         break;
                     case RecordType.Crl:
@@ -819,6 +1025,10 @@ public sealed class SignerJournal : IAsyncDisposable
                 believedKeys.Clear();
                 vouched.Clear();
                 waiting.Clear();
+                waitingFor.Clear();
+                attestations.Clear();
+                unfixed.Clear();
+                keyInForce = null;
                 current = null;
                 var verification = JournalVerifier.Verify(JournalReader.ListSegments(directory), new JournalVerifyOptions
                 {
@@ -839,7 +1049,9 @@ public sealed class SignerJournal : IAsyncDisposable
                 }
                 result = verification;
             }
-            if (result!.Fault is { } fault)
+            if (result!.Fault == null)
+                VouchThroughEarlierKeys(believedKeys, attestations, waitingFor, vouched);
+            if (result.Fault is { } fault)
                 trust = new JournalTrust(false, $"The journal does not verify: {fault}.");
             else if (result.Unexplained.Count > 0)
                 trust = new JournalTrust(false, $"The journal does not verify: {result.Unexplained[0]}.");
@@ -1041,6 +1253,9 @@ public sealed class SignerJournal : IAsyncDisposable
     private sealed class CrlStream
     {
         public long LastNumber = -1;
+
+        /// <summary>The number and nextUpdate of the key's newest CRL when it is a final one (<see cref="FinalCrl"/>); null otherwise.</summary>
+        public (long Number, DateTime? NextUpdate)? Final;
         public CrlList? Full;
         public CrlList? Delta;
 
