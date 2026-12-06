@@ -66,6 +66,38 @@ directory:
 Extracting the tarball and running the binary directly, without the installer, gives you a
 non-executable apphost and world-readable secrets. Use the installer.
 
+## Checking a download
+
+A release carries `SHA256SUMS`, the SHA-256 of each archive, and `SHA256SUMS.sig`, a signature
+over that list made with the ModularCA release key. The key is ML-DSA-65. Its public half is
+`packaging/release-signing/modularca-release-2026.pub.pem` in the source repository and is built
+into every binary from 0.4.7. The SHA-256 of its DER SubjectPublicKeyInfo is:
+
+    265629edf89e602c55fb4e9c5d6cf6d61d0001fb409bec306204323c06079610
+
+Check an archive before you extract it, in either way:
+
+- **With OpenSSL 3.5 or later**, and the public key file from the repository:
+
+      openssl pkeyutl -verify -pubin -inkey modularca-release-2026.pub.pem -in SHA256SUMS -sigfile SHA256SUMS.sig
+      sha256sum -c SHA256SUMS --ignore-missing
+
+- **With a ModularCA binary already installed** (0.4.7 or later), which needs no OpenSSL and
+  checks the signature and the archive in one step:
+
+      /opt/modularca/ModularCA.API --verify-release SHA256SUMS modularca-<version>-linux-x64.tar.gz
+
+  It exits 0 only when the list is signed by the built-in key and the archive matches the list.
+  It reads the named files and nothing of the installation, so any user may run it.
+
+A first install on a host without OpenSSL 3.5 has neither. Check the archive on another machine,
+or compare its SHA-256 with the release page over a connection you trust. The signature says the
+files are the ones the release workflow built. It says nothing about a tarball built from source.
+
+If the release key is ever replaced, a binary from before knows only the old one:
+`--verify-release ... --public-key <pem>` checks against a key file you name, and then you vouch
+for that file.
+
 ## First install
 
 1. Create the PostgreSQL cluster (14 or later) and a superuser credential for setup. It must be a
@@ -308,8 +340,13 @@ read, so going back to 0.4.5 means restoring the backup: take it first.
     database and the keystore files of one archive together. 0.4.5 cannot read the new pin MAC.
 13. **Old copies of the CA keys.** Earlier builds stored an unused copy of the Root and System
     Signing CA keys in the database; the `RemoveBootstrapCaKeyCopies` migration clears it. After
-    the upgrade, run `VACUUM (FULL) "Certificates";` once in a maintenance window. Backups, WAL
-    archives and replicas made before the upgrade still hold the copy: protect or retire them.
+    From 0.4.7 the control role's start then runs `VACUUM (FULL) "Certificates";` itself, once,
+    right after the schema check and before it serves, so the cleared bytes leave the table's
+    files. The table is locked while it runs, which takes longer the more certificates there are;
+    another process of the same instance waits for it. If it fails or runs past
+    `Schema.MigrationCommandTimeoutSeconds`, the start goes on with a warning and the next start
+    tries again. A new install has nothing to rewrite and skips it. Backups, WAL archives and
+    replicas made before the upgrade still hold the copy: protect or retire them.
 
 The changelog lists the rest.
 
@@ -425,7 +462,8 @@ out, and no password that worked before is refused at sign-in.
     container.
   - **After a restore or a roll-back, revocations come back by themselves.** The node makes
     again the revocations the journal holds and the database has lost, and says so in a notice
-    ("After a database went back: the merge").
+    ("After a database went back: the merge"). From 0.4.7 it writes back the certificates the
+    journal holds and the database has lost too.
   - **A hub must speak contract `1.2` only if it wants what `1.2` adds**; a hub that states
     `1.0` or `1.1` is served as before.
   The `SignerFactQueue` migration adds one empty table, the queue of facts that wait for the
@@ -1406,8 +1444,10 @@ What the instance does about it, from 0.4.5:
   and a new CRL is published at once; writes one audit row, `InstanceIncarnationChanged`; and
   shows a notice at the top of the admin console until a system administrator acknowledges it
   with step-up. The notice gives the time of the newest record the database holds: certificates
-  issued and revocations made after it on the earlier timeline are not known here. Nothing is
-  replayed, because the signer keeps no journal yet; revoke what you find as described below.
+  issued and revocations made after it on the earlier timeline are not known here. The
+  revocations come back by themselves from the signer's journal, where the journal did not go
+  back with the database ("After a database went back: the merge", below). Certificates issued
+  in the lost time do not; deal with them as described below.
 - **`/health/ready` carries the notice** under `checks.continuity`: `status` is `notice` while
   one stands, with the events and their text. The node stays healthy; a rolled-back CA that
   refused traffic would be an outage on top of a gap. Two things are reported there and are
@@ -1426,8 +1466,14 @@ What the instance does about it, from 0.4.5:
   changed incarnation. A directory that does not answer within ten seconds is skipped.
 
 After a rollback: read the notice, look in the audit trail for `CertificateIssued` and
-`CertificateRevoked` after the time it names (the audit database is a separate database and may
-not have gone back), revoke what must be revoked, then acknowledge the notice.
+`CertificateRevoked` after the time it names, revoke what must be revoked, then acknowledge the
+notice. The audit trail helps only where the audit database did not go back. **Where both
+databases share a server or a volume**, as in a pod or a compose file with one PostgreSQL, the
+audit trail went back with the rest and holds nothing from the lost time. The signer's journal
+is then the only record of the certificates issued in it, and this version neither lists those
+certificates nor restores them. The revocations of the lost time still come back from the
+journal, as long as the journal itself did not go back (a snapshot of the whole machine takes
+it back too).
 
 ### Renewing a CA certificate
 
@@ -1495,11 +1541,14 @@ Hold*, an administrator with `cert.revoke` on that CA can do one of two things, 
 step-up and both audited:
 
 - **Adopt the certificate**, if the subscriber, an ACME client or a log can produce it. Paste
-  it as PEM. It is adopted only if its issuer is the CA and its signature verifies under the
-  CA's current key. It then appears with the CA's other certificates, marked as adopted, with no
-  known requester, and can be revoked, held and released like any other; the dialog can revoke
-  it in the same step. This is the better way: the CRL entry leaves the CRL when the
-  certificate expires.
+  it as PEM. It is adopted only if its issuer is the CA and its signature verifies under one of
+  the CA's keys: the current one, or an earlier one after a re-key. A certificate of an earlier
+  key is filed under that key, so that key's CRL lists it when it is revoked. It then appears
+  with the CA's other certificates, marked as adopted, with no known requester, and can be
+  revoked, held and released like any other; the dialog can revoke it in the same step. This is
+  the better way: the CRL entry leaves the CRL when the certificate expires. A certificate of a
+  retired key is adopted only as it is, not revoked: that key signs no CRL any more
+  (`MCA-RES-015`).
 - **Revoke the serial**, if all you have is the serial number. The serial goes on the CRL with
   the reason you give, and OCSP answers "revoked" with that date and reason. The revocation is
   permanent, and nothing checks that the CA ever issued the serial. With no certificate there is
@@ -1589,8 +1638,9 @@ space on its volume and the age of its last checkpoint. The dashboard shows an e
 - **The two levels warn and do nothing else.** At `critical_space` the signer goes on issuing
   until a write to the journal actually fails. 0 turns a warning off. They are settings of the
   process that holds the keys, read at its start.
-- No status of the journal fails `--check-ready`, so the journal never takes a node out of a
-  load balancer or fails an upgrade's wait for ready; OCSP and CRL distribution go on.
+- The two warnings leave `--check-ready` at 0. With `unavailable` it exits 7, the code for a
+  degraded node, not 1: OCSP and CRL distribution go on, and whoever runs the check decides
+  whether a degraded node stays behind a load balancer or passes an upgrade's wait for ready.
 - Give the volume space; the signer goes on by itself with the next request.
 
 ### What the signer now refuses
@@ -1655,16 +1705,28 @@ CRL already published stays in force until its `nextUpdate`; no new one is signe
 ### After a database went back: the merge
 
 When the database has gone back in time (a restore, a snapshot roll-back) and the journal has
-not, the instance makes again every revocation the journal holds and the database has lost.
-You do not have to do anything, and nothing asks for a second factor.
+not, the instance makes again every revocation the journal holds and the database has lost,
+and writes back every certificate it holds and the database has lost. A failover to a standby
+whose database lags is the same case: it is a roll-back. You do not have to do anything, and
+nothing asks for a second factor.
 
 - **What comes back.** Every revocation on the last CRL the signer signed for the CA, and
   every revocation made after that CRL, each with its original date and reason. A hold that
   still stood comes back as a hold. A certificate the database still has is revoked again; a
   serial it no longer has (the certificate was issued in the lost time) is recorded as revoked
   with no certificate.
+- **Every key of a re-keyed CA.** Each key the CA has had keeps its own CRLs, and the merge
+  takes each one's: the current key's, and those of every earlier key that is staged,
+  revocation-only or retired. Each key's last CRL counts only if its signature verifies under
+  that key. A serial is restored under the key that issued it, so it goes back on that key's
+  CRL. If the signer does not vouch for one key's CRL, nothing is taken for that key and the CA
+  shows `not_trusted` naming the key generation; the other keys are restored all the same. A
+  key the database does not know is not asked about: after going back to before a re-key, the
+  later key's revocations are not restored. A signer older than 0.4.7 answers for the current
+  key only; the other keys are restored once the signer is upgraded, and the status says which
+  were not asked.
 - **What does not.** A hold that was released, a certificate that has expired, and everything
-  that is not a revocation: certificates issued in the lost time, accounts, settings.
+  that is neither a revocation nor a certificate (below): accounts, settings, one-time tokens.
 - **A revocation cannot be undone by going back.** If a certificate was revoked by mistake,
   restoring an older database does not un-revoke it.
 - **When.** In the background after every start, for every CA, and before a CA's next CRL. The
@@ -1678,7 +1740,9 @@ You do not have to do anything, and nothing asks for a second factor.
   filter, or `GET /api/v1/admin/audit?revokedSerial=<hex>`. One summary for each CA
   (`JournalRevocationMergeCompleted`), which says which of the two forms was used, and a notice in the
   console, "N revocation(s) were restored from the signer's journal for CA X after the database
-  went back in time", which stays until an administrator acknowledges it.
+  went back in time", which stays until an administrator acknowledges it. For a re-keyed CA,
+  each entry names the key generation it came from, and the summary lists every key asked with
+  what it gave.
 - **In DR mode nothing is changed**, so the merge waits: `/health/ready` says `merge_pending`
   with how many revocations wait, and they are made when the mode is changed.
 - **Why it needs no approval.** It only adds revocations, and only ones this CA's own signer
@@ -1690,6 +1754,37 @@ You do not have to do anything, and nothing asks for a second factor.
   that are not restored from the journal (the signer's present key never signed for them);
   those recorded afterwards are. You then have the list and the steps above for the CRL the
   signer refuses.
+- **Certificates come back too.** Each certificate the signer signed and recorded, for a CA's
+  key of any generation, that the database no longer holds is rebuilt from the journal's record
+  and written back after the node has verified it under the key of the CA certificate the record
+  names. A record that does not verify, or names a CA certificate the database lacks, is not
+  used and is listed in the summary. Each certificate restored is audited as
+  `CertificateRestoredFromJournal` (above 1,000 for a CA at once, one
+  `CertificatesRestoredFromJournalBatch` for each save), each CA's pass that did anything as
+  `JournalCertificateMergeCompleted`, and a notice says how many came back for which CA.
+  `/health/ready` gives the counts under `checks.journal` (`certificatesRestored`, and for each
+  CA in `merge[]`) and under `checks.continuity` (`certificatesRestoredFromJournal`).
+- **What a restored certificate lacks.** No escrowed private key: a key the database kept for
+  it is lost with it. Its profile, request, ACME order and the certificate it replaced are
+  linked only when the journal vouches for the record (a signed checkpoint follows it) and the
+  row still exists; otherwise the certificate comes back bare. A request that is still pending
+  or approved, asks for the same key and has no certificate is marked issued; an ACME order
+  that is pending, ready or processing, has not expired, has no certificate and names only what
+  the certificate names is made valid. Anything else (a request rejected or canceled meanwhile,
+  an order made invalid, a SCEP or CMP transaction) is left as it is and listed. Space, owner and
+  template, which a certificate row has no column for, are named in the row's note. The console
+  marks it "restored", on its page and in the certificate list, whose Origin filter finds them
+  (`GET /api/v1/admin/certificates?restored=yes`).
+- **What is not restored.** CA certificates (a subordinate CA is passed over and listed), SSH
+  certificates, and a certificate that has expired.
+- **A young record waits**, so a certificate whose save is still under way is not written
+  twice. One recorded before this start waits until it is 60 seconds old; the node comes back
+  to it every 15 seconds, so a certificate lost in a failover is back about a minute after it
+  was issued. One recorded after this start waits ten minutes and is then left to the next
+  start. Until its row is back, OCSP answers as it does for a serial the CA does not know.
+- **Revocations and certificates in either order.** A serial recorded as revoked with no
+  certificate becomes the restored certificate's revocation, and a revocation the journal holds
+  for it is given to it; whichever pass runs first, the certificate ends revoked.
 - **A large journal.** At every start the signer verifies its whole journal in the background.
   It signs meanwhile; only the merge waits. `/health/ready` shows how far it is
   (`verifiedBytes` of `verifyTotalBytes`).
@@ -2598,9 +2693,12 @@ node's listener there and asks it over loopback, writing nothing, not even a log
 - `--check-ready --live` asks `/health`, which runs no health check, and exits 0 on 200: the
   process accepts connections and answers. This is the liveness check. A node waiting for its
   signer or for its database still passes, since a restart would fix neither.
-- `--check-ready` asks `/health/live` and exits 0 only on 200: every health check passes. It is
-  1, with the status on one line, while the signer's secrets are unread (the 503 below), the
-  signer is locked or unreachable, or the database is down. This is the readiness check: run it
+- `--check-ready` asks `/health/live` and exits 0 only on 200 with every health check passing.
+  It is 1, with the status on one line, while the signer's secrets are unread (the 503 below),
+  the signer is locked or unreachable, or the database is down. It is 7 when the node answers
+  200 with the status `degraded`: it serves, but a check reports a fault, and `/health/ready`
+  answers 503 for it. No other outcome uses 7, so a script can treat a degraded node as ready,
+  as not ready, or as its own case. This is the readiness check: run it
   as `podman exec modularca-node /opt/modularca/ModularCA.API --role node --check-ready` to
   know when the instance can take traffic. (`/health/ready` reports the same checks in full but
   needs a SystemAuditor token, which a probe should not hold.)

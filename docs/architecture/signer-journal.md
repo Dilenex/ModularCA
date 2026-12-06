@@ -1,7 +1,8 @@
 # The signer's issuance journal
 
-Status: first version built (0.4.5). It **writes** the journal and **reads its head**. It does
-not replay or adopt anything. "What is not built" at the end is exact.
+Status: first version built (0.4.5). It **writes** the journal and **reads its head**. From
+0.4.5 the node makes lost revocations again from it, and from 0.4.7 writes lost certificates
+back from it (section 16); nothing else is replayed. "What is not built" at the end is exact.
 
 The journal is an append-only, hash-chained record, in files, of what the signer signed and of
 certain facts the node asserts. It exists so that a database that goes back in time (a restore,
@@ -229,6 +230,7 @@ meaning** and is never reused; a member that is absent is left out, never writte
 | 73 | `relatedKey` | SHA-256 of the public key of the CA's other key the operation concerns: the key it replaced, or the key that replaces it |
 | 74 | `ceremony` | the key ceremony the operation ran under, its identifier as text |
 | 75 | `admittedKeys` | SHA-256 of each public key a party admits, in ascending byte order, concatenated (a multiple of 32 bytes): in a channel identity change, the node client keys the signer admits |
+| 76, 77, 78 | `count`, `firstSeq`, `lastSeq` | in type 38 of the node: how many certificates were written back, and the journal sequences of the first and last |
 
 Kinds: **token** 1 enrollment token, 2 CMP shared secret, 3 ACME external account binding, 4
 first administrator's claim. **answers** 0 none, 1 pending request, 2 ACME order, 3 enrollment
@@ -302,6 +304,7 @@ A number never changes meaning. Numbers not listed are free.
 | 35 | `RestoreMarker` | 66, 67, 68, 69, 61 |
 | 36 | `ContinuityEvent` | 70, 71, 61 |
 | 37 | `Disabled` | 64, 65, 61 |
+| 38 | `CertificatesRestored` | 1, 61, 76, 77, 78: the node wrote back, for CA 1, the certificates of the journal's `Certificate` records `firstSeq` to `lastSeq` that its database had lost (0.4.7). A signer of an earlier version refuses the fact, and the node offers it again daily |
 
 - Enabling again is not recorded.
 - A test (`SignerFactQueueTests`) lists every endpoint the mode gate classes as a restriction
@@ -557,8 +560,9 @@ a serial can be revoked without its certificate.
 serials is what a database that went back in time produces. The node makes the lost
 revocations again from the journal before it generates the CRL, and once more when the signer
 refuses one (section 16), so the refusal that follows stands only where that merge could not
-cure it. When the signer refuses a full CRL because it leaves out revoked serials, it keeps
-that fact for the CA key until it signs a full CRL for it:
+cure it. That holds for the CRL of an earlier key of a re-keyed CA as for the current key's
+(0.4.7): the merge takes every key's list. When the signer refuses a full CRL because it leaves
+out revoked serials, it keeps that fact for the CA key until it signs a full CRL for it:
 
 - `checks.journal` has the status `crl_refused`, and `refusedCrls` lists each CA: its
   identifier and name, how many serials are missing, when the signer last refused, the number
@@ -571,9 +575,15 @@ that fact for the CA key until it signs a full CRL for it:
   `GET /api/v1/admin/authorities/{caId}/revoked-serials/missing-from-crl`, under the capability
   revocation needs (`cert.revoke` on that CA). Each entry has `serialNumber`, `reason` (the name
   the revocation request takes), `reasonCode` and `revocationDate`, as the journaled CRL gives
-  them, and `certificateHeld`, whether the CA still has a certificate with that serial.
+  them, and `certificateHeld`, whether the CA still has a certificate with that serial, under
+  any of its keys (0.4.7; before, under its current key only).
   `POST …/revoked-serials` with a `serialNumber`, a `reason` and a note records one as
   revoked again; where the database still has the certificate, revoke the certificate.
+  - The list names no key: for a re-keyed CA it is the newest refusal among the CA's keys. A
+    serial recorded alone goes on the current key's CRL, so it does not cure a refused CRL of
+    an earlier key; for that the merge is the cure (section 16), and a serial whose certificate
+    the database lacks can also be cured by adopting the certificate, which files it under the
+    key that signed it.
 - **A page for it.** The CA's page in the console,
   `/admin/authorities/manage/{caId}#missing-from-crl`, lists the serials under "Certificates
   This CA Does Not Hold" while a refusal stands: serial, reason and date, a link to the
@@ -821,9 +831,10 @@ holds:
 
 ## 15. What is not built
 
-- **Replay and adoption of anything but revocations.** The merge (section 16) makes lost
-  revocations again. Nothing else is read back into a database: certificates issued in the
-  lost time, spent tokens, things disabled. A signer that finds its journal's head past what
+- **Replay and adoption of anything but revocations and certificates.** The merge (section 16)
+  makes lost revocations again and writes lost certificates back. Nothing else is read back
+  into a database: spent tokens, things disabled, SSH certificates, CA certificates. A
+  `Certificate` record that names no CA is not listed for the node. A signer that finds its journal's head past what
   the database knows starts; a node whose database lacks what the journal holds starts.
 - `ReadJournal`, the console page, shipping to a standby, pruning and retention, the journal in
   the archive, a second location.
@@ -841,6 +852,29 @@ holds:
   Linux and not exercised there.
 
 ## 16. The merge: lost revocations are made again
+
+**Certificates (0.4.7).** The merge has a certificate half, which runs first for each CA under
+the same lock, at every start and again while it has records to wait for. The signer keeps an
+index of its `Certificate` records by CA (sequence, offset, the head of the record's hash and
+whether a checkpoint vouches for it; nothing else in memory), built by the verification at
+start, and answers `JournaledCertificates` (in process, and over the mutual-TLS channel) in
+pages after a sequence and hash the node names, the bodies only of the records it asks for. A
+record the journal does not vouch for is listed too, marked so. The node keeps how far it has
+compared (`JournalCertificatesThroughSeq` and its hash on the CA row, which goes back with the
+database) and starts again from the beginning when the journal holds no such record. For each
+(serial, CA) the database lacks, it rebuilds the certificate from `tbs` and `signature`,
+verifies it under the CA certificate the record names (any key generation), and inserts the
+row marked as restored (`JournalRestoredAt`, `JournalRestoredSeq`, `JournalRestoreNote`). What
+the node passed with the request (`belongs`, `answers`, `replaces`) is used only from a vouched
+record and only where the row it names exists. No escrowed key is restored. A tombstone for the
+serial, or a revocation the journal holds for it under the key that signed the certificate,
+becomes the row's revocation, so the two halves give one result in either order. Two nodes take a PostgreSQL advisory lock per CA and
+look again inside it; a record younger than ten minutes, or than 60 seconds when it was written
+before this process started, waits, so an issuance still being saved is not written twice. Each certificate is
+audited (`CertificateRestoredFromJournal`, or `CertificatesRestoredFromJournalBatch` above
+1,000 for a pass), each pass that did anything once (`JournalCertificateMergeCompleted`), with
+a continuity event `CertificatesRestoredFromJournal` and a `CertificatesRestored` fact (type 38).
+In DR mode the missing certificates are counted and wait.
 
 Decided by the owner on 2026-11-13. After a database has gone back in time, the instance cures
 itself in the safe direction: the node makes again, in its database, every revocation the
@@ -864,6 +898,52 @@ never reads a journal file, and on a hub has no mount of it). For one CA key, a 
 
 So a revocation made after the last CRL was signed is restored too, a hold made and released
 in the lost time is not, and a hold that still stood is restored as a hold.
+
+**Every key of a re-keyed CA (0.4.7).** Each key of a CA has its own stream in the journal:
+the node files a `Revocation` fact under the key that issued the certificate, and the signer
+files a CRL under the key that signed it, so after a re-key the earlier key's CRLs and the
+revocations of its certificates are in the earlier key's stream. Before 0.4.7 the node asked
+only for the CA's current key, and everything in an earlier key's stream was lost to a
+database that went back. Now:
+
+- **Where the union happens: in the node.** The signer answers for one key at a time and the
+  node asks for each. `JournaledRevocations` takes an optional `key_id` (lower-case hex of the
+  SHA-256 of the key's SubjectPublicKeyInfo, as `CaKeyGenerations.KeyId`), and every answer
+  names its key in `key_id`. The signer answers for a key only when the database attributes it
+  to the CA (its current key, a key generation of it, or a certificate of its history) and the
+  certificate it reads carries that key, and it holds that key's newest journaled CRL to that
+  key's own signature. Each key's list keeps its own paging, CRL number and sequence.
+- **Which keys.** The CA's current key, then every generation that is staged, revocation-only
+  or retired, newest first. Pending and abandoned generations signed nothing anyone relies on.
+  A retired key's last CRL is merged like any other: the database and the key's OCSP answers
+  are put back to what it said. A key the database does not know is not asked about: after
+  going back to before a re-key, the later key's revocations cannot be merged.
+- **Each key under its own key.** The entries of a key are compared with the certificates
+  issued under that key's certificates, and a serial with no row is recorded under that key's
+  head certificate, listed until at most that certificate's end, so the key's own CRL lists it.
+  A legacy row with no issuer row is matched by the CA's name, as the CRL query matches it.
+- **One key refused.** Each key is asked once before anything is written. A key whose newest
+  CRL is not vouched for, or does not verify under that key, gives nothing, and the CA ends
+  `not_trusted` with a message naming the key generation and the reason; the other keys are
+  merged all the same. When every key that answers is refused, nothing is merged, as before.
+- **What is reported.** The count, `total` and `remaining` cover every key. Each revocation's
+  audit record (and each batch record) names `Generation` and `SpkiSha256` (the key's id; no
+  property name holds "key", which the audit trail blanks as a secret), with that key's
+  journaled CRL number and sequence. The summary and the continuity event keep
+  `JournaledCrlNumber`/`journaledCrlSeq` for the current key and add `Generations`: for each
+  key asked, its generation, key, state, whether it is current, its entries, CRL number and
+  sequence, how many it gave, and a refusal or "not asked".
+- **Idempotent per key.** A second pass finds each entry revoked, or its serial recorded under
+  that key's certificates, and makes nothing.
+- **Mixed versions.** A node of 0.4.7 over an older signer: the signer does not read `key_id`
+  and answers every question with the current key's list, naming no key. The node takes an
+  unnamed answer for the current key only, merges it as before, and reports the earlier keys
+  as not asked (`done`, with a message saying which); they are merged once the signer is
+  upgraded. An older node over a signer of 0.4.7 sends no `key_id` and gets the current key's
+  list as it always did; it merges no earlier key.
+- **The CRL of an earlier key waits too.** Generating an earlier key's CRL runs the merge of
+  the whole CA first (the CA is found from the key's head certificate), as the current key's
+  CRL does.
 
 **What the signer believes.** One rule, record by record:
 
@@ -1030,7 +1110,8 @@ until the CA's next scheduled CRL and a person's action.
 
 **When it cannot.** The merge makes nothing and the state is the refused CRL of section 9,
 with its list, when: the signer does not answer from its journal for the CA (its entry in
-`merge` is `not_trusted`, with the reason); the signer cannot be asked (`failed`,
+`merge` is `not_trusted`, with the reason; for one key of a re-keyed CA, nothing of that key,
+and the others are merged); the signer cannot be asked (`failed`,
 tried again every 15 seconds); or a write fails. (A hold on a certificate the database does
 not hold is passed over, and refuses no CRL: the check lets a hold leave.) With the merge
 working that state is rare.

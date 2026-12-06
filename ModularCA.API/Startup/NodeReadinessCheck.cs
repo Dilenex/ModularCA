@@ -23,11 +23,14 @@ namespace ModularCA.API.Startup;
 /// Two questions, one flag apart:
 /// </para>
 /// <list type="bullet">
-/// <item><c>--check-ready</c> asks <c>/health/live</c> and exits 0 on 200 only: every health check
-/// passes (the database, the signer reachable and unlocked for the roles that need it, the
+/// <item><c>--check-ready</c> asks <c>/health/live</c> and exits 0 on 200 with every health check
+/// passing (the database, the signer reachable and unlocked for the roles that need it, the
 /// secrets the signer wraps read). <c>/health/live</c> is the anonymous summary of the checks
 /// <c>/health/ready</c> reports in full; that one needs a SystemAuditor token, which a probe has
-/// no business holding. A node that waits for its signer answers 503, so it is not ready.</item>
+/// no business holding. A node that waits for its signer answers 503, so it is not ready and the
+/// exit code is 1. A node that answers 200 with the status <c>degraded</c> serves, but a check
+/// reports a fault, and <c>/health/ready</c> answers 503 for it: the exit code is
+/// <see cref="DegradedExitCode"/>, which no other outcome of the binary uses.</item>
 /// <item><c>--check-ready --live</c> asks <c>/health</c>, which runs no check, and exits 0 on 200:
 /// the process accepts connections and its request pipeline answers. A node waiting for its
 /// signer, or for a database that is down, is alive; restarting it would fix neither, and the
@@ -73,6 +76,12 @@ public static class NodeReadinessCheck
 
     /// <summary>The flag naming the configuration directory, <c>config/</c> beside the binary by default.</summary>
     public const string ConfigDirFlag = "--config-dir";
+
+    /// <summary>
+    /// The exit code of <c>--check-ready</c> for a node that answers but reports <c>degraded</c>:
+    /// neither ready (0) nor not ready (1), so a caller chooses what a degraded node means to it.
+    /// </summary>
+    public const int DegradedExitCode = 7;
 
     /// <summary>The path the readiness check asks: every health check, anonymously, by status code.</summary>
     public const string ReadyPath = "/health/live";
@@ -125,7 +134,8 @@ public static class NodeReadinessCheck
     /// Reads this host's <c>config.yaml</c> (from <c>--config-dir</c>, or <c>config/</c> under
     /// <paramref name="baseDirectory"/>), works out the roles the command line or <c>Roles</c>
     /// names and the listener to ask, and runs <see cref="CheckAsync"/>. Returns the exit code:
-    /// 0 ready (or alive, with <see cref="LiveFlag"/>), 1 otherwise, the reason on one line.
+    /// 0 ready (or alive, with <see cref="LiveFlag"/>), <see cref="DegradedExitCode"/> for a node
+    /// that answers as degraded, 1 otherwise, the reason on one line.
     /// </summary>
     /// <param name="args">The command line.</param>
     /// <param name="baseDirectory">The directory the binary runs from.</param>
@@ -304,6 +314,8 @@ public static class NodeReadinessCheck
     /// Asks <see cref="ReadyPath"/> (or <see cref="LivePath"/> when <paramref name="live"/>) on
     /// <paramref name="target"/> and returns 0 when it answers 200, 1 when it answers anything
     /// else, nothing accepts the connection, or nothing answers within <paramref name="timeout"/>.
+    /// A 200 from <see cref="ReadyPath"/> whose status is <c>degraded</c> returns
+    /// <see cref="DegradedExitCode"/>; the liveness check does not read the status.
     /// </summary>
     /// <param name="target">The listener, from <see cref="ResolveTarget"/>.</param>
     /// <param name="live">Ask whether the process answers rather than whether every check passes.</param>
@@ -358,6 +370,12 @@ public static class NodeReadinessCheck
         {
             var status = await StatusFieldAsync(response, deadline.Token);
             var detail = status == null ? string.Empty : $" ({status})";
+            if (response.StatusCode == HttpStatusCode.OK && !live && string.Equals(status, "degraded", StringComparison.OrdinalIgnoreCase))
+            {
+                error.WriteLine($"degraded: {url} answered 200{detail}{proxy}. The node serves, but a health check reports a fault; "
+                    + "/health/ready, with a SystemAuditor token, names it.");
+                return DegradedExitCode;
+            }
             if (response.StatusCode == HttpStatusCode.OK)
             {
                 output.WriteLine($"{yes}: {url} answered 200{detail}{proxy}.");

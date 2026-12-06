@@ -231,14 +231,14 @@ public class JournalFormatTests
     public void The_type_numbers_are_the_layouts()
     {
         Assert.Equal(
-            new ushort[] { 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 32, 33, 34, 35, 36, 37, 48, 49, 50, 51, 64, 80 },
+            new ushort[] { 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 32, 33, 34, 35, 36, 37, 38, 48, 49, 50, 51, 64, 80 },
             new[]
             {
                 RecordType.Genesis, RecordType.SegmentStart, RecordType.Checkpoint, RecordType.Seal, RecordType.Pruned, RecordType.Start,
                 RecordType.CheckpointKeyChanged, RecordType.Certificate, RecordType.Crl, RecordType.OcspSummary, RecordType.OtherSignature,
                 RecordType.SshCertificate, RecordType.SshRevocationList, RecordType.Revocation, RecordType.Unrevocation,
                 RecordType.SpentWithoutCertificate, RecordType.RestoreMarker, RecordType.ContinuityEvent, RecordType.Disabled,
-                RecordType.ReservedKeyOperations, RecordType.ReservedSecretWrap, RecordType.ReservedCeremonies, RecordType.ReservedRegistry,
+                RecordType.CertificatesRestored, RecordType.ReservedKeyOperations, RecordType.ReservedSecretWrap, RecordType.ReservedCeremonies, RecordType.ReservedRegistry,
                 RecordType.ReservedRefusals, RecordType.ReservedRestoreRecovered,
             });
     }
@@ -265,6 +265,7 @@ public class JournalFormatTests
             ["Archive"] = 66, ["ArchiveInstanceId"] = 67, ["ArchiveCreatedAt"] = 68, ["ArchiveHead"] = 69,
             ["OldIncarnation"] = 70, ["NewIncarnation"] = 71,
             ["KeyOp"] = 72, ["RelatedKey"] = 73, ["Ceremony"] = 74, ["AdmittedKeys"] = 75,
+            ["Count"] = 76, ["FirstSeq"] = 77, ["LastSeq"] = 78,
         };
 
         var actual = typeof(JournalKeys).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
@@ -300,6 +301,7 @@ public class JournalFormatTests
             { "RestoreMarker", RecordType.RestoreMarker, new RestoreMarkerPayload("a.enc", "inst", 5, new HeadRef(3, hash), 6).Encode() },
             { "ContinuityEvent", RecordType.ContinuityEvent, new ContinuityEventPayload(hash, new byte[32], 7).Encode() },
             { "Disabled", RecordType.Disabled, new DisabledPayload(DisabledKind.SignInCredential, "cred", 8).Encode() },
+            { "CertificatesRestored", RecordType.CertificatesRestored, new CertificatesRestoredPayload("ca-1", 3, 40, 52, 9).Encode() },
         };
     }
 
@@ -324,6 +326,7 @@ public class JournalFormatTests
             RecordType.RestoreMarker => RestoreMarkerPayload.Decode(encoded).Encode(),
             RecordType.ContinuityEvent => ContinuityEventPayload.Decode(encoded).Encode(),
             RecordType.Disabled => DisabledPayload.Decode(encoded).Encode(),
+            RecordType.CertificatesRestored => CertificatesRestoredPayload.Decode(encoded).Encode(),
             _ => throw new InvalidOperationException(name),
         };
 

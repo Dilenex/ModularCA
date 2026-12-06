@@ -129,6 +129,8 @@ public static class RecordType
     public const ushort ContinuityEvent = 36;
     /// <summary>Something was disabled.</summary>
     public const ushort Disabled = 37;
+    /// <summary>The node restored certificates from this journal's <c>Certificate</c> records (<see cref="CertificatesRestoredPayload"/>).</summary>
+    public const ushort CertificatesRestored = 38;
 
     /// <summary>
     /// A key operation the signer made (<see cref="KeyOperationPayload"/>): a CA key committed,
@@ -152,7 +154,7 @@ public static class RecordType
     /// <summary>The types the node may assert through <c>RecordFact</c> in this version.</summary>
     public static readonly IReadOnlySet<ushort> NodeFacts = new HashSet<ushort>
     {
-        Revocation, Unrevocation, SpentWithoutCertificate, RestoreMarker, ContinuityEvent, Disabled, SshRevocationList,
+        Revocation, Unrevocation, SpentWithoutCertificate, RestoreMarker, ContinuityEvent, Disabled, SshRevocationList, CertificatesRestored,
     };
 
     /// <summary>The layout's name for a type, or its number for one this build does not know.</summary>
@@ -177,6 +179,7 @@ public static class RecordType
         RestoreMarker => nameof(RestoreMarker),
         ContinuityEvent => nameof(ContinuityEvent),
         Disabled => nameof(Disabled),
+        CertificatesRestored => nameof(CertificatesRestored),
         KeyOperation => nameof(KeyOperation),
         _ => type.ToString(System.Globalization.CultureInfo.InvariantCulture),
     };

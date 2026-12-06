@@ -215,6 +215,7 @@ public sealed class PostgresRestoreLockTests
         Assert.True(await restore!.StillHeldAsync());
         await AssertLocksAsync(f, 2);
         await restore.DisposeAsync();
+        await AssertLocksAsync(f, 0);
 
         // No wait at all is a setting too.
         var (again, _) = await BackupRestore.TakeExclusionAsync(CommandLine, f.App);
@@ -355,6 +356,7 @@ public sealed class PostgresRestoreLockTests
 
         // The restore ends. The node has its lock again, and is not as it was: it must be restarted.
         await restore.DisposeAsync();
+        await AssertLocksAsync(f, 0);
         await node.CheckNowAsync();
         Assert.Equal(ServingLockState.RestartNeeded, node.State);
         Assert.Contains("Restart this process", node.HoldReason);

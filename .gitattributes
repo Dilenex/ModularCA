@@ -95,3 +95,4 @@ config/*.example text eol=lf
 tests/ModularCA.Tests/PostQuantum/Composite/Vectors/*.json -text
 tests/ModularCA.Tests/PostQuantum/Kem/Vectors/*.json -text
 tests/ModularCA.Tests/PostQuantum/Kem/Vectors/*.txt -text
+tests/ModularCA.Tests/Core/Services/Acme/Vectors/*.json -text

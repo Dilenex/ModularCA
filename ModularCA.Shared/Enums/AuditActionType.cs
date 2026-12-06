@@ -61,6 +61,28 @@ public static class AuditActionType
     /// </summary>
     public const string JournalRevocationMergeCompleted = "JournalRevocationMergeCompleted";
     /// <summary>
+    /// A certificate the signer's journal holds and the database had lost was written back by
+    /// the node, without an administrator: rebuilt from the journal's record and verified under
+    /// the CA's key. The target is the new certificate row. Details name the CA, the serial, the
+    /// record's sequence, whether the journal vouches for the record, what was taken from it
+    /// (profile, request or order linked) and what was not, and whether a revocation was made
+    /// part of the row. No escrowed private key is restored.
+    /// </summary>
+    public const string CertificateRestoredFromJournal = "CertificateRestoredFromJournal";
+    /// <summary>
+    /// Many certificates written back from the signer's journal in one save, once a pass has
+    /// written more than its limit for records of their own (1,000). The target is the CA.
+    /// Details carry each certificate's serial, row, sequence and what was linked.
+    /// </summary>
+    public const string CertificatesRestoredFromJournalBatch = "CertificatesRestoredFromJournalBatch";
+    /// <summary>
+    /// One pass of the comparison of a CA's certificates with the signer's journal wrote
+    /// certificates back, or found records it could not use: how many were restored, the first
+    /// and last journal sequence, those refused and why, the requests and orders left as they
+    /// were, and the CA certificates passed over. One row for each CA and pass that had anything to say.
+    /// </summary>
+    public const string JournalCertificateMergeCompleted = "JournalCertificateMergeCompleted";
+    /// <summary>
     /// An administrator revoked, in one act, every serial the signer reports missing from a
     /// CA's refused CRL that the CA holds no certificate for. Details name the CA, the count
     /// and the journaled CRL number the administrator confirmed, how many were recorded and

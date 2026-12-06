@@ -34,6 +34,8 @@ public static class ContinuityEventKind
     public const string PublishedCrlAhead = "PublishedCrlAhead";
     /// <summary>Revocations the database had lost were made again from the signer's journal.</summary>
     public const string RevocationsMergedFromJournal = "RevocationsMergedFromJournal";
+    /// <summary>Certificates the database had lost were written back from the signer's journal.</summary>
+    public const string CertificatesRestoredFromJournal = "CertificatesRestoredFromJournal";
 }
 
 /// <summary>The newest records the application database holds, and the latest of them.</summary>
@@ -79,7 +81,7 @@ public static partial class InstanceContinuity
     public const string StartActor = "startup";
 
     /// <summary>What every report says about the signer's journal.</summary>
-    public const string JournalNote = "Revocations that the signer's journal holds are restored from it by the node; nothing else of the lost time is replayed.";
+    public const string JournalNote = "Revocations and certificates that the signer's journal holds are restored from it by the node (certificates without an escrowed key); nothing else of the lost time is replayed.";
 
     /// <summary>
     /// The advisory lock two nodes starting against one database take in turn, so one of them
@@ -320,6 +322,8 @@ public static partial class InstanceContinuity
             : string.Empty;
         if (e.Kind == ContinuityEventKind.RevocationsMergedFromJournal)
             return MergedMessage(e);
+        if (e.Kind == ContinuityEventKind.CertificatesRestoredFromJournal)
+            return RestoredMessage(e);
         return e.Kind switch
         {
             ContinuityEventKind.IncarnationSourceLost =>
@@ -331,6 +335,38 @@ public static partial class InstanceContinuity
             _ =>
                 "This instance is running from an earlier or copied state. " + edge + numbers + " " + JournalNote,
         };
+    }
+
+    /// <summary>The sentence for a <see cref="ContinuityEventKind.CertificatesRestoredFromJournal"/> event, with its figures where the details carry them.</summary>
+    private static string RestoredMessage(InstanceContinuityEventEntity e)
+    {
+        var count = 0;
+        var unlinked = 0;
+        var name = "a certificate authority";
+        string? range = null;
+        try
+        {
+            using var details = JsonDocument.Parse(e.DetailsJson ?? "{}");
+            var root = details.RootElement;
+            if (root.TryGetProperty("restored", out var restored) && restored.TryGetInt32(out var n))
+                count = n;
+            if (root.TryGetProperty("unlinked", out var u) && u.TryGetInt32(out var m))
+                unlinked = m;
+            if (root.TryGetProperty("caName", out var ca) && ca.ValueKind == JsonValueKind.String)
+                name = $"CA {ca.GetString()}";
+            if (root.TryGetProperty("firstSeq", out var first) && first.TryGetUInt64(out var f)
+                && root.TryGetProperty("lastSeq", out var last) && last.TryGetUInt64(out var l))
+                range = f == l ? $" (journal record {f})" : $" (journal records {f} to {l})";
+        }
+        catch (JsonException)
+        {
+            // The sentence stands without the figures.
+        }
+        var left = unlinked == 0 ? string.Empty
+            : $" {unlinked} of them answer a request or order that was left as it was; the audit record {AuditActionType.JournalCertificateMergeCompleted} lists them.";
+        return $"{count} certificate(s) were restored from the signer's journal for {name}{range} after the database lost them. "
+            + "Each was rebuilt from the record and verified under the CA's key. No escrowed private key was restored, and a certificate may lack its request."
+            + left + $" Each is in the audit trail as {AuditActionType.CertificateRestoredFromJournal}.";
     }
 
     private static string MergedMessage(InstanceContinuityEventEntity e)
@@ -355,7 +391,7 @@ public static partial class InstanceContinuity
         }
         return $"{count} revocation(s) were restored from the signer's journal for {name} after the database went back in time. "
             + "The signer had them on a CRL it signed, or the node had recorded them with it, and the database no longer did. "
-            + $"{where} Nothing else that was done in the lost time was restored.";
+            + $"{where} Certificates the journal holds are restored by their own pass; nothing else that was done in the lost time was restored.";
     }
 
     private static string FormatTime(DateTime? time)

@@ -141,7 +141,7 @@ export const adminRevocation: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'caId, refused (false when no refusal stands), refusedAtUtc, journaledCrlNumber (the CRL in the signer\'s journal that lists them), count, consolePath (the page of the console that lists them) and serials: serialNumber, reason, reasonCode, revocationDate, certificateHeld (the CA still holds a certificate with that serial, which is then revoked as a certificate).',
+        responseDescription: 'caId, refused (false when no refusal stands), refusedAtUtc, journaledCrlNumber (the CRL in the signer\'s journal that lists them), count, consolePath (the page of the console that lists them) and serials: serialNumber, reason, reasonCode, revocationDate, certificateHeld (the CA still holds a certificate with that serial under any of its keys, which is then revoked as a certificate).',
         notes: 'These are revocations the signer published on a CRL and the database no longer has, after it was taken back in time and the merge from the signer\'s journal could not restore them. The list is the signer\'s, as of the last CRL it refused; it is empty after a restart of the signer until the next CRL is offered.',
     },
     {
@@ -182,7 +182,7 @@ export const adminRevocation: ApiEndpoint[] = [
     {
         method: 'POST',
         path: '/api/v1/admin/authorities/{caId}/adopted-certificates',
-        summary: 'Adopt a certificate supplied from outside as a certificate of the CA, after its signature is verified under the CA key. Requires step-up MFA.',
+        summary: 'Adopt a certificate supplied from outside as a certificate of the CA, after its signature is verified under a key of the CA. Requires step-up MFA.',
         auth: 'Authorize (cert.revoke on the CA)',
         category: 'Admin Revocation',
         requestBody: [
@@ -195,8 +195,8 @@ export const adminRevocation: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: adopt-certificate, target: the CA id)' },
         ],
-        responseDescription: 'certificateId, serialNumber, subjectDN, notAfter, revoked, reason, fromTombstone (the revocation came from a serial recorded earlier, which was removed) and crlNumber.',
-        notes: 'The certificate must name the CA as its issuer and its signature must verify under the key of the CA current certificate; anything else is refused with 400, as is a CA certificate (record the serial of a subordinate CA as revoked instead). 409 when the CA already holds a certificate with that serial. The adopted certificate is an ordinary certificate from then on, marked as adopted, with no profile, no request and no known requester: it appears in the certificate list, on the CRL and in OCSP like any other, and the revoke, hold and release endpoints act on it for a caller with cert.revoke on this CA. Audited as CertificateAdopted, and as CertificateRevoked when it is adopted revoked.',
+        responseDescription: 'certificateId, serialNumber, subjectDN, notAfter, issuerCertificateId (the CA certificate whose key verified it, which the row names as its issuer), revoked, reason, fromTombstone (the revocation came from a serial recorded earlier, which was removed) and crlNumber.',
+        notes: 'The certificate must name the CA as its issuer and its signature must verify under the key of one of the CA certificates: the current one, or one of its history, such as an earlier key generation after a re-key. A certificate of an earlier key is filed under that key, so the CRL and OCSP of that key answer for it. Anything else is refused with 400, as is a CA certificate (record the serial of a subordinate CA as revoked instead). 409 when the CA already holds a certificate with that serial under any of its keys, and 409 with MCA-RES-015 when revokeReason is given and the key that signed it is retired (adopt it without a revocation). The adopted certificate is an ordinary certificate from then on, marked as adopted, with no profile, no request and no known requester: it appears in the certificate list, on the CRL and in OCSP like any other, and the revoke, hold and release endpoints act on it for a caller with cert.revoke on this CA. Audited as CertificateAdopted, and as CertificateRevoked when it is adopted revoked.',
     },
     {
         method: 'POST',

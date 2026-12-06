@@ -3,16 +3,21 @@ using System.Text;
 using System.Text.Json;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Acme;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
+using Org.BouncyCastle.Crypto.Parameters;
 
 namespace ModularCA.Core.Services.Acme;
 
 /// <summary>
 /// Parses, verifies, and validates ACME JWS (JSON Web Signature) request
 /// payloads. Enforces an explicit JWS algorithm allow-list
-/// (<c>RS256</c>, <c>ES256</c>, <c>ES384</c>, <c>PS256</c>) per RFC 8555 §6.2,
+/// (<c>RS256</c>, <c>PS256</c>, <c>ES256</c>, <c>ES384</c>, and the RFC 9964 ML-DSA algorithms
+/// <c>ML-DSA-44</c>, <c>ML-DSA-65</c>, <c>ML-DSA-87</c>) per RFC 8555 §6.2,
 /// cross-checks <c>alg</c> vs the registered account key type, and implements
-/// <c>PS256</c> with RSA-PSS padding.
+/// <c>PS256</c> with RSA-PSS padding. An ML-DSA account key is an RFC 9964 <c>AKP</c> JWK
+/// (<c>kty</c>, <c>alg</c>, <c>pub</c>); its signature is pure ML-DSA (FIPS 204 Algorithm 3,
+/// the verifying side of Algorithm 2) over the JWS signing input with the empty context.
 /// <para>
 /// Account public keys arrive on an endpoint that authenticates nobody — the JWK in the
 /// protected header is attacker-chosen — so every key is size-validated through
@@ -33,13 +38,35 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
     private readonly IAcmeNonceService _nonceService = nonceService;
 
     /// <summary>
-    /// RFC 8555 §6.2 allow-list. Anything outside this set is
-    /// rejected with <c>urn:ietf:params:acme:error:badSignatureAlgorithm</c>.
+    /// The JWS <c>alg</c> values an account key may sign with, in the order a
+    /// <c>badSignatureAlgorithm</c> problem lists them in its <c>algorithms</c> member
+    /// (RFC 8555 §6.2): the classical four, then ML-DSA-44, -65 and -87 (RFC 9964 §5).
     /// </summary>
-    public static readonly HashSet<string> AllowedAlgorithms = new(StringComparer.Ordinal)
-    {
-        "RS256", "PS256", "ES256", "ES384"
-    };
+    public static readonly IReadOnlyList<string> SupportedAlgorithms =
+    [
+        "RS256", "PS256", "ES256", "ES384", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"
+    ];
+
+    /// <summary>
+    /// RFC 8555 §6.2 allow-list, the set of <see cref="SupportedAlgorithms"/>. Anything outside
+    /// it is rejected with <c>urn:ietf:params:acme:error:badSignatureAlgorithm</c>.
+    /// </summary>
+    public static readonly HashSet<string> AllowedAlgorithms = new(SupportedAlgorithms, StringComparer.Ordinal);
+
+    /// <summary>
+    /// The RFC 9964 ML-DSA JWS algorithms: each one's FIPS 204 parameter set and the exact
+    /// lengths in bytes of its public key and signature (RFC 9964 §5, Table 1).
+    /// </summary>
+    private static readonly Dictionary<string, (MLDsaParameters Parameters, int PublicKeyLength, int SignatureLength)> MlDsaAlgorithms =
+        new(StringComparer.Ordinal)
+        {
+            ["ML-DSA-44"] = (MLDsaParameters.ml_dsa_44, 1312, 2420),
+            ["ML-DSA-65"] = (MLDsaParameters.ml_dsa_65, 1952, 3309),
+            ["ML-DSA-87"] = (MLDsaParameters.ml_dsa_87, 2592, 4627),
+        };
+
+    /// <summary>The RFC 9964 §3 JWK key type of an ML-DSA key: Algorithm Key Pair.</summary>
+    public const string AkpKeyType = "AKP";
 
     /// <summary>
     /// Parses a flattened JWS (RFC 8555 §6.2), checks its algorithm, URL and replay nonce, and
@@ -63,7 +90,7 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
         // cryptographic work. Prefix with "badSignatureAlgorithm:" so the filter
         // can map the exception to the correct ACME problem type.
         if (!AllowedAlgorithms.Contains(alg))
-            throw new InvalidOperationException($"badSignatureAlgorithm: Algorithm '{alg}' is not permitted. Allowed: {string.Join(", ", AllowedAlgorithms)}.");
+            throw new InvalidOperationException($"badSignatureAlgorithm: Algorithm '{alg}' is not permitted. Allowed: {string.Join(", ", SupportedAlgorithms)}.");
 
         var url = OptionalString(header, "url");
 
@@ -227,7 +254,9 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
 
     /// <summary>
     /// Computes the RFC 7638 JWK thumbprint: SHA-256 over the required members in lexicographic
-    /// order, with no whitespace. The member values are hashed exactly as they arrived on the
+    /// order, with no whitespace. Those members are <c>e</c>, <c>kty</c>, <c>n</c> for RSA;
+    /// <c>crv</c>, <c>kty</c>, <c>x</c>, <c>y</c> for EC; and <c>alg</c>, <c>kty</c>, <c>pub</c>
+    /// for an RFC 9964 <c>AKP</c> key (RFC 9964 §6). The member values are hashed exactly as they arrived on the
     /// wire — deliberately <em>not</em> normalised the way
     /// <see cref="ImportValidatedRsaKey"/> trims the modulus it imports, because RFC 7638 defines
     /// the thumbprint over the JWK's octet representation and re-encoding it would produce a
@@ -264,6 +293,13 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
             var x = RequiredMember(jwk, "x");
             var y = RequiredMember(jwk, "y");
             canonical = $"{{\"crv\":\"{crv}\",\"kty\":\"EC\",\"x\":\"{x}\",\"y\":\"{y}\"}}";
+        }
+        else if (kty == AkpKeyType)
+        {
+            // RFC 9964 §6: the required members are kty, alg and pub, in the order alg, kty, pub.
+            var alg = RequiredMember(jwk, "alg");
+            var pub = RequiredMember(jwk, "pub");
+            canonical = $"{{\"alg\":\"{alg}\",\"kty\":\"AKP\",\"pub\":\"{pub}\"}}";
         }
         else
         {
@@ -318,10 +354,14 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
     /// <item><description><c>ES256</c> requires <c>kty == "EC"</c> and <c>crv == "P-256"</c>.</description></item>
     /// <item><description><c>ES384</c> requires <c>kty == "EC"</c> and <c>crv == "P-384"</c>.</description></item>
     /// <item><description><c>PS256</c> is verified with <see cref="RSASignaturePadding.Pss"/>.</description></item>
+    /// <item><description><c>ML-DSA-44</c>, <c>ML-DSA-65</c> and <c>ML-DSA-87</c> require <c>kty == "AKP"</c>
+    /// with the same <c>alg</c> in the JWK, and are verified as pure ML-DSA with the empty context
+    /// (RFC 9964 §5) through <see cref="SignatureVerification.VerifyRaw(string, Org.BouncyCastle.Crypto.AsymmetricKeyParameter, byte[], byte[])"/>.</description></item>
     /// </list>
     /// The supplied public key is also bounded before any cryptographic work: RSA moduli and
-    /// exponents go through <see cref="ImportValidatedRsaKey"/>, and EC coordinates are checked
-    /// against the field size of the curve the <c>alg</c> pins. This is the one chokepoint every
+    /// exponents go through <see cref="ImportValidatedRsaKey"/>, EC coordinates are checked
+    /// against the field size of the curve the <c>alg</c> pins, and an ML-DSA public key must be
+    /// exactly the length of its parameter set (<see cref="ImportValidatedMlDsaKey"/>). This is the one chokepoint every
     /// caller reaches — the <c>jwk</c> branch, the <c>kid</c> branch that re-hydrates a stored
     /// account JWK, and the key-rollover inner JWS — so no key path escapes the policy, in
     /// either direction, including keys persisted before the policy existed.
@@ -443,7 +483,78 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
             return;
         }
 
+        if (MlDsaAlgorithms.TryGetValue(alg, out var mlDsa))
+        {
+            if (kty != AkpKeyType)
+                throw new InvalidOperationException($"badSignatureAlgorithm: alg '{alg}' requires an AKP key, got '{kty}'.");
+
+            var publicKey = ImportValidatedMlDsaKey(alg, mlDsa.Parameters, mlDsa.PublicKeyLength, jwk);
+
+            // A signature of any other length is not an ML-DSA signature of this parameter set;
+            // refusing it here spares the verifier the work.
+            if (signature.Length != mlDsa.SignatureLength
+                || !SignatureVerification.VerifyRaw(alg, publicKey, signingInput, signature))
+                throw new InvalidOperationException("ML-DSA signature verification failed.");
+            return;
+        }
+
         throw new InvalidOperationException($"badSignatureAlgorithm: Unsupported algorithm: {alg}");
+    }
+
+    /// <summary>
+    /// Decodes and validates the RFC 9964 <c>AKP</c> public key carried in an ACME JWK for the
+    /// ML-DSA algorithm <paramref name="alg"/>. RFC 9964 §3 makes the JWK's <c>alg</c> REQUIRED
+    /// and forbids <c>priv</c> in a public key; §5 makes <c>pub</c> the FIPS 204 encoded public
+    /// key, whose length is fixed by the parameter set. So: <c>alg</c> must be present and equal
+    /// the protected header's (<c>badSignatureAlgorithm</c> when it names another algorithm, as
+    /// for an RSA or EC key presented under the wrong <c>alg</c>); a <c>priv</c> member, a
+    /// <c>pub</c> that is not base64url or not exactly <paramref name="publicKeyLength"/> bytes,
+    /// or a key <see cref="KeyAlgorithmPolicy.IsAllowedPublicKey"/> refuses is
+    /// <c>badPublicKey</c>.
+    /// </summary>
+    /// <param name="alg">The JWS <c>alg</c> from the protected header, an ML-DSA algorithm.</param>
+    /// <param name="parameters">The FIPS 204 parameter set <paramref name="alg"/> names.</param>
+    /// <param name="publicKeyLength">The exact length in bytes of a public key of that set.</param>
+    /// <param name="jwk">The JWK object from the JWS protected header, or the account's stored JWK.</param>
+    /// <returns>The ML-DSA public key.</returns>
+    /// <exception cref="InvalidOperationException">Prefixed <c>badSignatureAlgorithm:</c> or <c>badPublicKey:</c> as above.</exception>
+    private static MLDsaPublicKeyParameters ImportValidatedMlDsaKey(string alg, MLDsaParameters parameters, int publicKeyLength, JsonElement jwk)
+    {
+        var jwkAlg = RequiredMember(jwk, "alg");
+        if (!string.Equals(jwkAlg, alg, StringComparison.Ordinal))
+            throw new InvalidOperationException($"badSignatureAlgorithm: the JWS alg is '{alg}' but the AKP key is for '{jwkAlg}'.");
+
+        if (jwk.TryGetProperty("priv", out _))
+            throw new InvalidOperationException("badPublicKey: the AKP JWK carries a private key ('priv'); send the public key only.");
+
+        byte[] pub;
+        try
+        {
+            pub = Base64UrlDecode(RequiredMember(jwk, "pub"));
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException("badPublicKey: AKP JWK 'pub' is not valid base64url.");
+        }
+
+        if (pub.Length != publicKeyLength)
+            throw new InvalidOperationException(
+                $"badPublicKey: an {alg} public key is {publicKeyLength} bytes, got {pub.Length}.");
+
+        MLDsaPublicKeyParameters key;
+        try
+        {
+            key = MLDsaPublicKeyParameters.FromEncoding(parameters, pub);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            throw new InvalidOperationException($"badPublicKey: the {alg} public key could not be read: {ex.Message}");
+        }
+
+        if (!KeyAlgorithmPolicy.IsAllowedPublicKey(key, out var description))
+            throw new InvalidOperationException($"badPublicKey: {description} account key is not permitted by CA key policy.");
+
+        return key;
     }
 
     /// <summary>
@@ -455,7 +566,8 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
     /// so a member value containing a quote could inject structure into the canonical text and
     /// let two different JWKs hash to the same thumbprint — and a thumbprint is what identifies
     /// an ACME account. Every member that reaches the canonical form (<c>kty</c>, <c>crv</c>,
-    /// <c>n</c>, <c>e</c>, <c>x</c>, <c>y</c>) is legitimately drawn from this alphabet, so
+    /// <c>n</c>, <c>e</c>, <c>x</c>, <c>y</c>, and an AKP key's <c>alg</c> and <c>pub</c>) is
+    /// legitimately drawn from this alphabet, so
     /// enforcing it costs nothing and removes the ambiguity.
     /// </para>
     /// </summary>

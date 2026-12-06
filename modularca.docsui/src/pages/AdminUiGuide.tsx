@@ -256,7 +256,19 @@ export default function AdminUiGuide() {
                     the certificate.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
-                    Revocations are the one thing the instance gives back to itself. At start each node asks the signer for the
+                    Certificates come back too. At every start, and before its revocations, each node asks the signer for the
+                    certificate records its journal holds for every CA since the last comparison, and writes back each
+                    certificate the database has lost: rebuilt from the record and verified under the key of the CA
+                    certificate the record names, of any key generation. Its profile, request or ACME order is linked only
+                    when the journal vouches for the record and the row still exists; a request or order is marked issued
+                    only when it is clearly the same issuance. A restored certificate has no escrowed private key, is marked
+                    &ldquo;restored&rdquo; in the certificate list (the Origin filter finds them) and on its page, and is
+                    audited as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertificateRestoredFromJournal</code>;
+                    a notice says how many were restored for which CA. A serial recorded as revoked with no certificate
+                    becomes the restored certificate&apos;s revocation. CA certificates and SSH certificates are not restored.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Revocations are given back the same way. At start each node asks the signer for the
                     revocations its journal holds for every CA and makes again the ones the database has lost; a notice says
                     how many were restored for which CA. Where it cannot (the signer does not vouch for its journal for that
                     CA), the signer refuses the CA&apos;s next CRL, and the CA&apos;s page lists every serial that CRL would have

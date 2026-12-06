@@ -401,7 +401,7 @@ public class JournalHubReviewTests
         "status", "message", "available", "seq", "hash", "sizeBytes", "freeBytes", "lowSpaceBytes", "criticalSpaceBytes",
         "lastCheckpointAtUtc", "lastCheckpointAgeSeconds", "uncheckpointedRecords", "queuedFacts",
         "awaitingRestoreMarkerUntilUtc", "awaitingRestoreMarkerSecondsLeft", "setAsideJournals", "setAsideBytes", "refusedCrls",
-        "verified", "verificationFault", "verifiedBytes", "verifyTotalBytes", "merge",
+        "verified", "verificationFault", "verifiedBytes", "verifyTotalBytes", "merge", "certificatesRestored",
     ];
 
     /// <summary>A merge state with one CA in <paramref name="state"/>, set as the merge sets it.</summary>
@@ -457,7 +457,9 @@ public class JournalHubReviewTests
         Assert.Equal("merge_running", running.GetProperty("status").GetString());
         Assert.Contains("500 made, 1500 journal entries still to look at", running.GetProperty("message").GetString()!, StringComparison.Ordinal);
         var one = Assert.Single(running.GetProperty("merge").EnumerateArray());
-        Assert.Equal(new[] { "caId", "caName", "state", "merged", "remaining", "journalEntries", "atUtc", "message" }, one.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(new[] { "caId", "caName", "state", "merged", "remaining", "journalEntries", "atUtc", "message",
+            "certificatesState", "certificatesRestored", "certificatesPending", "certificatesRefused", "certificatesUnlinked",
+            "certificatesFirstSeq", "certificatesLastSeq", "certificatesMessage" }, one.EnumerateObject().Select(p => p.Name));
         Assert.Equal(("Alpha Issuing", "running", 500, 1500, 2000),
             (one.GetProperty("caName").GetString(), one.GetProperty("state").GetString(), one.GetProperty("merged").GetInt32(), one.GetProperty("remaining").GetInt32(), one.GetProperty("journalEntries").GetInt32()));
         Assert.True(running.GetProperty("verified").GetBoolean());

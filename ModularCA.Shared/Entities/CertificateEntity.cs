@@ -138,6 +138,21 @@ public class CertificateEntity
     public string? AdoptionNote { get; set; }
 
     /// <summary>
+    /// When the node wrote this certificate back from the signer's journal, or null for every
+    /// other row. The database had lost it (it went back in time, or the save after the signature
+    /// failed); the row was rebuilt from the journal's <c>Certificate</c> record and verified under
+    /// the CA's key. No escrowed private key is ever restored, and the row may lack its request.
+    /// </summary>
+    public DateTime? JournalRestoredAt { get; set; }
+
+    /// <summary>The sequence of the journal record the row was rebuilt from.</summary>
+    public long? JournalRestoredSeq { get; set; }
+
+    /// <summary>What the restore took from the record and what it could not, in words.</summary>
+    [MaxLength(2000)]
+    public string? JournalRestoreNote { get; set; }
+
+    /// <summary>
     /// FK to the CA certificate that issued this certificate. Preferred over the
     /// free-text <see cref="Issuer"/> DN for revocation lookup so two CAs that share a SubjectDN
     /// (renewal, cross-certification) can't have their revoked certs lumped together on the CRL.

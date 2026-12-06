@@ -546,7 +546,6 @@ public sealed class SshLoginNameService : ISshLoginNameService
         if (skip > int.MaxValue)
             return [];
         var rows = await SshCaService.Ordered(_db.SshCertificates.AsNoTracking().Where(c => ids.Contains(c.SshCaKeyId)), sort)
-            .ThenBy(c => c.Id)
             .Skip((int)skip).Take(pageSize)
             .ToListAsync(cancellationToken);
         return await DescribeAsync(rows, cancellationToken);

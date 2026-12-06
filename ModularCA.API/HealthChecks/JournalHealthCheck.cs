@@ -77,7 +77,9 @@ public sealed class JournalHealthCheck(IServiceProvider services, SignerJournalS
             message = "The signer has not answered, so the state of its issuance journal is not known yet. Ask again; the signer's own check says whether it can be reached.";
         }
         // The merge of revocations from the journal, as this process knows it: a CA for each pass it has made.
-        var merges = services.GetService<JournalMergeState>()?.Snapshot() ?? [];
+        var mergeState = services.GetService<JournalMergeState>();
+        var merges = mergeState?.Snapshot() ?? [];
+        var certificateMerges = (mergeState?.CertificateSnapshot() ?? []).ToDictionary(c => c.CaId);
         if (status is not (SignerJournalState.Unavailable or SignerJournalState.NotVerified or SignerJournalState.CrlRefused or SignerJournalState.None or SignerJournalState.NotKnown))
         {
             if (merges.Where(m => m.State == JournalMergeState.Pending).ToList() is { Count: > 0 } waiting)
@@ -85,6 +87,12 @@ public sealed class JournalHealthCheck(IServiceProvider services, SignerJournalS
                 status = SignerJournalState.MergePending;
                 message = $"{waiting.Sum(m => (long)m.Remaining)} revocation(s) that the signer's journal holds are missing from the database, for {waiting.Count} CA(s). "
                     + "The instance is in DR mode, which changes nothing: they are made again when the mode is changed.";
+            }
+            else if (certificateMerges.Values.Where(c => c.State == JournalMergeState.Pending).ToList() is { Count: > 0 } certificatesWaiting)
+            {
+                status = SignerJournalState.MergePending;
+                message = $"{certificatesWaiting.Sum(c => (long)c.Pending)} certificate(s) that the signer's journal holds are missing from the database, for {certificatesWaiting.Count} CA(s). "
+                    + "The instance is in DR mode, which changes nothing: they are written back when the mode is changed.";
             }
             else if (merges.Where(m => m.State == JournalMergeState.Running).ToList() is { Count: > 0 } running)
             {
@@ -141,17 +149,32 @@ public sealed class JournalHealthCheck(IServiceProvider services, SignerJournalS
             verificationFault = info?.VerificationFault,
             verifiedBytes = info?.VerifiedBytes,
             verifyTotalBytes = info?.VerifyTotalBytes,
-            merge = merges.Select(m => new
+            merge = merges.Select(m => m.CaId).Union(certificateMerges.Keys).Select(caId =>
             {
-                caId = m.CaId,
-                caName = m.CaName,
-                state = m.State,
-                merged = m.Merged,
-                remaining = m.Remaining,
-                journalEntries = m.Total,
-                atUtc = m.AtUtc,
-                message = m.Message,
+                var m = merges.FirstOrDefault(r => r.CaId == caId);
+                var c = certificateMerges.GetValueOrDefault(caId);
+                return new
+                {
+                    caId,
+                    caName = m?.CaName ?? c?.CaName,
+                    state = m?.State,
+                    merged = m?.Merged ?? 0,
+                    remaining = m?.Remaining ?? 0,
+                    journalEntries = m?.Total ?? 0,
+                    atUtc = m?.AtUtc ?? c?.AtUtc,
+                    message = m?.Message,
+                    // The certificate half: certificates the journal holds that the database had lost, written back in this process.
+                    certificatesState = c?.State,
+                    certificatesRestored = c?.Restored ?? 0,
+                    certificatesPending = c?.Pending ?? 0,
+                    certificatesRefused = c?.Refused ?? 0,
+                    certificatesUnlinked = c?.Unlinked ?? 0,
+                    certificatesFirstSeq = c?.FirstSeq,
+                    certificatesLastSeq = c?.LastSeq,
+                    certificatesMessage = c?.Message,
+                };
             }).ToList(),
+            certificatesRestored = certificateMerges.Values.Sum(c => (long)c.Restored),
         };
         var data = new Dictionary<string, object> { ["journal"] = report };
         return SignerJournalState.FailsReadiness(status)

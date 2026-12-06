@@ -294,6 +294,185 @@ public class PostgresCaRekeyTests
             Assert.Null(h.Sandbox.Verify().Fault);
         });
 
+    /// <summary>A leaf of <paramref name="certificate"/>'s key, signed through <paramref name="h"/>'s signer with the key of <paramref name="head"/>.</summary>
+    private static X509Certificate SignedLeaf(Hierarchy h, Guid head, X509Certificate certificate, long serial, string name)
+    {
+        var generator = new X509V3CertificateGenerator();
+        generator.SetSerialNumber(BigInteger.ValueOf(serial));
+        generator.SetIssuerDN(certificate.SubjectDN);
+        generator.SetSubjectDN(new X509Name($"CN={name}"));
+        generator.SetNotBefore(DateTime.UtcNow.AddMinutes(-1));
+        generator.SetNotAfter(DateTime.UtcNow.AddDays(30));
+        generator.SetSubjectPublicKeyInfo(KeyCodec.SubjectPublicKeyInfoOf(KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256").Public));
+        generator.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(false));
+        return generator.Generate(new SigningServiceSignatureFactory(h.Signer, new KeyRef(head),
+            SignatureAlgorithm.ForPublicKey(KeyCodec.PublicKeyOf(certificate)),
+            SigningContext.ForCa("pg-rekey", SigningPurpose.Certificate, h.ChildCaId, h.SpaceId)));
+    }
+
+    /// <summary>The merge of a node started afresh over <paramref name="connection"/>, asking <paramref name="signer"/>.</summary>
+    private static ModularCA.Core.Services.Journal.JournalRevocationMerge NewMerge(string connection, ISigningService signer, RecordingAuditService audit)
+    {
+        var services = new ServiceCollection();
+        services.AddDbContext<ModularCADbContext>(o => o.UseNpgsql(connection));
+        services.AddSingleton<IAuditService>(audit);
+        var scopes = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+        return new(scopes, signer, new ModularCA.Core.Services.Journal.JournalMergeState(), ModularCA.Shared.Modes.FullInstanceModeGate.Instance,
+            NullLogger<ModularCA.Core.Services.Journal.JournalRevocationMerge>.Instance);
+    }
+
+    /// <summary>
+    /// An intermediate re-keyed on PostgreSQL; after activation a leaf of each key is revoked and
+    /// another of each is issued and revoked, and each key's CRL lists its own. The database is
+    /// then taken back: two revocations undone, two rows gone. A node started afresh generates the
+    /// earlier key's CRL first: that waits for the merge of the whole CA, which restores the
+    /// revocations of both keys (the lost serials recorded under the certificate of the key that
+    /// issued them), and the signer signs each key's CRL listing what that key issued.
+    /// </summary>
+    [RequiresEnvironmentFact(PostgresCaFixture.ServerVariable)]
+    public Task After_a_rekey_and_a_database_taken_back_the_merge_restores_the_revocations_of_both_keys()
+        => PostgresCaFixture.WithDatabaseAsync("modularca_rekeymerge", async connection =>
+        {
+            await using var h = await SeedAsync(connection, "rekey-merge");
+            var oldHead = h.ChildCertificateId;
+            var oldCertificate = h.Child.Certificate;
+            var oldKnown = h.Child.Issue(BigInteger.ValueOf(4001), "CN=old-known");
+            var oldLost = h.Child.Issue(BigInteger.ValueOf(4002), "CN=old-lost");
+            var oldKnownId = await StoreLeafAsync(connection, oldKnown, oldHead);
+            var oldLostId = await StoreLeafAsync(connection, oldLost, oldHead);
+
+            CaRekeyStageResult staged;
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                var plan = await h.Rekey(db).PlanAsync(h.ChildCaId, "ECDSA", 384, 3, DateTime.UtcNow);
+                staged = await h.Rekey(db).StageAsync(h.ChildCaId, plan.ToParameters(false, null), null, "tester");
+            }
+            await using (var db = PostgresCaFixture.Open(connection))
+                await h.Rekey(db).ActivateAsync(h.ChildCaId, "tester");
+            var newHead = staged.Head.CertificateId;
+            var newCertificate = staged.Certificate;
+            var newKnown = SignedLeaf(h, newHead, newCertificate, 4101, "new-known");
+            var newLost = SignedLeaf(h, newHead, newCertificate, 4102, "new-lost");
+            var newKnownId = await StoreLeafAsync(connection, newKnown, newHead);
+            var newLostId = await StoreLeafAsync(connection, newLost, newHead);
+            foreach (var id in new[] { oldKnownId, oldLostId, newKnownId, newLostId })
+                await RevokeAsync(connection, id);
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                await h.Crls(db).GenerateCrlAsync(oldHead);
+                await h.Crls(db).GenerateCrlAsync(newHead);
+            }
+
+            // The database goes back: two revocations are undone, and two certificates issued and revoked in the lost time are gone.
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                db.SuppressSignerFacts = true;
+                foreach (var row in await db.Certificates.Where(c => c.CertificateId == oldKnownId || c.CertificateId == newKnownId).ToListAsync())
+                {
+                    row.Revoked = false;
+                    row.RevocationReason = null;
+                    row.RevocationDate = null;
+                }
+                db.Certificates.RemoveRange(await db.Certificates.Where(c => c.CertificateId == oldLostId || c.CertificateId == newLostId).ToListAsync());
+                await db.SaveChangesAsync();
+            }
+
+            // A node started afresh: the earlier key's CRL first, behind the merge.
+            var audit = new RecordingAuditService();
+            var merge = NewMerge(connection, h.Signer, audit);
+            CrlService Crls(ModularCADbContext db) => new(db, h.Keystore, NullLogger<CrlService>.Instance, h.Audit,
+                new CaServiceUrlService(db), InstanceCeremonyEndpointTests.Fake<ILdapSecretProtector>.Create(), h.Signer, null, merge);
+            X509Crl oldCrl, newCrl;
+            await using (var db = PostgresCaFixture.Open(connection))
+                oldCrl = PostgresCaFixture.ParseCrl(await Crls(db).GenerateCrlAsync(oldHead));
+            await using (var db = PostgresCaFixture.Open(connection))
+                newCrl = PostgresCaFixture.ParseCrl(await Crls(db).GenerateCrlAsync(newHead));
+
+            oldCrl.Verify(KeyCodec.PublicKeyOf(oldCertificate));
+            SignatureVerification.VerifyCrl(newCrl, KeyCodec.PublicKeyOf(newCertificate));
+            Assert.NotNull(oldCrl.GetRevokedCertificate(oldKnown.SerialNumber));
+            Assert.NotNull(oldCrl.GetRevokedCertificate(oldLost.SerialNumber));
+            Assert.Null(oldCrl.GetRevokedCertificate(newKnown.SerialNumber));
+            Assert.NotNull(newCrl.GetRevokedCertificate(newKnown.SerialNumber));
+            Assert.NotNull(newCrl.GetRevokedCertificate(newLost.SerialNumber));
+            Assert.Null(newCrl.GetRevokedCertificate(oldLost.SerialNumber));
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                Assert.All(await db.Certificates.AsNoTracking().Where(c => c.CertificateId == oldKnownId || c.CertificateId == newKnownId).ToListAsync(),
+                    c => Assert.Equal((true, "KeyCompromise"), (c.Revoked, c.RevocationReason)));
+                var tombstones = await db.RevokedSerialTombstones.AsNoTracking().OrderBy(t => t.SerialNumber).ToListAsync();
+                Assert.Equal(new[] { (CertificateUtil.FormatSerialNumber(oldLost.SerialNumber), oldHead), (CertificateUtil.FormatSerialNumber(newLost.SerialNumber), newHead) },
+                    tombstones.Select(t => (t.SerialNumber, t.CaCertificateId)).ToArray());
+            }
+            Assert.Equal(4, audit.Entries.Count(e => e.Action == ModularCA.Shared.Enums.AuditActionType.RevocationMergedFromJournal));
+            Assert.Empty((await h.Signer.JournalInfoAsync())!.RefusedCrls!);
+            Assert.Null(h.Sandbox.Verify().Fault);
+        });
+
+    /// <summary>
+    /// An intermediate's earlier key is retired on PostgreSQL: its last CRL lists the compromised
+    /// leaf and, as superseded, the good one. The database is then taken back to before the
+    /// retirement: the generation revocation-only again, the good leaf not revoked, the
+    /// compromised one's row gone. The merge takes the retired key's last CRL from the journal,
+    /// held to that key's signature: the good leaf is revoked as superseded and the compromised
+    /// serial recorded under the earlier key's certificate. A second pass makes nothing.
+    /// </summary>
+    [RequiresEnvironmentFact(PostgresCaFixture.ServerVariable)]
+    public Task A_retired_keys_last_crl_is_merged_into_a_database_taken_back_to_before_the_retirement()
+        => PostgresCaFixture.WithDatabaseAsync("modularca_retiremerge", async connection =>
+        {
+            await using var h = await SeedAsync(connection, "retire-merge");
+            var oldHead = h.ChildCertificateId;
+            var compromised = h.Child.Issue(BigInteger.ValueOf(5001), "CN=old-compromised");
+            var good = h.Child.Issue(BigInteger.ValueOf(5002), "CN=old-good");
+            var compromisedId = await StoreLeafAsync(connection, compromised, oldHead);
+            var goodId = await StoreLeafAsync(connection, good, oldHead);
+            await RevokeAsync(connection, compromisedId);
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                var plan = await h.Rekey(db).PlanAsync(h.ChildCaId, "ECDSA", 384, 3, DateTime.UtcNow);
+                await h.Rekey(db).StageAsync(h.ChildCaId, plan.ToParameters(false, null), null, "tester");
+            }
+            await using (var db = PostgresCaFixture.Open(connection))
+                await h.Rekey(db).ActivateAsync(h.ChildCaId, "tester");
+            await using (var db = PostgresCaFixture.Open(connection))
+                Assert.Equal(CaKeyGenerationEntity.StateRetired, (await h.Rekey(db).RetireKeyAsync(h.ChildCaId, 1, null, "tester")).Generation.State);
+
+            // The database goes back to before the retirement.
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                db.SuppressSignerFacts = true;
+                var generation = await db.CaKeyGenerations.SingleAsync(g => g.CertificateAuthorityId == h.ChildCaId && g.Generation == 1);
+                generation.State = CaKeyGenerationEntity.StateRevocationOnly;
+                generation.RetiredAt = null;
+                generation.FinalCrlNumber = null;
+                generation.FinalCrlNextUpdate = null;
+                var row = await db.Certificates.SingleAsync(c => c.CertificateId == goodId);
+                row.Revoked = false;
+                row.RevocationReason = null;
+                row.RevocationDate = null;
+                row.InvalidityDate = null;
+                db.Certificates.Remove(await db.Certificates.SingleAsync(c => c.CertificateId == compromisedId));
+                await db.SaveChangesAsync();
+            }
+
+            var audit = new RecordingAuditService();
+            var result = await NewMerge(connection, h.Signer, audit).MergeAsync(h.ChildCaId);
+
+            Assert.Equal((ModularCA.Core.Services.Journal.JournalMergeState.Done, 2), (result.State, result.Merged));
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                var row = await db.Certificates.AsNoTracking().SingleAsync(c => c.CertificateId == goodId);
+                Assert.Equal((true, "Superseded"), (row.Revoked, row.RevocationReason));
+                var tombstone = await db.RevokedSerialTombstones.AsNoTracking().SingleAsync();
+                Assert.Equal((CertificateUtil.FormatSerialNumber(compromised.SerialNumber), oldHead, "KeyCompromise"), (tombstone.SerialNumber, tombstone.CaCertificateId, tombstone.RevocationReason));
+                Assert.Contains("key generation 1", tombstone.Note, StringComparison.Ordinal);
+            }
+            Assert.Equal(2, audit.Entries.Count(e => e.Action == ModularCA.Shared.Enums.AuditActionType.RevocationMergedFromJournal));
+            var again = await NewMerge(connection, h.Signer, audit).MergeAsync(h.ChildCaId);
+            Assert.Equal((ModularCA.Core.Services.Journal.JournalMergeState.Done, 0), (again.State, again.Merged));
+        });
+
     /// <summary>A signer over <paramref name="keystore"/> and <paramref name="journal"/> for the database at <paramref name="connection"/>, as a node started afresh has.</summary>
     private static InProcessSigningService NewSigner(string connection, TestKeystore keystore, SignerJournal journal)
     {

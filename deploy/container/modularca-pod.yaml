@@ -228,7 +228,8 @@ spec:
       # that setting, or ahead of an upgrade whose migrations take longer.
       # Whether the node is ready for traffic is --check-ready without --live: it asks
       # /health/live and exits 0 only on 200, so not while the signer's secrets are unread, the
-      # signer is locked or unreachable, or the database is down. It is not a readinessProbe
+      # signer is locked or unreachable, or the database is down; a node that serves but reports
+      # itself degraded exits 7. It is not a readinessProbe
       # here: Podman does not run one, and on Kubernetes it would take the whole node, console
       # included, out of its Service at exactly the moments an operator needs to look at it. The
       # hub, or an operator, runs it with podman exec (README-DEPLOY.md, "The pod").

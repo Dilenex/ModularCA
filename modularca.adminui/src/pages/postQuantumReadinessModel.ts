@@ -250,7 +250,7 @@ export const TEXT = {
         title: 'PQC Only',
         says: 'Where PQC Only mode is on, the CAs it stops, the classical certificates issued before it, and any certificate that breaks it.',
         /** N13, notice (cyan). */
-        n13: 'PQC Only covers CA keys and certificates. TLS key exchange, ACME account keys, DPoP, passkeys and the signer channel are classical by protocol and are reported separately below.',
+        n13: 'PQC Only covers CA keys and certificates. TLS key exchange, DPoP, passkeys and the signer channel are classical by protocol, and ACME account keys are whatever each client chose, classical or ML-DSA. They are reported separately below.',
         /** N11, notice (cyan), beside the console certificate. */
         n11: PQC_ONLY_N11,
         stoppedTitle: 'CAs PQC Only Stops',

@@ -233,6 +233,21 @@ public sealed class NodeReadinessCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task A_degraded_node_has_an_exit_code_of_its_own_and_is_alive()
+    {
+        await using var node = await TestNode.StartAsync();
+        node.Degraded = true;
+        WriteConfig(node);
+
+        var (ready, readyOutput) = await RunAsync();
+        Assert.True(ready == 7, readyOutput);
+        Assert.Contains($"degraded: https://127.0.0.1:{node.HttpsPort}/health/live answered 200 (degraded)", readyOutput);
+
+        var (alive, aliveOutput) = await RunAsync("--live");
+        Assert.True(alive == 0, aliveOutput);
+    }
+
+    [Fact]
     public async Task A_node_answering_503_is_not_ready_but_is_alive()
     {
         await using var node = await TestNode.StartAsync();
@@ -548,6 +563,9 @@ public sealed class NodeReadinessCheckTests : IDisposable
         /// <summary>What <c>/health/live</c> answers.</summary>
         public int LiveStatus { get; set; } = StatusCodes.Status200OK;
 
+        /// <summary>Whether <c>/health/live</c> answers 200 with the status <c>degraded</c>.</summary>
+        public bool Degraded { get; set; }
+
         public IReadOnlyList<SeenRequest> Seen
         {
             get { lock (_seen) return _seen.ToList(); }
@@ -617,7 +635,7 @@ public sealed class NodeReadinessCheckTests : IDisposable
                 else if (path == "/health/live")
                 {
                     context.Response.StatusCode = node.LiveStatus;
-                    await context.Response.WriteAsJsonAsync(new { status = node.LiveStatus == 200 ? "healthy" : "unhealthy" });
+                    await context.Response.WriteAsJsonAsync(new { status = node.LiveStatus != 200 ? "unhealthy" : node.Degraded ? "degraded" : "healthy" });
                 }
                 else if (path == "/health/ready")
                 {

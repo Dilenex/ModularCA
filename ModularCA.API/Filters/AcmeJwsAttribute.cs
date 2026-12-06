@@ -175,6 +175,9 @@ public class AcmeJwsActionFilter(
         {
             var (type, detail) = MapAcmeProblem(ex.Message);
             context.Result = AcmeError(400, type, detail);
+            // RFC 8555 §6.2: a badSignatureAlgorithm problem lists the algorithms accepted.
+            if (type == BadSignatureAlgorithm && context.Result is ObjectResult { Value: AcmeErrorResponse problem })
+                problem.Algorithms = [.. ModularCA.Core.Services.Acme.AcmeJwsService.SupportedAlgorithms];
             return;
         }
 
@@ -277,6 +280,9 @@ public class AcmeJwsActionFilter(
         http.Response.Headers["Cache-Control"] = "no-store";
     }
 
+    /// <summary>The RFC 8555 problem type of a refused JWS <c>alg</c>, whose problem lists the accepted ones.</summary>
+    private const string BadSignatureAlgorithm = "urn:ietf:params:acme:error:badSignatureAlgorithm";
+
     /// <summary>
     /// Problem-type prefixes the JWS verifier stamps onto its exception messages, mapped to the
     /// RFC 8555 problem type each one means. The verifier lives in ModularCA.Core and has no
@@ -290,7 +296,7 @@ public class AcmeJwsActionFilter(
     /// </summary>
     private static readonly (string Prefix, string Type)[] ProblemPrefixes =
     [
-        ("badSignatureAlgorithm:", "urn:ietf:params:acme:error:badSignatureAlgorithm"),
+        ("badSignatureAlgorithm:", BadSignatureAlgorithm),
         ("badPublicKey:", "urn:ietf:params:acme:error:badPublicKey"),
         ("badNonce:", "urn:ietf:params:acme:error:badNonce"),
     ];

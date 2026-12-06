@@ -91,6 +91,9 @@ public sealed class SignerJournal : IAsyncDisposable
     private long _verifyTotalBytes = -1;
     private string? _fault;
     private long _lastAttempt = -1;
+    private readonly object _certificateGate = new();
+    private Dictionary<Guid, List<CertificateEntry>> _certificates = new();
+    private string? _certificateIndexFault;
 
     /// <summary>
     /// Creates the journal and opens it. A journal that cannot be opened is logged as an error
@@ -338,7 +341,7 @@ public sealed class SignerJournal : IAsyncDisposable
     /// <param name="tbsBytes">Its bytes as signed.</param>
     /// <param name="signature">The signature.</param>
     /// <param name="context">The signing context.</param>
-    public Task<JournalAppended> RecordCertificateAsync(Guid? caId, byte[] signerPublicKey, byte[]? caCertificate,
+    public async Task<JournalAppended> RecordCertificateAsync(Guid? caId, byte[] signerPublicKey, byte[]? caCertificate,
         TbsCertificateStructure tbs, byte[] tbsBytes, byte[] signature, SigningContext context)
     {
         var shape = SignedDataTypes.Shape(tbs);
@@ -360,7 +363,11 @@ public sealed class SignerJournal : IAsyncDisposable
             Answers: origin?.Answers is { } answers ? new Answers(answers.Kind, answers.Id) : null,
             Replaces: origin?.Replaces is { } replaces ? new Replaces(replaces.Serial, replaces.CaKey) : null,
             Belongs: Belongs(origin)).Encode();
-        return Writer().AppendAsync(RecordType.Certificate, 0, payload);
+        var appended = await Writer().AppendAsync(RecordType.Certificate, 0, payload).ConfigureAwait(false);
+        // What the signer signs in this run it knows to be its own: listed, and vouched for.
+        if (caId is Guid listed)
+            NoteCertificate(listed, new CertificateEntry(appended.Seq, -1, HashHead(appended.Hash), Vouched: true));
+        return appended;
     }
 
     /// <summary>Records an SSH certificate the signer signed: the whole certificate and what the node passed with the request.</summary>
@@ -943,6 +950,7 @@ public sealed class SignerJournal : IAsyncDisposable
         var waitingFor = new Dictionary<string, List<ulong>>(StringComparer.Ordinal);
         var attestations = new List<(string OldKey, string FixedBy)>();
         var unfixed = new List<string>();
+        var certificates = new List<(Guid Ca, CertificateEntry Entry)>();
         string? keyInForce = null;
         SegmentFile? current = null;
 
@@ -953,7 +961,7 @@ public sealed class SignerJournal : IAsyncDisposable
                 believedKeys.Add(Convert.ToHexStringLower(JournalSignatures.KeyHash(block.Key)));
         }
 
-        void OnRecord(SegmentFile file, JournalRecord record)
+        void OnRecord(SegmentFile file, JournalRecord record, long offset)
         {
             if (!ReferenceEquals(file, current))
             {
@@ -1008,6 +1016,12 @@ public sealed class SignerJournal : IAsyncDisposable
                     case RecordType.Unrevocation:
                         waiting.Add(record.Seq);
                         break;
+                    case RecordType.Certificate:
+                        // Listed by position for a node that writes back lost certificates; a record that names no CA is not.
+                        if (Guid.TryParse(CertificatePayload.Decode(record.Payload).Ca, out var ca))
+                            certificates.Add((ca, new CertificateEntry(record.Seq, offset, HashHead(record.Hash), Vouched: false)));
+                        waiting.Add(record.Seq);
+                        break;
                 }
             }
             catch (FormatException)
@@ -1017,6 +1031,7 @@ public sealed class SignerJournal : IAsyncDisposable
         }
 
         JournalTrust trust;
+        string? indexFault = null;
         try
         {
             JournalVerification? result = null;
@@ -1028,13 +1043,14 @@ public sealed class SignerJournal : IAsyncDisposable
                 waitingFor.Clear();
                 attestations.Clear();
                 unfixed.Clear();
+                certificates.Clear();
                 keyInForce = null;
                 current = null;
                 var verification = JournalVerifier.Verify(JournalReader.ListSegments(directory), new JournalVerifyOptions
                 {
                     EveryCheckpoint = true,
                     TolerateUnexplainedKeyChange = true,
-                    OnRecord = OnRecord,
+                    OnRecordAt = OnRecord,
                     Progress = (done, total) =>
                     {
                         Interlocked.Exchange(ref _verifyTotalBytes, total);
@@ -1052,7 +1068,10 @@ public sealed class SignerJournal : IAsyncDisposable
             if (result!.Fault == null)
                 VouchThroughEarlierKeys(believedKeys, attestations, waitingFor, vouched);
             if (result.Fault is { } fault)
+            {
                 trust = new JournalTrust(false, $"The journal does not verify: {fault}.");
+                indexFault = $"the signer read its journal at start only up to segment {fault.Segment}, sequence {fault.Seq} ({fault.Reason}); certificate records after it are not listed";
+            }
             else if (result.Unexplained.Count > 0)
                 trust = new JournalTrust(false, $"The journal does not verify: {result.Unexplained[0]}.");
             else
@@ -1065,7 +1084,9 @@ public sealed class SignerJournal : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JournalFormatException)
         {
             trust = new JournalTrust(false, $"The journal could not be read to verify it ({ex.GetType().Name}: {ex.Message}).");
+            indexFault = $"the signer could not read its journal at start ({ex.GetType().Name}: {ex.Message}); certificate records it did not reach are not listed";
         }
+        IndexCertificates(certificates, vouched, indexFault);
 
         foreach (var stream in _crls.Values)
         {
@@ -1104,7 +1125,7 @@ public sealed class SignerJournal : IAsyncDisposable
     /// waits for the verification of the journal to end.
     /// </remarks>
     /// <param name="caId">The CA asked about, for the answer.</param>
-    /// <param name="caSpki">The CA key's SubjectPublicKeyInfo.</param>
+    /// <param name="caSpki">The CA key's SubjectPublicKeyInfo; the answer names the key by its SHA-256 (<see cref="SignerJournaledRevocations.KeyId"/>).</param>
     /// <param name="caPublicKey">The same key, to verify the journaled CRLs' signatures with.</param>
     /// <param name="skip">How many entries of the list to pass over.</param>
     /// <param name="take">The most entries to return.</param>
@@ -1115,7 +1136,8 @@ public sealed class SignerJournal : IAsyncDisposable
         await _index.ConfigureAwait(false);
         await _verification.ConfigureAwait(false);
         var trust = _trust;
-        if (!_crls.TryGetValue(Key(caSpki), out var stream))
+        var keyId = Key(caSpki);
+        if (!_crls.TryGetValue(keyId, out var stream))
             return null;
 
         CrlList? full;
@@ -1133,7 +1155,7 @@ public sealed class SignerJournal : IAsyncDisposable
             // node asks for it a part at a time, and a list of a hundred thousand entries is not
             // built and sorted again for each part.
             if (stream.Answer is { } kept && ReferenceEquals(kept.Full, full) && ReferenceEquals(kept.Delta, delta) && kept.Facts == factCount && kept.LastFact == lastFact)
-                return new SignerJournaledRevocations(caId, true, null, full?.Number, full?.RecordSeq, kept.Ordered.Count, Part(kept.Ordered));
+                return new SignerJournaledRevocations(caId, true, null, full?.Number, full?.RecordSeq, kept.Ordered.Count, Part(kept.Ordered), keyId);
             facts = stream.Facts.Where(f => f.Vouched).ToList();
         }
         if (full == null && facts.Count == 0)
@@ -1147,11 +1169,11 @@ public sealed class SignerJournal : IAsyncDisposable
                     $"The newest CRL in the journal for this CA (number {full.Number}, sequence {full.RecordSeq}) is not followed, in its segment, by a checkpoint of a key "
                     + "that the system key this signer holds signed for, so nothing vouches for it."
                     + (trust.Ok == false ? " " + trust.Why : string.Empty),
-                    full.Number, full.RecordSeq, 0, []);
+                    full.Number, full.RecordSeq, 0, [], keyId);
             if (!SignatureHolds(full, caPublicKey))
                 return new SignerJournaledRevocations(caId, false,
                     $"The signature of the newest CRL in the journal for this CA (number {full.Number}, sequence {full.HolderSeq}) does not verify under the CA's key.",
-                    full.Number, full.RecordSeq, 0, []);
+                    full.Number, full.RecordSeq, 0, [], keyId);
             foreach (var (serial, reason) in full.Entries)
                 entries[serial] = Entry(serial, reason, full.RevocationDates.GetValueOrDefault(serial, DateTime.UnixEpoch), "crl", full.Number, full.RecordSeq);
             if (delta != null && delta.Number > full.Number && delta.Vouched && SignatureHolds(delta, caPublicKey))
@@ -1180,7 +1202,7 @@ public sealed class SignerJournal : IAsyncDisposable
             .ToList();
         lock (stream)
             stream.Answer = new KeptAnswer(full, delta, factCount, lastFact, ordered);
-        return new SignerJournaledRevocations(caId, true, null, full?.Number, full?.RecordSeq, ordered.Count, Part(ordered));
+        return new SignerJournaledRevocations(caId, true, null, full?.Number, full?.RecordSeq, ordered.Count, Part(ordered), keyId);
 
         List<SignerJournaledRevocation> Part(List<SignerJournaledRevocation> all)
         {
@@ -1231,6 +1253,211 @@ public sealed class SignerJournal : IAsyncDisposable
         list.SignatureOk = ok;
         return ok;
     }
+
+    /// <summary>The first eight bytes of a record's hash, which an entry of the certificate list keeps to know the record again.</summary>
+    private static ulong HashHead(byte[] hash) => System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(hash);
+
+    /// <summary>Adds a certificate record this run wrote to the CA's list, in the order of sequences.</summary>
+    private void NoteCertificate(Guid caId, CertificateEntry entry)
+    {
+        lock (_certificateGate)
+        {
+            if (!_certificates.TryGetValue(caId, out var list))
+                _certificates[caId] = list = new List<CertificateEntry>();
+            var at = BinarySearch(list, entry.Seq);
+            if (at >= 0)
+                list[at] = list[at] with { Vouched = true };
+            else
+                list.Insert(~at, entry);
+        }
+    }
+
+    /// <summary>
+    /// Takes the certificate records the verification at start found, with whether each is
+    /// vouched for, into the lists; a record this run wrote meanwhile keeps its place and is
+    /// vouched for. <paramref name="fault"/> says why the lists stop short, when they do.
+    /// </summary>
+    private void IndexCertificates(List<(Guid Ca, CertificateEntry Entry)> found, HashSet<ulong> vouched, string? fault)
+    {
+        lock (_certificateGate)
+        {
+            var merged = new Dictionary<Guid, Dictionary<ulong, CertificateEntry>>();
+            foreach (var (ca, entry) in found)
+            {
+                if (!merged.TryGetValue(ca, out var ofCa))
+                    merged[ca] = ofCa = new Dictionary<ulong, CertificateEntry>();
+                ofCa[entry.Seq] = entry with { Vouched = vouched.Contains(entry.Seq) };
+            }
+            foreach (var (ca, list) in _certificates)
+            {
+                if (!merged.TryGetValue(ca, out var ofCa))
+                    merged[ca] = ofCa = new Dictionary<ulong, CertificateEntry>();
+                foreach (var entry in list)
+                    ofCa[entry.Seq] = ofCa.TryGetValue(entry.Seq, out var read) ? read with { Vouched = true } : entry;
+            }
+            _certificates = merged.ToDictionary(m => m.Key, m => m.Value.Values.OrderBy(e => e.Seq).ToList());
+            _certificateIndexFault = fault;
+        }
+    }
+
+    /// <summary>The index of the entry with sequence <paramref name="seq"/> in a list sorted by sequence, or the complement of where it would go.</summary>
+    private static int BinarySearch(List<CertificateEntry> list, ulong seq)
+    {
+        int low = 0, high = list.Count - 1;
+        while (low <= high)
+        {
+            var mid = low + ((high - low) >> 1);
+            var at = list[mid].Seq;
+            if (at == seq)
+                return mid;
+            if (at < seq)
+                low = mid + 1;
+            else
+                high = mid - 1;
+        }
+        return ~low;
+    }
+
+    /// <summary>
+    /// The certificate records the journal holds for <paramref name="caId"/>, as a node whose
+    /// database may have lost some needs them: a part of the list in the order of the journal,
+    /// or the records of the sequences the query names. The signer keeps only each record's
+    /// position, a part of its hash and whether it is vouched for; every answer reads its
+    /// records from the files, checks each whole by its hash, and refuses one that is not the
+    /// record it listed (<see cref="SignerJournaledCertificate.Problem"/>). Waits for the
+    /// verification of the journal at start, which is what lists the records already on disk.
+    /// </summary>
+    /// <param name="caId">The CA, as its records name it.</param>
+    /// <param name="query">Which part, and whether with the certificates' bodies.</param>
+    /// <exception cref="JournalUnavailableException">The journal is not open.</exception>
+    public async Task<SignerJournaledCertificates> JournaledCertificatesAsync(Guid caId, SignerJournaledCertificatesQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var directory = Writer().Directory;
+        await _index.ConfigureAwait(false);
+        await _verification.ConfigureAwait(false);
+
+        var bodies = query.Bodies || query.Seqs != null;
+        List<CertificateEntry> chosen;
+        var anchored = true;
+        var remaining = 0;
+        string? fault;
+        lock (_certificateGate)
+        {
+            fault = _certificateIndexFault;
+            var list = _certificates.TryGetValue(caId, out var known) ? known : new List<CertificateEntry>();
+            if (query.Seqs != null)
+            {
+                chosen = query.Seqs.Distinct().Take(SignerJournaledCertificatesQuery.MaxBodies)
+                    .Select(seq => BinarySearch(list, seq)).Where(at => at >= 0).Select(at => list[at]).OrderBy(e => e.Seq).ToList();
+            }
+            else
+            {
+                var start = 0;
+                if (query.AfterSeq > 0)
+                {
+                    var at = BinarySearch(list, query.AfterSeq);
+                    anchored = at >= 0 && HeadOf(query.AfterHash) == list[at].HashHead;
+                    start = at + 1;
+                }
+                if (!anchored)
+                    chosen = new List<CertificateEntry>();
+                else
+                {
+                    var take = Math.Clamp(query.Take, 1, bodies ? SignerJournaledCertificatesQuery.MaxBodies : SignerJournaledCertificatesQuery.MaxEntries);
+                    chosen = list.GetRange(start, Math.Min(take, list.Count - start));
+                    remaining = list.Count - start - chosen.Count;
+                }
+            }
+        }
+
+        var entries = new List<SignerJournaledCertificate>(chosen.Count);
+        if (chosen.Count > 0)
+        {
+            var records = ReadCertificateRecords(directory, chosen);
+            foreach (var entry in chosen)
+                entries.Add(records.TryGetValue(entry.Seq, out var record)
+                    ? Describe(entry, record, bodies)
+                    : Unreadable(entry, "the signer could not read the record from its journal again"));
+        }
+        return new SignerJournaledCertificates(caId, fault == null, fault == null ? null : $"The journal's certificate list is not complete: {fault}.",
+            anchored, remaining, entries);
+
+        static ulong? HeadOf(string? hex)
+        {
+            if (hex == null || hex.Length < 16)
+                return null;
+            try { return System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(Convert.FromHexString(hex[..16])); }
+            catch (FormatException) { return null; }
+        }
+    }
+
+    /// <summary>Reads the records of <paramref name="entries"/> from the segments that hold them; a segment renamed while it is read (sealed by the writer) is looked up again once.</summary>
+    private static Dictionary<ulong, JournalRecord> ReadCertificateRecords(string directory, List<CertificateEntry> entries)
+    {
+        var found = new Dictionary<ulong, JournalRecord>();
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var segments = JournalReader.ListSegments(directory);
+            var bySegment = entries.Where(e => !found.ContainsKey(e.Seq))
+                .GroupBy(e => segments.LastOrDefault(s => s.FirstSeq <= e.Seq))
+                .Where(g => g.Key != null);
+            var renamed = false;
+            foreach (var group in bySegment)
+            {
+                try
+                {
+                    foreach (var (seq, record) in JournalReader.ReadRecords(group.Key!, group.Select(e => (e.Seq, e.Offset)).ToList()))
+                        found[seq] = record;
+                }
+                catch (FileNotFoundException)
+                {
+                    renamed = true;
+                }
+                catch (IOException)
+                {
+                    // Left unread; the entry says so.
+                }
+            }
+            if (!renamed)
+                break;
+        }
+        return found;
+    }
+
+    /// <summary>What a node is told of one certificate record.</summary>
+    private static SignerJournaledCertificate Describe(CertificateEntry entry, JournalRecord record, bool bodies)
+    {
+        if (record.Type != RecordType.Certificate || HashHead(record.Hash) != entry.HashHead)
+            return Unreadable(entry, "the record in the journal is not the one the signer listed when it read the journal");
+        CertificatePayload payload;
+        try
+        {
+            payload = CertificatePayload.Decode(record.Payload);
+        }
+        catch (FormatException ex)
+        {
+            return Unreadable(entry, $"the record does not decode ({ex.Message})");
+        }
+        var belongs = entry.Vouched ? payload.Belongs : null;
+        var answers = entry.Vouched ? payload.Answers : null;
+        var replaces = entry.Vouched ? payload.Replaces : null;
+        return new SignerJournaledCertificate(
+            entry.Seq, Convert.ToHexStringLower(record.Hash), JournalFormat.FromMicros(record.At).UtcDateTime, entry.Vouched,
+            SerialKey(new BigInteger(1, payload.Serial)),
+            JournalFormat.FromMicros(payload.NotBefore).UtcDateTime, JournalFormat.FromMicros(payload.NotAfter).UtcDateTime, payload.IsCa,
+            Convert.ToHexStringLower(payload.CaKey), payload.CaCert == null ? null : Convert.ToHexStringLower(payload.CaCert),
+            bodies ? payload.Tbs : null, bodies ? payload.Signature : null,
+            payload.Context?.Purpose, payload.Context?.Protocol, payload.Context?.Requester,
+            answers?.Kind, answers?.Id,
+            replaces == null ? null : SerialKey(new BigInteger(1, replaces.Serial)), replaces == null ? null : Convert.ToHexStringLower(replaces.CaKey),
+            belongs?.Profile, belongs?.Space, belongs?.OwnerKind, belongs?.Owner, belongs?.Template);
+    }
+
+    /// <summary>An entry for a record the signer could not read again: its sequence and why, nothing else.</summary>
+    private static SignerJournaledCertificate Unreadable(CertificateEntry entry, string problem)
+        => new(entry.Seq, string.Empty, DateTime.UnixEpoch, entry.Vouched, string.Empty, DateTime.UnixEpoch, DateTime.UnixEpoch, false, string.Empty, null,
+            Problem: problem);
 
     /// <summary>Stops the writer in order: what was offered is written, then a checkpoint and a Seal.</summary>
     public async ValueTask DisposeAsync()
@@ -1306,6 +1533,13 @@ public sealed class SignerJournal : IAsyncDisposable
         /// <summary>Whether the signature in the holding record verifies under the CA key; null until it was checked.</summary>
         public bool? SignatureOk { get; set; }
     }
+
+    /// <summary>
+    /// One certificate record in a CA's list: its sequence, its offset in its segment (-1 when
+    /// this run wrote it and the offset is found by reading), the first eight bytes of its hash,
+    /// and whether it is vouched for.
+    /// </summary>
+    private readonly record struct CertificateEntry(ulong Seq, long Offset, ulong HashHead, bool Vouched);
 
     /// <summary>A refused full CRL of one CA key: when, against which journaled CRL, and every serial it left out.</summary>
     private sealed record CrlRefusal(Guid? CaId, DateTime At, long JournaledNumber, IReadOnlyList<SignerJournalMissingSerial> Missing);

@@ -144,6 +144,7 @@ export interface AcmeErrorResponse {
     status: number;
     subproblems?: AcmeErrorResponse[] | null;
     identifier?: AcmeIdentifier | null;
+    algorithms?: string[] | null;
 }
 
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
@@ -475,6 +476,9 @@ export interface CertificateInfoModel {
     adoptedAt?: string | null;
     adoptedBy?: string | null;
     adoptionNote?: string | null;
+    journalRestoredAt?: string | null;
+    journalRestoredSeq?: number | null;
+    journalRestoreNote?: string | null;
     expiryWarningDismissedAt?: string | null;
     expiryWarningDismissedBy?: string | null;
     expiryWarningAt?: string | null;

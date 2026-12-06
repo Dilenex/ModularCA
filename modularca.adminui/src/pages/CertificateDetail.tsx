@@ -17,7 +17,7 @@ import { StepUpOps } from '@shared/generated';
 import { FieldHint } from '@shared/components/forms';
 import { type CeremonyRefusal, readCeremonyRefusal } from './ceremonyRefusal';
 import { CeremonyRefusalNotice } from '../components/CeremonyRefusalNotice';
-import { canReissue, capitalize, channelNote, expiryHandling, expiryHandlingNote, expiryLevel, expiryPhrase, expiryState, lifecycleTone, neverWarns, toneBannerClass, toneTextClass } from './certLifecycle';
+import { canReissue, capitalize, channelNote, expiryHandling, expiryHandlingNote, expiryLevel, expiryPhrase, expiryState, isRestoredFromJournal, lifecycleTone, neverWarns, RESTORED_FROM_JOURNAL_NOTICE, toneBannerClass, toneTextClass } from './certLifecycle';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -388,6 +388,7 @@ const CertificateDetail: React.FC = () => {
                     <p className="text-xs text-ink-muted -mt-1">Certificate Hold is the one revocation reason that can be reversed. Lifting it returns the certificate to good standing on the next CRL and OCSP answer; Revoke permanently replaces the hold with a permanent reason.</p>
                 )}
 
+                {isRestoredFromJournal(cert) && <InlineNotice severity="info" notice={RESTORED_FROM_JOURNAL_NOTICE} />}
                 <DetailSection title="Certificate">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                         <div>
@@ -397,6 +398,9 @@ const CertificateDetail: React.FC = () => {
                                 ? <DetailField label="SANs" value={sans.join(', ')} />
                                 : <DetailField label="SANs" value={cert.subjectAlternativeNames?.join?.(', ') || '-'} />}
                             <DetailField label="Serial" value={displaySerial(cert.serialNumber)} mono />
+                            {isRestoredFromJournal(cert) && (
+                                <DetailField label="Restored" value={`From the signer’s journal on ${formatDate(cert.journalRestoredAt)}${cert.journalRestoredSeq != null ? ` (record ${cert.journalRestoredSeq})` : ''}${cert.journalRestoreNote ? `. ${cert.journalRestoreNote}` : ''}`} />
+                            )}
                             {cert.adoptedAt && (
                                 <DetailField label="Adopted" value={`From outside, requester unknown. Adopted ${formatDate(cert.adoptedAt)}${cert.adoptedBy ? ` by ${cert.adoptedBy}` : ''}${cert.adoptionNote ? `: ${cert.adoptionNote}` : ''}`} />
                             )}

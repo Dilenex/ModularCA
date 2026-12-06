@@ -1,6 +1,8 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using ModularCA.API.Startup;
 using ModularCA.Core.Services.Continuity;
+using ModularCA.Core.Services.Journal;
 using ModularCA.Database;
 
 namespace ModularCA.API.HealthChecks;
@@ -24,11 +26,41 @@ namespace ModularCA.API.HealthChecks;
 /// when this process recorded it at this start and false when an earlier start, or another
 /// process, did. <c>eventsFromThisStart</c> and <c>eventsFromEarlierStarts</c> count the two. So
 /// <c>incarnationCheck: "Same"</c> beside an event with <c>recordedAtThisStart: false</c> reads as
-/// it is: nothing new at this start, and an earlier notice nobody has acknowledged yet.
+/// it is: nothing new at this start, and an earlier notice nobody has acknowledged yet. An event
+/// counts as recorded at this start when the start's own checks recorded it
+/// (<see cref="ContinuityStartState.RecordedAtThisStart"/>) or when this process's journal merge
+/// did (<see cref="JournalMergeState.RecordedEvent"/>), which runs in the background after the start.
 /// </para>
 /// </summary>
-public sealed class ContinuityHealthCheck(ModularCADbContext db, ContinuityStartState state) : IHealthCheck
+public sealed class ContinuityHealthCheck : IHealthCheck
 {
+    private readonly ModularCADbContext db;
+    private readonly ContinuityStartState state;
+    private readonly JournalMergeState? merge;
+
+    /// <summary>The check over the database and what this start recorded, without the journal merge's events.</summary>
+    /// <param name="db">The application database, for the unacknowledged events.</param>
+    /// <param name="state">What the continuity step of this start left.</param>
+    public ContinuityHealthCheck(ModularCADbContext db, ContinuityStartState state)
+        : this(db, state, null)
+    {
+    }
+
+    /// <summary>The check over the database, what this start recorded and what this process's journal merge recorded.</summary>
+    /// <param name="db">The application database, for the unacknowledged events.</param>
+    /// <param name="state">What the continuity step of this start left.</param>
+    /// <param name="merge">The journal merge's state in this process; null where none runs.</param>
+    [ActivatorUtilitiesConstructor]
+    public ContinuityHealthCheck(ModularCADbContext db, ContinuityStartState state, JournalMergeState? merge)
+    {
+        this.db = db;
+        this.state = state;
+        this.merge = merge;
+    }
+
+    /// <summary>Whether this process recorded event <paramref name="eventId"/> since it started.</summary>
+    private bool RecordedHere(Guid eventId) => state.RecordedAtThisStart(eventId) || merge?.RecordedEvent(eventId) == true;
+
     /// <inheritdoc />
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
@@ -45,17 +77,19 @@ public sealed class ContinuityHealthCheck(ModularCADbContext db, ContinuityStart
                 // event means this start found nothing new, and the earlier notice still stands.
                 incarnationCheck = state.Case?.ToString(),
                 incarnationCheckedAt = state.ComparedAt,
-                eventsFromThisStart = events.Count(e => state.RecordedAtThisStart(e.Id)),
-                eventsFromEarlierStarts = events.Count(e => !state.RecordedAtThisStart(e.Id)),
+                eventsFromThisStart = events.Count(e => RecordedHere(e.Id)),
+                eventsFromEarlierStarts = events.Count(e => !RecordedHere(e.Id)),
                 checkFault = state.Fault,
                 publishedCrlsCompared = state.PublishedCrlsCompared,
                 journalReplayed = false,
+                // Certificates the signer's journal held and the database had lost, written back by this process's merge.
+                certificatesRestoredFromJournal = merge?.CertificateSnapshot().Sum(c => (long)c.Restored) ?? 0,
                 events = events.Select(e => new
                 {
                     id = e.Id,
                     kind = e.Kind,
                     detectedAt = e.DetectedAt,
-                    recordedAtThisStart = state.RecordedAtThisStart(e.Id),
+                    recordedAtThisStart = RecordedHere(e.Id),
                     oldTag = e.OldTag,
                     newTag = e.NewTag,
                     edgeOfMemoryUtc = e.EdgeOfMemoryUtc,

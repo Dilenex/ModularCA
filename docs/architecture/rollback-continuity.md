@@ -417,8 +417,9 @@ Choices the text above left open:
 - **Journal replay** (item 2 of section 2) exists for revocations only, from 0.4.5: the node
   makes again the revocations the signer's journal holds and the database has lost
   (`signer-journal.md`, section 16), audits each, and leaves a notice of its own kind,
-  `RevocationsMergedFromJournal`, to be acknowledged like the others. Nothing else is
-  replayed: the log line, the audit row, the event and the notice of a changed incarnation say
+  `RevocationsMergedFromJournal`, to be acknowledged like the others. From 0.4.7 it also
+  writes back the certificates the journal holds and the database has lost, with a notice of
+  kind `CertificatesRestoredFromJournal`. Nothing else is replayed: the log line, the audit row, the event and the notice of a changed incarnation say
   so. The journal itself is written from 0.4.5: a changed incarnation is in it as a
   `ContinuityEvent` and a restore as a `RestoreMarker`, and the signer holds a CRL to the
   newest one it journaled, so a database that went back cannot quietly drop a revocation.

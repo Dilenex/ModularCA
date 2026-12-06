@@ -34,9 +34,11 @@ public sealed record AdoptionResult(CertificateEntity Certificate, bool Revoked,
 /// service records its serial as revoked with no certificate row (a tombstone), or takes the
 /// certificate itself, verifies it under the CA's key and adopts it as an ordinary row.
 /// <para>
-/// Both are scoped to one CA and to the key its current certificate carries, the scope its CRL
-/// already covers (<see cref="IssuerChainResolver.SameKeyCaCertificateIdsAsync"/>). Authorization,
-/// step-up and auditing belong to the caller, as with <see cref="CertificateRevocationService"/>.
+/// A tombstone is scoped to one CA and to the key its current certificate carries, the scope its
+/// CRL already covers (<see cref="IssuerChainResolver.SameKeyCaCertificateIdsAsync"/>). An
+/// adopted certificate is placed under whichever key of the CA verifies it, so a certificate of
+/// an earlier key generation goes on that key's CRL. Authorization, step-up and auditing belong
+/// to the caller, as with <see cref="CertificateRevocationService"/>.
 /// </para>
 /// </summary>
 public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlService crls, ILogger<RevokedSerialService> logger)
@@ -316,10 +318,11 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
 
     /// <summary>
     /// Of <paramref name="serials"/>, those for which CA <paramref name="caId"/> holds a
-    /// certificate row its CRL answers for: such a serial is revoked by revoking the
-    /// certificate, not by recording the serial alone. Serials are compared as numbers: either
-    /// form (minimal or whole octets) and either case names the same serial. The answer names
-    /// each in the stored form (<see cref="CertificateUtil.NormalizeSerialForLookup"/>).
+    /// certificate row under any of its keys (<see cref="IssuerChainResolver.CaCertificateIdsAsync"/>):
+    /// such a serial is revoked by revoking the certificate, not by recording the serial alone,
+    /// and a certificate of an earlier key is listed by that key's CRL. Serials are compared as
+    /// numbers: either form (minimal or whole octets) and either case names the same serial. The
+    /// answer names each in the stored form (<see cref="CertificateUtil.NormalizeSerialForLookup"/>).
     /// </summary>
     public async Task<IReadOnlySet<string>> HeldAsync(Guid caId, IReadOnlyCollection<string> serials, CancellationToken cancellationToken = default)
     {
@@ -327,7 +330,7 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         if (serials.Count == 0)
             return held;
         var ca = await LoadCaAsync(caId, cancellationToken);
-        var scope = await IssuerChainResolver.SameKeyCaCertificateIdsAsync(db, ca.CertificateId, ca.Certificate, cancellationToken);
+        var scope = await AllKeysScopeAsync(ca, cancellationToken);
         foreach (var chunk in serials.Select(Plain).Distinct(StringComparer.Ordinal).Chunk(500))
         {
             var forms = chunk.SelectMany(x => CertificateUtil.SerialForms(x).Append("00" + x)).Distinct().ToList();
@@ -347,10 +350,13 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
 
     /// <summary>
     /// Adopts a certificate supplied from outside as an ordinary row of CA <paramref name="caId"/>:
-    /// its issuer name must be the CA's and its signature must verify under the key of the CA's
-    /// current certificate. The row is marked as adopted, with no profile and no known requester.
-    /// A tombstone recorded earlier for its serial becomes the row's revocation and is removed;
-    /// otherwise the row is written revoked only when <paramref name="revokeReason"/> is given.
+    /// its issuer name must be the CA's and its signature must verify under the key of one of the
+    /// CA's certificates, the current one or one of its history (an earlier key generation, or a
+    /// renewal; <see cref="CaKeyRing.VerifyingIssuer"/>). The row names that certificate as its
+    /// issuer, so the CRL and OCSP of the key that signed it answer for it. The row is marked as
+    /// adopted, with no profile and no known requester. A tombstone recorded earlier for its serial
+    /// under any key of the CA becomes the row's revocation and is removed; otherwise the row is
+    /// written revoked only when <paramref name="revokeReason"/> is given.
     /// </summary>
     /// <param name="caId">The certificate authority.</param>
     /// <param name="certificate">The certificate, as PEM or as base64 of its DER.</param>
@@ -360,11 +366,15 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// <param name="actorUsername">The administrator adopting it.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <exception cref="InvalidRequestException">
-    /// The certificate cannot be read, names another issuer, is not signed by this CA's key, or is
+    /// The certificate cannot be read, names another issuer, is signed by no key of this CA, or is
     /// a CA certificate (400).
     /// </exception>
     /// <exception cref="ResourceNotFoundException">The CA does not exist or has no certificate (404).</exception>
-    /// <exception cref="ResourceConflictException">The CA already holds a certificate with that serial (409).</exception>
+    /// <exception cref="ResourceConflictException">
+    /// The CA already holds a certificate with that serial (409); or it is to be revoked and the key
+    /// that signed it is retired (<see cref="ErrorCodes.CaKeyRetired"/>), since no CRL of that key
+    /// can list it any more.
+    /// </exception>
     public async Task<AdoptionResult> AdoptCertificateAsync(Guid caId, string? certificate, string? note,
         RevocationReason? revokeReason, DateTime? invalidityDate, string? actorUsername, CancellationToken cancellationToken = default)
     {
@@ -377,23 +387,26 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         if (!supplied.IssuerDN.Equivalent(ca.Certificate.SubjectDN, inOrder: true))
             throw new InvalidRequestException(
                 $"The certificate names another issuer ({supplied.IssuerDN}). This CA is {ca.Certificate.SubjectDN}.");
-        try
+        var issuer = CaKeyRing.VerifyingIssuer(await CaKeyRing.IssuersAsync(db, ca.Id, ca.CertificateId, cancellationToken), supplied);
+        if (issuer == null)
         {
-            SignatureVerification.VerifyCertificate(supplied, KeyCodec.PublicKeyOf(ca.Certificate));
-        }
-        catch (Exception ex)
-        {
-            logger.LogInformation("Adoption refused for CA {CaId}: the supplied certificate does not verify under the CA's key ({Kind}).", caId, ex.GetType().Name);
+            logger.LogInformation("Adoption refused for CA {CaId}: the supplied certificate does not verify under any key of the CA.", caId);
             throw new InvalidRequestException(
-                "The certificate is not signed by the key of this CA's current certificate, so it is not adopted.",
-                remediation: "Check that the certificate was issued by this CA. A certificate signed by a key the CA no longer uses cannot be adopted; record its serial as revoked instead.");
+                "The certificate is not signed by the key of this CA's current certificate or of any certificate in its history, so it is not adopted.",
+                remediation: "Check that the certificate was issued by this CA and that it is the certificate as issued: a certificate changed after signing verifies under no key.");
         }
         if (IsCaCertificate(supplied))
             throw new InvalidRequestException(
                 "The certificate is a CA certificate. A subordinate CA is not adopted this way; record its serial as revoked instead.");
+        var generation = issuer.Current ? null : await CaKeyRing.GenerationOfCertificateAsync(db, issuer.Id, cancellationToken);
+        if (revokeReason != null && generation is { State: CaKeyGenerationEntity.StateRetired })
+            throw new ResourceConflictException(
+                $"The certificate was signed by key generation {generation.Generation} of this CA, which was retired. That key signs no CRL ever again, so the revocation could not be published.",
+                ErrorCodes.CaKeyRetired,
+                remediation: "Adopt it without a revocation; its status under the retired key no longer changes.");
 
         var serial = CertificateUtil.FormatSerialNumber(supplied.SerialNumber);
-        var scope = await IssuerChainResolver.SameKeyCaCertificateIdsAsync(db, ca.CertificateId, ca.Certificate, cancellationToken);
+        var scope = await AllKeysScopeAsync(ca, cancellationToken);
         var existing = await FindCertificateAsync(serial, ca, scope, cancellationToken);
         if (existing != null)
             throw new ResourceConflictException(
@@ -411,8 +424,8 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             CertificateId = Guid.CreateVersion7(),
             SerialNumber = serial,
             SubjectDN = info.SubjectDN,
-            Issuer = ca.IssuerDn,
-            IssuerCertificateId = ca.CertificateId,
+            Issuer = issuer.Certificate.SubjectDN.ToString(),
+            IssuerCertificateId = issuer.Id,
             Pem = CertificateUtil.ConvertDerToPem(der, "CERTIFICATE"),
             RawCertificate = der,
             NotBefore = supplied.NotBefore.ToUniversalTime(),
@@ -461,7 +474,7 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         if (row.Revoked && tombstone == null)
         {
             MetricsService.CertsRevoked.WithLabels(ca.IssuerDn, row.RevocationReason!).Inc();
-            crlNumber = await TryRegenerateCrlAsync(ca.CertificateId);
+            crlNumber = await TryRegenerateCrlAsync(issuer.Current ? ca.CertificateId : await IssuerChainResolver.CurrentSameKeyCertificateIdAsync(db, issuer.Id, cancellationToken));
         }
         return new AdoptionResult(row, row.Revoked, tombstone != null, crlNumber);
     }
@@ -606,7 +619,17 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         return new CaContext(ca.Id, certificateId, parsed, parsed.SubjectDN.ToString());
     }
 
-    /// <summary>The certificate row with <paramref name="serial"/> that this CA's CRL and OCSP answer for, if there is one.</summary>
+    /// <summary>
+    /// The CA certificates CA <paramref name="ca"/> issued under, over every key it has had: its
+    /// current key's scope and every certificate <see cref="IssuerChainResolver.CaCertificateIdsAsync"/>
+    /// lists for it.
+    /// </summary>
+    private async Task<List<Guid>> AllKeysScopeAsync(CaContext ca, CancellationToken cancellationToken)
+        => (await IssuerChainResolver.SameKeyCaCertificateIdsAsync(db, ca.CertificateId, ca.Certificate, cancellationToken))
+            .Union(await IssuerChainResolver.CaCertificateIdsAsync(db, ca.Id, cancellationToken))
+            .ToList();
+
+    /// <summary>The certificate row with <paramref name="serial"/> that a CRL or OCSP responder of this CA answers for, if there is one: issued under a certificate in <paramref name="scope"/>, or a legacy row under the CA's name.</summary>
     private Task<CertificateEntity?> FindCertificateAsync(string serial, CaContext ca, List<Guid> scope, CancellationToken cancellationToken)
         => db.Certificates.AsNoTracking()
             .Where(c => c.SerialNumber == serial)

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CertificateLifecycleSummaryModel } from '@shared/generated';
 import {
     attentionTone, canReissue, channelNote, durationPhrase, expiringLink, expiryHandling, expiryHandlingNote, expiryLevel, expiryPhrase,
-    expiryScheduleText, expiryState, lifecycleHealth, lifecycleTone, neverWarns, relativeTime, sortAttention,
+    expiryScheduleText, expiryState, isRestoredFromJournal, lifecycleHealth, lifecycleTone, neverWarns, relativeTime, RESTORED_FROM_JOURNAL_NOTICE, sortAttention,
 } from '@adminui/pages/certLifecycle';
 
 const NOW = new Date('2026-10-05T12:00:00Z');
@@ -210,5 +210,16 @@ describe('retired and dismissed certificates', () => {
         expect(items.find(i => i.key === 'expiring')).toMatchObject({ tone: 'ok', detail: '2 certificates in their expiry warning, each replaced, retired or dismissed' });
         const expired = lifecycleHealth(summary({ expired: 1, retiredOrDismissed: 1 }), NOW).find(i => i.key === 'expired');
         expect(expired).toMatchObject({ tone: 'neutral', detail: '1 certificate expired; every one from the last 90 days was replaced, retired or dismissed' });
+    });
+
+    it('marks a certificate restored from the journal, with a notice of 20 to 40 words', () => {
+        expect(isRestoredFromJournal({ journalRestoredAt: at(-DAY) })).toBe(true);
+        expect(isRestoredFromJournal({ journalRestoredAt: null })).toBe(false);
+        expect(isRestoredFromJournal({})).toBe(false);
+        const words = RESTORED_FROM_JOURNAL_NOTICE.split(/\s+/).filter(Boolean).length;
+        expect(words).toBeGreaterThanOrEqual(20);
+        expect(words).toBeLessThanOrEqual(40);
+        expect(RESTORED_FROM_JOURNAL_NOTICE).toContain('no escrowed private key');
+        expect(RESTORED_FROM_JOURNAL_NOTICE).toContain('may lack the request');
     });
 });

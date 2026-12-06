@@ -172,5 +172,22 @@ namespace ModularCA.Shared.Entities
 
         /// <summary>Timestamp when <see cref="IsDeleted"/> was flipped to true.</summary>
         public DateTime? DeletedAt { get; set; }
+
+        /// <summary>
+        /// How far the node has compared this CA's certificates with the signer's journal: the
+        /// sequence of the last certificate record of the CA it looked at (each one it found
+        /// missing it wrote back), or null before the first comparison. The next comparison starts
+        /// after it. A database taken back in time carries the value it had then, so the
+        /// certificates issued after that point are compared again.
+        /// </summary>
+        public long? JournalCertificatesThroughSeq { get; set; }
+
+        /// <summary>
+        /// The hash of that record, lower-case hex. When the journal holds no record of the CA
+        /// with that sequence and hash (another journal), the comparison starts again from the
+        /// journal's beginning.
+        /// </summary>
+        [MaxLength(64)]
+        public string? JournalCertificatesThroughHash { get; set; }
     }
 }

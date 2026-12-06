@@ -101,6 +101,9 @@ public static partial class SchemaStartup
     {
         /// <summary>True once a migration committed, or may have.</summary>
         public bool ChangedADatabase;
+
+        /// <summary>True once the application database was seen with a migration history.</summary>
+        public bool ApplicationManaged;
     }
 
     /// <summary>
@@ -178,7 +181,11 @@ public static partial class SchemaStartup
         var changes = new StartChanges();
         var exit = await EnforceCoreAsync(targets, appliesMigrations, config, notifier, changes, ct);
         if (exit is not int code)
+        {
+            if (appliesMigrations && changes.ApplicationManaged)
+                await RunPostMigrationStepsAsync(targets, config ?? new SchemaConfig(), notifier, ct);
             return null;
+        }
         var final = ExitAfter(code, changes.ChangedADatabase);
         if (final == AppliedThenFailedExitCode)
             Fatal($"This start applied migrations before it stopped, so the databases are no longer as the previous release left them: "
@@ -188,6 +195,48 @@ public static partial class SchemaStartup
             Warn("This start applied migrations before it stopped. Starting this release again continues from where it stopped; "
                 + "the previous release cannot run on these databases without a restore.");
         return final;
+    }
+
+    /// <summary>
+    /// Runs the application database's due <see cref="PostMigrationSteps"/> on a migration
+    /// connection, once the schema is current. A step that fails is logged and left for the next
+    /// start: it never stops this one. Only cancellation throws.
+    /// </summary>
+    private static async Task RunPostMigrationStepsAsync(
+        IReadOnlyList<SchemaTarget> targets, SchemaConfig config, ISystemdNotifier? notifier, CancellationToken ct)
+    {
+        if (targets.FirstOrDefault(t => t.Kind == DatabaseKind.Application) is not { } target)
+            return;
+        var timeout = config.MigrationCommandTimeoutSeconds > 0 ? config.MigrationCommandTimeoutSeconds : (int?)null;
+        string? running = null;
+        try
+        {
+            await using var db = CreateMigrationContext(target, config);
+            var state = await SchemaVersionGate.ReadAsync(db, ct);
+            if (state.Presence != DatabasePresence.Managed || state.Pending.Count > 0)
+                return;
+            var due = await PostMigrationSteps.PendingAsync(db, state.Applied, ct);
+            if (due.Count == 0)
+                return;
+            await using var heartbeat = new Heartbeat(notifier, "Running maintenance that follows a migration");
+            foreach (var step in due)
+            {
+                running = step.Name;
+                Info(step.Doing + ".");
+                var clock = Stopwatch.StartNew();
+                await PostMigrationSteps.RunAsync(db, step, ct);
+                Info($"{step.Name} completed in {clock.Elapsed.TotalSeconds:0.#} s.");
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            var advice = SchemaFailure.IsStatementTimeout(ex)
+                ? " If it needs longer, raise Schema.MigrationCommandTimeoutSeconds (0 means no limit)."
+                : "";
+            Warn($"Maintenance after the migrations did not complete ({running ?? "reading what is due"}): "
+                + $"{SchemaFailure.Describe(ex, timeout)}. The start goes on and the next start tries again.{advice}");
+            Log.Warning(ex, "Post-migration step {Step} failed", running ?? "(none started)");
+        }
     }
 
     /// <summary>
@@ -218,6 +267,8 @@ public static partial class SchemaStartup
             if (observations.Exit is int waitExit)
                 return waitExit;
             var observed = observations.Observed!;
+            changes.ApplicationManaged = observed.Any(o => o.Target.Kind == DatabaseKind.Application
+                && o.Verdict is SchemaVerdict.Current or SchemaVerdict.ApplyPending);
 
             if (pass == 1)
             {

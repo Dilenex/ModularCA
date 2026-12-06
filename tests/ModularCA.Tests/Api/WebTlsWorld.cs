@@ -154,19 +154,26 @@ internal sealed class WebTlsWorld : IDisposable
         };
     }
 
-    /// <summary>The provisioning at start over this world, writing under <see cref="Base"/>.</summary>
-    public WebTlsProvisioningService Provisioning()
+    /// <summary>
+    /// The provisioning at start over this world, writing under <see cref="Base"/>, issuing
+    /// through <paramref name="issuance"/> when given (the world's issuance otherwise) and
+    /// asking <paramref name="signer"/> for its health when given.
+    /// </summary>
+    public WebTlsProvisioningService Provisioning(
+        ModularCA.Shared.Interfaces.ICertificateIssuanceService? issuance = null,
+        ModularCA.Shared.Signing.ISigningService? signer = null,
+        Microsoft.Extensions.Logging.ILogger<WebTlsProvisioningService>? logger = null)
     {
         var services = new ServiceCollection()
             .AddSingleton(World.Db)
             .AddSingleton<ModularCA.Shared.Interfaces.ICsrService>(Csr)
-            .AddSingleton<ModularCA.Shared.Interfaces.ICertificateIssuanceService>(World.Issuance)
+            .AddSingleton<ModularCA.Shared.Interfaces.ICertificateIssuanceService>(issuance ?? World.Issuance)
             .AddSingleton<ModularCA.Shared.Interfaces.IAuditService>(Audit)
             .BuildServiceProvider();
         return new WebTlsProvisioningService(
             services.GetRequiredService<IServiceScopeFactory>(), Config, Provider, Environment,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<WebTlsProvisioningService>.Instance,
-            settingsPersistence: Persistence)
+            logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<WebTlsProvisioningService>.Instance,
+            settingsPersistence: Persistence, signer: signer)
         {
             BaseDirectory = Base,
         };

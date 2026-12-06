@@ -187,6 +187,71 @@ public static class JournalReader
             offset += total;
         }
     }
+
+    /// <summary>
+    /// Reads the records of <paramref name="wanted"/> from one segment, each checked whole by its
+    /// hash: at its offset when the offset is known (0 or more) and the record there has the
+    /// sequence, otherwise found by walking the record lengths. A sequence the segment holds no
+    /// whole record for is not in the answer.
+    /// </summary>
+    /// <param name="file">The segment.</param>
+    /// <param name="wanted">The sequences, each with its offset in the segment or -1 when it is not known.</param>
+    public static Dictionary<ulong, JournalRecord> ReadRecords(SegmentFile file, IReadOnlyCollection<(ulong Seq, long Offset)> wanted)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(wanted);
+        var found = new Dictionary<ulong, JournalRecord>();
+        if (wanted.Count == 0)
+            return found;
+        using var stream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess);
+        var length = stream.Length;
+        var head = new byte[JournalFormat.LengthPrefixLength + 16];
+        var missing = new HashSet<ulong>();
+        foreach (var (seq, offset) in wanted)
+        {
+            if (offset >= 0 && ReadAt(stream, length, offset, head) is { } record && record.Seq == seq)
+                found[seq] = record;
+            else
+                missing.Add(seq);
+        }
+        if (missing.Count == 0)
+            return found;
+
+        long position = 0;
+        while (missing.Count > 0 && length - position >= JournalFormat.RecordOverhead)
+        {
+            stream.Position = position;
+            if (!ReadExactly(stream, head))
+                break;
+            var bodyLength = BinaryPrimitives.ReadUInt32BigEndian(head);
+            long total = JournalFormat.LengthPrefixLength + (long)bodyLength + JournalFormat.HashLength;
+            if (bodyLength < JournalFormat.FixedPartLength || total > JournalFormat.MaxRecordLength || length - position < total)
+                break;
+            var seq = BinaryPrimitives.ReadUInt64BigEndian(head.AsSpan(12));
+            if (missing.Remove(seq) && ReadAt(stream, length, position, head) is { } record && record.Seq == seq)
+                found[seq] = record;
+            position += total;
+        }
+        return found;
+    }
+
+    /// <summary>The whole record at <paramref name="offset"/>, its hash checked; null when there is none there.</summary>
+    private static JournalRecord? ReadAt(FileStream stream, long length, long offset, byte[] head)
+    {
+        if (length - offset < JournalFormat.RecordOverhead)
+            return null;
+        stream.Position = offset;
+        if (!ReadExactly(stream, head.AsSpan(0, JournalFormat.LengthPrefixLength)))
+            return null;
+        long total = JournalFormat.LengthPrefixLength + (long)BinaryPrimitives.ReadUInt32BigEndian(head) + JournalFormat.HashLength;
+        if (total > JournalFormat.MaxRecordLength || length - offset < total)
+            return null;
+        var bytes = new byte[total];
+        stream.Position = offset;
+        if (!ReadExactly(stream, bytes))
+            return null;
+        return JournalRecord.TryRead(bytes, out var record, out _) == RecordRead.Whole ? record : null;
+    }
 }
 
 /// <summary>A segment holds bytes this reader must not go past: another <c>format</c>, or a whole record that is not this layout's.</summary>

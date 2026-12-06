@@ -69,6 +69,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A run that was cancelled never reached its cleanup: its volumes, with a client's account and
+# certificate, would make this run's client skip its order.
+compose down -v --remove-orphans >/dev/null 2>&1 || true
+
 # wait_for <seconds> <what> <command...>: retries the command every 3 seconds.
 wait_for() {
     local deadline=$((SECONDS + $1)) what="$2"

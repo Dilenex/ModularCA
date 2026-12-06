@@ -79,8 +79,13 @@ public sealed record SignerJournalInfo(
 /// <param name="CrlSeq">The sequence of that CRL's record in the journal.</param>
 /// <param name="Total">How many entries the whole list has.</param>
 /// <param name="Entries">The entries asked for, in ascending order of serial.</param>
+/// <param name="KeyId">
+/// The CA key the answer is for: lower-case hex of the SHA-256 of its SubjectPublicKeyInfo, as
+/// <c>CaKeyGenerations.KeyId</c> names it. Each key of a re-keyed CA has a list of its own. Null
+/// from a signer older than 0.4.7, which answers for the CA's current key only.
+/// </param>
 public sealed record SignerJournaledRevocations(Guid CaId, bool Trusted, string? NotTrustedReason, long? CrlNumber, ulong? CrlSeq, int Total,
-    IReadOnlyList<SignerJournaledRevocation> Entries);
+    IReadOnlyList<SignerJournaledRevocation> Entries, string? KeyId = null);
 
 /// <summary>One revocation the journal holds.</summary>
 /// <param name="Serial">The serial: upper-case hex in whole octets, the form the node stores. On the wire to a remote signer it stays in the minimal form (no leading zero), as in 0.4.5, and is brought to this form where it is read.</param>
@@ -91,6 +96,86 @@ public sealed record SignerJournaledRevocations(Guid CaId, bool Trusted, string?
 /// <param name="SourceNumber">The CRL number, for <c>crl</c> and <c>delta</c>; 0 for a fact.</param>
 /// <param name="SourceSeq">The sequence of the journal record it comes from.</param>
 public sealed record SignerJournaledRevocation(string Serial, int Reason, DateTime RevokedAtUtc, bool Hold, string Source, long SourceNumber, ulong SourceSeq);
+
+/// <summary>
+/// What a node asks of the certificates the signer's journal holds for a CA
+/// (<see cref="ISigningService.JournaledCertificatesAsync"/>): either a part of the list in the
+/// order of the journal, after a record the node has already looked at, or the records of
+/// sequences it names.
+/// </summary>
+/// <param name="AfterSeq">The list starts after the CA's record with this sequence; 0 for the start.</param>
+/// <param name="AfterHash">
+/// The hash of that record, lower-case hex, as an earlier answer gave it. When the journal holds
+/// no record of the CA with that sequence and hash (another journal, or one that began again),
+/// the answer is not anchored and carries no entry.
+/// </param>
+/// <param name="Take">The most entries to return; the signer returns at most <see cref="MaxEntries"/>, or <see cref="MaxBodies"/> with <paramref name="Bodies"/>.</param>
+/// <param name="Bodies">Whether each entry carries the to-be-signed certificate and the signature; without them an entry carries the record's index and what the node passed with the request.</param>
+/// <param name="Seqs">The sequences to return, with their bodies, in place of a part of the list; null for a part of the list.</param>
+public sealed record SignerJournaledCertificatesQuery(ulong AfterSeq = 0, string? AfterHash = null, int Take = 1000, bool Bodies = false,
+    IReadOnlyList<ulong>? Seqs = null)
+{
+    /// <summary>The most entries an answer without bodies carries.</summary>
+    public const int MaxEntries = 1000;
+
+    /// <summary>The most entries an answer with bodies carries.</summary>
+    public const int MaxBodies = 100;
+}
+
+/// <summary>
+/// A part of the certificates the signer's journal holds for one CA, for a node whose database
+/// may have lost some of them (<see cref="ISigningService.JournaledCertificatesAsync"/>). A
+/// certificate proves itself by the CA's signature, so records the journal does not vouch for
+/// are listed too, each saying whether it is vouched for.
+/// </summary>
+/// <param name="CaId">The CA.</param>
+/// <param name="Complete">
+/// False when the signer could not read every certificate record of its journal when it
+/// started (the journal did not verify to its end): what follows the fault is not listed.
+/// </param>
+/// <param name="IncompleteReason">Why, when <paramref name="Complete"/> is false.</param>
+/// <param name="Anchored">Whether the record the query starts after was found; false means the node starts again from the beginning.</param>
+/// <param name="Remaining">How many entries of the CA follow the last one returned.</param>
+/// <param name="Entries">The entries, in the order of their records.</param>
+public sealed record SignerJournaledCertificates(Guid CaId, bool Complete, string? IncompleteReason, bool Anchored, int Remaining,
+    IReadOnlyList<SignerJournaledCertificate> Entries);
+
+/// <summary>One certificate record of the journal.</summary>
+/// <param name="Seq">The record's sequence.</param>
+/// <param name="RecordHash">The record's hash, lower-case hex.</param>
+/// <param name="RecordedAtUtc">When the signer wrote the record.</param>
+/// <param name="Vouched">Whether a checkpoint of a key the signer's system key signed for follows the record in its segment, or the signer wrote it in this run. Only then is what the node passed with the request believed.</param>
+/// <param name="Serial">The serial: upper-case hex in whole octets, the form the node stores.</param>
+/// <param name="NotBeforeUtc">The certificate's notBefore.</param>
+/// <param name="NotAfterUtc">The certificate's notAfter.</param>
+/// <param name="IsCa">Whether the certificate is a CA's.</param>
+/// <param name="CaKey">SHA-256 of the signing key's SubjectPublicKeyInfo, lower-case hex.</param>
+/// <param name="CaCert">SHA-256 of the CA certificate current when it was signed, lower-case hex; null when the record names none.</param>
+/// <param name="Tbs">The to-be-signed certificate, when bodies were asked for.</param>
+/// <param name="Signature">The signature, when bodies were asked for.</param>
+/// <param name="Purpose">The signing purpose.</param>
+/// <param name="Protocol">The protocol the request came by.</param>
+/// <param name="Requester">The requesting account's identifier.</param>
+/// <param name="AnswersKind">What the issuance answered: 0 nothing, 1 a pending request, 2 an ACME order, 3 an enrollment transaction; null when the record does not say.</param>
+/// <param name="AnswersId">Its identifier.</param>
+/// <param name="ReplacesSerial">The serial of the certificate it renews or reissues (stored form).</param>
+/// <param name="ReplacesCaKey">SHA-256 of that certificate's issuing key, lower-case hex.</param>
+/// <param name="Profile">The certificate profile's identifier.</param>
+/// <param name="Space">The space's identifier.</param>
+/// <param name="OwnerKind">The owner's kind: 1 user, 2 badge, 3 infrastructure registration.</param>
+/// <param name="Owner">The owner's identifier.</param>
+/// <param name="Template">The template's identifier.</param>
+/// <param name="Problem">Set when the signer could not read the record again, or it changed since the signer read it at start; every other member is then empty.</param>
+public sealed record SignerJournaledCertificate(
+    ulong Seq, string RecordHash, DateTime RecordedAtUtc, bool Vouched,
+    string Serial, DateTime NotBeforeUtc, DateTime NotAfterUtc, bool IsCa,
+    string CaKey, string? CaCert,
+    byte[]? Tbs = null, byte[]? Signature = null,
+    string? Purpose = null, string? Protocol = null, string? Requester = null,
+    ulong? AnswersKind = null, string? AnswersId = null,
+    string? ReplacesSerial = null, string? ReplacesCaKey = null,
+    string? Profile = null, string? Space = null, ulong? OwnerKind = null, string? Owner = null, string? Template = null,
+    string? Problem = null);
 
 /// <summary>
 /// A CA for which the signer refused the last full CRL it was offered, because the CRL left out

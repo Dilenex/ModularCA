@@ -25,6 +25,7 @@ export const acme: ApiEndpoint[] = [
         auth: 'ACME JWS',
         category: 'ACME',
         responseDescription: 'ACME account object.',
+        notes: 'The account key signs every request with RS256, PS256, ES256 or ES384, or, from 0.4.7, ML-DSA-44, ML-DSA-65 or ML-DSA-87 (RFC 9964). An ML-DSA key is a JWK with kty AKP, alg and pub, with no priv member; its alg must be the request\'s alg, and its thumbprint covers alg, kty and pub. Another alg is refused with badSignatureAlgorithm, whose algorithms member lists the accepted ones. Few ACME clients can make an ML-DSA key yet.',
     },
     {
         method: 'POST',
@@ -41,6 +42,7 @@ export const acme: ApiEndpoint[] = [
         auth: 'ACME JWS',
         category: 'ACME',
         responseDescription: 'Key change confirmation.',
+        notes: 'The outer request is signed by the current key and the inner one by the new key, so an account can move from a classical key to ML-DSA and back.',
     },
     {
         method: 'POST',

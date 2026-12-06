@@ -142,10 +142,11 @@ public class UserCertificateController(
         // which puts the NEWEST certificates last. A user with more than pageSize visible
         // certificates therefore never saw a certificate they had just been issued, and rows
         // could repeat or vanish between pages because the underlying order was not stable.
-        // Newest first, with the serial as a tie-break so the sequence is total.
+        // Newest first, with the serial, then the id (serials repeat across CAs), as tie-breaks so the sequence is total.
         var ordered = allowedCerts
             .OrderByDescending(c => c.NotBefore)
             .ThenBy(c => c.SerialNumber, StringComparer.Ordinal)
+            .ThenBy(c => c.CertificateId)
             .ToList();
 
         // Apply pagination after access control filtering

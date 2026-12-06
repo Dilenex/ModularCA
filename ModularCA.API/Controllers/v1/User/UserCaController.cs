@@ -61,10 +61,11 @@ namespace ModularCA.API.Controllers.v1.User
             // Order before paging, for the same reason as UserCertificateController: the
             // underlying store query is unordered, so page boundaries were not stable and rows
             // could repeat or disappear between pages. Alphabetical by subject is the useful
-            // order for a trust list; the serial makes the sequence total.
+            // order for a trust list; the serial, then the id (serials repeat across CAs), make the sequence total.
             var ordered = caCerts
                 .OrderBy(c => c.SubjectDN, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(c => c.SerialNumber, StringComparer.Ordinal)
+                .ThenBy(c => c.CertificateId)
                 .ToList();
 
             // Apply pagination after filtering

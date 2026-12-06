@@ -21,7 +21,7 @@ import { StepUpOps } from '@shared/generated';
 import { FieldHint } from '@shared/components/forms';
 import { FilterBar, FilterField, filterControlClass } from '@shared/components/FilterBar';
 import { Link } from 'react-router-dom';
-import { capitalize, expiryHandling, expiryPhrase, expiryState, isoDay, lifecycleTone, toneTextClass } from './certLifecycle';
+import { capitalize, expiryHandling, expiryPhrase, expiryState, isoDay, isRestoredFromJournal, lifecycleTone, toneTextClass } from './certLifecycle';
 import { KindTabStrip, useKindTabs } from '../components/KindTabs';
 import { useAuth } from '../context/AuthContext';
 import { canUseSshTab } from '../authz';
@@ -124,7 +124,7 @@ const EXPORT_MAX_ROWS = 50000; // safety cap on a fetch-all export
 /** What the certificate list keeps in the URL. Defaults stay out of the link. */
 const QUERY_DEFAULTS: TableQueryValues = {
     page: '1', pageSize: '20', sort: '-notBefore',
-    search: '', status: 'all', replaced: '', serial: '', san: '', issuer: '', caId: '', keyAlgorithm: '',
+    search: '', status: 'all', replaced: '', restored: '', serial: '', san: '', issuer: '', caId: '', keyAlgorithm: '',
     notAfterFrom: '', notAfterTo: '', issuedFrom: '', issuedTo: '',
 };
 const PAGE_SIZES = [20, 50, 100];
@@ -141,6 +141,7 @@ const X509Certificates: React.FC = () => {
     const sort = parseSort(q.sort);
     const statusFilter = (['active', 'revoked', 'expired', 'expiring', 'alert'].includes(q.status) ? q.status : 'all') as 'all' | 'active' | 'revoked' | 'expired' | 'expiring' | 'alert';
     const replacedFilter = q.replaced === 'yes' || q.replaced === 'no' ? q.replaced : '';
+    const restoredFilter = q.restored === 'yes' || q.restored === 'no' ? q.restored : '';
     const { caId: caIdFilter, keyAlgorithm: keyAlgorithmFilter, notAfterFrom, notAfterTo, issuedFrom, issuedTo } = q;
     // The typed filters are edited locally and written to the URL after a pause, so every
     // keystroke is not a history entry and not a request.
@@ -215,6 +216,7 @@ const X509Certificates: React.FC = () => {
         if (q.search) params.set('search', q.search);
         if (statusFilter !== 'all') params.set('status', statusFilter);
         if (replacedFilter) params.set('replaced', replacedFilter);
+        if (restoredFilter) params.set('restored', restoredFilter);
         if (q.serial) params.set('serial', q.serial);
         if (q.san) params.set('san', q.san);
         if (q.issuer) params.set('issuer', q.issuer);
@@ -226,7 +228,7 @@ const X509Certificates: React.FC = () => {
         if (issuedFrom) params.set('issuedFrom', issuedFrom);
         if (issuedTo) params.set('issuedTo', issuedTo);
         return params;
-    }, [q.sort, q.search, statusFilter, replacedFilter, q.serial, q.san, q.issuer, caIdFilter, caQuery, keyAlgorithmFilter, notAfterFrom, notAfterTo, issuedFrom, issuedTo]);
+    }, [q.sort, q.search, statusFilter, replacedFilter, restoredFilter, q.serial, q.san, q.issuer, caIdFilter, caQuery, keyAlgorithmFilter, notAfterFrom, notAfterTo, issuedFrom, issuedTo]);
 
     /** The current filter as a saved view sees it: filters and sort, never the page. */
     const currentView = viewQuery(q, QUERY_DEFAULTS);
@@ -341,7 +343,7 @@ const X509Certificates: React.FC = () => {
         status: (c) => { const st = certStatus(c); return { label: st, tone: st === 'active' ? 'ok' : st === 'revoked' ? 'bad' : st === 'expired' ? (c.replaced ? 'neutral' : 'warn') : 'neutral' }; },
         columns: [
             { key: 'status', header: 'Status', card: 'status', defaultWidth: 100, truncate: false, exportValue: (c) => certStatus(c), render: (c) => <StatusChip cert={c} /> },
-            { key: 'serial', header: 'Serial', defaultWidth: 180, sortable: true, card: 'fact', exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate">{displaySerial(c.serialNumber)}</span> },
+            { key: 'serial', header: 'Serial', defaultWidth: 180, sortable: true, card: 'fact', exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate">{displaySerial(c.serialNumber)}{isRestoredFromJournal(c) && <span className="ml-2 font-sans text-[11px] text-info" title="Restored from the signer’s journal: no escrowed private key">restored</span>}</span> },
             { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectDN, render: (c) => <span className="text-sm text-ink truncate">{c.subjectDN}</span> },
             { key: 'keyAlg', header: 'Key Alg', defaultWidth: 110, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '') || '-'}</span> },
             { key: 'notAfter', header: 'Expires', card: 'fact', defaultWidth: 240, minWidth: 140, sortable: true, truncate: false, exportValue: (c) => formatDate(c.notAfter), render: (c) => <ExpiryCell cert={c} /> },
@@ -352,6 +354,7 @@ const X509Certificates: React.FC = () => {
                 { label: 'Subject', value: (c) => c.subjectDN },
                 { label: 'Issuer', value: (c) => c.issuer },
                 { label: 'Key Algorithm', value: (c) => algorithmDisplay(c.keyAlgorithm) },
+                { label: 'Restored', value: (c) => (isRestoredFromJournal(c) ? `From the signer’s journal on ${formatDate(c.journalRestoredAt)}; no escrowed private key` : null) },
             ] },
             { title: 'Validity', fields: [
                 { label: 'Not Before', value: (c) => formatDate(c.notBefore) },
@@ -432,6 +435,14 @@ const X509Certificates: React.FC = () => {
                         <option value="">Any</option>
                         <option value="yes">Replaced</option>
                         <option value="no">Not replaced</option>
+                    </select>
+                </FilterField>
+                <FilterField label="Origin">
+                    <select value={restoredFilter} onChange={(e) => setQ({ restored: e.target.value })}
+                        title="Restored: written back from the signer’s journal after the database lost it" className={filterControlClass}>
+                        <option value="">Any</option>
+                        <option value="yes">Restored from journal</option>
+                        <option value="no">Not restored</option>
                     </select>
                 </FilterField>
                 <button onClick={() => setShowAdvanced((v) => !v)}

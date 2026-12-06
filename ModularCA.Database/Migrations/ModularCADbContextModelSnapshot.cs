@@ -1406,6 +1406,13 @@ namespace ModularCA.Database.Migrations
                     b.Property<bool>("IsSshCa")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("JournalCertificatesThroughHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long?>("JournalCertificatesThroughSeq")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("KeyStorageType")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -1557,6 +1564,16 @@ namespace ModularCA.Database.Migrations
 
                     b.Property<Guid?>("IssuerCertificateId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("JournalRestoreNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime?>("JournalRestoredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("JournalRestoredSeq")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("KeyUsagesJson")
                         .IsRequired()
@@ -2804,6 +2821,20 @@ namespace ModularCA.Database.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("PasswordPolicy");
+                });
+
+            modelBuilder.Entity("ModularCA.Shared.Entities.PostMigrationStepEntity", b =>
+                {
+                    b.Property<string>("Name")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Name");
+
+                    b.ToTable("PostMigrationSteps");
                 });
 
             modelBuilder.Entity("ModularCA.Shared.Entities.ProtocolDefaultEntity", b =>

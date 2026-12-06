@@ -23,7 +23,8 @@ public class UserGroupController(
     private readonly ICurrentUserService _currentUser = currentUser;
 
     /// <summary>
-    /// Returns group memberships for the authenticated user with pagination, including group details and associated CA info.
+    /// Returns group memberships for the authenticated user with pagination, including group details and associated CA info,
+    /// ordered by group name and then id.
     /// </summary>
     /// <param name="page">Page number (1-based). Defaults to 1.</param>
     /// <param name="pageSize">Number of items per page. Defaults to 25, clamped to 1-100.</param>
@@ -62,7 +63,10 @@ public class UserGroupController(
 
         var total = await query.CountAsync();
 
+        // Ordered by name, the id breaking ties, so pages neither repeat nor skip a group.
         var pagedItems = await query
+            .OrderBy(g => g.Name)
+            .ThenBy(g => g.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

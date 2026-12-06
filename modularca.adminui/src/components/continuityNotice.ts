@@ -1,7 +1,7 @@
 /** One continuity event of the standing notice, as `/api/v1/admin/continuity/notice` returns it. */
 export interface ContinuityEvent {
     id: string;
-    /** `IncarnationChanged`, `IncarnationSourceLost`, `PublishedCrlAhead` or `RevocationsMergedFromJournal`. */
+    /** `IncarnationChanged`, `IncarnationSourceLost`, `PublishedCrlAhead`, `RevocationsMergedFromJournal` or `CertificatesRestoredFromJournal`. */
     kind: string;
     detectedAt: string;
     oldTag: string | null;
@@ -29,6 +29,7 @@ export function continuityTitle(kind: string): string {
         case 'IncarnationSourceLost': return 'Rollback detection lost its source.';
         case 'PublishedCrlAhead': return 'The database was taken back in time.';
         case 'RevocationsMergedFromJournal': return 'Revocations were restored from the signer’s journal.';
+        case 'CertificatesRestoredFromJournal': return 'Certificates were restored from the signer’s journal.';
         default: return 'Running from an earlier or copied state.';
     }
 }

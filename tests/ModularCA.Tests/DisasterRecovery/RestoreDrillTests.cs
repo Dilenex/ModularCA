@@ -293,7 +293,8 @@ public abstract class RestoreDrillTests(ITestOutputHelper output)
             Assert.Equal(0, await CountAsync(newDbYaml.App, "SELECT count(*) FROM \"InstanceContinuityEvents\""));
             await restored.StartAsync(httpPort);
             Assert.Equal(root, await restored.GetAsync(httpPort, $"/ca/{RootLabel}"));
-            Assert.Equal(0, await CountAsync(newDbYaml.App, "SELECT count(*) FROM \"InstanceContinuityEvents\""));
+            // The certificates this host issued after the backup are in its journal and come back by themselves; that is the one event it may record.
+            Assert.Equal(0, await CountAsync(newDbYaml.App, "SELECT count(*) FROM \"InstanceContinuityEvents\" WHERE \"Kind\" <> 'CertificatesRestoredFromJournal'"));
             Assert.DoesNotContain("running from an earlier or copied state", restored.NodeLog);
 
             // A restore and a running node keep each other out. One drill is enough to show it.

@@ -784,10 +784,11 @@ public class SshCaService : ISshCaService
     /// <summary>
     /// Orders certificate rows as the certificate lists do: by <c>createdAt</c> (the default,
     /// newest first), <c>keyId</c> or <c>validBefore</c>, descending with a leading <c>-</c>.
-    /// An unknown field is the default.
+    /// An unknown field is the default. Every order ends with the row id, so that rows sharing
+    /// the sort key keep one order from page to page and none is repeated or skipped.
     /// </summary>
     internal static IOrderedQueryable<SshCertificateEntity> Ordered(IQueryable<SshCertificateEntity> query, string? sort)
-        => ListSort.Parse(sort, "createdAt", "keyId", "validBefore") switch
+        => (ListSort.Parse(sort, "createdAt", "keyId", "validBefore") switch
         {
             ("keyId", false) => query.OrderBy(c => c.KeyId),
             ("keyId", true) => query.OrderByDescending(c => c.KeyId),
@@ -795,7 +796,7 @@ public class SshCaService : ISshCaService
             ("validBefore", true) => query.OrderByDescending(c => c.ValidBefore),
             ("createdAt", false) => query.OrderBy(c => c.CreatedAt),
             _ => query.OrderByDescending(c => c.CreatedAt),
-        };
+        }).ThenBy(c => c.Id);
 
     /// <summary>
     /// Revokes an SSH certificate, optionally constrained to the CA key that issued it, records

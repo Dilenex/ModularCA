@@ -83,5 +83,6 @@
     <None Include="PostQuantum\Composite\Vectors\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="PostQuantum\Kem\Vectors\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="PostQuantum\Kem\Vectors\*.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Core\Services\Acme\Vectors\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

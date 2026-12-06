@@ -139,7 +139,8 @@ public class AdminComplianceController : ControllerBase
             ("detectedAt", false) => query.OrderBy(v => v.DetectedAt),
             _ => query.OrderByDescending(v => v.DetectedAt),
         };
-        var items = await ordered
+        // The id breaks ties (one scan detects many findings at once), so pages neither repeat nor skip a row.
+        var items = await ordered.ThenBy(v => v.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .Select(v => new

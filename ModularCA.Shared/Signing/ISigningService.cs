@@ -545,4 +545,41 @@ public interface ISigningService
     /// <remarks>The default answers null, as a signer that keeps no journal does.</remarks>
     Task<SignerJournaledRevocations?> JournaledRevocationsAsync(Guid caId, int skip, int take, CancellationToken cancellationToken = default)
         => Task.FromResult<SignerJournaledRevocations?>(null);
+
+    /// <summary>
+    /// As <see cref="JournaledRevocationsAsync"/>, for one key of <paramref name="caId"/>: a
+    /// re-keyed CA's earlier key keeps its own CRLs and revocations in the journal, and its
+    /// newest CRL there is held to that key's signature. The answer names the key it is for
+    /// (<see cref="SignerJournaledRevocations.KeyId"/>). Null when the key is not one of the
+    /// CA's, the journal holds nothing for it, or the signer keeps no journal.
+    /// </summary>
+    /// <param name="caId">The certificate authority.</param>
+    /// <param name="keyId">The key: lower-case hex of the SHA-256 of its SubjectPublicKeyInfo.</param>
+    /// <param name="skip">How many entries of the list to pass over.</param>
+    /// <param name="take">The most entries to return; the signer returns at most 5,000.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <remarks>
+    /// The default asks <see cref="JournaledRevocationsAsync"/>, which is what a signer older than
+    /// 0.4.7 answers whatever key is asked: the current key's list, with no key named. A caller
+    /// takes such an answer for the current key only.
+    /// </remarks>
+    Task<SignerJournaledRevocations?> JournaledRevocationsOfKeyAsync(Guid caId, string keyId, int skip, int take, CancellationToken cancellationToken = default)
+        => JournaledRevocationsAsync(caId, skip, take, cancellationToken);
+
+    /// <summary>
+    /// Reads, a part at a time, the certificates the signer's journal holds for
+    /// <paramref name="caId"/> (<see cref="SignerJournaledCertificates"/>), for a node that writes
+    /// back the certificates its database has lost. The signer keeps only the positions of the
+    /// records between calls and reads each part from its files. Records the journal does not
+    /// vouch for are listed too, marked as such: a certificate proves itself by the CA's
+    /// signature, which the node verifies. Null when the signer keeps no journal or predates the
+    /// call. Nothing is signed or written.
+    /// </summary>
+    /// <param name="caId">The certificate authority.</param>
+    /// <param name="query">Which part, and whether with the certificates' bodies.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <exception cref="SigningRefusedException">The journal cannot be read now (<see cref="SigningRefusalReason.JournalUnavailable"/>), or the signer cannot be reached.</exception>
+    /// <remarks>The default answers null, as a signer that keeps no journal does.</remarks>
+    Task<SignerJournaledCertificates?> JournaledCertificatesAsync(Guid caId, SignerJournaledCertificatesQuery query, CancellationToken cancellationToken = default)
+        => Task.FromResult<SignerJournaledCertificates?>(null);
 }

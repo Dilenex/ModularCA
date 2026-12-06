@@ -40,7 +40,7 @@ October 2026; confirm against NIST's own page before quoting it to a customer).
 | Console web TLS certificate | RSA or ECDSA only, by rule (`WebTlsKeyPolicy`), because no browser accepts another | **Forgeable**; depends on browsers |
 | TLS key exchange (console, signer, database, LDAP, SMTP) | Not set by the product; the operating system's TLS library decides | **Unknown**; to be measured |
 | Node to signer mutual TLS | TLS 1.2 or 1.3 with certificates from the signer identity CA | Forgeable if that CA is classical; post-quantum certificates in `SslStream` untested |
-| ACME account signatures | RS256, PS256, ES256, ES384 (`AcmeJwsService`) | **Forgeable**; depends on the JOSE registry and clients |
+| ACME account signatures | RS256, PS256, ES256, ES384; ML-DSA-44/65/87 (RFC 9964) accepted since 0.4.7 (`AcmeJwsService`) | **Forgeable** for every account whose client signs classically, which is nearly all; depends on clients |
 | DPoP and passkeys | ES256 (`DpopProofService`, WebAuthn) | Forgeable; depends on browsers and authenticators |
 | SCEP | RSA only, by the protocol | **Dead**; no fix exists |
 | SSH CA | RSA, ECDSA, Ed25519 (`SshAlgorithms`) | Forgeable; depends on OpenSSH |
@@ -382,7 +382,7 @@ What the RFC fixes:
 
 | # | Item | Waits on |
 |---|---|---|
-| Q4.1 | ACME account keys with ML-DSA | The JOSE algorithm registration and at least one client |
+| Q4.1 | ACME account keys with ML-DSA. **Built 2026-12-06 (server side).** The registration is RFC 9964 (May 2026, was draft-ietf-cose-dilithium). The ACME server accepts `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` account keys as `AKP` JWKs (`kty`, `alg`, `pub`): the JWK's `alg` must equal the header's, `pub` must be exactly the parameter set's length, `priv` is refused; the signature is pure ML-DSA with the empty context (§5), verified with BouncyCastle; the thumbprint hashes `alg`, `kty`, `pub` in that order (§6), checked against the RFC's Appendix A.1 examples. New-account, the lookup of an existing key, key rollover both ways, challenge key authorizations, EAB, deactivation and revocation work with such a key; a `badSignatureAlgorithm` problem now lists the accepted algorithms (RFC 8555 §6.2). PQC Only does not refuse classical account keys. **Clients, searched 2026-12-06:** none of certbot, acme.sh, lego or Caddy is known to sign with ML-DSA (certbot 5.8.0 offers RSA and ECDSA keys); the Rust library instant-acme says it supports ML-DSA-44 account keys with aws-lc-rs. No client has been tried against ModularCA. Google Trust Services accepts ML-DSA account keys in production from the week of 2026-12-07 | ACME clients that sign with ML-DSA |
 | Q4.2 | DPoP with ML-DSA; passkeys with a post-quantum COSE algorithm | Browsers (WebCrypto) and authenticators |
 | Q4.3 | SSH CA with `ssh-mldsa-*` or the composite key type | An OpenSSH release that ships one; the IETF drafts are active |
 | Q4.4 | **SCEP end of life.** Mark SCEP as classical-only in the console and the docs now, refuse it under a post-quantum CA with a clear error (it is refused for non-RSA CAs already), and point devices to EST or CMP | Nothing |

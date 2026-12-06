@@ -207,7 +207,8 @@ public static class WireMapping
     /// Writes a part of the journal's revocations to the wire; <c>present</c> is false for none.
     /// The wire keeps the form it has had since 0.4.5, the minimal one (no leading zero), so a
     /// node of that build reads a later signer as it always did; <see cref="FromWire(Guid, JournaledRevocationsResponse)"/>
-    /// brings it to the stored form.
+    /// brings it to the stored form. The key the answer is for goes in <c>key_id</c>, which a
+    /// node older than 0.4.7 does not read.
     /// </summary>
     public static JournaledRevocationsResponse ToWire(SignerJournaledRevocations? list)
     {
@@ -221,6 +222,7 @@ public static class WireMapping
             CrlNumber = list.CrlNumber ?? 0,
             CrlSeq = list.CrlSeq ?? 0,
             Total = list.Total,
+            KeyId = list.KeyId ?? string.Empty,
         };
         foreach (var e in list.Entries)
             response.Entries.Add(new JournaledRevocation
@@ -234,7 +236,8 @@ public static class WireMapping
     /// <summary>
     /// Reads a part of the journal's revocations from the wire; null when the journal holds none
     /// for the CA. Each serial is brought to the stored form (whole octets): the wire carries
-    /// the minimal form, from a signer of any build.
+    /// the minimal form, from a signer of any build. The key is null from a signer older than
+    /// 0.4.7, which sends none.
     /// </summary>
     public static SignerJournaledRevocations? FromWire(Guid caId, JournaledRevocationsResponse response)
     {
@@ -242,7 +245,71 @@ public static class WireMapping
         return new SignerJournaledRevocations(caId, response.Trusted,
             string.IsNullOrEmpty(response.NotTrustedReason) ? null : response.NotTrustedReason,
             response.CrlKnown ? response.CrlNumber : null, response.CrlKnown ? response.CrlSeq : null, response.Total,
-            response.Entries.Select(e => new SignerJournaledRevocation(Shared.Utils.CertificateUtil.NormalizeSerialForLookup(e.Serial), e.Reason, FromMicros(e.RevokedAtUnixMicros), e.Hold, e.Source, e.SourceNumber, e.SourceSeq)).ToList());
+            response.Entries.Select(e => new SignerJournaledRevocation(Shared.Utils.CertificateUtil.NormalizeSerialForLookup(e.Serial), e.Reason, FromMicros(e.RevokedAtUnixMicros), e.Hold, e.Source, e.SourceNumber, e.SourceSeq)).ToList(),
+            string.IsNullOrEmpty(response.KeyId) ? null : response.KeyId);
+    }
+
+    /// <summary>Writes a query of the journal's certificates to the wire.</summary>
+    public static JournaledCertificatesRequest ToWire(Guid caId, SignerJournaledCertificatesQuery query)
+    {
+        var request = new JournaledCertificatesRequest
+        {
+            CaId = caId.ToString("D"), AfterSeq = query.AfterSeq, AfterHash = query.AfterHash ?? string.Empty, Take = query.Take,
+            Bodies = query.Bodies, BySeq = query.Seqs != null,
+        };
+        if (query.Seqs != null)
+            request.Seqs.AddRange(query.Seqs);
+        return request;
+    }
+
+    /// <summary>Reads a query of the journal's certificates from the wire.</summary>
+    public static SignerJournaledCertificatesQuery FromWire(JournaledCertificatesRequest request)
+        => new(request.AfterSeq, string.IsNullOrEmpty(request.AfterHash) ? null : request.AfterHash, request.Take, request.Bodies,
+            request.BySeq ? request.Seqs.ToList() : null);
+
+    /// <summary>Writes a part of the journal's certificates to the wire; <c>present</c> is false for a signer that keeps no journal.</summary>
+    public static JournaledCertificatesResponse ToWire(SignerJournaledCertificates? list)
+    {
+        if (list == null) return new JournaledCertificatesResponse { Present = false };
+        var response = new JournaledCertificatesResponse
+        {
+            Present = true, Complete = list.Complete, IncompleteReason = list.IncompleteReason ?? string.Empty, Anchored = list.Anchored, Remaining = list.Remaining,
+        };
+        foreach (var e in list.Entries)
+            response.Entries.Add(new JournaledCertificate
+            {
+                Seq = e.Seq, RecordHash = e.RecordHash, RecordedAtUnixMicros = Micros(e.RecordedAtUtc), Vouched = e.Vouched,
+                Serial = e.Serial, NotBeforeUnixMicros = Micros(e.NotBeforeUtc), NotAfterUnixMicros = Micros(e.NotAfterUtc), IsCa = e.IsCa,
+                CaKey = e.CaKey, CaCert = e.CaCert ?? string.Empty,
+                Tbs = e.Tbs == null ? ByteString.Empty : ByteString.CopyFrom(e.Tbs),
+                Signature = e.Signature == null ? ByteString.Empty : ByteString.CopyFrom(e.Signature),
+                Purpose = e.Purpose ?? string.Empty, Protocol = e.Protocol ?? string.Empty, Requester = e.Requester ?? string.Empty,
+                AnswersKnown = e.AnswersKind != null, AnswersKind = e.AnswersKind ?? 0, AnswersId = e.AnswersId ?? string.Empty,
+                ReplacesSerial = e.ReplacesSerial ?? string.Empty, ReplacesCaKey = e.ReplacesCaKey ?? string.Empty,
+                Profile = e.Profile ?? string.Empty, Space = e.Space ?? string.Empty, OwnerKind = e.OwnerKind ?? 0, Owner = e.Owner ?? string.Empty,
+                Template = e.Template ?? string.Empty, Problem = e.Problem ?? string.Empty,
+            });
+        return response;
+    }
+
+    /// <summary>Reads a part of the journal's certificates from the wire; null when the signer keeps no journal.</summary>
+    public static SignerJournaledCertificates? FromWire(Guid caId, JournaledCertificatesResponse response)
+    {
+        if (!response.Present) return null;
+        return new SignerJournaledCertificates(caId, response.Complete, Text(response.IncompleteReason), response.Anchored, response.Remaining,
+            response.Entries.Select(e => new SignerJournaledCertificate(
+                e.Seq, e.RecordHash, FromMicros(e.RecordedAtUnixMicros), e.Vouched,
+                string.IsNullOrEmpty(e.Serial) ? string.Empty : Shared.Utils.CertificateUtil.NormalizeSerialForLookup(e.Serial),
+                FromMicros(e.NotBeforeUnixMicros), FromMicros(e.NotAfterUnixMicros), e.IsCa,
+                e.CaKey, Text(e.CaCert),
+                e.Tbs.IsEmpty ? null : e.Tbs.ToByteArray(), e.Signature.IsEmpty ? null : e.Signature.ToByteArray(),
+                Text(e.Purpose), Text(e.Protocol), Text(e.Requester),
+                e.AnswersKnown ? e.AnswersKind : null, Text(e.AnswersId),
+                Text(e.ReplacesSerial), Text(e.ReplacesCaKey),
+                Text(e.Profile), Text(e.Space), e.OwnerKind == 0 ? null : e.OwnerKind, Text(e.Owner), Text(e.Template),
+                Text(e.Problem))).ToList());
+
+        static string? Text(string value) => string.IsNullOrEmpty(value) ? null : value;
     }
 
     /// <summary>

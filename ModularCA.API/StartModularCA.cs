@@ -74,6 +74,11 @@ catch (ArgumentException ex)
     throw;
 }
 
+// --verify-release and --sign-release: the signature over a release's SHA256SUMS. They read the
+// named files and nothing of an installation, so they run before any configuration is loaded.
+if (ModularCA.API.Startup.ReleaseSignatureCommand.IsNamedIn(args))
+    Environment.Exit(ModularCA.API.Startup.ReleaseSignatureCommand.Run(args, Console.Out, Console.Error));
+
 // --check-ready: the health command of a container (Quadlet HealthCmd=, an exec probe). It runs
 // before the startup logger exists because it is run every few seconds, and writes nothing. With
 // --role signer it checks the local signer (SignerReadinessCheck: a TLS handshake with the
@@ -1385,6 +1390,9 @@ if (!isSetupMode && controlActive)
 // runs it for a CA before that CA's first CRL of this process; the control role also runs it for
 // every CA in the background after start, so the node is ready without waiting for it.
 builder.Services.AddSingleton<ModularCA.Core.Services.Journal.JournalMergeState>();
+// Its certificate half runs first in each pass: a certificate the database lost is written back
+// from the journal's record, so a revocation of it finds its row.
+builder.Services.AddSingleton<ModularCA.Core.Services.Journal.IJournalCertificateMerge, ModularCA.Core.Services.Journal.JournalCertificateMerge>();
 builder.Services.AddSingleton<ModularCA.Core.Services.Journal.IJournalRevocationMerge, ModularCA.Core.Services.Journal.JournalRevocationMerge>();
 if (!isSetupMode && controlActive)
     builder.Services.AddHostedService<ModularCA.Core.Services.Journal.JournalMergeService>();

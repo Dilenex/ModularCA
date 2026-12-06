@@ -463,6 +463,67 @@ public sealed class RevokedSerialServiceTests
         Assert.Equal(CrlReason.CessationOfOperation, Assert.IsType<RevokedStatus>(await OcspStatusAsync(w, LostSerial)).RevocationReason);
     }
 
+    /// <summary>
+    /// After a re-key, a certificate the earlier key signed and the database lost is adopted under
+    /// that key's certificate: revoked in the same step, the CRL regenerated is the earlier key's,
+    /// and the CA counts it as held under any of its keys. One whose bytes were changed verifies
+    /// under no key of the CA and is refused. Once the earlier key is retired, a certificate it
+    /// signed is still adopted as good, and refused with MCA-RES-015 when it is to be revoked: no
+    /// later CRL of that key could list it.
+    /// </summary>
+    [Fact]
+    public async Task A_certificate_of_an_earlier_key_is_adopted_under_that_keys_certificate_and_a_changed_one_is_refused()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        var oldHead = world.Issuing.CertificateId!.Value;
+        var (lostRow, lost) = await world.LeafAsync(world.Issuing, "earlier-adopted");
+        var (lostLaterRow, lostLater) = await world.LeafAsync(world.Issuing, "earlier-adopted-later");
+        var (tamperedRow, tampered) = await world.LeafAsync(world.Issuing, "earlier-tampered");
+        using (var db = world.W.World.OpenDb())
+        {
+            db.SuppressSignerFacts = true;
+            db.Certificates.RemoveRange(db.Certificates.Where(c => c.CertificateId == lostRow.CertificateId || c.CertificateId == lostLaterRow.CertificateId || c.CertificateId == tamperedRow.CertificateId));
+            db.SaveChanges();
+        }
+        await world.StageAsync(world.Issuing);
+        await world.Rekey().ActivateAsync(world.Issuing.Id, "tester");
+        var crls = new RecordingCrls();
+        RevokedSerialService Service()
+        {
+            world.W.Db.ChangeTracker.Clear();
+            return new RevokedSerialService(world.W.Db, crls, NullLogger<RevokedSerialService>.Instance);
+        }
+
+        var result = await Service().AdoptCertificateAsync(world.Issuing.Id, World.Pem(lost), "from the subscriber", RevocationReason.KeyCompromise, null, "admin");
+
+        Assert.True(result.Revoked);
+        using (var db = world.W.World.OpenDb())
+        {
+            var row = db.Certificates.AsNoTracking().Single(c => c.CertificateId == result.Certificate.CertificateId);
+            Assert.Equal((oldHead, lost.IssuerDN.ToString()), (row.IssuerCertificateId!.Value, row.Issuer));
+            Assert.Equal(nameof(RevocationReason.KeyCompromise), row.RevocationReason);
+        }
+        Assert.Equal([oldHead], crls.Generated);
+        Assert.Contains(CertificateUtil.FormatSerialNumber(lost.SerialNumber),
+            await Service().HeldAsync(world.Issuing.Id, [CertificateUtil.FormatSerialNumber(lost.SerialNumber)]));
+
+        // The same certificate with one byte of its subject changed: its signature holds under no key of the CA.
+        var der = tampered.GetEncoded();
+        var at = der.AsSpan().IndexOf("earlier-tampered"u8);
+        der[at] ^= 0x01;
+        var changed = new Org.BouncyCastle.X509.X509Certificate(der);
+        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() =>
+            Service().AdoptCertificateAsync(world.Issuing.Id, World.Pem(changed), "found", null, null, "admin"));
+        Assert.Contains("not signed by the key", refused.Message, StringComparison.Ordinal);
+
+        await world.Retirement().RetireKeyAsync(world.Issuing.Id, 1, null, "tester");
+        var retired = await Assert.ThrowsAsync<ResourceConflictException>(() =>
+            Service().AdoptCertificateAsync(world.Issuing.Id, World.Pem(lostLater), "found", RevocationReason.KeyCompromise, null, "admin"));
+        Assert.Equal(ErrorCodes.CaKeyRetired, retired.Code);
+        var good = await Service().AdoptCertificateAsync(world.Issuing.Id, World.Pem(lostLater), "found", null, null, "admin");
+        Assert.Equal((false, oldHead), (good.Revoked, good.Certificate.IssuerCertificateId!.Value));
+    }
+
     // ── Authorization and step-up at the endpoints ───────────────────────
 
     private const string ControllerName = "ModularCA.API.Controllers.v1.Admin.AdminRevokedSerialController";

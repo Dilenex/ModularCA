@@ -1021,8 +1021,9 @@ public sealed class PostQuantumReadinessService
             [
                 OnCas("scep", "SCEP", "SCEP", "RSA only, by the protocol: a client encrypts its request to the CA certificate with RSA key transport.",
                     "Q4.4", "Nothing: no fix exists. Point devices to EST or CMP."),
-                OnCas("acmeAccountKeys", "ACME", "ACME account keys", "An account signs with RS256, PS256, ES256 or ES384.",
-                    "Q4.1", "The JOSE algorithm registration and at least one client."),
+                OnCas("acmeAccountKeys", "ACME", "ACME account keys",
+                    "Clients sign with RS256, PS256, ES256 or ES384. The server also accepts ML-DSA-44, -65 and -87 account keys (RFC 9964), which few clients can make yet.",
+                    "Q4.1", "ACME clients that sign with ML-DSA."),
                 new ReadinessProtocol
                 {
                     Key = "dpop", Name = "DPoP session binding", ClassicalBecause = "ES256, with a key the browser holds.",

@@ -153,6 +153,10 @@ public static class TextCaseSensitivity
                 + "column, and the catalog refuses two keys that differ only in case, so one "
                 + "casing is ever stored and it is looked up exactly.",
 
+            [new(typeof(PostMigrationStepEntity), nameof(PostMigrationStepEntity.Name))] =
+                "The fixed name of a post-migration step. It is a constant of the build, never "
+                + "typed, and is written and looked up exactly.",
+
             [new(typeof(SettingHistoryEntity), nameof(SettingHistoryEntity.Key))] =
                 "The settings catalog key of the row above, copied from it, under the same rule.",
 

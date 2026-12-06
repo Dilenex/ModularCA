@@ -74,6 +74,13 @@ service Signer {
   // the keystore files with the new key and moves the pin. A signer that predates it answers
   // UNIMPLEMENTED, which the client reports as a refusal saying the signer must be upgraded first.
   rpc DesignateSystemKey (DesignateSystemKeyRequest) returns (DesignateSystemKeyResponse);
+  // Added in 0.4.7. Reads a part of the certificate records the journal holds for a CA, in the
+  // order of the journal, or the records of the sequences named, so that a node whose database
+  // went back in time can write back the certificates it lost. Records the journal does not
+  // vouch for are listed too, each saying so: a certificate proves itself by the CA's signature,
+  // which the node verifies. Nothing is signed or written. A signer that predates it answers
+  // UNIMPLEMENTED, which the client reads as "none".
+  rpc JournaledCertificates (JournaledCertificatesRequest) returns (JournaledCertificatesResponse);
 }
 
 // A reference to a stored key: the certificate id and the keystore name. An SSH CA key has no
@@ -218,14 +225,19 @@ message JournalMissingRevocationsResponse {
   repeated MissingSerial serials = 4;
 }
 
+// key_id (0.4.7): one key of the CA, lower-case hex of the SHA-256 of its SubjectPublicKeyInfo;
+// empty for the CA's current key. A signer older than 0.4.7 does not read it and answers for the
+// current key, with no key_id in its answer.
 message JournaledRevocationsRequest {
   string ca_id = 1;
   int32 skip = 2;
   int32 take = 3;
+  string key_id = 4;
 }
 
-// present is false when the journal holds nothing for the CA. trusted false: no entry, and
-// not_trusted_reason says why.
+// present is false when the journal holds nothing for the CA (or the key asked). trusted false:
+// no entry, and not_trusted_reason says why. key_id (0.4.7): the key the answer is for; empty
+// from an older signer.
 message JournaledRevocationsResponse {
   bool present = 1;
   bool trusted = 2;
@@ -235,6 +247,7 @@ message JournaledRevocationsResponse {
   uint64 crl_seq = 6;
   int32 total = 7;
   repeated JournaledRevocation entries = 8;
+  string key_id = 9;
 }
 
 message JournaledRevocation {
@@ -245,6 +258,63 @@ message JournaledRevocation {
   string source = 5;                // crl | delta | fact
   int64 source_number = 6;
   uint64 source_seq = 7;
+}
+
+// after_seq and after_hash: the list starts after the CA's record with that sequence and hash
+// (lower-case hex); 0 and empty for the start. by_seq: return the records of seqs, with their
+// bodies, in place of a part of the list. bodies: each entry carries tbs and signature.
+message JournaledCertificatesRequest {
+  string ca_id = 1;
+  uint64 after_seq = 2;
+  string after_hash = 3;
+  int32 take = 4;
+  bool bodies = 5;
+  bool by_seq = 6;
+  repeated uint64 seqs = 7;
+}
+
+// present is false from a signer that keeps no journal. complete false: the signer could not
+// read every certificate record at its start, and incomplete_reason says why. anchored false:
+// the record the request starts after is not in this journal; there is no entry.
+message JournaledCertificatesResponse {
+  bool present = 1;
+  bool complete = 2;
+  string incomplete_reason = 3;
+  bool anchored = 4;
+  int32 remaining = 5;
+  repeated JournaledCertificate entries = 6;
+}
+
+// One certificate record. Hashes are lower-case hex; serials upper-case hex in whole octets.
+// answers_known says whether answers_kind and answers_id are set; owner_kind 0 for none.
+// problem is set when the signer could not read the record again; the rest is then empty.
+message JournaledCertificate {
+  uint64 seq = 1;
+  string record_hash = 2;
+  int64 recorded_at_unix_micros = 3;
+  bool vouched = 4;
+  string serial = 5;
+  int64 not_before_unix_micros = 6;
+  int64 not_after_unix_micros = 7;
+  bool is_ca = 8;
+  string ca_key = 9;
+  string ca_cert = 10;
+  bytes tbs = 11;
+  bytes signature = 12;
+  string purpose = 13;
+  string protocol = 14;
+  string requester = 15;
+  bool answers_known = 16;
+  uint64 answers_kind = 17;
+  string answers_id = 18;
+  string replaces_serial = 19;
+  string replaces_ca_key = 20;
+  string profile = 21;
+  string space = 22;
+  uint64 owner_kind = 23;
+  string owner = 24;
+  string template = 25;
+  string problem = 26;
 }
 
 message MissingSerial {

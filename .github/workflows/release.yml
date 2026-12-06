@@ -152,6 +152,28 @@ jobs:
           sha256sum modularca-*-linux-x64.tar.gz modularca-*-win-x64.zip > SHA256SUMS
           cat SHA256SUMS
 
+      # The list is signed with the release key (ML-DSA-65), by the API built for the tests above:
+      # the runner's OpenSSL is older than 3.5 and has no ML-DSA. The key is a secret of this
+      # repository and reaches only this step; the command refuses a key other than the one whose
+      # public half is in packaging/release-signing, and the next line checks the result with that
+      # public half. A tag without the secret fails; a manual run without it publishes unsigned
+      # artifacts to the run and says so.
+      - name: Sign checksums
+        env:
+          MODULARCA_RELEASE_KEY: ${{ secrets.MODULARCA_RELEASE_KEY }}
+        run: |
+          if [ -z "$MODULARCA_RELEASE_KEY" ]; then
+            if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+              echo "::error::MODULARCA_RELEASE_KEY is not set, so the release cannot be signed" >&2
+              exit 1
+            fi
+            echo "::warning::MODULARCA_RELEASE_KEY is not set: this manual run's SHA256SUMS is not signed"
+            exit 0
+          fi
+          api=ModularCA.API/bin/Debug/net10.0/ModularCA.API.dll
+          dotnet "$api" --sign-release dist/SHA256SUMS
+          MODULARCA_RELEASE_KEY= dotnet "$api" --verify-release dist/SHA256SUMS dist/modularca-*-linux-x64.tar.gz dist/modularca-*-win-x64.zip
+
       # Free SLSA build provenance on a public repo: proves these exact bytes came out of this
       # workflow on this commit. Matters more than usual for software people run as a trust root.
       - name: Attest provenance
@@ -187,6 +209,7 @@ jobs:
             dist/modularca-*-linux-x64.tar.gz
             dist/modularca-*-win-x64.zip
             dist/SHA256SUMS
+            dist/SHA256SUMS.sig
 
       # workflow_dispatch has no release to attach to; keep the artifacts on the run so the
       # pipeline can be dry-run and the output inspected.
@@ -199,4 +222,5 @@ jobs:
             dist/modularca-*-linux-x64.tar.gz
             dist/modularca-*-win-x64.zip
             dist/SHA256SUMS
+            dist/SHA256SUMS.sig
           retention-days: 14

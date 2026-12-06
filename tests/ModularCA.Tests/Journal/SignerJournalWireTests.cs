@@ -52,6 +52,62 @@ public class SignerJournalWireTests
             ModularCA.Signer.Wire.WireMapping.FromWire(caId, held)!.Entries.Select(e => e.Serial));
     }
 
+    /// <summary>
+    /// The key a list of journaled revocations is for crosses the wire in <c>key_id</c> both
+    /// ways. An answer without one, as a signer older than 0.4.7 sends, is read as naming no key,
+    /// and a request without one, as an older node sends, asks for the CA's current key.
+    /// </summary>
+    [Fact]
+    public void The_key_of_a_journaled_revocation_list_crosses_the_wire_and_an_older_answer_names_none()
+    {
+        var caId = Guid.NewGuid();
+        var keyId = new string('a', 64);
+        var sent = ModularCA.Signer.Wire.WireMapping.ToWire(new SignerJournaledRevocations(caId, true, null, 4, 9, 0, [], keyId));
+        Assert.Equal(keyId, sent.KeyId);
+        Assert.Equal(keyId, ModularCA.Signer.Wire.WireMapping.FromWire(caId, sent)!.KeyId);
+        Assert.Null(ModularCA.Signer.Wire.WireMapping.FromWire(caId, new ModularCA.Signer.Wire.JournaledRevocationsResponse { Present = true, Trusted = true })!.KeyId);
+        Assert.Equal(string.Empty, ModularCA.Signer.Wire.WireMapping.ToWire(new SignerJournaledRevocations(caId, true, null, null, null, 0, [])).KeyId);
+        Assert.Equal(string.Empty, new ModularCA.Signer.Wire.JournaledRevocationsRequest { CaId = caId.ToString("D") }.KeyId);
+    }
+
+    /// <summary>
+    /// A node asks a remote signer for the revocations of a re-keyed CA's earlier key by its id:
+    /// the answer is that key's own list, from its own CRL, and names it; the CA's list, asked as
+    /// before, is the current key's and names it; a key that is not the CA's is answered as none.
+    /// The merge over the wire restores the revocations of both keys.
+    /// </summary>
+    [Fact]
+    public async Task The_revocations_of_an_earlier_key_cross_the_wire_by_its_id_and_the_merge_restores_both_keys()
+    {
+        await using var bench = new JournalRevocationMergeTests.Bench();
+        var earlier = JournalRevocationMergeTests.AddEarlierGeneration(bench, ModularCA.Shared.Entities.CaKeyGenerationEntity.StateRevocationOnly);
+        var at = new DateTime(DateTime.UtcNow.AddDays(-2).Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        var oldRow = bench.RowUnder(earlier.CertificateId, BigInteger.ValueOf(0x6A01));
+        var newRow = bench.RowUnder(bench.CurrentCertificateId(), BigInteger.ValueOf(0x6B01));
+        bench.SignCrl(60, (BigInteger.ValueOf(0x6B01), Org.BouncyCastle.Asn1.X509.CrlReason.KeyCompromise, at));
+        await bench.Journal.DisposeAsync();
+        JournalRevocationMergeTests.AppendCrl(bench, JournalRevocationMergeTests.EarlierCrl(bench, earlier, 59, earlier.Pair.Private,
+            (BigInteger.ValueOf(0x6A01), Org.BouncyCastle.Asn1.X509.CrlReason.Superseded, at)), vouched: true);
+        await bench.RestartAsync();
+        await using var host = await HostedSigner.StartAsync(TestSigner.Over(bench.World.Keystore, bench.World.DatabaseName, bench.World.Persistence, bench.Journal));
+        using var node = host.Connect();
+
+        var old = (await node.JournaledRevocationsOfKeyAsync(bench.CaId, earlier.KeyId, 0, 10))!;
+        Assert.Equal((earlier.KeyId, true, 59L, 1), (old.KeyId, old.Trusted, old.CrlNumber, old.Total));
+        Assert.Equal("6A01", Assert.Single(old.Entries).Serial);
+        var current = (await node.JournaledRevocationsAsync(bench.CaId, 0, 10))!;
+        Assert.Equal((ModularCA.Core.Helpers.CaKeyRing.KeyIdOf(bench.Ca.Certificate), 60L), (current.KeyId, current.CrlNumber));
+        Assert.Equal("6B01", Assert.Single(current.Entries).Serial);
+        Assert.Null(await node.JournaledRevocationsOfKeyAsync(bench.CaId, new string('0', 64), 0, 10));
+
+        var merge = new ModularCA.Core.Services.Journal.JournalRevocationMerge(bench.Scopes, node, new ModularCA.Core.Services.Journal.JournalMergeState(), bench.Mode,
+            NullLogger<ModularCA.Core.Services.Journal.JournalRevocationMerge>.Instance);
+        var result = await merge.MergeAsync(bench.CaId);
+        Assert.Equal((ModularCA.Core.Services.Journal.JournalMergeState.Done, 2), (result.State, result.Merged));
+        Assert.Equal((true, "Superseded"), (bench.Reload(oldRow).Revoked, bench.Reload(oldRow).RevocationReason));
+        Assert.Equal((true, "KeyCompromise"), (bench.Reload(newRow).Revoked, bench.Reload(newRow).RevocationReason));
+    }
+
     private static X509Certificate IssueLeaf(ISigningService signer, SignerTestKey ca, long serial, IssuanceOrigin? origin)
     {
         var generator = new X509V3CertificateGenerator();
@@ -238,5 +294,58 @@ public class SignerJournalWireTests
         var refused = await Assert.ThrowsAsync<SigningRefusedException>(() => node.RecordFactAsync(RecordType.Disabled,
             new DisabledPayload(DisabledKind.Ca, "ca-7", 99).Encode(), new SigningContext("node", SigningPurpose.JournalFact, null, null)));
         Assert.Equal(SigningRefusalReason.OperationUnsupported, refused.Reason);
+    }
+
+    /// <summary>
+    /// The journal's certificate records cross the wire: in pages after a named record, by
+    /// sequence with their bodies, each with whether the journal vouches for it, and a node on the
+    /// other side of the channel writes back from them the certificates its database lacks.
+    /// </summary>
+    [Fact]
+    public async Task The_journals_certificates_cross_the_wire_and_the_node_restores_from_them()
+    {
+        var world = SignerTestWorld.Create();
+        using var sandbox = new JournalSandbox();
+        await using var journal = new SignerJournal(() => sandbox.Options(), new SignerJournalSettings(sandbox.Home, true, "0.0.0-test", new byte[32]), NullLogger.Instance);
+        await using var host = await HostedSigner.StartAsync(TestSigner.Over(world.Keystore, world.DatabaseName, world.Persistence, journal));
+        using var node = host.Connect();
+        var ca = world["ca-ec"];
+        var issued = new[] { 0x81L, 0x82, 0x83 }.Select(serial => IssueLeaf(node, ca, serial,
+            new IssuanceOrigin(Answers: new IssuanceAnswers(AnswersKind.PendingRequest, Guid.NewGuid().ToString("D")), Protocol: "EST"))).ToList();
+
+        var first = (await node.JournaledCertificatesAsync(ca.CaId!.Value, new SignerJournaledCertificatesQuery(Take: 2)))!;
+        Assert.Equal((true, true, 1), (first.Complete, first.Anchored, first.Remaining));
+        Assert.Equal(new[] { "81", "82" }, first.Entries.Select(e => e.Serial));
+        Assert.All(first.Entries, e =>
+        {
+            Assert.True(e.Vouched);
+            Assert.Null(e.Tbs);
+            Assert.Equal(("EST", AnswersKind.PendingRequest), (e.Protocol, e.AnswersKind!.Value));
+            Assert.Equal(DateTimeKind.Utc, e.RecordedAtUtc.Kind);
+            Assert.Equal(64, e.RecordHash.Length);
+        });
+        var rest = (await node.JournaledCertificatesAsync(ca.CaId.Value, new SignerJournaledCertificatesQuery(first.Entries[^1].Seq, first.Entries[^1].RecordHash, 2)))!;
+        Assert.Equal((true, 0), (rest.Anchored, rest.Remaining));
+        Assert.Equal("83", Assert.Single(rest.Entries).Serial);
+        var bodies = (await node.JournaledCertificatesAsync(ca.CaId.Value, new SignerJournaledCertificatesQuery(Bodies: true, Seqs: [first.Entries[0].Seq])))!;
+        var body = Assert.Single(bodies.Entries);
+        Assert.Equal(issued[0].CertificateStructure.TbsCertificate.GetDerEncoded(), body.Tbs);
+        Assert.Equal(issued[0].GetSignature(), body.Signature);
+        Assert.Empty((await node.JournaledCertificatesAsync(Guid.NewGuid(), new SignerJournaledCertificatesQuery()))!.Entries);
+        // A signer that keeps no journal answers "none", and the node reads it as null.
+        Assert.Null(ModularCA.Signer.Wire.WireMapping.FromWire(ca.CaId.Value, ModularCA.Signer.Wire.WireMapping.ToWire((SignerJournaledCertificates?)null)));
+
+        // The node writes back, over the channel, the three certificates its database never saved.
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped(services, _ => world.OpenDb());
+        var scopes = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(
+            Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services));
+        var merge = new ModularCA.Core.Services.Journal.JournalCertificateMerge(scopes, node, new ModularCA.Core.Services.Journal.JournalMergeState(),
+            new ModularCA.Tests.Modes.FixedModeGate(ModularCA.Shared.Modes.InstanceMode.Full), NullLogger<ModularCA.Core.Services.Journal.JournalCertificateMerge>.Instance) { SettleTime = TimeSpan.Zero };
+        var result = await merge.MergeAsync(ca.CaId.Value);
+        Assert.Equal(3, result.Restored);
+        using var db = world.OpenDb();
+        var restored = db.Certificates.Where(c => c.JournalRestoredAt != null).OrderBy(c => c.SerialNumber).ToList();
+        Assert.Equal(issued.Select(c => c.GetEncoded()), restored.Select(r => r.RawCertificate));
     }
 }

@@ -490,7 +490,50 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         }
         catch (ModularCA.Journal.JournalUnavailableException ex)
         {
-            return new SignerJournaledRevocations(caId, false, ex.Message, null, null, 0, []);
+            return new SignerJournaledRevocations(caId, false, ex.Message, null, null, 0, [], Convert.ToHexStringLower(SHA256.HashData(spki)));
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The key is one of the CA's when the database attributes it to the CA: its current key, a
+    /// key generation of it, or a certificate of its history (<see cref="CaKeyOfIdAsync"/>). A
+    /// journal that cannot be opened is answered as one that is not trusted, with the reason.
+    /// </remarks>
+    public async Task<SignerJournaledRevocations?> JournaledRevocationsOfKeyAsync(Guid caId, string keyId, int skip, int take, CancellationToken cancellationToken = default)
+    {
+        if (_journal == null || string.IsNullOrWhiteSpace(keyId))
+            return null;
+        var spki = await CaKeyOfIdAsync(caId, keyId.Trim().ToLowerInvariant(), cancellationToken);
+        if (spki == null)
+            return null;
+        try
+        {
+            return await _journal.JournaledRevocationsAsync(caId, spki, KeyCodec.PublicKey(spki), skip, take);
+        }
+        catch (ModularCA.Journal.JournalUnavailableException ex)
+        {
+            return new SignerJournaledRevocations(caId, false, ex.Message, null, null, 0, [], keyId.Trim().ToLowerInvariant());
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The CA is the one the journal's records name, whichever of its keys signed them, so a
+    /// certificate signed under a key the CA no longer uses is listed with the rest.
+    /// </remarks>
+    public async Task<SignerJournaledCertificates?> JournaledCertificatesAsync(Guid caId, SignerJournaledCertificatesQuery query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (_journal == null)
+            return null;
+        try
+        {
+            return await _journal.JournaledCertificatesAsync(caId, query);
+        }
+        catch (ModularCA.Journal.JournalUnavailableException ex)
+        {
+            throw new SigningRefusedException(SigningRefusalReason.JournalUnavailable, ex.Message);
         }
     }
 

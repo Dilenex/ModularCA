@@ -83,6 +83,7 @@ public class AdminCertificateController(
     /// <param name="issuedTo">Maximum value for the NotBefore (issued) date.</param>
     /// <param name="page">Page number (1-based). Defaults to 1.</param>
     /// <param name="pageSize">Number of items per page. Defaults to 25, clamped to 1-100.</param>
+    /// <param name="restored">"yes" or "no": certificates the node did, or did not, write back from the signer's journal after the database had lost them.</param>
     /// <returns>A paginated result containing matching certificates and total count metadata.</returns>
     [HttpGet]
     [ProducesResponseType(200)]
@@ -105,7 +106,8 @@ public class AdminCertificateController(
         [FromQuery] DateTime? issuedTo,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25,
-        [FromQuery] string? replaced = null)
+        [FromQuery] string? replaced = null,
+        [FromQuery] string? restored = null)
     {
         await _currentUser.EnsureLoadedAsync();
         if (!_currentUser.IsAuthenticated || _currentUser.User == null)
@@ -201,6 +203,12 @@ public class AdminCertificateController(
         if (issuedTo.HasValue)
             query = query.Where(c => c.NotBefore <= issuedTo.Value);
 
+        var restoredFilter = restored?.Trim().ToLowerInvariant();
+        if (restoredFilter == "yes")
+            query = query.Where(c => c.JournalRestoredAt != null);
+        else if (restoredFilter == "no")
+            query = query.Where(c => c.JournalRestoredAt == null);
+
         var replacedFilter = replaced?.Trim().ToLowerInvariant();
         if (replacedFilter is "yes" or "no")
         {
@@ -290,6 +298,8 @@ public class AdminCertificateController(
                 ExpiryWarningDismissedBy = c.ExpiryWarningDismissedBy,
                 ExpiryWarningAt = c.ExpiryWarningAt,
                 ExpiryAlertAt = c.ExpiryAlertAt,
+                JournalRestoredAt = c.JournalRestoredAt,
+                JournalRestoredSeq = c.JournalRestoredSeq,
             });
         }
 
@@ -455,15 +465,16 @@ public class AdminCertificateController(
 
     /// <summary>
     /// Orders the certificate list by the <c>sort</c> parameter (<c>field</c> / <c>-field</c>):
-    /// notBefore, notAfter, subject, serial, issuer. Default: newest first.
+    /// notBefore, notAfter, subject, serial, issuer. Default: newest first. Every order ends with
+    /// the certificate id, so that rows sharing the sort key (certificates issued in the same
+    /// second, say) keep one order from page to page and none is repeated or skipped.
     /// </summary>
     private static IOrderedQueryable<ModularCA.Shared.Entities.CertificateEntity> ApplySort(
         IQueryable<ModularCA.Shared.Entities.CertificateEntity> query, string? sort)
     {
         var parsed = ModularCA.Core.ListSort.Parse(sort, "notBefore", "notAfter", "subject", "serial", "issuer");
-        if (parsed == null) return query.OrderByDescending(c => c.NotBefore);
-        var (field, desc) = parsed.Value;
-        return field switch
+        var (field, desc) = parsed ?? ("notBefore", true);
+        var ordered = field switch
         {
             "notAfter" => desc ? query.OrderByDescending(c => c.NotAfter) : query.OrderBy(c => c.NotAfter),
             "subject" => desc ? query.OrderByDescending(c => c.SubjectDN) : query.OrderBy(c => c.SubjectDN),
@@ -471,6 +482,7 @@ public class AdminCertificateController(
             "issuer" => desc ? query.OrderByDescending(c => c.Issuer) : query.OrderBy(c => c.Issuer),
             _ => desc ? query.OrderByDescending(c => c.NotBefore) : query.OrderBy(c => c.NotBefore),
         };
+        return ordered.ThenBy(c => c.CertificateId);
     }
 
     /// <summary>
@@ -1278,7 +1290,9 @@ public class AdminCertificateController(
 
         var total = await certIdsQuery.CountAsync();
 
+        // Ordered, so that each page is the next slice of one order and none repeats or skips a certificate.
         var certIds = await certIdsQuery
+            .OrderBy(id => id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

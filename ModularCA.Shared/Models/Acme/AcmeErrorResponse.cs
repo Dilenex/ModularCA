@@ -17,4 +17,12 @@ public class AcmeErrorResponse
     // present-but-null directory `meta`. Same shape, same guard.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AcmeIdentifier? Identifier { get; set; }
+
+    /// <summary>
+    /// The JWS <c>alg</c> values the server accepts, which RFC 8555 §6.2 requires on a
+    /// <c>badSignatureAlgorithm</c> problem. Omitted on every other problem.
+    /// </summary>
+    [JsonPropertyName("algorithms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Algorithms { get; set; }
 }

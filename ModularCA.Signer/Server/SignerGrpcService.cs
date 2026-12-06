@@ -298,14 +298,29 @@ public sealed class SignerGrpcService : Wire.Signer.SignerBase
             return WireMapping.ToWire(await _signer.JournalMissingRevocationsAsync(caId, context.CancellationToken));
         }, "JournalMissingRevocations");
 
-    /// <summary>Reads a part of the revocations the journal holds for a CA; <c>present</c> is false when it holds none.</summary>
+    /// <summary>
+    /// Reads a part of the revocations the journal holds for a CA: for the key <c>key_id</c>
+    /// names, or the CA's current key when it is empty (as a node older than 0.4.7 asks);
+    /// <c>present</c> is false when it holds none.
+    /// </summary>
     public override Task<JournaledRevocationsResponse> JournaledRevocations(JournaledRevocationsRequest request, ServerCallContext context)
         => GuardAsync(async () =>
         {
             if (!Guid.TryParse(request.CaId, out var caId))
                 throw new ArgumentException("ca_id is not an identifier.");
-            return WireMapping.ToWire(await _signer.JournaledRevocationsAsync(caId, request.Skip, request.Take, context.CancellationToken));
+            return WireMapping.ToWire(string.IsNullOrEmpty(request.KeyId)
+                ? await _signer.JournaledRevocationsAsync(caId, request.Skip, request.Take, context.CancellationToken)
+                : await _signer.JournaledRevocationsOfKeyAsync(caId, request.KeyId, request.Skip, request.Take, context.CancellationToken));
         }, "JournaledRevocations");
+
+    /// <summary>Reads a part of the certificate records the journal holds for a CA; <c>present</c> is false when the signer keeps no journal.</summary>
+    public override Task<JournaledCertificatesResponse> JournaledCertificates(JournaledCertificatesRequest request, ServerCallContext context)
+        => GuardAsync(async () =>
+        {
+            if (!Guid.TryParse(request.CaId, out var caId))
+                throw new ArgumentException("ca_id is not an identifier.");
+            return WireMapping.ToWire(await _signer.JournaledCertificatesAsync(caId, WireMapping.FromWire(request), context.CancellationToken));
+        }, "JournaledCertificates");
 
     /// <summary>
     /// Reads the context off the wire and stamps it with the peer's identity: the SPKI pin of

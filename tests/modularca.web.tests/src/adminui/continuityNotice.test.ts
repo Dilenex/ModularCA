@@ -29,6 +29,7 @@ describe('the standing rollback notice', () => {
         expect(continuityTitle('IncarnationChanged')).toBe('Running from an earlier or copied state.');
         expect(continuityTitle('PublishedCrlAhead')).toBe('The database was taken back in time.');
         expect(continuityTitle('IncarnationSourceLost')).toBe('Rollback detection lost its source.');
+        expect(continuityTitle('CertificatesRestoredFromJournal')).toBe('Certificates were restored from the signer’s journal.');
         expect(continuityTitle('SomethingNewer')).toBe('Running from an earlier or copied state.');
     });
 

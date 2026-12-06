@@ -589,6 +589,50 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The key goes in <c>key_id</c>. A signer older than 0.4.7 does not read it and answers for
+    /// the CA's current key, with no key named; the caller takes that answer for the current key
+    /// only. A signer that predates the call answers null, and one that cannot be reached is a
+    /// refusal (<see cref="SigningRefusalReason.SignerUnavailable"/>), as for
+    /// <see cref="JournaledRevocationsAsync"/>.
+    /// </remarks>
+    public async Task<SignerJournaledRevocations?> JournaledRevocationsOfKeyAsync(Guid caId, string keyId, int skip, int take, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await CallAsync(async options =>
+                Wire.WireMapping.FromWire(caId, await _client.JournaledRevocationsAsync(
+                    new Wire.JournaledRevocationsRequest { CaId = caId.ToString("D"), Skip = skip, Take = take, KeyId = keyId ?? string.Empty }, options)),
+                _options.CallTimeout, cancellationToken);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unimplemented)
+        {
+            return null;
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A signer that predates the call answers as one that keeps no journal: null. One that
+    /// cannot be reached is a refusal (<see cref="SigningRefusalReason.SignerUnavailable"/>),
+    /// which the caller tries again.
+    /// </remarks>
+    public async Task<SignerJournaledCertificates?> JournaledCertificatesAsync(Guid caId, SignerJournaledCertificatesQuery query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        try
+        {
+            return await CallAsync(async options =>
+                Wire.WireMapping.FromWire(caId, await _client.JournaledCertificatesAsync(Wire.WireMapping.ToWire(caId, query), options)),
+                _options.CallTimeout, cancellationToken);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unimplemented)
+        {
+            return null;
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<SignerHealth> HealthAsync(CancellationToken cancellationToken = default)
     {
         try

@@ -408,12 +408,16 @@ public class AdminRevokedSerialController(
 
     /// <summary>
     /// Adopts a certificate supplied from outside as a certificate row of the CA, once its issuer
-    /// name is the CA's and its signature verifies under the key of the CA's current certificate.
-    /// The row is marked as adopted, with no profile and no known requester, and can be revoked
-    /// like any other; <c>revokeReason</c> revokes it in the same step. A tombstone recorded for
-    /// its serial becomes the row's revocation and is removed. 400 for a certificate that cannot
-    /// be read, names another issuer, does not verify, or is a CA certificate; 409 when the CA
-    /// already holds that serial. A refusal is audited with <c>success=false</c>.
+    /// name is the CA's and its signature verifies under the key of one of the CA's certificates:
+    /// the current one, or one of its history, such as an earlier key generation after a re-key.
+    /// The row names that certificate as its issuer (<c>issuerCertificateId</c>), so the CRL and
+    /// OCSP of the key that signed it answer for it. The row is marked as adopted, with no profile
+    /// and no known requester, and can be revoked like any other; <c>revokeReason</c> revokes it in
+    /// the same step. A tombstone recorded for its serial becomes the row's revocation and is
+    /// removed. 400 for a certificate that cannot be read, names another issuer, verifies under no
+    /// key of the CA, or is a CA certificate; 409 when the CA already holds that serial, or with
+    /// MCA-RES-015 when it is to be revoked and the key that signed it is retired. A refusal is
+    /// audited with <c>success=false</c>.
     /// </summary>
     [HttpPost("adopted-certificates")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
@@ -441,7 +445,7 @@ public class AdminRevokedSerialController(
         var c = result.Certificate;
         await audit.LogAsync(AuditActionType.CertificateAdopted, currentUser.User.Id, currentUser.User.Username,
             "Certificate", c.CertificateId.ToString(),
-            new { c.SerialNumber, c.SubjectDN, c.NotBefore, c.NotAfter, Note = c.AdoptionNote, result.Revoked, result.FromTombstone },
+            new { c.SerialNumber, c.SubjectDN, c.NotBefore, c.NotAfter, c.IssuerCertificateId, Note = c.AdoptionNote, result.Revoked, result.FromTombstone },
             HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: caId, spaceId: spaceId);
         if (result.Revoked)
         {
@@ -461,6 +465,7 @@ public class AdminRevokedSerialController(
             serialNumber = c.SerialNumber,
             subjectDN = c.SubjectDN,
             notAfter = c.NotAfter,
+            issuerCertificateId = c.IssuerCertificateId,
             revoked = result.Revoked,
             reason = c.RevocationReason,
             fromTombstone = result.FromTombstone,

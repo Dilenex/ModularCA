@@ -294,6 +294,18 @@ export function expiryHandling(cert: { retiredAt?: string | null; expiryWarningD
     return null;
 }
 
+/**
+ * The notice the certificate page shows for a certificate the node wrote back from the signer's
+ * journal after the database had lost it (20 to 40 words).
+ */
+export const RESTORED_FROM_JOURNAL_NOTICE =
+    'This certificate was restored from the signer’s journal after the database lost it. It has no escrowed private key, and it may lack the request, owner or order it was issued for.';
+
+/** Whether the node wrote this certificate back from the signer's journal. */
+export function isRestoredFromJournal(cert: { journalRestoredAt?: string | null }): boolean {
+    return !!cert.journalRestoredAt;
+}
+
 /** The sentence the certificate page shows for a retired certificate or a dismissed warning. */
 export function expiryHandlingNote(cert: { retiredAt?: string | null; retiredBy?: string | null; retiredReason?: string | null;
     expiryWarningDismissedAt?: string | null; expiryWarningDismissedBy?: string | null }): string | null {

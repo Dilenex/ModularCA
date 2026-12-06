@@ -130,19 +130,23 @@ public interface IEffectivePolicyResolver
     Task<EffectivePolicy?> ResolveForCaAsync(Guid caId, CancellationToken cancellationToken = default);
 }
 
-/// <summary>EF implementation of <see cref="IEffectivePolicyResolver"/>.</summary>
+/// <summary>
+/// EF implementation of <see cref="IEffectivePolicyResolver"/>. The instance policy is the one
+/// row bootstrap seeds, read in key order so that the query is deterministic.
+/// </summary>
 public sealed class EffectivePolicyResolver(ModularCADbContext db) : IEffectivePolicyResolver
 {
     /// <inheritdoc />
     public async Task<EffectivePolicy> ResolveAsync(Guid? spaceId, CancellationToken cancellationToken = default)
     {
         if (spaceId is not Guid id)
-            return EffectivePolicy.ForInstance(await db.SecurityPolicies.AsNoTracking().FirstOrDefaultAsync(cancellationToken));
+            return EffectivePolicy.ForInstance(await db.SecurityPolicies.AsNoTracking().OrderBy(p => p.Id).FirstOrDefaultAsync(cancellationToken));
 
         var space = await db.Spaces.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id && !t.IsDeleted, cancellationToken);
         if (space == null)
             return EffectivePolicy.Unknown(id);
         var instanceSince = await db.SecurityPolicies.AsNoTracking()
+            .OrderBy(p => p.Id)
             .Select(p => p.PqcOnlySince)
             .FirstOrDefaultAsync(cancellationToken);
         return EffectivePolicy.ForSpace(space, instanceSince);

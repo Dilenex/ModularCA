@@ -67,8 +67,8 @@ public sealed class PostQuantumProtocolEnrollmentTests(ITestOutputHelper output)
 
     /// <summary>
     /// An order that is ready is finalized with the device's PKCS#10 and the chain is downloaded.
-    /// The account key that signs the ACME requests stays classical (RS256, PS256, ES256 or
-    /// ES384): the JOSE layer is outside this test, which starts at the order.
+    /// The account key that signs the ACME requests is outside this test, which starts at the
+    /// order; ML-DSA account keys are tested in <c>AcmeMlDsaAccountKeyTests</c>.
     /// </summary>
     [Theory]
     [MemberData(nameof(Pq.IssuingCasAndSubjectKeys), MemberType = typeof(Pq))]

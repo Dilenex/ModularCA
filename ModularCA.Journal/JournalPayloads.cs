@@ -141,6 +141,14 @@ public static class JournalKeys
     /// signer admits.
     /// </summary>
     public const ulong AdmittedKeys = 75;
+
+    // Certificates restored from the journal.
+    /// <summary>How many, unsigned.</summary>
+    public const ulong Count = 76;
+    /// <summary>The sequence of the first record a fact concerns, unsigned.</summary>
+    public const ulong FirstSeq = 77;
+    /// <summary>The sequence of the last record a fact concerns, unsigned.</summary>
+    public const ulong LastSeq = 78;
 }
 
 /// <summary>What a <c>KeyOperation</c> record says was done to a key.</summary>
@@ -656,6 +664,32 @@ public sealed record DisabledPayload(ulong Kind, string Id, long Time)
 }
 
 /// <summary>
+/// <c>CertificatesRestored</c> (type 38): the node wrote back into its database certificates of
+/// a CA that its database had lost, from this journal's <c>Certificate</c> records: the CA, how
+/// many, the sequences of the first and the last record restored, and the time.
+/// </summary>
+public sealed record CertificatesRestoredPayload(string Ca, ulong Count, ulong FirstSeq, ulong LastSeq, long Time)
+{
+    /// <summary>The payload's deterministic encoding.</summary>
+    public byte[] Encode() => new CborMapBuilder().Text(JournalKeys.Ca, Ca).Int(JournalKeys.Time, Time)
+        .UInt(JournalKeys.Count, Count).UInt(JournalKeys.FirstSeq, FirstSeq).UInt(JournalKeys.LastSeq, LastSeq).Encode();
+
+    /// <summary>Decodes a <c>CertificatesRestored</c> payload.</summary>
+    /// <exception cref="FormatException">A member is missing, the count is zero, or the first sequence is after the last.</exception>
+    public static CertificatesRestoredPayload Decode(byte[] payload)
+    {
+        var m = CborMap.Decode(payload);
+        var decoded = new CertificatesRestoredPayload(m.RequireText(JournalKeys.Ca), m.RequireUInt(JournalKeys.Count),
+            m.RequireUInt(JournalKeys.FirstSeq), m.RequireUInt(JournalKeys.LastSeq), m.RequireInt(JournalKeys.Time));
+        if (decoded.Count == 0)
+            throw new FormatException("A restore of no certificate is not recorded.");
+        if (decoded.FirstSeq > decoded.LastSeq)
+            throw new FormatException("The first sequence is after the last.");
+        return decoded;
+    }
+}
+
+/// <summary>
 /// <c>KeyOperation</c> (type 48): what the signer did to a CA key. The CA, the key operated on
 /// (<c>caKey</c>), the operation (<see cref="KeyOperationKind"/>), the CA's other key it concerns
 /// when there is one (the key it replaced, or the key that replaces it), the ceremony it ran under,
@@ -715,6 +749,7 @@ public static class NodeFacts
             RecordType.ContinuityEvent => Check(ContinuityEventPayload.Decode(payload)).Encode(),
             RecordType.Disabled => DisabledPayload.Decode(payload).Encode(),
             RecordType.SshRevocationList => Check(SshRevocationListPayload.Decode(payload)).Encode(),
+            RecordType.CertificatesRestored => CertificatesRestoredPayload.Decode(payload).Encode(),
             _ => throw new FormatException($"Record type {RecordType.Name(type)} is not a fact the node asserts."),
         };
     }

@@ -215,6 +215,35 @@ public sealed partial class InProcessSigningService
     }
 
     /// <summary>
+    /// The public key (SubjectPublicKeyInfo) of the key of CA <paramref name="caId"/> that
+    /// <paramref name="keyId"/> names (lower-case hex of its SHA-256): the CA's current key, the
+    /// head of a key generation of the CA with that key, or a certificate of the CA's history
+    /// attributed to it. The key read is the certificate's, and it must hash to
+    /// <paramref name="keyId"/>. Null when no certificate of the CA carries that key.
+    /// </summary>
+    private async Task<byte[]?> CaKeyOfIdAsync(Guid caId, string keyId, CancellationToken cancellationToken)
+    {
+        if (await CaPublicKeyAsync(caId, cancellationToken) is { } current && Names(current))
+            return current;
+        var candidates = new List<Guid>();
+        using (var scope = _scopes.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
+            candidates.AddRange((await ListedGenerationsAsync(db, [caId], cancellationToken)).Where(g => g.KeyId == keyId).Select(g => g.HeadCertificateId));
+            candidates.AddRange(await db.CaCertificates.AsNoTracking()
+                .Where(c => c.CertificateAuthorityId == caId && c.KeyId == keyId)
+                .Select(c => c.CertificateId)
+                .ToListAsync(cancellationToken));
+        }
+        foreach (var head in candidates.Distinct())
+            if (await HeadPublicKeyAsync(head, cancellationToken) is { } spki && Names(spki))
+                return spki;
+        return null;
+
+        bool Names(byte[] spki) => Convert.ToHexStringLower(SHA256.HashData(spki)) == keyId;
+    }
+
+    /// <summary>
     /// The policy over a key's state, after the policy over its kind: an active key (or one no
     /// generation records) as before; a revocation-only CA key signs CRLs, OCSP answers and, under
     /// <see cref="SigningPurpose.Certificate"/>, what <see cref="JudgeCertificate"/> allows it (its

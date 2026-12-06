@@ -8,6 +8,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\packaging\release-signing\modularca-release-2026.pub.pem" LogicalName="ModularCA.ReleaseSigning.PublicKey" Link="ReleaseSigning\modularca-release-2026.pub.pem" />
+  </ItemGroup>
+
+  <ItemGroup>
 <PackageReference Include="FluentValidation.DependencyInjectionExtensions" Version="12.2.0" />
 	<PackageReference Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="10.0.15" />
 	<PackageReference Include="Microsoft.AspNetCore.DataProtection.StackExchangeRedis" Version="10.0.15" />

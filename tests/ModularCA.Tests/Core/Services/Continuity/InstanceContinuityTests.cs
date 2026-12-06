@@ -379,10 +379,11 @@ public sealed class InstanceContinuityTests
 
     // ── The standing notice: /health/ready and the acknowledgement ───────
 
-    private static async Task<JsonElement> HealthAsync(ModularCADbContext db, object? state = null)
+    private static async Task<JsonElement> HealthAsync(ModularCADbContext db, object? state = null, ModularCA.Core.Services.Journal.JournalMergeState? merge = null)
     {
         state ??= Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.Startup.ContinuityStartState"))!;
-        var check = (IHealthCheck)Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.HealthChecks.ContinuityHealthCheck"), db, state)!;
+        var type = ApiAssembly.TypeNamed("ModularCA.API.HealthChecks.ContinuityHealthCheck");
+        var check = (IHealthCheck)(merge == null ? Activator.CreateInstance(type, db, state) : Activator.CreateInstance(type, db, state, merge))!;
         var result = await check.CheckHealthAsync(new HealthCheckContext());
         // Never a reason to stop serving: the instance came back and must stay in rotation.
         Assert.Equal(HealthStatus.Healthy, result.Status);
@@ -432,6 +433,32 @@ public sealed class InstanceContinuityTests
             StatusCodeResult s => s.StatusCode,
             _ => 0,
         };
+    }
+
+    /// <summary>
+    /// The journal merge records its notice in the background after the start; the health check
+    /// counts it as recorded at this start, as it counts the start's own events. It said
+    /// <c>recordedAtThisStart: false</c> for a merge notice recorded seconds into the same start.
+    /// </summary>
+    [Fact]
+    public async Task A_notice_the_journal_merge_recorded_in_this_process_counts_as_recorded_at_this_start()
+    {
+        var w = new World();
+        await w.Start(A);
+        var notice = new InstanceContinuityEventEntity { Kind = ContinuityEventKind.RevocationsMergedFromJournal, DetectedAt = Now.UtcDateTime, DetailsJson = "{}" };
+        w.Db.InstanceContinuityEvents.Add(notice);
+        await w.Db.SaveChangesAsync();
+        var merge = new ModularCA.Core.Services.Journal.JournalMergeState();
+
+        var elsewhere = await HealthAsync(w.Db, merge: merge);
+        Assert.False(Assert.Single(elsewhere.GetProperty("events").EnumerateArray()).GetProperty("recordedAtThisStart").GetBoolean());
+        Assert.Equal(1, elsewhere.GetProperty("eventsFromEarlierStarts").GetInt32());
+
+        merge.EventRecorded(notice.Id);
+        var here = await HealthAsync(w.Db, merge: merge);
+        Assert.True(Assert.Single(here.GetProperty("events").EnumerateArray()).GetProperty("recordedAtThisStart").GetBoolean());
+        Assert.Equal(1, here.GetProperty("eventsFromThisStart").GetInt32());
+        Assert.Equal(0, here.GetProperty("eventsFromEarlierStarts").GetInt32());
     }
 
     /// <summary>

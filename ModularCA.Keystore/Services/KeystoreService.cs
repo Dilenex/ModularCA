@@ -1999,14 +1999,15 @@ public partial class KeystoreService : IDisposable
     /// 1 GiB ceiling (<see cref="ModularCA.Shared.Utils.KeystoreScryptPolicy.MaxMemoryBytes"/>),
     /// saved before the ceiling existed, is still used, with a warning: the ceiling refuses
     /// setting such a cost, and lowering an install's chosen cost behind its back is not this
-    /// method's call.
+    /// method's call. The policy is the one row bootstrap seeds, read in key order so that the
+    /// query is deterministic (EF warns of a <c>FirstOrDefault</c> without filter or order).
     /// </summary>
     private static void ApplySecurityPolicyScrypt(KeystoreService service, ModularCADbContext db)
     {
         ModularCA.Shared.Entities.SecurityPolicyEntity? policy;
         try
         {
-            policy = db.SecurityPolicies.AsNoTracking().FirstOrDefault();
+            policy = db.SecurityPolicies.AsNoTracking().OrderBy(p => p.Id).FirstOrDefault();
         }
         catch
         {

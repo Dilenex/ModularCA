@@ -1230,9 +1230,9 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         }
 
         // Build the CertRepMessage body
-        // Include the CA cert so the client can build the chain
+        // caPubs carries the CA's certificate, not that of a dedicated CMP signer.
         var caCertBc = Org.BouncyCastle.Asn1.X509.X509CertificateStructure.GetInstance(
-            Asn1Object.FromByteArray(caCert.GetEncoded()));
+            Asn1Object.FromByteArray(SelectRequestVerificationCert(caCert, reqCtx.SignerIssuerCert).GetEncoded()));
         var caPkiCert = new CmpCertificate(caCertBc);
 
         var certRepMessage = new CertRepMessage(
@@ -1660,6 +1660,8 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         }
 
         var revDetails = revReqContent.ToRevDetailsArray();
+        // With a dedicated CMP signer, caCert is the signer; what is revoked was issued by the CA.
+        var issuingCaSubject = SelectRequestVerificationCert(caCert, reqCtx.SignerIssuerCert).SubjectDN.ToString();
 
         if (revDetails.Length == 0)
         {
@@ -1709,8 +1711,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
                 // fallback was a substring match and matched any superstring).
                 if (!string.IsNullOrEmpty(issuerName))
                 {
-                    var caSubject = caCert.SubjectDN.ToString();
-                    if (!DnEquals(issuerName, caSubject))
+                    if (!DnEquals(issuerName, issuingCaSubject))
                     {
                         statusList.Add(new PkiStatusInfo(
                             StatusRejection,
@@ -1728,7 +1729,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
                 // skipped the check entirely and became revocable by ANY CMP-enabled CA. The
                 // preceding check reads the issuer out of the request, which the caller
                 // controls and can simply omit, so this is the only guard that can be trusted.
-                if (!IsRevocableByCa(certEntity.Issuer, caCert.SubjectDN.ToString()))
+                if (!IsRevocableByCa(certEntity.Issuer, issuingCaSubject))
                 {
                     statusList.Add(new PkiStatusInfo(
                         StatusRejection,

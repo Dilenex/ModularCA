@@ -150,6 +150,9 @@ public sealed class JournalVerifyOptions
     /// <summary>Called with each record once it has been checked, and the segment it is in, in order.</summary>
     public Action<SegmentFile, JournalRecord>? OnRecord { get; init; }
 
+    /// <summary>As <see cref="OnRecord"/>, with the offset of the record in its segment, for a reader that comes back to it.</summary>
+    public Action<SegmentFile, JournalRecord, long>? OnRecordAt { get; init; }
+
     /// <summary>Called as the reading goes on with the bytes of whole records read so far and the bytes of all the segments.</summary>
     public Action<long, long>? Progress { get; init; }
 }
@@ -269,6 +272,7 @@ public static class JournalVerifier
                     if (fault == null)
                     {
                         _options.OnRecord?.Invoke(file, record);
+                        _options.OnRecordAt?.Invoke(file, record, offset);
                         // Said about every megabyte: often enough to be watched, seldom enough to cost nothing.
                         if (_options.Progress != null && offset - reported >= 1 << 20)
                         {

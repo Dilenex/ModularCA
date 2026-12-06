@@ -81,7 +81,7 @@ public class CmpProtectionHardeningTests
     /// lax CA's row is written first, which is the row the old label-blind lookup read for the
     /// label-less route.
     /// </summary>
-    private static Harness Build()
+    private static Harness Build(bool laxCmpSigner = false)
     {
         var databaseName = $"cmp-{Guid.NewGuid():N}";
         var db = InMemoryDbContextFactory.Create(databaseName);
@@ -128,6 +128,29 @@ public class CmpProtectionHardeningTests
         var strict = AddCa("strict", isDefault: true, requireSignature: true);
 
         var keystore = new TestKeystore(materials.Select(m => m.AsSigner()).ToArray());
+        if (laxCmpSigner)
+        {
+            // A dedicated CMP signer of the lax CA: its responses are signed with this, not the CA.
+            var signerKey = TestCaMaterial.CreateCa("CN=unused");
+            var signerCertificate = materials[0].Issue(Org.BouncyCastle.Math.BigInteger.ValueOf(9001), "CN=lax CMP CA CMP Signer, O=ModularCA", signerKey.Certificate.GetPublicKey());
+            var laxRow = db.CertificateAuthorities.Single(c => c.Id == lax);
+            var signerId = Guid.NewGuid();
+            db.Certificates.Add(new CertificateEntity
+            {
+                CertificateId = signerId,
+                SerialNumber = CertificateUtil.FormatSerialNumber(signerCertificate.SerialNumber),
+                SubjectDN = signerCertificate.SubjectDN.ToString(),
+                Issuer = materials[0].SubjectDn,
+                IssuerCertificateId = laxRow.CertificateId,
+                Pem = CertificateUtil.ConvertDerToPem(signerCertificate.GetEncoded(), "CERTIFICATE"),
+                RawCertificate = signerCertificate.GetEncoded(),
+                NotBefore = signerCertificate.NotBefore,
+                NotAfter = signerCertificate.NotAfter,
+            });
+            laxRow.CmpSigningCertificateId = signerId;
+            db.SaveChanges();
+            keystore.RegisterSigner(signerCertificate, signerKey.AsSigner().Handle);
+        }
         var audit = new RecordingAudit();
         var signer = TestSigner.Over(keystore, databaseName);
         var service = new CmpService(db, keystore,
@@ -288,11 +311,15 @@ public class CmpProtectionHardeningTests
     /// <summary>
     /// A revocation the caller may not make is refused with notAuthorized (bit 23). It went out as
     /// bit 6, which RFC 4210 names wrongAuthority. The refusal is audited as <c>RRRejected</c>.
+    /// Under a CA with a dedicated CMP signer the request gets as far: the certificate is the
+    /// CA's own, not "another CA's" because the signer's subject is not the CA's.
     /// </summary>
-    [Fact]
-    public async Task An_unauthorised_revocation_carries_not_authorized_on_the_wire()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_unauthorised_revocation_carries_not_authorized_on_the_wire(bool dedicatedCmpSigner)
     {
-        var h = Build();
+        var h = Build(dedicatedCmpSigner);
         var laxCa = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.LaxCaId);
         var tokens = new EnrollmentTokenService(h.Db, h.Signer);
         var (_, secret) = await tokens.GenerateCmpSharedSecretAsync(

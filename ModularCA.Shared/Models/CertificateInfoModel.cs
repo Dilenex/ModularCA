@@ -105,6 +105,19 @@ namespace ModularCA.Shared.Models
         /// <summary>Why it was adopted, as the administrator wrote it.</summary>
         public string? AdoptionNote { get; set; }
 
+        /// <summary>
+        /// When the node wrote the certificate back from the signer's journal after the database
+        /// had lost it, or null. Such a certificate has no escrowed private key and may lack its
+        /// request. Filled by the certificate list and detail reads only.
+        /// </summary>
+        public DateTime? JournalRestoredAt { get; set; }
+
+        /// <summary>The sequence of the journal record it was rebuilt from.</summary>
+        public long? JournalRestoredSeq { get; set; }
+
+        /// <summary>What the restore took from the record and what it could not.</summary>
+        public string? JournalRestoreNote { get; set; }
+
         /// <summary>When its expiry warning was dismissed, or null. Filled by the certificate list and detail reads only.</summary>
         public DateTime? ExpiryWarningDismissedAt { get; set; }
 

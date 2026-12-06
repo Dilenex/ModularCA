@@ -158,7 +158,7 @@ internal static class CertificateLifecycleScenarios
         int page = 1, int pageSize = 100)
     {
         var result = await (Task<IActionResult>)controller.GetType().GetMethod("ListCertificates")!.Invoke(controller,
-            [null, null, null, null, null, null, null, status, null, null, null, null, null, null, page, pageSize, replaced])!;
+            [null, null, null, null, null, null, null, status, null, null, null, null, null, null, page, pageSize, replaced, null])!;
         var value = Assert.IsType<OkObjectResult>(result).Value!;
         var total = (int)value.GetType().GetProperty("total")!.GetValue(value)!;
         var items = ((IEnumerable<CertificateInfoModel>)value.GetType().GetProperty("items")!.GetValue(value)!).ToList();

@@ -226,6 +226,9 @@ public partial class ModularCADbContext : DbContext
     /// <summary>The keys each CA has had, one row per key (<c>docs/plans/ca-rekey-design.md</c>, section 1.2).</summary>
     public DbSet<CaKeyGenerationEntity> CaKeyGenerations { get; set; }
 
+    /// <summary>The once-only steps that followed a migration and have completed; see <see cref="PostMigrationSteps"/>.</summary>
+    public DbSet<PostMigrationStepEntity> PostMigrationStepRecords { get; set; }
+
     /// <summary>The incarnation this database last saw; one row. See <c>docs/architecture/rollback-continuity.md</c>.</summary>
     public DbSet<InstanceIncarnationEntity> InstanceIncarnation { get; set; }
 

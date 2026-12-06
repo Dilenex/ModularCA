@@ -33,7 +33,7 @@ namespace ModularCA.Tests.Journal;
 public class JournalRevocationMergeTests
 {
     /// <summary>A node's database, a signer with its journal, and the merge between them.</summary>
-    private sealed class Bench : IAsyncDisposable
+    internal sealed class Bench : IAsyncDisposable
     {
         public SignerTestWorld World { get; } = SignerTestWorld.Create();
         public JournalSandbox Sandbox { get; } = new();
@@ -134,11 +134,37 @@ public class JournalRevocationMergeTests
 
         private byte[] CaKeyHash => SHA256.HashData(Org.BouncyCastle.X509.SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(Ca.PublicKey).GetDerEncoded());
 
-        /// <summary>A revocation the node records with the signer, as its queue does after the revocation is saved.</summary>
-        public Task<ulong> RevokedFact(BigInteger serial, int reason, DateTime at, ulong form = RevocationForm.Revoked)
+        /// <summary>
+        /// A revocation the node records with the signer, as its queue does after the revocation is
+        /// saved; filed under <paramref name="caKey"/> (the SHA-256 of the issuing key), the CA's
+        /// current key when null.
+        /// </summary>
+        public Task<ulong> RevokedFact(BigInteger serial, int reason, DateTime at, ulong form = RevocationForm.Revoked, byte[]? caKey = null)
             => Signer.RecordFactAsync(RecordType.Revocation,
-                new RevocationPayload(serial.ToByteArrayUnsigned(), CaKeyHash, CaId.ToString("D"), (ulong)reason, JournalFormat.ToMicros(at), true, form).Encode(),
+                new RevocationPayload(serial.ToByteArrayUnsigned(), caKey ?? CaKeyHash, CaId.ToString("D"), (ulong)reason, JournalFormat.ToMicros(at), true, form).Encode(),
                 new SigningContext("node", SigningPurpose.JournalFact, null, null));
+
+        /// <summary>A certificate row issued under CA certificate <paramref name="issuerCertificateId"/>, as issuance leaves it: not revoked.</summary>
+        public CertificateEntity RowUnder(Guid issuerCertificateId, BigInteger serial)
+        {
+            using var db = Db();
+            var row = new CertificateEntity
+            {
+                CertificateId = Guid.NewGuid(), SerialNumber = CertificateUtil.FormatSerialNumber(serial), SubjectDN = $"CN=row-{serial.ToString(16)}",
+                Issuer = IssuerDn, IssuerCertificateId = issuerCertificateId, Pem = "x", RawCertificate = [],
+                NotBefore = DateTime.UtcNow.AddDays(-30), NotAfter = DateTime.UtcNow.AddDays(30),
+            };
+            db.Certificates.Add(row);
+            db.SaveChanges();
+            return row;
+        }
+
+        /// <summary>The CA row's current certificate.</summary>
+        public Guid CurrentCertificateId()
+        {
+            using var db = Db();
+            return db.CertificateAuthorities.AsNoTracking().Single(c => c.Id == CaId).CertificateId!.Value;
+        }
 
         /// <summary>A released hold the node records with the signer.</summary>
         public Task<ulong> ReleasedFact(BigInteger serial)
@@ -244,6 +270,8 @@ public class JournalRevocationMergeTests
         Assert.Equal(7, summary.GetProperty("JournaledCrlNumber").GetInt64());
         var notice = Assert.Single(bench.Notices());
         Assert.Null(notice.AcknowledgedAt);
+        // Recorded by this process since it started: /health/ready says recordedAtThisStart.
+        Assert.True(bench.State.RecordedEvent(notice.Id));
         var sentence = InstanceContinuity.MessageFor(notice);
         Assert.StartsWith("4 revocation(s) were restored from the signer's journal for CA ", sentence, StringComparison.Ordinal);
         Assert.Contains("after the database went back in time", sentence, StringComparison.Ordinal);
@@ -974,6 +1002,256 @@ public class JournalRevocationMergeTests
         var summary = Assert.Single(bench.Audits(AuditActionType.JournalRevocationMergeCompleted)).Details;
         Assert.Equal((batch ? "batch" : "individual", batch ? 1 : 0, 3),
             (summary.GetProperty("AuditForm").GetString(), summary.GetProperty("BatchRecords").GetInt32(), summary.GetProperty("IndividualAuditLimit").GetInt32()));
+    }
+
+    // ── Earlier key generations ─────────────────────────────────────────
+
+    /// <summary>An earlier key of the bench's CA: its pair, its CA certificate and row, and the journal's name for it (SHA-256 of its SubjectPublicKeyInfo).</summary>
+    internal sealed record EarlierKey(Org.BouncyCastle.Crypto.AsymmetricCipherKeyPair Pair, X509Certificate Certificate, Guid CertificateId, string KeyId, byte[] KeyHash);
+
+    /// <summary>
+    /// Gives the bench's CA an earlier key, as a re-key leaves it: another key under the same
+    /// name, its certificate in the CA's history, generation 1 over it in <paramref name="state"/>,
+    /// and generation 2, active, over the CA's current key.
+    /// </summary>
+    internal static EarlierKey AddEarlierGeneration(Bench bench, string state)
+    {
+        var pair = KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256");
+        var subject = bench.Ca.Certificate.SubjectDN;
+        var generator = new X509V3CertificateGenerator();
+        generator.SetSerialNumber(BigInteger.ValueOf(0x7E01));
+        generator.SetIssuerDN(subject);
+        generator.SetSubjectDN(subject);
+        generator.SetNotBefore(DateTime.UtcNow.AddYears(-2));
+        generator.SetNotAfter(DateTime.UtcNow.AddYears(3));
+        generator.SetPublicKey(pair.Public);
+        generator.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(true));
+        var certificate = generator.Generate(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256WITHECDSA", pair.Private));
+        var keyHash = SHA256.HashData(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(pair.Public).GetDerEncoded());
+        var keyId = Convert.ToHexStringLower(keyHash);
+        var id = Guid.NewGuid();
+        var currentId = bench.CurrentCertificateId();
+        using var db = bench.Db();
+        db.Certificates.Add(new CertificateEntity
+        {
+            CertificateId = id, SerialNumber = CertificateUtil.FormatSerialNumber(certificate.SerialNumber), SubjectDN = subject.ToString(),
+            Issuer = subject.ToString(), IsCA = true, Pem = CertificateUtil.ConvertDerToPem(certificate.GetEncoded(), "CERTIFICATE"), RawCertificate = certificate.GetEncoded(),
+            NotBefore = certificate.NotBefore.ToUniversalTime(), NotAfter = certificate.NotAfter.ToUniversalTime(),
+        });
+        db.CaCertificates.Add(new CaCertificateEntity
+        {
+            CertificateAuthorityId = bench.CaId, CertificateId = id, KeyId = keyId, Kind = CaCertificateEntity.KindPrimary,
+            ActivatedAt = DateTime.UtcNow.AddYears(-2), SupersededAt = DateTime.UtcNow.AddDays(-10),
+        });
+        db.CaKeyGenerations.Add(new CaKeyGenerationEntity
+        {
+            CertificateAuthorityId = bench.CaId, Generation = 1, KeyId = keyId, KeyAlgorithm = "ECDSA P-256", State = state, HeadCertificateId = id,
+            ActivatedAt = DateTime.UtcNow.AddYears(-2), SupersededAt = DateTime.UtcNow.AddDays(-10),
+            RetiredAt = state == CaKeyGenerationEntity.StateRetired ? DateTime.UtcNow.AddDays(-1) : null,
+        });
+        db.CaKeyGenerations.Add(new CaKeyGenerationEntity
+        {
+            CertificateAuthorityId = bench.CaId, Generation = 2, KeyId = Convert.ToHexStringLower(SHA256.HashData(Spki(bench))), KeyAlgorithm = "ECDSA P-256",
+            State = CaKeyGenerationEntity.StateActive, HeadCertificateId = currentId, ActivatedAt = DateTime.UtcNow.AddDays(-10),
+        });
+        db.SaveChanges();
+        return new EarlierKey(pair, certificate, id, keyId, keyHash);
+    }
+
+    /// <summary>
+    /// A CRL record of the earlier key as the signer writes one, its to-be-signed CRL signed with
+    /// <paramref name="signingKey"/> (the earlier key's own, unless a test wants another).
+    /// </summary>
+    internal static CrlPayload EarlierCrl(Bench bench, EarlierKey key, long number, Org.BouncyCastle.Crypto.AsymmetricKeyParameter signingKey,
+        params (BigInteger Serial, int Reason, DateTime At)[] entries)
+    {
+        var at = DateTime.UtcNow;
+        var generator = new X509V2CrlGenerator();
+        generator.SetIssuerDN(bench.Ca.Certificate.SubjectDN);
+        generator.SetThisUpdate(at);
+        generator.SetNextUpdate(at.AddHours(6));
+        foreach (var (serial, reason, when) in entries)
+            generator.AddCrlEntry(serial, when, reason);
+        generator.AddExtension(X509Extensions.CrlNumber, false, new DerInteger(BigInteger.ValueOf(number)));
+        var crl = generator.Generate(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256WITHECDSA", signingKey));
+        return new CrlPayload(bench.CaId.ToString("D"), key.KeyHash, SHA256.HashData(key.Certificate.GetEncoded()), null, "0.0.0-test",
+            (ulong)number, JournalFormat.ToMicros(at), null, crl.GetSignature(), crl.GetTbsCertList(), null, null, false);
+    }
+
+    /// <summary>
+    /// Appends to the stopped journal a segment holding <paramref name="crl"/>; with
+    /// <paramref name="vouched"/> a checkpoint of the journal's own checkpoint key follows it, as
+    /// the signer that signed it would have written.
+    /// </summary>
+    internal static void AppendCrl(Bench bench, CrlPayload crl, bool vouched)
+        => JournalGenesisAndProgressTests.AppendSegment(bench.Sandbox, g => g, (_, _) =>
+        {
+            var list = new List<(ushort, byte, Func<ulong, byte[], byte[]>)> { (RecordType.Crl, 0, (_, _) => crl.Encode()) };
+            if (vouched)
+                list.Add((RecordType.Checkpoint, 0, (seq, prev) => new CheckpointPayload(JournalSignatures.KeyHash(bench.Sandbox.CheckpointKey.PublicKey),
+                    bench.Sandbox.CheckpointKey.Algorithm, bench.Sandbox.CheckpointKey.Sign(JournalSignatures.CheckpointMessage(bench.Sandbox.InstanceId, seq, prev))).Encode()));
+            return list;
+        });
+
+    /// <summary>
+    /// After a re-key, the earlier key signs the CRLs of what it issued and the node files each
+    /// revocation under the key that issued the certificate. A database taken back gets back the
+    /// revocations of both keys: the earlier key's CRL and the facts after it, held to the earlier
+    /// key's own signature, and the current key's; a serial of the earlier key the database no
+    /// longer holds is recorded under the earlier key's certificate, so that key's CRL lists it. A
+    /// retired key's last CRL counts as any other: the database is told what was revoked. Each
+    /// audit row names the key generation; the summary and the notice list both generations; a
+    /// second pass makes nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(CaKeyGenerationEntity.StateRevocationOnly)]
+    [InlineData(CaKeyGenerationEntity.StateRetired)]
+    public async Task After_a_rekey_the_revocations_of_every_key_generation_are_restored_each_under_its_own_key(string earlierState)
+    {
+        await using var bench = new Bench();
+        var earlier = AddEarlierGeneration(bench, earlierState);
+        var currentId = bench.CurrentCertificateId();
+        var oldOnCrl = bench.RowUnder(earlier.CertificateId, S(0x5A01));
+        var oldByFact = bench.RowUnder(earlier.CertificateId, S(0x5A02));
+        var newOnCrl = bench.RowUnder(currentId, S(0x5B01));
+
+        // What the signer signed and recorded before the database went back: the current key's CRL,
+        // the earlier key's CRL (with a serial the database no longer has a row for), and a
+        // revocation of the earlier key's certificate recorded after that CRL.
+        bench.SignCrl(20, (S(0x5B01), CrlReason.KeyCompromise, T0));
+        await bench.Journal.DisposeAsync();
+        AppendCrl(bench, EarlierCrl(bench, earlier, 19, earlier.Pair.Private,
+            (S(0x5A01), CrlReason.KeyCompromise, T0.AddHours(1)), (S(0x5A09), CrlReason.CessationOfOperation, T0.AddHours(2))), vouched: true);
+        await bench.RestartAsync();
+        await bench.RevokedFact(S(0x5A02), CrlReason.Superseded, T0.AddHours(3), caKey: earlier.KeyHash);
+        await bench.RestartAsync();
+
+        var result = await bench.Merge.MergeAsync(bench.CaId);
+
+        Assert.Equal((JournalMergeState.Done, 4), (result.State, result.Merged));
+        Assert.Equal((true, "KeyCompromise", (DateTime?)T0.AddHours(1)), (bench.Reload(oldOnCrl).Revoked, bench.Reload(oldOnCrl).RevocationReason, bench.Reload(oldOnCrl).RevocationDate));
+        Assert.Equal((true, "Superseded", (DateTime?)T0.AddHours(3)), (bench.Reload(oldByFact).Revoked, bench.Reload(oldByFact).RevocationReason, bench.Reload(oldByFact).RevocationDate));
+        Assert.Equal((true, "KeyCompromise", (DateTime?)T0), (bench.Reload(newOnCrl).Revoked, bench.Reload(newOnCrl).RevocationReason, bench.Reload(newOnCrl).RevocationDate));
+        var tombstone = Assert.Single(bench.Tombstones());
+        Assert.Equal(("5A09", "CessationOfOperation", earlier.CertificateId), (tombstone.SerialNumber, tombstone.RevocationReason, tombstone.CaCertificateId));
+        Assert.Contains("CRL number 19", tombstone.Note, StringComparison.Ordinal);
+
+        // Each audit row names the generation and key it came from.
+        var audits = bench.Audits(AuditActionType.RevocationMergedFromJournal);
+        Assert.Equal(4, audits.Count);
+        var fromOld = audits.Single(a => a.Details.GetProperty("SerialNumber").GetString() == "5A01").Details;
+        Assert.Equal((1, earlier.KeyId, 19L), (fromOld.GetProperty("Generation").GetInt32(), fromOld.GetProperty("SpkiSha256").GetString(), fromOld.GetProperty("JournaledCrlNumber").GetInt64()));
+        var fromNew = audits.Single(a => a.Details.GetProperty("SerialNumber").GetString() == "5B01").Details;
+        Assert.Equal((2, 20L), (fromNew.GetProperty("Generation").GetInt32(), fromNew.GetProperty("JournaledCrlNumber").GetInt64()));
+        // The summary keeps the current key's CRL as the one it names, and lists every generation asked.
+        var summary = Assert.Single(bench.Audits(AuditActionType.JournalRevocationMergeCompleted)).Details;
+        Assert.Equal((4, 20L), (summary.GetProperty("Merged").GetInt32(), summary.GetProperty("JournaledCrlNumber").GetInt64()));
+        var generations = summary.GetProperty("Generations").EnumerateArray().ToList();
+        Assert.Equal(new[] { 2, 1 }, generations.Select(g => g.GetProperty("Generation").GetInt32()));
+        Assert.Equal(new[] { 1, 3 }, generations.Select(g => g.GetProperty("Merged").GetInt32()));
+        Assert.Equal(earlierState, generations[1].GetProperty("State").GetString());
+        // As the audit trail stores them: nothing of the generation or its key is blanked.
+        foreach (var action in new[] { AuditActionType.JournalRevocationMergeCompleted, AuditActionType.RevocationMergedFromJournal })
+            Assert.DoesNotContain("***", ModularCA.Core.Services.AuditJsonScrubber.SerializeAndScrub(bench.Audit.Entries.First(e => e.Action == action).Details)!, StringComparison.Ordinal);
+        using (var notice = JsonDocument.Parse(Assert.Single(bench.Notices()).DetailsJson!))
+            Assert.Equal(2, notice.RootElement.GetProperty("generations").GetArrayLength());
+
+        // The next pass finds nothing to do.
+        var again = await bench.Merge.MergeAsync(bench.CaId);
+        Assert.Equal((JournalMergeState.Done, 0), (again.State, again.Merged));
+        Assert.Single(bench.Tombstones());
+        Assert.Single(bench.Notices());
+    }
+
+    /// <summary>
+    /// The newest CRL of one key generation is not believed: no checkpoint follows it, or its
+    /// signature is not the earlier key's. Nothing is taken for that generation, and the CA's
+    /// state says so, naming it; the other generation is merged as it would be alone.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_earlier_generation_whose_newest_crl_is_not_believed_is_refused_and_the_current_one_is_merged(bool signedByAnotherKey)
+    {
+        await using var bench = new Bench();
+        var earlier = AddEarlierGeneration(bench, CaKeyGenerationEntity.StateRevocationOnly);
+        var oldVictim = bench.RowUnder(earlier.CertificateId, S(0x5C01));
+        var newOnCrl = bench.RowUnder(bench.CurrentCertificateId(), S(0x5D01));
+        bench.SignCrl(30, (S(0x5D01), CrlReason.KeyCompromise, T0));
+        await bench.Journal.DisposeAsync();
+        var other = KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256");
+        AppendCrl(bench, EarlierCrl(bench, earlier, 29, signedByAnotherKey ? other.Private : earlier.Pair.Private,
+            (S(0x5C01), CrlReason.KeyCompromise, T0), (S(0x5C09), CrlReason.KeyCompromise, T0)), vouched: signedByAnotherKey);
+        await bench.RestartAsync();
+
+        var result = await bench.Merge.MergeAsync(bench.CaId);
+
+        Assert.Equal((JournalMergeState.NotTrusted, 1), (result.State, result.Merged));
+        Assert.True(bench.Reload(newOnCrl).Revoked);
+        Assert.False(bench.Reload(oldVictim).Revoked);
+        Assert.Empty(bench.Tombstones());
+        var status = bench.State.Of(bench.CaId)!;
+        Assert.Equal((JournalMergeState.NotTrusted, 1), (status.State, status.Merged));
+        Assert.Contains("key generation 1", status.Message!, StringComparison.Ordinal);
+        Assert.Contains(signedByAnotherKey ? "does not verify" : "nothing vouches for it", status.Message!, StringComparison.Ordinal);
+        var summary = Assert.Single(bench.Audits(AuditActionType.JournalRevocationMergeCompleted)).Details;
+        var refused = summary.GetProperty("Generations").EnumerateArray().Single(g => g.GetProperty("Generation").GetInt32() == 1);
+        Assert.Equal(JsonValueKind.String, refused.GetProperty("NotTrustedReason").ValueKind);
+    }
+
+    /// <summary>
+    /// A signer that answers as one older than 0.4.7 does: for the CA's current key whatever key
+    /// is asked, and naming no key. The bench's own signer answers underneath.
+    /// </summary>
+    public class OlderSigner : System.Reflection.DispatchProxy
+    {
+        /// <summary>The signer that answers.</summary>
+        public ISigningService Inner { get; set; } = null!;
+
+        /// <inheritdoc />
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod!.Name == nameof(ISigningService.JournaledRevocationsOfKeyAsync))
+                return Unnamed(Inner.JournaledRevocationsAsync((Guid)args![0]!, (int)args[2]!, (int)args[3]!, (CancellationToken)args[4]!));
+            var result = targetMethod.Invoke(Inner, args);
+            return targetMethod.Name == nameof(ISigningService.JournaledRevocationsAsync) ? Unnamed((Task<SignerJournaledRevocations?>)result!) : result;
+        }
+
+        private static async Task<SignerJournaledRevocations?> Unnamed(Task<SignerJournaledRevocations?> answer)
+            => await answer is { } list ? list with { KeyId = null } : null;
+    }
+
+    /// <summary>
+    /// A node of this build over a signer older than 0.4.7: the signer cannot answer for one key,
+    /// so the current key's list is merged as before and the earlier generation is not asked
+    /// about. Its answer, the current key's list under no key's name, is not taken for the earlier
+    /// key; the state is done and says which generation was not asked.
+    /// </summary>
+    [Fact]
+    public async Task Over_a_signer_older_than_per_key_answers_the_current_key_is_merged_and_the_earlier_one_is_not_asked()
+    {
+        await using var bench = new Bench();
+        var earlier = AddEarlierGeneration(bench, CaKeyGenerationEntity.StateRevocationOnly);
+        var oldVictim = bench.RowUnder(earlier.CertificateId, S(0x5E01));
+        var newOnCrl = bench.RowUnder(bench.CurrentCertificateId(), S(0x5F01));
+        bench.SignCrl(50, (S(0x5F01), CrlReason.KeyCompromise, T0));
+        await bench.Journal.DisposeAsync();
+        AppendCrl(bench, EarlierCrl(bench, earlier, 49, earlier.Pair.Private, (S(0x5E01), CrlReason.KeyCompromise, T0)), vouched: true);
+        await bench.RestartAsync();
+        var older = System.Reflection.DispatchProxy.Create<ISigningService, OlderSigner>();
+        ((OlderSigner)(object)older).Inner = bench.Signer;
+        var merge = new JournalRevocationMerge(bench.Scopes, older, bench.State, bench.Mode, NullLogger<JournalRevocationMerge>.Instance);
+
+        var result = await merge.MergeAsync(bench.CaId);
+
+        Assert.Equal((JournalMergeState.Done, 1), (result.State, result.Merged));
+        Assert.True(bench.Reload(newOnCrl).Revoked);
+        Assert.False(bench.Reload(oldVictim).Revoked);
+        Assert.Empty(bench.Tombstones());
+        Assert.Contains("key generation(s) 1 were not asked for", bench.State.Of(bench.CaId)!.Message!, StringComparison.Ordinal);
+        var notAsked = Assert.Single(bench.Audits(AuditActionType.JournalRevocationMergeCompleted)).Details.GetProperty("Generations").EnumerateArray()
+            .Single(g => g.GetProperty("Generation").GetInt32() == 1);
+        Assert.True(notAsked.GetProperty("NotAsked").GetBoolean());
     }
 
     /// <summary>An audit trail that stops the pass once the first batch has been saved and its first row written.</summary>

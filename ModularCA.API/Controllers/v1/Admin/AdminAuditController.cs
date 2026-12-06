@@ -216,7 +216,8 @@ public class AdminAuditController : ControllerBase
             ("timestamp", false) => query.OrderBy(a => a.Timestamp),
             _ => query.OrderByDescending(a => a.Timestamp),
         };
-        var items = await ordered
+        // The id breaks ties, so that rows sharing a timestamp page without repeats or gaps.
+        var items = await ordered.ThenBy(a => a.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .Select(a => new
@@ -394,7 +395,7 @@ public class AdminAuditController : ControllerBase
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         var total = await query.CountAsync();
-        var items = (await query.OrderByDescending(a => a.Timestamp)
+        var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
@@ -423,7 +424,7 @@ public class AdminAuditController : ControllerBase
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         var total = await query.CountAsync();
-        var items = (await query.OrderByDescending(a => a.Timestamp)
+        var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
@@ -452,7 +453,7 @@ public class AdminAuditController : ControllerBase
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         var total = await query.CountAsync();
-        var items = (await query.OrderByDescending(a => a.Timestamp)
+        var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
@@ -481,7 +482,7 @@ public class AdminAuditController : ControllerBase
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         var total = await query.CountAsync();
-        var items = (await query.OrderByDescending(a => a.Timestamp)
+        var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
@@ -510,7 +511,7 @@ public class AdminAuditController : ControllerBase
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         var total = await query.CountAsync();
-        var items = (await query.OrderByDescending(a => a.Timestamp)
+        var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
@@ -541,7 +542,7 @@ public class AdminAuditController : ControllerBase
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         var total = await query.CountAsync();
-        var items = (await query.OrderByDescending(a => a.Timestamp)
+        var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
