@@ -50,7 +50,8 @@ public class AcmeChallengeService(
     /// <summary>
     /// Records a failed validation against the account that
     /// owns the challenge. Fails silently if the account can't be resolved —
-    /// this is a best-effort counter, not a hard dependency of the validator.
+    /// this is a best-effort counter, not a hard dependency of the validator. The budget it
+    /// counts against is enforced in <see cref="RespondAsync"/>, before the next validation starts.
     /// </summary>
     private async Task RecordFailedValidationAsync(Guid challengeId)
     {
@@ -83,7 +84,10 @@ public class AcmeChallengeService(
     /// Marks a pending challenge processing and validates it in the background; returns the
     /// challenge object, its URL under the path of its order's CA. Refuses, with
     /// <see cref="InvalidOperationException"/>, a challenge whose authorization or order has
-    /// passed its expiry, and marks a still-pending authorization expired.
+    /// passed its expiry, and marks a still-pending authorization expired. Refuses, with
+    /// <see cref="AcmeRateLimitedException"/>, a challenge of an account that has spent its
+    /// failed-validation budget (<see cref="IAcmeAccountRateLimiter.FailedValidationRetryAfterAsync"/>);
+    /// the challenge stays pending.
     /// </summary>
     public async Task<AcmeChallengeDto> RespondAsync(Guid challengeId, string accountThumbprint, string baseUrl)
     {
@@ -109,6 +113,15 @@ public class AcmeChallengeService(
                 await _db.SaveChangesAsync();
             }
             throw new InvalidOperationException("The challenge's authorization or order has expired.");
+        }
+
+        // The failed-validation budget is spent before any outbound fetch; the challenge stays
+        // pending so the client can respond again once the window has moved.
+        if (entity.Authorization?.Order?.AccountId is Guid accountId
+            && await _accountLimiter.FailedValidationRetryAfterAsync(accountId) is TimeSpan retryAfter)
+        {
+            throw new AcmeRateLimitedException(
+                "Account has exceeded the failed-validation rate limit. Try again later.", retryAfter);
         }
 
         // Stamp AttemptCount + NextAttemptAt so the cleanup
@@ -323,18 +336,18 @@ public class AcmeChallengeService(
             }
 
             var attempted = addresses.Take(maxAddresses).ToList();
-            var results = new List<(IPAddress addr, bool ok, string? body, string detail)>();
+            var results = new List<(IPAddress addr, bool ok, bool conflicting, string detail)>();
 
             foreach (var address in attempted)
             {
-                var (ok, body, detail) = await FetchKeyAuthzAsync(address, domain, wellKnownPath, expectedKeyAuthz, perRequestTimeout, allowPrivate);
-                results.Add((address, ok, body, detail));
+                var (ok, conflictingBody, detail) = await FetchKeyAuthzAsync(address, domain, wellKnownPath, expectedKeyAuthz, perRequestTimeout, allowPrivate);
+                results.Add((address, ok, conflictingBody, detail));
             }
 
             // Fail closed on any conflicting body that is non-empty and not
             // the expected key authorization (RFC 8555 §10.2 - defend against
             // split-horizon).
-            var conflicting = results.FirstOrDefault(r => !r.ok && !string.IsNullOrWhiteSpace(r.body) && r.body.Trim() != expectedKeyAuthz);
+            var conflicting = results.FirstOrDefault(r => r.conflicting);
             if (conflicting.addr != null)
             {
                 entity.Status = nameof(AcmeChallengeStatus.Invalid);
@@ -416,22 +429,43 @@ public class AcmeChallengeService(
     }
 
     /// <summary>
+    /// The most of an http-01 response body that is read, in bytes. A key authorization is a
+    /// token and a thumbprint, well under 200 bytes; a body longer than this is a mismatch and the
+    /// rest of it is never read.
+    /// </summary>
+    internal const int MaxKeyAuthorizationBodyBytes = 4096;
+
+    /// <summary>
     /// Connect to a specific resolved address while
     /// presenting the Host header of the challenged identifier. Uses a
     /// per-challenge <see cref="SocketsHttpHandler"/> with a
     /// <see cref="SocketsHttpHandler.ConnectCallback"/> that ignores DNS and
     /// connects directly to the target IP. A single redirect hop is permitted
     /// and validated.
+    /// <para>
+    /// One deadline of <paramref name="perRequestTimeout"/> covers the whole fetch: connecting,
+    /// the headers, the redirect hop and its name lookup, and reading the body, which
+    /// <see cref="HttpClient.Timeout"/> alone does not cover once the headers are in. At most
+    /// <see cref="MaxKeyAuthorizationBodyBytes"/> of a body are read
+    /// (<see cref="ReadBoundedBodyAsync"/>); a longer one is a conflicting answer.
+    /// </para>
     /// </summary>
-    private async Task<(bool ok, string? body, string detail)> FetchKeyAuthzAsync(
+    /// <returns>
+    /// Whether the address served the expected key authorization; whether it served something
+    /// else that counts as a conflicting answer (a non-empty body that is not the key
+    /// authorization, or one over the size limit); and a short description of the outcome.
+    /// </returns>
+    internal static async Task<(bool ok, bool conflicting, string detail)> FetchKeyAuthzAsync(
         IPAddress targetAddress,
         string identifier,
         string wellKnownPath,
         string expectedKeyAuthz,
         TimeSpan perRequestTimeout,
-        bool allowPrivateAddresses)
+        bool allowPrivateAddresses,
+        int port = 80)
     {
-        string? body = null;
+        using var deadline = new CancellationTokenSource(perRequestTimeout);
+        var ct = deadline.Token;
         try
         {
             using var handler = new SocketsHttpHandler
@@ -440,12 +474,12 @@ public class AcmeChallengeService(
                 MaxConnectionsPerServer = 2,
                 ConnectTimeout = perRequestTimeout,
                 PooledConnectionLifetime = TimeSpan.FromSeconds(5),
-                ConnectCallback = async (ctx, ct) =>
+                ConnectCallback = async (ctx, connectCt) =>
                 {
                     var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
                     try
                     {
-                        await socket.ConnectAsync(targetAddress, ctx.DnsEndPoint.Port, ct);
+                        await socket.ConnectAsync(targetAddress, ctx.DnsEndPoint.Port, connectCt);
                         return new NetworkStream(socket, ownsSocket: true);
                     }
                     catch
@@ -460,32 +494,32 @@ public class AcmeChallengeService(
             client.DefaultRequestHeaders.UserAgent.ParseAdd("ModularCA-ACME/1.0");
 
             // Initial request: http://{identifier}{wellKnownPath} but connects to targetAddress.
-            var uri = new UriBuilder("http", identifier, 80, wellKnownPath).Uri;
+            var uri = new UriBuilder("http", identifier, port, wellKnownPath).Uri;
             using var req = new HttpRequestMessage(HttpMethod.Get, uri);
-            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
 
             if ((int)resp.StatusCode >= 300 && (int)resp.StatusCode < 400)
             {
                 // Single manual redirect hop, allow-listed.
                 var location = resp.Headers.Location;
                 if (location == null)
-                    return (false, null, $"HTTP {(int)resp.StatusCode} redirect without Location header");
+                    return (false, false, $"HTTP {(int)resp.StatusCode} redirect without Location header");
 
                 if (!location.IsAbsoluteUri)
                     location = new Uri(uri, location);
 
                 if (location.Scheme != "http" && location.Scheme != "https")
-                    return (false, null, $"redirect to disallowed scheme '{location.Scheme}'");
+                    return (false, false, $"redirect to disallowed scheme '{location.Scheme}'");
 
                 // Path must remain on the well-known challenge path.
                 if (!string.Equals(location.AbsolutePath, wellKnownPath, StringComparison.Ordinal))
-                    return (false, null, $"redirect changed path to '{location.AbsolutePath}'");
+                    return (false, false, $"redirect changed path to '{location.AbsolutePath}'");
 
                 // Host must be the identifier itself, or share the same
                 // registrable apex (simple eTLD+1 suffix match — rejects
                 // bare IPs and mismatched domains).
                 if (!IsHostAllowed(location.Host, identifier))
-                    return (false, null, $"redirect to disallowed host '{location.Host}'");
+                    return (false, false, $"redirect to disallowed host '{location.Host}'");
 
                 // Re-resolve the redirect target address and enforce the same
                 // private-address policy as the original.
@@ -498,15 +532,15 @@ public class AcmeChallengeService(
                 {
                     try
                     {
-                        var entries = await Dns.GetHostAddressesAsync(location.Host);
+                        var entries = await Dns.GetHostAddressesAsync(location.Host, ct);
                         redirectAddr = entries.FirstOrDefault();
                     }
-                    catch { /* handled below */ }
+                    catch when (!ct.IsCancellationRequested) { /* handled below */ }
                 }
-                if (redirectAddr == null) return (false, null, $"redirect host '{location.Host}' did not resolve");
+                if (redirectAddr == null) return (false, false, $"redirect host '{location.Host}' did not resolve");
 
                 if (!allowPrivateAddresses && IsPrivateAddress(redirectAddr))
-                    return (false, null, $"redirect target {redirectAddr} is a private address");
+                    return (false, false, $"redirect target {redirectAddr} is a private address");
 
                 using var redirectHandler = new SocketsHttpHandler
                 {
@@ -514,12 +548,12 @@ public class AcmeChallengeService(
                     MaxConnectionsPerServer = 2,
                     ConnectTimeout = perRequestTimeout,
                     PooledConnectionLifetime = TimeSpan.FromSeconds(5),
-                    ConnectCallback = async (ctx, ct) =>
+                    ConnectCallback = async (ctx, connectCt) =>
                     {
                         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
                         try
                         {
-                            await socket.ConnectAsync(redirectAddr, ctx.DnsEndPoint.Port, ct);
+                            await socket.ConnectAsync(redirectAddr, ctx.DnsEndPoint.Port, connectCt);
                             return new NetworkStream(socket, ownsSocket: true);
                         }
                         catch
@@ -531,23 +565,62 @@ public class AcmeChallengeService(
                 };
                 using var redirectClient = new HttpClient(redirectHandler) { Timeout = perRequestTimeout };
                 redirectClient.DefaultRequestHeaders.UserAgent.ParseAdd("ModularCA-ACME/1.0");
-                using var redirectResp = await redirectClient.GetAsync(location);
+                using var redirectReq = new HttpRequestMessage(HttpMethod.Get, location);
+                using var redirectResp = await redirectClient.SendAsync(redirectReq, HttpCompletionOption.ResponseHeadersRead, ct);
                 if (!redirectResp.IsSuccessStatusCode)
-                    return (false, null, $"redirect target returned HTTP {(int)redirectResp.StatusCode}");
-                body = (await redirectResp.Content.ReadAsStringAsync()).Trim();
-                return (body == expectedKeyAuthz, body, DescribeBody(body, expectedKeyAuthz));
+                    return (false, false, $"redirect target returned HTTP {(int)redirectResp.StatusCode}");
+                return CompareBody(await ReadBoundedBodyAsync(redirectResp.Content, MaxKeyAuthorizationBodyBytes, ct), expectedKeyAuthz);
             }
 
             if (!resp.IsSuccessStatusCode)
-                return (false, null, $"HTTP {(int)resp.StatusCode}");
+                return (false, false, $"HTTP {(int)resp.StatusCode}");
 
-            body = (await resp.Content.ReadAsStringAsync()).Trim();
-            return (body == expectedKeyAuthz, body, DescribeBody(body, expectedKeyAuthz));
+            return CompareBody(await ReadBoundedBodyAsync(resp.Content, MaxKeyAuthorizationBodyBytes, ct), expectedKeyAuthz);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return (false, false, $"no complete answer within {perRequestTimeout.TotalSeconds:0.#} s");
         }
         catch (Exception ex)
         {
-            return (false, body, $"connection failed: {ex.Message}");
+            return (false, false, $"connection failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Holds a fetched body to the expected key authorization. A body over the size limit
+    /// (<paramref name="body"/> null) and a non-empty body that is not the key authorization are
+    /// conflicting answers; an empty body is not.
+    /// </summary>
+    private static (bool ok, bool conflicting, string detail) CompareBody(string? body, string expectedKeyAuthz)
+    {
+        if (body == null)
+            return (false, true, $"body longer than {MaxKeyAuthorizationBodyBytes} bytes");
+        body = body.Trim();
+        return (body == expectedKeyAuthz, body.Length > 0 && body != expectedKeyAuthz, DescribeBody(body, expectedKeyAuthz));
+    }
+
+    /// <summary>
+    /// Reads at most <paramref name="maxBytes"/> of <paramref name="content"/> as UTF-8, or
+    /// returns null when it is longer: a declared length over the limit is refused before any of
+    /// the body is read, and an undeclared one is read only one byte past the limit.
+    /// <paramref name="ct"/> bounds the time the read may take.
+    /// </summary>
+    internal static async Task<string?> ReadBoundedBodyAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is long declared && declared > maxBytes)
+            return null;
+
+        await using var stream = await content.ReadAsStreamAsync(ct);
+        var buffer = new byte[maxBytes + 1];
+        var total = 0;
+        while (total < buffer.Length)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(total), ct);
+            if (read == 0) break;
+            total += read;
+        }
+        return total > maxBytes ? null : Encoding.UTF8.GetString(buffer, 0, total);
     }
 
     /// <summary>
@@ -634,59 +707,83 @@ public class AcmeChallengeService(
     }
 
     /// <summary>
-    /// Rejects RFC 1918, loopback, link-local, and ULA
-    /// addresses so a public ACME deployment cannot be tricked into validating
-    /// against an internal host. Also rejects <c>0.0.0.0</c>, multicast, and
-    /// unspecified IPv6.
+    /// Rejects addresses a public ACME deployment must not be tricked into validating against:
+    /// IPv4 private (RFC 1918), loopback, link-local, CGNAT, <c>0.0.0.0/8</c>, the IETF protocol
+    /// block <c>192.0.0.0/24</c>, the documentation and benchmarking ranges, multicast and the
+    /// reserved <c>240.0.0.0/4</c> (with <c>255.255.255.255</c>); IPv6 unspecified, loopback,
+    /// link-local, site-local, ULA, multicast, discard-only <c>100::/64</c>, documentation
+    /// <c>2001:db8::/32</c> and the local-use NAT64 prefix <c>64:ff9b:1::/48</c>. An IPv6
+    /// address that carries an IPv4 address (IPv4-mapped <c>::ffff:0:0/96</c>, IPv4-translated
+    /// <c>::ffff:0:0:0/96</c>, IPv4-compatible <c>::/96</c>, NAT64 <c>64:ff9b::/96</c> and 6to4
+    /// <c>2002::/16</c>) is judged by the IPv4 address it carries.
     /// </summary>
     private static bool IsPrivateAddress(IPAddress ip)
     {
-        // Collapse ::ffff:a.b.c.d to a.b.c.d FIRST.
-        //
         // An IPv4-mapped address reports AddressFamily.InterNetworkV6, so it used to take the
-        // IPv6 branch below and match none of its patterns — fc00::/7 and fe80::/10 are correct
-        // for genuine IPv6 but say nothing about a mapped IPv4 address. The entire IPv4
-        // private-range block was therefore skipped, and a hostname resolving to
-        // ::ffff:169.254.169.254 or ::ffff:10.0.0.1 was treated as public. Since the per-address
-        // outcome is reported back in the challenge's problem document, that was a usable
-        // internal port scanner with status-code granularity.
+        // IPv6 branch and match none of its patterns, and ::ffff:169.254.169.254 was treated as
+        // public. The same holds for every other prefix that carries an IPv4 address.
         if (ip.IsIPv4MappedToIPv6)
             ip = ip.MapToIPv4();
 
-        if (IPAddress.IsLoopback(ip)) return true;
-        if (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)) return true;
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            return IsPrivateIPv4(ip.GetAddressBytes());
+
+        if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+            return true;
+
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.IPv6Any)) return true;
         if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast) return true;
 
-        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-        {
-            var b = ip.GetAddressBytes();
-            // 10.0.0.0/8
-            if (b[0] == 10) return true;
-            // 172.16.0.0/12
-            if (b[0] == 172 && (b[1] & 0xF0) == 16) return true;
-            // 192.168.0.0/16
-            if (b[0] == 192 && b[1] == 168) return true;
-            // 169.254.0.0/16 link-local
-            if (b[0] == 169 && b[1] == 254) return true;
-            // 100.64.0.0/10 CGNAT
-            if (b[0] == 100 && (b[1] & 0xC0) == 64) return true;
-            // 127.0.0.0/8
-            if (b[0] == 127) return true;
-            // 0.0.0.0/8
-            if (b[0] == 0) return true;
-            // 224.0.0.0/4 multicast
-            if ((b[0] & 0xF0) == 224) return true;
-        }
-        else if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
-        {
-            var b = ip.GetAddressBytes();
-            // fc00::/7 ULA
-            if ((b[0] & 0xFE) == 0xFC) return true;
-            // fe80::/10 link-local (also caught by IsIPv6LinkLocal)
-            if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true;
-        }
+        var b = ip.GetAddressBytes();
+        // fc00::/7 ULA
+        if ((b[0] & 0xFE) == 0xFC) return true;
+        // fe80::/10 link-local (also caught by IsIPv6LinkLocal)
+        if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true;
+        // 100::/64 discard-only
+        if (b[0] == 0x01 && b[1] == 0x00 && AllZero(b, 2, 6)) return true;
+        // 2001:db8::/32 documentation
+        if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8) return true;
+        // 64:ff9b:1::/48 local-use NAT64: the IPv4 address's position depends on the operator's
+        // prefix length, and it is local by definition
+        if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4] == 0x00 && b[5] == 0x01) return true;
+
+        // 64:ff9b::/96 NAT64, the IPv4 address in the last four octets
+        if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && AllZero(b, 4, 8))
+            return IsPrivateIPv4(b[12..16]);
+        // ::ffff:0:0:0/96 IPv4-translated
+        if (AllZero(b, 0, 8) && b[8] == 0xFF && b[9] == 0xFF && b[10] == 0x00 && b[11] == 0x00)
+            return IsPrivateIPv4(b[12..16]);
+        // ::/96 IPv4-compatible (deprecated)
+        if (AllZero(b, 0, 12))
+            return IsPrivateIPv4(b[12..16]);
+        // 2002::/16 6to4, the IPv4 address in octets 2 to 5
+        if (b[0] == 0x20 && b[1] == 0x02)
+            return IsPrivateIPv4(b[2..6]);
 
         return false;
+    }
+
+    /// <summary>Whether four IPv4 octets fall in a range <see cref="IsPrivateAddress"/> rejects.</summary>
+    private static bool IsPrivateIPv4(byte[] b) =>
+        b[0] == 0                                           // 0.0.0.0/8
+        || b[0] == 10                                       // 10.0.0.0/8
+        || (b[0] == 100 && (b[1] & 0xC0) == 64)             // 100.64.0.0/10 CGNAT
+        || b[0] == 127                                      // 127.0.0.0/8
+        || (b[0] == 169 && b[1] == 254)                     // 169.254.0.0/16 link-local
+        || (b[0] == 172 && (b[1] & 0xF0) == 16)             // 172.16.0.0/12
+        || (b[0] == 192 && b[1] == 0 && b[2] == 0)          // 192.0.0.0/24 IETF protocol assignments
+        || (b[0] == 192 && b[1] == 0 && b[2] == 2)          // 192.0.2.0/24 documentation
+        || (b[0] == 192 && b[1] == 168)                     // 192.168.0.0/16
+        || (b[0] == 198 && (b[1] & 0xFE) == 18)             // 198.18.0.0/15 benchmarking
+        || (b[0] == 198 && b[1] == 51 && b[2] == 100)       // 198.51.100.0/24 documentation
+        || (b[0] == 203 && b[1] == 0 && b[2] == 113)        // 203.0.113.0/24 documentation
+        || b[0] >= 224;                                     // 224.0.0.0/4 multicast, 240.0.0.0/4 reserved, 255.255.255.255
+
+    private static bool AllZero(byte[] bytes, int start, int count)
+    {
+        for (var i = start; i < start + count; i++)
+            if (bytes[i] != 0) return false;
+        return true;
     }
 
     /// <summary>

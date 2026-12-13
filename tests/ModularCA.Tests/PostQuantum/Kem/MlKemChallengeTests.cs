@@ -501,7 +501,7 @@ public sealed class MlKemChallengeTests
         Assert.ThrowsAny<Exception>(() => challenges.Check(issued.Token, Holder.Make().Der, user, proof));
         Assert.ThrowsAny<Exception>(() => challenges.Check(issued.Token + "x", der, user, proof));
         var refusalMessages = new List<string>();
-        foreach (var bad in new[] { "00", proof[..^2] + "00" })
+        foreach (var bad in new[] { "00", proof[..^2] + (proof.EndsWith("00", StringComparison.Ordinal) ? "01" : "00") })
             refusalMessages.Add(Assert.ThrowsAny<Exception>(() => challenges.Check(issued.Token, der, user, bad)).Message);
         challenges.Check(issued.Token, der, user, proof);
 

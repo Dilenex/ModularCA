@@ -14,6 +14,8 @@ import { useStepUp } from './StepUpMfaContext';
 import { useAuth } from '../context/AuthContext';
 import ConfirmModal from './ConfirmModal';
 import { advisoryBox } from '../pages/caLifecycle';
+import { recertifyRefusal } from '../pages/caKeys';
+import { can as canOn, canAtSpace } from '../authz';
 import {
     HISTORY_COLUMN_LAYOUT, RENEWAL_MAX_YEARS, RENEWAL_MIN_YEARS, hasRsaBelow3072, historyBadge, historyFileName, isRootCa, originLabel, renewalCannotExtend, renewalEffects, renewalMinimumYears, renewalUnavailable,
     renewalYearsProblem, validityNotes, type CaCertificateHistoryRow,
@@ -42,7 +44,7 @@ function downloadPem(pem: string, filename: string) {
 /// </summary>
 const CaCertificateRenewal: React.FC<{ ca: any; onRenewed: () => void }> = ({ ca, onRenewed }) => {
     const { requireStepUp } = useStepUp();
-    const { can } = useAuth();
+    const { can, capabilities } = useAuth();
 
     const [rows, setRows] = useState<CaCertificateHistoryRow[] | null>(null);
     const [loadError, setLoadError] = useState<NoticeInput | null>(null);
@@ -65,7 +67,8 @@ const CaCertificateRenewal: React.FC<{ ca: any; onRenewed: () => void }> = ({ ca
 
     const unavailable = renewalUnavailable(ca) ?? renewalCannotExtend(ca);
     const minimumYears = renewalMinimumYears(ca);
-    const mayRenew = can(Capabilities.CaManage, ca.id);
+    const mayRenew = can(Capabilities.CaManage, ca.id) && !recertifyRefusal(ca, can(Capabilities.SystemManage),
+        ca.spaceId ? canAtSpace(capabilities, Capabilities.CaManage, ca.spaceId) : canOn(capabilities, Capabilities.CaManage));
     const effects = renewalEffects(ca);
     const yearsProblem = renewalYearsProblem(years)
         ?? (typeof years === 'number' && years < minimumYears

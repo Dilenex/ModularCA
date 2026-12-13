@@ -28,8 +28,11 @@ using Xunit;
 namespace ModularCA.Tests.Auth;
 
 /// <summary>
-/// A client certificate revoked through the ordinary revocation service no longer signs in or
-/// passes step-up on any mTLS path, a certificate on hold is refused until released, a credential
+/// A client certificate is one sign-in factor and never more: alone it opens no session, after a
+/// password it finishes the sign-in only where the rule allows (<see cref="SignInFactors"/>), and
+/// it never satisfies step-up. A redirect sign-in's one-time code is single-use and bound to the
+/// browser that started the flow. A client certificate revoked through the ordinary revocation
+/// service is refused on every mTLS path, a certificate on hold is refused until released, a credential
 /// whose certificate record is gone is refused, a certificate whose issuing CA or a CA above it is
 /// revoked, held, disabled or deleted is refused, and a redirect sign-in's session is bound to the
 /// DPoP key that proves possession at the code exchange. Revoking or holding the certificate, or
@@ -114,8 +117,11 @@ public sealed class MtlsRevokedCertificateTests
         /// <summary>The revocation notifications the revocation service sent.</summary>
         public RecordingNotifications Notifications { get; } = new();
 
-        /// <summary>The <c>MfaMtlsHandoff</c> cookie the next controller call carries, when set.</summary>
-        public string? HandoffCookie { get; set; }
+        /// <summary>
+        /// The browser's cookies: sent with every controller call, and updated from the
+        /// <c>Set-Cookie</c> headers of each response, as a browser would.
+        /// </summary>
+        public Dictionary<string, string> Cookies { get; } = new(StringComparer.Ordinal);
 
         /// <summary>The signing CA's certificate row.</summary>
         public Guid CaCertificateId { get; } = Guid.NewGuid();
@@ -346,16 +352,29 @@ public sealed class MtlsRevokedCertificateTests
                 RequestServices = services,
                 User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", UserId.ToString()) }, "test")),
             };
-            if (HandoffCookie != null)
-                http.Request.Headers.Cookie = $"MfaMtlsHandoff={HandoffCookie}";
+            if (Cookies.Count > 0)
+                http.Request.Headers.Cookie = string.Join("; ", Cookies.Select(c => $"{c.Key}={c.Value}"));
             http.Connection.ClientCertificate = Leaf;
             http.Request.Host = new HostString("ca.example.test");
             type.GetProperty("ControllerContext", BindingFlags.Instance | BindingFlags.Public)!
                 .SetValue(controller, new ControllerContext { HttpContext = http });
 
             var method = type.GetMethods().Single(m => m.Name == action && m.GetParameters().Length == args.Length);
-            return await (Task<IActionResult>)method.Invoke(controller, args)!;
+            var result = await (Task<IActionResult>)method.Invoke(controller, args)!;
+            foreach (var header in http.Response.Headers.SetCookie)
+            {
+                var pair = header!.Split(';')[0];
+                var name = pair[..pair.IndexOf('=')];
+                var value = pair[(pair.IndexOf('=') + 1)..];
+                if (value.Length == 0 || header.Contains("expires=Thu, 01 Jan 1970", StringComparison.OrdinalIgnoreCase))
+                    Cookies.Remove(name);
+                else
+                    Cookies[name] = value;
+            }
+            return result;
         }
+
+
 
         public async Task<IActionResult> CertLoginAsync() => await InvokeAsync(AuthControllerName, "CertLogin");
 
@@ -368,33 +387,50 @@ public sealed class MtlsRevokedCertificateTests
             return await InvokeAsync(MtlsControllerName, "Verify", Request(MtlsControllerName, "Verify", ("MfaToken", token)));
         }
 
+        /// <summary>
+        /// The password-then-certificate redirect: a password-first pending token, the prepare call
+        /// on the main origin (which sets the handoff and flow-binding cookies), then the
+        /// navigation to the certificate host.
+        /// </summary>
         public async Task<IActionResult> VerifyRedirectAsync()
         {
             var token = Guid.NewGuid().ToString("N");
             await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
-            HandoffCookie = token;
-            try { return await InvokeAsync(MtlsControllerName, "VerifyRedirect"); }
-            finally { HandoffCookie = null; }
+            Assert.IsType<OkObjectResult>(await InvokeAsync(MtlsControllerName, "PrepareRedirect",
+                Request(MtlsControllerName, "PrepareRedirect", ("MfaToken", token))));
+            return await InvokeAsync(MtlsControllerName, "VerifyRedirect");
         }
 
         /// <summary>Revokes the credential from the account page, with a valid step-up token.</summary>
         public async Task<IActionResult> RevokeCredentialAsync()
         {
             var stepUp = Guid.NewGuid().ToString("N");
-            Cache.SetString($"mfa-stepup:{UserId}:{StepUpOps.MtlsDelete}:{CredentialId}", stepUp);
+            Cache.SetString($"mfa-stepup:{UserId}:{StepUpOps.MtlsDelete}:{CredentialId}", "totp:" + stepUp);
             return await InvokeAsync(MtlsControllerName, "RevokeCredential", CredentialId, stepUp);
         }
 
-        public async Task<IActionResult> StepUpAsync()
-            => await InvokeAsync(StepUpControllerName, "VerifyStepUpMtls",
-                Request(StepUpControllerName, "VerifyStepUpMtls", ("Operation", StepUpOps.TotpSetup)));
+        public async Task<IActionResult> StepUpAsync() => await InvokeAsync(StepUpControllerName, "VerifyStepUpMtls");
+
+        /// <summary>Puts the holder in a group.</summary>
+        public void JoinGroup(string name, bool systemGroup, string? templateName = null)
+        {
+            using var db = Db();
+            var groupId = Guid.NewGuid();
+            db.CaGroups.Add(new CaGroupEntity { Id = groupId, Name = name, DisplayName = name, IsSystemGroup = systemGroup, TemplateName = templateName });
+            db.CaGroupMembers.Add(new CaGroupMemberEntity { GroupId = groupId, UserId = UserId });
+            db.SaveChanges();
+        }
 
         public async Task<IActionResult> ExchangeAsync(string code)
             => await InvokeAsync(MtlsControllerName, "ExchangeCode", Request(MtlsControllerName, "ExchangeCode", ("Code", code)));
 
         private static object Request(string controllerName, string action, params (string Name, object Value)[] values)
+            => Request(controllerName, action, 1, values);
+
+        /// <summary>The request body of the <paramref name="parameters"/>-parameter overload of <paramref name="action"/>, with <paramref name="values"/> set.</summary>
+        public static object Request(string controllerName, string action, int parameters, params (string Name, object Value)[] values)
         {
-            var method = ApiAssembly.TypeNamed(controllerName).GetMethods().Single(m => m.Name == action && m.GetParameters().Length == 1);
+            var method = ApiAssembly.TypeNamed(controllerName).GetMethods().Single(m => m.Name == action && m.GetParameters().Length == parameters);
             var request = Activator.CreateInstance(method.GetParameters()[0].ParameterType)!;
             foreach (var (name, value) in values)
                 request.GetType().GetProperty(name)!.SetValue(request, value);
@@ -430,7 +466,7 @@ public sealed class MtlsRevokedCertificateTests
             Assert.Contains("error=cert_revoked", Location(await LoginRedirectAsync()));
             Assert.Contains("error=cert_revoked", Location(await VerifyRedirectAsync()));
             Assert.IsType<UnauthorizedObjectResult>(await MtlsVerifyAsync());
-            Assert.IsType<UnauthorizedObjectResult>(await StepUpAsync());
+            AssertStepUpRefused(await StepUpAsync());
             Assert.Empty(RefreshTokens());
             Assert.False(await CountsAsActiveFactorAsync());
         }
@@ -471,16 +507,168 @@ public sealed class MtlsRevokedCertificateTests
 
     private static string Location(IActionResult result) => Assert.IsType<RedirectResult>(result).Url;
 
+    private static string CodeOf(IActionResult result)
+    {
+        var location = Location(result);
+        Assert.Contains("/mfa-callback?code=", location);
+        return location[(location.IndexOf("code=", StringComparison.Ordinal) + 5)..];
+    }
+
+    private static JsonElement Json(IActionResult result) => JsonSerializer.SerializeToElement(Assert.IsAssignableFrom<ObjectResult>(result).Value);
+
+    /// <summary>A certificate is never step-up: 403 with <c>MTLS_STEP_UP_NOT_ACCEPTED</c>, whatever the certificate's state.</summary>
+    private static void AssertStepUpRefused(IActionResult result)
+    {
+        var refused = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(403, refused.StatusCode);
+        Assert.Equal("MTLS_STEP_UP_NOT_ACCEPTED", Json(result).GetProperty("code").GetString());
+    }
+
+    private static System.IdentityModel.Tokens.Jwt.JwtSecurityToken Jwt(string token)
+        => new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(token);
+
     [Fact]
-    public async Task An_unrevoked_certificate_signs_in_on_every_path()
+    public async Task An_unrevoked_certificate_is_one_factor_on_every_path_and_never_step_up()
     {
         using var w = new World();
 
-        Assert.IsType<OkObjectResult>(await w.CertLoginAsync());
-        Assert.Contains("/mfa-callback?code=", Location(await w.LoginRedirectAsync()));
+        // Alone it opens nothing.
+        var alone = Assert.IsType<ObjectResult>(await w.CertLoginAsync());
+        Assert.Equal(403, alone.StatusCode);
+        Assert.True(Json(alone).GetProperty("requiresPasswordSignIn").GetBoolean());
+        Assert.Contains("error=certificate_needs_second_factor", Location(await w.LoginRedirectAsync()));
+        Assert.Equal(2, w.AuditedRefusals("certificate_without_second_factor"));
+        Assert.Empty(w.RefreshTokens());
+
+        // After a password it finishes the sign-in.
         Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync());
-        Assert.IsType<OkObjectResult>(await w.StepUpAsync());
+        AssertStepUpRefused(await w.StepUpAsync());
+        Assert.True(w.AuditedRefusal("mtls_step_up_not_accepted"));
         Assert.True(await w.CountsAsActiveFactorAsync());
+    }
+
+    [Fact]
+    public async Task A_certificate_first_sign_in_needs_the_authenticator_app_and_opens_no_session()
+    {
+        using var w = new World();
+        w.AddVerifiedTotp();
+
+        var certLogin = Json(Assert.IsType<OkObjectResult>(await w.CertLoginAsync()));
+        Assert.True(certLogin.GetProperty("requiresMfa").GetBoolean());
+        var pending = await PendingMfaToken.PeekAsync(w.Cache, certLogin.GetProperty("mfaToken").GetString()!);
+        Assert.True(pending!.Value.IsCertificateFirst);
+
+        var exchanged = Json(Assert.IsType<OkObjectResult>(await w.ExchangeAsync(CodeOf(await w.LoginRedirectAsync()))));
+        Assert.True(exchanged.GetProperty("requiresMfa").GetBoolean());
+        Assert.Equal("totp", exchanged.GetProperty("method").GetString());
+
+        Assert.Empty(w.RefreshTokens());
+    }
+
+    [Fact]
+    public async Task A_password_and_certificate_session_records_both_factors_through_refresh()
+    {
+        using var w = new World();
+
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync()).Value);
+
+        Assert.Equal("password+certificate", Jwt(login.Token).Claims.Single(c => c.Type == SignInFactors.ClaimType).Value);
+        Assert.Equal("password+certificate", SignInFactors.FromRefreshToken(login.RefreshToken));
+        Assert.Null(login.MfaSetupRequired);
+    }
+
+    [Fact]
+    public async Task A_system_group_member_with_an_authenticator_app_cannot_finish_with_a_certificate()
+    {
+        using var w = new World();
+        w.JoinGroup("administrators", systemGroup: true);
+        w.AddVerifiedTotp();
+
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await w.MtlsVerifyAsync()).StatusCode);
+        Assert.Contains("error=certificate_not_accepted", Location(await w.VerifyRedirectAsync()));
+        Assert.Equal(2, w.AuditedRefusals("certificate_not_accepted_as_second_factor"));
+        Assert.Empty(w.RefreshTokens());
+    }
+
+    [Fact]
+    public async Task A_system_group_member_without_an_authenticator_app_gets_a_session_confined_to_enrollment()
+    {
+        using var w = new World();
+        w.JoinGroup("administrators", systemGroup: true);
+
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync()).Value);
+        Assert.True(login.MfaSetupRequired);
+        Assert.Equal("true", Jwt(login.Token).Claims.Single(c => c.Type == "mfa_setup_required").Value);
+
+        var exchanged = Json(Assert.IsType<OkObjectResult>(await w.ExchangeAsync(CodeOf(await w.VerifyRedirectAsync()))));
+        Assert.True(exchanged.GetProperty("mfaSetupRequired").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("Signers", null)]
+    [InlineData("Team A", "Signers")]
+    public async Task A_member_of_an_enforced_group_cannot_finish_with_a_certificate(string name, string? template)
+    {
+        using var w = new World();
+        w.Config.WebAuthn.EnforceForGroups = ["signers"];
+        w.JoinGroup(name, systemGroup: false, templateName: template);
+
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await w.MtlsVerifyAsync()).StatusCode);
+        Assert.Empty(w.RefreshTokens());
+    }
+
+    [Fact]
+    public async Task A_redirect_code_is_single_use_and_only_for_the_browser_that_started_the_flow()
+    {
+        using var w = new World();
+        var code = CodeOf(await w.VerifyRedirectAsync());
+        var binding = w.Cookies["MtlsFlowBinding"];
+
+        // Another browser, without the binding cookie: refused, and the code is spent.
+        w.Cookies.Remove("MtlsFlowBinding");
+        Assert.IsType<UnauthorizedObjectResult>(await w.ExchangeAsync(code));
+        Assert.True(w.AuditedRefusal("mtls_code_from_another_browser"));
+        w.Cookies["MtlsFlowBinding"] = binding;
+        Assert.IsType<UnauthorizedObjectResult>(await w.ExchangeAsync(code));
+
+        // The right browser exchanges a fresh code once.
+        var second = CodeOf(await w.VerifyRedirectAsync());
+        var fresh = w.Cookies["MtlsFlowBinding"];
+        Assert.IsType<OkObjectResult>(await w.ExchangeAsync(second));
+        w.Cookies["MtlsFlowBinding"] = fresh;
+        Assert.IsType<UnauthorizedObjectResult>(await w.ExchangeAsync(second));
+    }
+
+    /// <summary>
+    /// Enrolling a client certificate always needs step-up with an authenticator app or security
+    /// key: an account with neither is told to set one up first, and one with an authenticator app
+    /// is asked for step-up. A certificate is never a first or only factor to enroll.
+    /// </summary>
+    [Fact]
+    public async Task Enrolling_a_client_certificate_always_needs_authenticator_step_up()
+    {
+        using var w = new World();
+        var request = World.Request(MtlsControllerName, "Enroll", 2, ("CaId", w.CaId));
+
+        var noAuthenticator = Json(Assert.IsType<ObjectResult>(await w.InvokeAsync(MtlsControllerName, "Enroll", request, null)));
+        Assert.False(noAuthenticator.TryGetProperty("requiresStepUp", out _));
+        Assert.Contains("authenticator app or security key first", noAuthenticator.GetProperty("error").GetString());
+
+        w.AddVerifiedTotp();
+        Assert.True(Json(Assert.IsType<ObjectResult>(await w.InvokeAsync(MtlsControllerName, "Enroll", request, null)))
+            .GetProperty("requiresStepUp").GetBoolean());
+    }
+
+    [Fact]
+    public async Task The_certificate_host_sends_a_browser_without_the_binding_cookie_back()
+    {
+        using var w = new World();
+        var token = Guid.NewGuid().ToString("N");
+        await PendingMfaToken.StoreAsync(w.Cache, token, w.UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+        w.Cookies["MfaMtlsHandoff"] = token;
+
+        Assert.Contains("error=browser_mismatch", Location(await w.InvokeAsync(MtlsControllerName, "VerifyRedirect")));
+        Assert.Empty(w.RefreshTokens());
     }
 
     [Fact]
@@ -493,14 +681,14 @@ public sealed class MtlsRevokedCertificateTests
         Assert.Contains("error=cert_revoked", Location(await w.LoginRedirectAsync()));
         Assert.Contains("error=cert_revoked", Location(await w.VerifyRedirectAsync()));
         Assert.IsType<UnauthorizedObjectResult>(await w.MtlsVerifyAsync());
-        Assert.IsType<UnauthorizedObjectResult>(await w.StepUpAsync());
+        AssertStepUpRefused(await w.StepUpAsync());
 
         Assert.Empty(w.RefreshTokens());
         Assert.False(await w.CountsAsActiveFactorAsync());
         // Belt and braces: the permanent revocation also revoked the credential row.
         Assert.True(w.Credential().IsRevoked);
-        // The revoked credential row is still recognised, so each refusal says why.
-        Assert.Equal(5, w.AuditedRefusals("mtls_certificate_revoked"));
+        // The revoked credential row is still recognised, so each sign-in refusal says why.
+        Assert.Equal(4, w.AuditedRefusals("mtls_certificate_revoked"));
         Assert.Equal(0, w.AuditedRefusals("cert_thumbprint_unknown"));
     }
 
@@ -553,7 +741,7 @@ public sealed class MtlsRevokedCertificateTests
         Assert.False(Assert.Single(w.RefreshTokensOf(w.OtherUserId)).IsRevoked);
 
         await w.HoldAsync(hold: false);
-        Assert.IsType<OkObjectResult>(await w.CertLoginAsync());
+        Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync());
     }
 
     [Fact]
@@ -613,11 +801,11 @@ public sealed class MtlsRevokedCertificateTests
         Assert.IsType<UnauthorizedObjectResult>(await w.CertLoginAsync());
         Assert.Contains("error=cert_revoked", Location(await w.LoginRedirectAsync()));
         Assert.IsType<UnauthorizedObjectResult>(await w.MtlsVerifyAsync());
-        Assert.IsType<UnauthorizedObjectResult>(await w.StepUpAsync());
+        AssertStepUpRefused(await w.StepUpAsync());
 
         Assert.Empty(w.RefreshTokens());
         Assert.True(w.AuditedRefusal("mtls_certificate_revoked"));
-        Assert.Equal(4, w.Audit.Entries.Count(e => JsonSerializer.Serialize(e.Details).Contains("\"mtls_certificate_revoked\"")));
+        Assert.Equal(3, w.Audit.Entries.Count(e => JsonSerializer.Serialize(e.Details).Contains("\"mtls_certificate_revoked\"")));
     }
 
     [Fact]
@@ -630,7 +818,7 @@ public sealed class MtlsRevokedCertificateTests
         Assert.False(w.Credential().IsRevoked);
 
         await w.HoldAsync(hold: false);
-        Assert.IsType<OkObjectResult>(await w.CertLoginAsync());
+        Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync());
     }
 
     [Fact]
@@ -690,8 +878,7 @@ public sealed class MtlsRevokedCertificateTests
     public async Task The_code_exchange_binds_a_redirect_sign_in_to_the_proving_key()
     {
         using var w = new World();
-        var location = Location(await w.LoginRedirectAsync());
-        var code = location[(location.IndexOf("code=", StringComparison.Ordinal) + 5)..];
+        var code = CodeOf(await w.VerifyRedirectAsync());
         Assert.Null(Assert.Single(w.RefreshTokens()).CnfJkt);
 
         w.Dpop.Jkt = "jkt-of-this-browser";
@@ -701,7 +888,7 @@ public sealed class MtlsRevokedCertificateTests
     }
 
     [Fact]
-    public async Task Every_certificate_sign_in_starts_the_session_wearing_the_default_badge()
+    public async Task Every_password_and_certificate_sign_in_starts_the_session_wearing_the_default_badge()
     {
         using var w = new World();
         var badgeId = Guid.NewGuid();
@@ -711,17 +898,15 @@ public sealed class MtlsRevokedCertificateTests
             db.SaveChanges();
         }
 
-        // A default badge narrows every new session, whichever factor opened it; a certificate
+        // A default badge narrows every new session, whichever factors opened it; a certificate
         // sign-in that skipped it handed the user a full-strength session.
-        var certLogin = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.CertLoginAsync()).Value);
-        Assert.Equal(badgeId.ToString(), new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler()
-            .ReadJwtToken(certLogin.Token).Claims.SingleOrDefault(c => c.Type == ModularCA.Auth.Authorization.AccessBadgeContext.BadgeClaim)?.Value);
-        Assert.Contains("/mfa-callback?code=", Location(await w.LoginRedirectAsync()));
-        Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync());
+        var verified = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync()).Value);
+        Assert.Equal(badgeId.ToString(), Jwt(verified.Token).Claims
+            .SingleOrDefault(c => c.Type == ModularCA.Auth.Authorization.AccessBadgeContext.BadgeClaim)?.Value);
         Assert.Contains("/mfa-callback?code=", Location(await w.VerifyRedirectAsync()));
 
         var sessions = w.RefreshTokens();
-        Assert.Equal(4, sessions.Count);
+        Assert.Equal(2, sessions.Count);
         Assert.All(sessions, s => Assert.Equal(badgeId, s.AccessBadgeId));
     }
 
@@ -757,7 +942,7 @@ public sealed class MtlsRevokedCertificateTests
         await w.RevokeCaCertificateAsync(w.CaCertificateId);
 
         await w.AssertRefusedEverywhereAsync();
-        Assert.Equal(5, w.AuditedRefusals("mtls_issuer_revoked"));
+        Assert.Equal(4, w.AuditedRefusals("mtls_issuer_revoked"));
         // The leaf itself was never revoked; the refusal is the issuer's.
         Assert.False(w.Credential().IsRevoked);
     }
@@ -772,7 +957,7 @@ public sealed class MtlsRevokedCertificateTests
         Assert.True(w.AuditedRefusal("mtls_issuer_revoked"));
 
         await w.HoldCaCertificateAsync(w.CaCertificateId, hold: false);
-        Assert.IsType<OkObjectResult>(await w.CertLoginAsync());
+        Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync());
         Assert.True(await w.CountsAsActiveFactorAsync());
     }
 
@@ -785,7 +970,7 @@ public sealed class MtlsRevokedCertificateTests
         w.SetCaState(w.CaId, disabled, deleted);
 
         await w.AssertRefusedEverywhereAsync();
-        Assert.Equal(5, w.AuditedRefusals("mtls_issuer_disabled"));
+        Assert.Equal(4, w.AuditedRefusals("mtls_issuer_disabled"));
     }
 
     [Fact]
@@ -795,7 +980,7 @@ public sealed class MtlsRevokedCertificateTests
         await w.RevokeCaCertificateAsync(w.RootCertificateId);
 
         await w.AssertRefusedEverywhereAsync();
-        Assert.Equal(5, w.AuditedRefusals("mtls_issuer_revoked"));
+        Assert.Equal(4, w.AuditedRefusals("mtls_issuer_revoked"));
     }
 
     [Theory]
@@ -807,6 +992,6 @@ public sealed class MtlsRevokedCertificateTests
         w.SetCaState(w.RootCaId, disabled, deleted);
 
         await w.AssertRefusedEverywhereAsync();
-        Assert.Equal(5, w.AuditedRefusals("mtls_issuer_disabled"));
+        Assert.Equal(4, w.AuditedRefusals("mtls_issuer_disabled"));
     }
 }

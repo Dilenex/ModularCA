@@ -317,6 +317,12 @@ if (ModularCA.API.Startup.RestoreCommand.IsNamedIn(args))
 {
     Environment.Exit(await ModularCA.API.Startup.RestoreCommand.RunAsync(args, signerPaths, MaintenanceSignerFor));
 }
+// After a restore that could not queue its restore marker (status 6): queues it, with the node
+// stopped. 0 queued, 3 refused, 75 try again. See QueueRestoreMarkerCommand.
+if (ModularCA.API.Startup.QueueRestoreMarkerCommand.IsNamedIn(args))
+{
+    Environment.Exit(await ModularCA.API.Startup.QueueRestoreMarkerCommand.RunAsync(args, Path.Combine(AppContext.BaseDirectory, "config")));
+}
 if (args.Contains("--backfill-keystore-pins", StringComparer.OrdinalIgnoreCase))
 {
     // Store the pin and its MAC for Keystores rows that lack either. The loaders refuse such a
@@ -437,6 +443,19 @@ if (args.Contains("--upgrade-check", StringComparer.OrdinalIgnoreCase))
     checkConfigDir = Path.GetFullPath(checkConfigDir ?? Path.Combine(AppContext.BaseDirectory, "config"));
     Environment.Exit(await ModularCA.API.Startup.UpgradeCheckCommand.RunAsync(
         checkConfigDir, readOnly: args.Contains("--read-only", StringComparer.OrdinalIgnoreCase)));
+}
+// The maintenance that follows a migration (PostMigrationSteps), run by the operator with every
+// node process stopped: a start runs each step once and leaves it here when that run fails. Runs
+// as the service user with the installed db.yaml. 0 done, 3 refused or failed, 75 try again.
+if (ModularCA.API.Startup.MaintenanceCommand.IsNamedIn(args))
+{
+    Log.Warning("Operator triggered {Flag}", ModularCA.API.Startup.MaintenanceCommand.Flag);
+    int maintenanceExit;
+    using (var maintenanceStop = ModularCA.API.Startup.StopSignal.Listen())
+        maintenanceExit = await ModularCA.API.Startup.MaintenanceCommand.RunAsync(
+            Path.Combine(AppContext.BaseDirectory, "config"), Console.Out, maintenanceStop.Token);
+    await Log.CloseAndFlushAsync();
+    Environment.Exit(maintenanceExit);
 }
 // Host-local recovery: unlocks an account with the db.yaml application credentials and audits it
 // with the db.yaml audit credentials. See UnlockUserCommand.
@@ -1093,6 +1112,12 @@ var continuityState = new ModularCA.API.Startup.ContinuityStartState();
 var servingLock = new ModularCA.Database.ServingDatabaseLock(appConnStr, ModularCA.Database.RestoreLock.NodeKey,
     new Serilog.Extensions.Logging.SerilogLoggerFactory(Log.Logger).CreateLogger("ModularCA.RestoreLock"));
 builder.Services.AddSingleton(servingLock);
+// What keeps this node's own requests and jobs away from a restore started from its console, and
+// ends the node, as a restore found beside it does, once that restore has changed the instance.
+var restoreGate = new ModularCA.Core.Services.NodeRestoreGate(
+    new Serilog.Extensions.Logging.SerilogLoggerFactory(Log.Logger).CreateLogger("ModularCA.RestoreGate"),
+    ModularCA.API.Startup.SchemaStartup.ExitProcess);
+builder.Services.AddSingleton(restoreGate);
 if (!isSetupMode)
 {
     var schemaTargets = new List<ModularCA.API.Startup.SchemaTarget>
@@ -1101,23 +1126,40 @@ if (!isSetupMode)
     };
     if (!ingressOnly && !string.IsNullOrWhiteSpace(config.DB.Audit.Database))
         schemaTargets.Add(new("audit", DatabaseKind.Audit, config.DB.Audit));
-    // First the restore lock, so no migration and no start-up write below can meet a restore:
-    // a restore in progress is waited for (Schema.RestoreWaitSeconds), then the process exits 75.
-    var lockExit = await ModularCA.API.Startup.SchemaStartup.TakeServingLockAsync(
-        servingLock, config.DB.App, config.Schema, new SystemdNotifier());
-    if (lockExit is int lockCode)
+    // The web host, which handles SIGTERM and Ctrl+C later, does not exist yet: until the schema
+    // step ends, a stop cancels it, so a migration or maintenance statement still running is
+    // cancelled on the server rather than left running there, and the process exits 0.
+    using (var schemaStop = ModularCA.API.Startup.StopSignal.Listen())
     {
-        await Log.CloseAndFlushAsync();
-        Environment.Exit(lockCode);
-    }
-    // From here on: a restore found beside this running node ends the node with status 75.
-    ModularCA.API.Startup.SchemaStartup.ExitWhenRestoreFoundBeside(servingLock, "node");
-    var schemaExit = await ModularCA.API.Startup.SchemaStartup.EnforceAllAsync(
-        schemaTargets, controlActive, config.Schema, new SystemdNotifier());
-    if (schemaExit is int code)
-    {
-        await Log.CloseAndFlushAsync();
-        Environment.Exit(code);
+        try
+        {
+            // First the restore lock, so no migration and no start-up write below can meet a restore:
+            // a restore in progress is waited for (Schema.RestoreWaitSeconds), then the process exits 75.
+            var lockExit = await ModularCA.API.Startup.SchemaStartup.TakeServingLockAsync(
+                servingLock, config.DB.App, config.Schema, new SystemdNotifier(), schemaStop.Token);
+            if (lockExit is int lockCode)
+            {
+                await Log.CloseAndFlushAsync();
+                Environment.Exit(lockCode);
+            }
+            // From here on: a restore found beside this running node ends the node with status 75.
+            ModularCA.API.Startup.SchemaStartup.ExitWhenRestoreFoundBeside(servingLock, "node");
+            var schemaExit = await ModularCA.API.Startup.SchemaStartup.EnforceAllAsync(
+                schemaTargets, controlActive, config.Schema, new SystemdNotifier(), schemaStop.Token);
+            if (schemaExit is int code)
+            {
+                await Log.CloseAndFlushAsync();
+                Environment.Exit(code);
+            }
+        }
+        catch (Exception) when (schemaStop.Token.IsCancellationRequested)
+        {
+            Log.Warning("Stopped during the schema step, as asked. A statement that was running was cancelled on the server: "
+                + "a migration it belonged to was rolled back, and maintenance it belonged to is recorded as not completed. "
+                + "Starting this release again continues from there.");
+            await Log.CloseAndFlushAsync();
+            Environment.Exit(0);
+        }
     }
 
     // The instance-wide settings come from the database from here on. The control role moves
@@ -1148,7 +1190,8 @@ if (!isSetupMode)
                     unlockedForStart = ModularCA.Keystore.Signing.SignerBootstrap.Unlock(
                         yamlPath: Path.Combine(AppContext.BaseDirectory, "config", "keystore.yaml"),
                         keystorePath: Path.Combine(AppContext.BaseDirectory, "keystores"),
-                        dbConnectionString: appConnStr);
+                        dbConnectionString: appConnStr,
+                        completeSystemKeyMove: true);
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -1419,7 +1462,8 @@ if (!isSetupMode && ModularCA.API.Startup.SchedulerJobRoles.RunsScheduler(active
         schedulerLeaseName,
         sp.GetRequiredService<ModularCA.Shared.Modes.IInstanceModeGate>(),
         ModularCA.API.Startup.SchedulerJobRoles.ModeOperationOf,
-        () => servingLock.HoldReason));
+        () => servingLock.HoldReason ?? restoreGate.HoldReason,
+        restoreGate.TryEnterWork));
 }
 else if (!isSetupMode)
 {
@@ -1802,6 +1846,7 @@ ModularCA.Keystore.Signing.SignerBootstrap signerBootstrap;
 // empty in-process signer, as setup mode does, so no keystore, password or client certificate
 // is needed on the ingress host.
 var signerIsRemote = !processRoles.HasFlag(ModularCA.API.Startup.ProcessRole.Signer) && config.Signer.IsRemote && !ingressOnly;
+restoreGate.SignerIsRemote = signerIsRemote;
 if (processRoles.HasFlag(ModularCA.API.Startup.ProcessRole.Signer) && config.Signer.IsRemote)
     Log.Warning("Signer.Mode is Remote but this process holds the signer role; the signer stays in process. Run --role node for a node that reaches a separate signer.");
 
@@ -1821,7 +1866,8 @@ else
         signerBootstrap = ModularCA.Keystore.Signing.SignerBootstrap.Unlock(
             yamlPath: Path.Combine(AppContext.BaseDirectory, "config", "keystore.yaml"),
             keystorePath: Path.Combine(AppContext.BaseDirectory, "keystores"),
-            dbConnectionString: appConnStr);
+            dbConnectionString: appConnStr,
+            completeSystemKeyMove: true);
     }
     catch (Exception ex) when (IsKeystoreIntegrityFailure(ex))
     {
@@ -2153,7 +2199,9 @@ builder.Services.AddSchedulerJob<CertExpiryNotificationJob>(activeRoles);
 builder.Services.AddSchedulerJob<ComplianceScanJob>(activeRoles);
 builder.Services.AddSchedulerJob<AutoRenewalJob>(activeRoles);
 builder.Services.AddSchedulerJob<CertExpireJob>(activeRoles);
-builder.Services.AddSingleton<ModularCA.Shared.Interfaces.IBackupArchiver, ModularCA.Bootstrap.BackupArchiver>();
+// Behind the restore gate: no scheduled or manually run backup starts while a restore runs here.
+builder.Services.AddSingleton<ModularCA.Shared.Interfaces.IBackupArchiver>(sp => new ModularCA.Core.Services.RestoreGatedBackupArchiver(
+    new ModularCA.Bootstrap.BackupArchiver(sp.GetRequiredService<ModularCA.Shared.Signing.ISigningService>()), restoreGate));
 builder.Services.AddSchedulerJob<BackupCreationJob>(activeRoles);
 builder.Services.AddSchedulerJob<BackupVerificationJob>(activeRoles);
 // Scheduled audit-retention job (chunked DELETE + optional gzip
@@ -3652,6 +3700,10 @@ if (ingressRoutes != null)
 // Step-up MFA errors add: { "requiresStepUp": true }
 
 app.UseMiddleware<ModularCA.API.Middleware.SecurityHeadersMiddleware>();
+// A restore started from this node's console: 503 for all but the health paths and the console's
+// files, before anything reads the database for a request; and a restore waits for the requests
+// already running. See NodeRestoreGate.
+app.UseMiddleware<ModularCA.API.Middleware.RestoreGateMiddleware>();
 app.UseMiddleware<ModularCA.API.Middleware.PlainHttpBodyLimitMiddleware>(); // 256 KB body cap on plain-HTTP listener
 app.UseMiddleware<ModularCA.API.Middleware.AuditFailClosedMiddleware>(); // Translate AuditWriteFailedException → 503
 app.UseMiddleware<ModularCA.API.Middleware.ConcurrencyConflictMiddleware>(); // Translate DbUpdateConcurrencyException → 409
@@ -3805,6 +3857,8 @@ app.MapControllers();
 app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
 {
     AllowCachingResponses = false,
+    // While a restore started here runs, only the restore lock's check: the others read tables it drops.
+    Predicate = ModularCA.API.HealthChecks.RestoreLockHealthCheck.ChecksToRun(restoreGate),
     ResponseWriter = async (context, report) =>
     {
         context.Response.ContentType = "application/json";
@@ -3829,6 +3883,7 @@ catch { appStartUtc = DateTime.UtcNow; }
 app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
 {
     AllowCachingResponses = false,
+    Predicate = ModularCA.API.HealthChecks.RestoreLockHealthCheck.ChecksToRun(restoreGate),
     // Degraded maps to 503 so load balancers do not keep sending
     // traffic to a node whose audit DB is down or whose TLS cert has expired.
     ResultStatusCodes = new Dictionary<Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus, int>
@@ -3871,16 +3926,16 @@ app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.Health
 // It also names the roles this process runs, so a probe can tell which process it reached.
 // `--check-ready --live` (NodeReadinessCheck), the pod's liveness probe, asks this endpoint
 // because it runs no health check: keep it that way, or a node waiting for its signer or its
-// database would be restarted by its own liveness probe.
+// database would be restarted by its own liveness probe. It answers while a restore started
+// from this node's console runs, with "restore": "running", which the console follows; after
+// that restore changed the instance the restore gate answers it 503 until the process ends.
 app.MapGet("/health", async context =>
 {
     context.Response.ContentType = "application/json";
-    await context.Response.WriteAsJsonAsync(new
-    {
-        status = "healthy",
-        roles = activeRoles.Names,
-        detail = "Use /health/live (anonymous, minimal) or /health/ready (authorized, full)."
-    });
+    var restoring = restoreGate.State == ModularCA.Core.Services.NodeRestoreState.Restoring;
+    await context.Response.WriteAsJsonAsync(restoring
+        ? new { status = "healthy", roles = activeRoles.Names, detail = "Use /health/live (anonymous, minimal) or /health/ready (authorized, full).", restore = "running" }
+        : (object)new { status = "healthy", roles = activeRoles.Names, detail = "Use /health/live (anonymous, minimal) or /health/ready (authorized, full)." });
 }).AllowAnonymous();
 
 // Prometheus metrics endpoint. Always registered so
@@ -4090,7 +4145,7 @@ if (ModularCA.API.Startup.HubLocalConnection.Hosts(hubSocketPath, activeRoles, i
 {
     try
     {
-        await ModularCA.API.Startup.HubLocalConnection.StartAsync(app, hubSocketPath!, instanceModeStore!, config, settingsPersistence);
+        await ModularCA.API.Startup.HubLocalConnection.StartAsync(app, hubSocketPath!, instanceModeStore!, config, settingsPersistence, restoreGate);
     }
     catch (Exception ex)
     {

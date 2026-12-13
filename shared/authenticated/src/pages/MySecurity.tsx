@@ -294,7 +294,7 @@ export const MySecurity: React.FC<{ embedded?: boolean }> = ({ embedded = false 
             {mfa && !mfa.hasStepUpCapability && (
                 <div className="bg-warn-soft border border-warn/40 rounded-lg p-4 space-y-2">
                     <p className="text-warn text-sm font-semibold">Step-up MFA not available</p>
-                    <p className="text-warn text-xs">You need TOTP or a security key to perform destructive operations. mTLS alone is not sufficient for step-up verification. Set up one of the methods below.</p>
+                    <p className="text-warn text-xs">Sensitive operations need step-up verification with an authenticator app or a security key. A client certificate never counts for step-up. Set up one of the methods below.</p>
                 </div>
             )}
 
@@ -461,7 +461,12 @@ export const MySecurity: React.FC<{ embedded?: boolean }> = ({ embedded = false 
                     </div>
                 )}
 
-                {allowedCas.length > 0 && (
+                {allowedCas.length > 0 && mfa && !mfa.hasStepUpCapability && (
+                    <div className="bg-info-soft border border-info/40 rounded p-3 pt-2">
+                        <p className="text-info text-xs">Enrolling a client certificate needs step-up verification with an authenticator app or security key. Set one up above first; a certificate is only ever one of your two sign-in factors.</p>
+                    </div>
+                )}
+                {allowedCas.length > 0 && mfa?.hasStepUpCapability && (
                     <div className="space-y-3 pt-2 border-t border-line">
                         <p className="text-xs text-ink-muted">Enroll a new client certificate:</p>
                         <div className="flex gap-2 items-end">

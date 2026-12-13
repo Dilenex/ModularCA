@@ -729,14 +729,21 @@ public sealed record KeyOperationPayload(string? Ca, byte[] CaKey, ulong KeyOp, 
 
 /// <summary>
 /// Checks a fact the node offers before the signer records it: the type must be one the node
-/// may assert, and the payload must decode as that type. Returns the payload re-encoded
-/// deterministically, so what is appended is this layout's encoding whatever the node sent, and
-/// keys the type does not have are dropped.
+/// may assert, the payload must decode as that type, and every time it carries must lie between
+/// 1950-01-01 and the end of 9999 (the span an X.509 time can state), so that every reader can
+/// turn it into a date. Returns the payload re-encoded deterministically, so what is appended is
+/// this layout's encoding whatever the node sent, and keys the type does not have are dropped.
 /// </summary>
 public static class NodeFacts
 {
+    /// <summary>The earliest time a node fact may carry: 1950-01-01 UTC, in microseconds since 1970.</summary>
+    public static readonly long EarliestTime = JournalFormat.ToMicros(new DateTimeOffset(1950, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
+    /// <summary>The latest time a node fact may carry: the end of 9999, in microseconds since 1970.</summary>
+    public static readonly long LatestTime = JournalFormat.MaxMicros;
+
     /// <summary>Validates and re-encodes a fact payload.</summary>
-    /// <exception cref="FormatException">The type is not a node fact, or the payload does not decode as it.</exception>
+    /// <exception cref="FormatException">The type is not a node fact, the payload does not decode as it, or a time it carries is out of range.</exception>
     public static byte[] Normalize(ushort type, byte[] payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
@@ -744,12 +751,12 @@ public static class NodeFacts
         {
             RecordType.Revocation => Check(RevocationPayload.Decode(payload)).Encode(),
             RecordType.Unrevocation => Check(UnrevocationPayload.Decode(payload)).Encode(),
-            RecordType.SpentWithoutCertificate => SpentWithoutCertificatePayload.Decode(payload).Encode(),
-            RecordType.RestoreMarker => RestoreMarkerPayload.Decode(payload).Encode(),
+            RecordType.SpentWithoutCertificate => Check(SpentWithoutCertificatePayload.Decode(payload)).Encode(),
+            RecordType.RestoreMarker => Check(RestoreMarkerPayload.Decode(payload)).Encode(),
             RecordType.ContinuityEvent => Check(ContinuityEventPayload.Decode(payload)).Encode(),
-            RecordType.Disabled => DisabledPayload.Decode(payload).Encode(),
+            RecordType.Disabled => Check(DisabledPayload.Decode(payload)).Encode(),
             RecordType.SshRevocationList => Check(SshRevocationListPayload.Decode(payload)).Encode(),
-            RecordType.CertificatesRestored => CertificatesRestoredPayload.Decode(payload).Encode(),
+            RecordType.CertificatesRestored => Check(CertificatesRestoredPayload.Decode(payload)).Encode(),
             _ => throw new FormatException($"Record type {RecordType.Name(type)} is not a fact the node asserts."),
         };
     }
@@ -758,6 +765,7 @@ public static class NodeFacts
     {
         Hash(p.CaKey, "caKey");
         if (p.Serial.Length is 0 or > 64) throw new FormatException("A serial is 1 to 64 bytes.");
+        Time(p.Time, "time");
         return p;
     }
 
@@ -765,6 +773,20 @@ public static class NodeFacts
     {
         Hash(p.CaKey, "caKey");
         if (p.Serial.Length is 0 or > 64) throw new FormatException("A serial is 1 to 64 bytes.");
+        Time(p.Time, "time");
+        return p;
+    }
+
+    private static SpentWithoutCertificatePayload Check(SpentWithoutCertificatePayload p)
+    {
+        Time(p.Time, "time");
+        return p;
+    }
+
+    private static RestoreMarkerPayload Check(RestoreMarkerPayload p)
+    {
+        Time(p.ArchiveCreatedAt, "archiveCreatedAt");
+        Time(p.Time, "time");
         return p;
     }
 
@@ -772,6 +794,13 @@ public static class NodeFacts
     {
         Hash(p.OldIncarnation, "the old incarnation");
         Hash(p.NewIncarnation, "the new incarnation");
+        Time(p.Time, "time");
+        return p;
+    }
+
+    private static DisabledPayload Check(DisabledPayload p)
+    {
+        Time(p.Time, "time");
         return p;
     }
 
@@ -781,9 +810,21 @@ public static class NodeFacts
         return p;
     }
 
+    private static CertificatesRestoredPayload Check(CertificatesRestoredPayload p)
+    {
+        Time(p.Time, "time");
+        return p;
+    }
+
     private static void Hash(byte[] value, string name)
     {
         if (value.Length != JournalFormat.HashLength)
             throw new FormatException($"{name} is a SHA-256: 32 bytes.");
+    }
+
+    private static void Time(long? micros, string name)
+    {
+        if (micros is long value && (value < EarliestTime || value > LatestTime))
+            throw new FormatException($"{name} is {value} microseconds since 1970, outside 1950-01-01 to 9999-12-31.");
     }
 }

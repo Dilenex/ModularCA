@@ -198,4 +198,31 @@ public sealed class KeystoreRollbackTests
             SignerKeystoreFiles.TrustSecondary, KeystoreFileParser.Parse(path)));
         Assert.Equal(rowBefore.EntryCount, Row(world, KeyRef.TrustKeystore).EntryCount);
     }
+
+    /// <summary>
+    /// A seal of the row with a count below the one an append recorded (a load or append that
+    /// ran beside it) leaves the row as it is; only a caller that says the file was rewritten
+    /// with fewer entries lowers it.
+    /// </summary>
+    [Fact]
+    public void Sealing_the_row_never_lowers_an_authenticated_count_unless_the_rewrite_is_deliberate()
+    {
+        var world = SignerTestWorld.CreateWithKeystoreFiles();
+        Append(world, KeyRef.TrustKeystore);
+        var before = Row(world, KeyRef.TrustKeystore);
+
+        using (var db = world.OpenDb())
+            KeystoreService.SealRow(db, KeyRef.TrustKeystore, SignerKeystoreFiles.TrustSecondary, before.EntryCount!.Value - 1);
+
+        var after = Row(world, KeyRef.TrustKeystore);
+        Assert.Equal(before.EntryCount, after.EntryCount);
+        Assert.Equal(before.SigningCaSpkiSha256Mac, after.SigningCaSpkiSha256Mac);
+
+        using (var db = world.OpenDb())
+            KeystoreService.SealRow(db, KeyRef.TrustKeystore, SignerKeystoreFiles.TrustSecondary, before.EntryCount!.Value - 1, rewrite: true);
+
+        var lowered = Row(world, KeyRef.TrustKeystore);
+        Assert.Equal(before.EntryCount - 1, lowered.EntryCount);
+        Assert.Equal(KeystoreService.ComputeKeystoreRowMac(lowered, SignerKeystoreFiles.TrustSecondary), lowered.SigningCaSpkiSha256Mac);
+    }
 }

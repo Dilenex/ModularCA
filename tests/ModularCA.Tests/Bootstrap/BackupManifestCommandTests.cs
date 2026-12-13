@@ -378,6 +378,7 @@ public sealed class BackupManifestCommandTests : IDisposable
             (RestoreResult.Refused("the key\r\ndoes not fit."), 3, "RESTORE: REFUSED"),
             (RestoreResult.Unreachable("connection refused"), 75, "RESTORE: UNREACHABLE"),
             (RestoreResult.FailedAfterChanges(new string('x', 2000)), 4, "RESTORE: FAILED AFTER CHANGES"),
+            (RestoreResult.AppliedMarkerNotQueued(true, "PostgresException:\n57P01 terminating", "ModularCA.API --queue-restore-marker /b/a.enc"), 6, "RESTORE: APPLIED, MARKER NOT QUEUED"),
         };
 
         foreach (var (result, exit, marker) in verdicts)
@@ -393,9 +394,118 @@ public sealed class BackupManifestCommandTests : IDisposable
         Assert.EndsWith("Nothing was changed.", verdicts[2].Item1.Verdict);
         Assert.EndsWith("Nothing was changed.", verdicts[3].Item1.Verdict);
         Assert.DoesNotContain("Nothing was changed", verdicts[4].Item1.Verdict);
+        // A marker that was not queued is not a clean restore, and says what to run.
+        Assert.DoesNotContain("Nothing was changed", verdicts[5].Item1.Verdict);
+        Assert.EndsWith("run: ModularCA.API --queue-restore-marker /b/a.enc", verdicts[5].Item1.Verdict);
         // No marker is the start of another: a runner that matches on a prefix reads one meaning.
-        var markers = new[] { RestoreExit.DoneMarker, RestoreExit.RefusedMarker, RestoreExit.FailedAfterChangesMarker, RestoreExit.UnreachableMarker };
+        var markers = new[] { RestoreExit.DoneMarker, RestoreExit.RefusedMarker, RestoreExit.FailedAfterChangesMarker, RestoreExit.UnreachableMarker, RestoreExit.AppliedMarkerNotQueuedMarker };
         Assert.All(markers, a => Assert.All(markers.Where(b => b != a), b => Assert.False(b.StartsWith(a, StringComparison.Ordinal))));
+    }
+
+    [Fact]
+    public void The_last_line_names_the_snapshot_as_the_way_back_only_once_something_changed()
+    {
+        const string snapshot = "/var/lib/modularca/backups/pre-restore-20261209-010203.enc";
+
+        var failed = BackupRestore.WithSnapshot(RestoreResult.FailedAfterChanges("the CRL counters"), snapshot, snapshotWithoutDatabase: false);
+        var bare = BackupRestore.WithSnapshot(RestoreResult.FailedAfterChanges("the CRL counters"), snapshot, snapshotWithoutDatabase: true);
+        var done = BackupRestore.WithSnapshot(RestoreResult.Done(auditKept: true), snapshot, snapshotWithoutDatabase: false);
+        var doneBare = BackupRestore.WithSnapshot(RestoreResult.Done(auditKept: true), snapshot, snapshotWithoutDatabase: true);
+        var refused = BackupRestore.WithSnapshot(RestoreResult.Refused("x"), snapshot, snapshotWithoutDatabase: true);
+
+        Assert.EndsWith($"To go back: --restore {snapshot}", failed.Verdict);
+        Assert.Equal(snapshot, failed.SnapshotPath);
+        Assert.DoesNotContain("To go back", bare.Verdict);
+        Assert.EndsWith("The pre-restore snapshot holds no database (--snapshot-without-database).", bare.Verdict);
+        // A clean restore's line is the one runners match whole.
+        Assert.Equal(RestoreResult.Done(auditKept: true).Verdict, done.Verdict);
+        Assert.Contains("holds no database", doneBare.Verdict);
+        Assert.EndsWith("Nothing was changed.", refused.Verdict);
+    }
+
+    [Fact]
+    public void The_restore_and_requeue_statuses_do_not_collide_with_the_schema_steps()
+    {
+        var schemaStartup = ApiAssembly.TypeNamed("ModularCA.API.Startup.SchemaStartup");
+        var taken = schemaStartup.GetFields().Where(f => f.IsLiteral && f.FieldType == typeof(int)).Select(f => (int)f.GetRawConstantValue()!).ToHashSet();
+
+        Assert.DoesNotContain(RestoreExit.AppliedMarkerNotQueued, taken);
+        Assert.Equal((0, 3, 75), (BackupRestore.RequeueExit.Queued, BackupRestore.RequeueExit.Refused, BackupRestore.RequeueExit.Unreachable));
+        Assert.False(BackupRestore.RequeueExit.Marker.StartsWith("RESTORE:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_manifest_of_a_pre_restore_snapshot_says_what_it_is()
+    {
+        Assert.True(BackupRestore.IsPreRestoreSnapshot("""{"Version":"1.0","Kind":"pre-restore-snapshot"}"""));
+        Assert.False(BackupRestore.IsPreRestoreSnapshot(CurrentManifest()));
+        Assert.False(BackupRestore.IsPreRestoreSnapshot("""{"Kind":7}"""));
+        Assert.False(BackupRestore.IsPreRestoreSnapshot("not json"));
+    }
+
+    // ---- plain archives, and the snapshot's own encryption -------------------------------------------
+
+    [Fact]
+    public void A_plain_zip_is_read_only_when_the_caller_allows_it()
+    {
+        var path = Archive("plain.zip", Zip(CurrentManifest()));
+
+        var refused = Assert.Throws<BackupArchiveException>(() => BackupArchiveFile.ReadZip(path, null, _base, out _));
+        Assert.Contains(BackupArchiveFile.AllowUnencryptedFlag, refused.Message);
+
+        var zip = BackupArchiveFile.ReadZip(path, null, _base, out var encryption, allowUnencrypted: true);
+        Assert.Equal(BackupArchiveFile.NotEncrypted, encryption);
+        Assert.NotEmpty(zip);
+    }
+
+    [Fact]
+    public void Backup_manifest_still_reports_a_plain_zip_as_unencrypted()
+    {
+        var path = Archive("plain.zip", Zip(CurrentManifest()));
+
+        var (exit, output, _) = Run(BackupManifestCommand.Flag, path);
+
+        Assert.Equal(RestoreExit.Done, exit);
+        Assert.Equal(BackupArchiveFile.NotEncrypted, OneLine(output).GetProperty("encryption").GetString());
+    }
+
+    [Theory]
+    [InlineData(BackupEncryptionMode.RandomKey)]
+    [InlineData(BackupEncryptionMode.StoredPassword)]
+    public void An_archive_written_under_the_key_an_archive_opened_with_opens_with_the_same_key(BackupEncryptionMode mode)
+    {
+        // The pre-restore snapshot is written under the key the archive opened with when the host
+        // has none of its own; --restore of the snapshot must then open with the same key options.
+        string path;
+        BackupKeySource? keys = null;
+        if (mode == BackupEncryptionMode.RandomKey)
+        {
+            path = Archive("a.enc", Encrypt(Zip(CurrentManifest()), _key));
+        }
+        else
+        {
+            var salt = RandomNumberGenerator.GetBytes(BackupKeyManager.SaltSize);
+            var (n, r, p) = (BackupKeyManager.MinScryptN, BackupKeyManager.DefaultScryptR, BackupKeyManager.DefaultScryptP);
+            path = Archive("p.enc", Encrypt(Zip(CurrentManifest()), BackupKeyManager.DeriveKey(Password, salt, n, r, p), BackupEncryptionMode.StoredPassword, salt, n, r, p));
+            keys = new BackupKeySource(Password: Password);
+        }
+
+        BackupArchiveKey? archiveKey;
+        var zip = BackupArchiveFile.ReadZip(path, keys, _base, false, out _, out archiveKey);
+        using (archiveKey)
+        {
+            Assert.NotNull(archiveKey);
+            Assert.Equal(mode, archiveKey!.Mode);
+            var snapshot = Path.Combine(_mount, "pre-restore-20261209-010203.enc");
+            var size = BackupArchiveFile.WriteEncrypted(snapshot, zip, archiveKey);
+
+            Assert.Equal(new FileInfo(snapshot).Length, size);
+            var reopened = BackupArchiveFile.ReadZip(snapshot, keys, _base, out var encryption);
+            Assert.Equal(mode.ToString(), encryption);
+            Assert.Equal(zip, reopened);
+            // Never over an existing file.
+            Assert.ThrowsAny<IOException>(() => BackupArchiveFile.WriteEncrypted(snapshot, zip, archiveKey));
+        }
     }
 
     [Theory]

@@ -88,6 +88,6 @@ export const userCertificates: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: false, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for revoke-self-cert, issued for the serial as written in the path. Required for this operation.' },
         ],
         responseDescription: '{ serialNumber, status, reason, previousReason, revocationDate, crlNumber }.',
-        notes: 'The caller needs manage access to the certificate. A certificate an administrator has put on hold can be revoked permanently here; the response then carries previousReason CertificateHold. Returns 403 { error, requiresStepUp: true } without a valid step-up token; 404 if the certificate does not exist, is a CA certificate, or is not the caller\'s to manage; 409 with code when it is already revoked permanently. Refused with 503 in DR mode.',
+        notes: 'The caller needs manage access to the certificate. A certificate an administrator has put on hold can be revoked permanently here; the response then carries previousReason CertificateHold. Returns 403 { error, requiresStepUp: true } without a valid step-up token; 404 if the certificate does not exist, is a CA certificate, or is not the caller\'s to manage; 409 with code when it is already revoked permanently. Refused with 503 in DR mode. From 0.4.7 the revocation takes effect only once the signer journal has recorded it; when it cannot, nothing is changed, the attempt is audited as unsuccessful, and the answer is 503 (code MCA-SGN-001) with Retry-After: 30.',
     },
 ];

@@ -164,13 +164,18 @@ public static partial class SchemaStartup
     /// <c>Schema.WaitSeconds</c> from the first such failure. A systemd heartbeat runs throughout. Returns the exit code to
     /// stop with (<see cref="ExitCode"/>, <see cref="AppliedThenFailedExitCode"/> when the stop
     /// came after this start had changed a database, or <see cref="TempFailExitCode"/> once a
-    /// wait or the retries run out), or <see langword="null"/> to continue starting.
+    /// wait or the retries run out), or <see langword="null"/> to continue starting. Once the
+    /// schema is current the control role runs the maintenance that follows the migrations
+    /// (<see cref="RunPostMigrationStepsAsync"/>), which never stops the start.
     /// </summary>
     /// <param name="targets">The databases this process uses, the application database first.</param>
     /// <param name="appliesMigrations">True for the control role only.</param>
     /// <param name="config">The wait and migration time budgets.</param>
     /// <param name="notifier">The systemd notifier, or null when not running under systemd.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="ct">
+    /// Cancelled when the process is asked to stop: a statement still running (a migration, the
+    /// maintenance after them) is cancelled on the server, and the cancellation is thrown.
+    /// </param>
     public static async Task<int?> EnforceAllAsync(
         IReadOnlyList<SchemaTarget> targets,
         bool appliesMigrations,
@@ -195,48 +200,6 @@ public static partial class SchemaStartup
             Warn("This start applied migrations before it stopped. Starting this release again continues from where it stopped; "
                 + "the previous release cannot run on these databases without a restore.");
         return final;
-    }
-
-    /// <summary>
-    /// Runs the application database's due <see cref="PostMigrationSteps"/> on a migration
-    /// connection, once the schema is current. A step that fails is logged and left for the next
-    /// start: it never stops this one. Only cancellation throws.
-    /// </summary>
-    private static async Task RunPostMigrationStepsAsync(
-        IReadOnlyList<SchemaTarget> targets, SchemaConfig config, ISystemdNotifier? notifier, CancellationToken ct)
-    {
-        if (targets.FirstOrDefault(t => t.Kind == DatabaseKind.Application) is not { } target)
-            return;
-        var timeout = config.MigrationCommandTimeoutSeconds > 0 ? config.MigrationCommandTimeoutSeconds : (int?)null;
-        string? running = null;
-        try
-        {
-            await using var db = CreateMigrationContext(target, config);
-            var state = await SchemaVersionGate.ReadAsync(db, ct);
-            if (state.Presence != DatabasePresence.Managed || state.Pending.Count > 0)
-                return;
-            var due = await PostMigrationSteps.PendingAsync(db, state.Applied, ct);
-            if (due.Count == 0)
-                return;
-            await using var heartbeat = new Heartbeat(notifier, "Running maintenance that follows a migration");
-            foreach (var step in due)
-            {
-                running = step.Name;
-                Info(step.Doing + ".");
-                var clock = Stopwatch.StartNew();
-                await PostMigrationSteps.RunAsync(db, step, ct);
-                Info($"{step.Name} completed in {clock.Elapsed.TotalSeconds:0.#} s.");
-            }
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            var advice = SchemaFailure.IsStatementTimeout(ex)
-                ? " If it needs longer, raise Schema.MigrationCommandTimeoutSeconds (0 means no limit)."
-                : "";
-            Warn($"Maintenance after the migrations did not complete ({running ?? "reading what is due"}): "
-                + $"{SchemaFailure.Describe(ex, timeout)}. The start goes on and the next start tries again.{advice}");
-            Log.Warning(ex, "Post-migration step {Step} failed", running ?? "(none started)");
-        }
     }
 
     /// <summary>
@@ -430,6 +393,12 @@ public static partial class SchemaStartup
     /// (<see cref="RequestProfileUpgradeNoteAsync"/>).
     /// </para>
     /// <para>
+    /// It notes, without refusing, each <see cref="PostMigrationSteps"/> step that has not
+    /// completed: the size of the table it rewrites, that the first start after the upgrade runs it
+    /// under an exclusive lock on that table before it serves, or that it is left to
+    /// <c>--run-maintenance</c> after a failed run (<see cref="MaintenanceUpgradeNotesAsync"/>).
+    /// </para>
+    /// <para>
     /// With <paramref name="readOnly"/> (<c>--upgrade-check --read-only</c>) it does all of the
     /// above except the dry run, for running beside a node that is still serving. Every connection
     /// it opens is the read-only check connection (<see cref="ReadOnlyCheckConnectionString"/>):
@@ -491,6 +460,14 @@ public static partial class SchemaStartup
             {
                 output.WriteLine("SSH login names");
                 output.WriteLine("  note: " + ssh.LoginNamesNote.ReplaceLineEndings(Environment.NewLine + "    "));
+            }
+        }
+        if (application is { State.Presence: DatabasePresence.Managed })
+        {
+            foreach (var note in await MaintenanceUpgradeNotesAsync(application.Target, application.State!, readOnly, ct))
+            {
+                output.WriteLine("maintenance after the migrations");
+                output.WriteLine("  note: " + note.ReplaceLineEndings(Environment.NewLine + "    "));
             }
         }
         if (application is { State.Presence: DatabasePresence.Managed or DatabasePresence.Unmanaged }
@@ -957,12 +934,13 @@ public static partial class SchemaStartup
         var timeout = config.MigrationCommandTimeoutSeconds > 0 ? config.MigrationCommandTimeoutSeconds : (int?)null;
         if (thrown is not null)
         {
-            // The history is read before each migration, so one may have committed before this read failed.
-            var message = $"The {name} migration history could not be read while applying migrations: {SchemaFailure.Describe(thrown, timeout)}.";
+            // ApplyPendingAsync throws only before it has committed anything.
+            var message = $"The {name} migration history could not be read before applying migrations: {SchemaFailure.Describe(thrown, timeout)}. "
+                + $"No {name} migration was applied.";
             if (SchemaFailure.TransientForMigration(thrown))
-                return new ApplyOutcome(null, message) { ChangedDatabase = true };
+                return new ApplyOutcome(null, message);
             Fatal(message + " Fix the cause and start again.");
-            return new ApplyOutcome(ExitCode, null) { ChangedDatabase = true };
+            return new ApplyOutcome(ExitCode, null);
         }
         if (failure is not null)
         {

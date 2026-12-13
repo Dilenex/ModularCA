@@ -49,11 +49,16 @@ public class WebAuthnController : ControllerBase
         new(System.Text.Json.JsonSerializerDefaults.Web);
 
     private readonly ModularCA.Auth.Services.IReplayGuard _replayGuard;
+    private readonly ModularCA.Core.Services.INotificationService _notifications;
+
+    /// <summary>How long a security key attempt at sign-in counts against the per-account limit.</summary>
+    internal static readonly TimeSpan LoginAttemptWindow = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="WebAuthnController"/> class.
     /// <paramref name="replayGuard"/> makes an assertion challenge and a pending-MFA token
     /// single-use under concurrency (<see cref="MfaSingleUse"/>, <see cref="PendingMfaToken.ConsumeAsync"/>).
+    /// <paramref name="notifications"/> tells administrators when failed security key sign-ins lock an account.
     /// </summary>
     public WebAuthnController(
         ModularCADbContext db,
@@ -64,9 +69,11 @@ public class WebAuthnController : ControllerBase
         ICurrentUserService currentUser,
         IAuditService audit,
         ModularCA.Auth.Services.IReplayGuard replayGuard,
+        ModularCA.Core.Services.INotificationService notifications,
         IFido2? fido2 = null)
     {
         _replayGuard = replayGuard;
+        _notifications = notifications;
         _db = db;
         _fido2 = fido2!;
         _cache = cache;
@@ -147,7 +154,10 @@ public class WebAuthnController : ControllerBase
 
     /// <summary>
     /// Completes security key registration by verifying the authenticator response
-    /// and storing the credential in the database.
+    /// and storing the credential in the database. With an authenticator app or another security
+    /// key enrolled, step-up with one of them is required; without, this is a first enrollment,
+    /// allowed only in a session opened with a password (<see cref="EnrollmentGate"/>). A client
+    /// certificate counts for neither.
     /// </summary>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
@@ -178,18 +188,10 @@ public class WebAuthnController : ControllerBase
         if (attestationResponse is null)
             return BadRequest(new { error = "Attestation response is required." });
 
-        // If the user already has a verified MFA factor
-        // (TOTP, another WebAuthn key, or an active mTLS credential), require
-        // step-up to register a new one. Bootstrap case (no existing factor)
-        // stays open so `mfa_setup_required` users can enroll their first key.
         var hasTotpPrecheck = await _db.TotpSecrets.AnyAsync(t => t.UserId == userId.Value && t.IsVerified);
         var hasWebAuthnPrecheck = await _db.Fido2Credentials.AnyAsync(c => c.UserId == userId.Value);
-        var hasMtlsPrecheck = await _db.MtlsCredentials.Where(await ModularCA.Core.Helpers.MtlsCredentialStatus.UsableAsync(_db, DateTime.UtcNow)).AnyAsync(c => c.UserId == userId.Value);
-        if (hasTotpPrecheck || hasWebAuthnPrecheck || hasMtlsPrecheck)
-        {
-            if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.WebAuthnRegister))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
-        }
+        if (await EnrollmentGate.RefusalAsync(_cache, HttpContext, hasTotpPrecheck || hasWebAuthnPrecheck, mfaToken, StepUpOps.WebAuthnRegister) is { } refused)
+            return refused;
 
         var cacheKey = $"webauthn:reg:{userId.Value}";
         var optionsJson = await _cache.GetStringAsync(cacheKey);
@@ -329,6 +331,16 @@ public class WebAuthnController : ControllerBase
     /// same assertion, or completing the same token, exactly one issues a session. A failed
     /// assertion claims nothing, so the user can retry against the same options.
     /// </para>
+    /// <para>
+    /// Brute force: each attempt takes one of the security policy's <c>StepUpFailureThreshold</c>
+    /// per-account slots (<see cref="SecondFactorAttempts"/>) before the assertion is checked; the
+    /// slots run out by themselves after <see cref="LoginAttemptWindow"/>, and a new
+    /// <c>/auth/login</c> does not hand out more. A failed assertion or an unknown credential also
+    /// counts as a failed sign-in (<see cref="SignInFailures"/>), which locks the account at the
+    /// policy's threshold and is cleared only when the second factor completes. A locked account is
+    /// refused before the assertion is checked, and read again before the session is issued. The
+    /// session records its factors (<see cref="SignInFactors"/>).
+    /// </para>
     /// </summary>
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
@@ -367,27 +379,34 @@ public class WebAuthnController : ControllerBase
             return Unauthorized(new { error = "MFA token is invalid or expired" });
         var parsedId = pending.Value.UserId;
 
-        // AUTH-009: per-user WebAuthn failure counter — mirrors TOTP brute-force
-        // protection. Keyed by userId so attackers cannot reset
-        // by reissuing a fresh MFA token via /auth/login.
         var verifySecPolicy = await _securityPolicy.GetAsync();
-        var failureThreshold = verifySecPolicy.StepUpFailureThreshold;
-        var webauthnFailKey = $"webauthn-failures:{parsedId}";
-        var webauthnFailStr = await _cache.GetStringAsync(webauthnFailKey);
-        var webauthnFailCount = int.TryParse(webauthnFailStr, out var wfc) ? wfc : 0;
-
-        if (webauthnFailCount >= failureThreshold)
-        {
-            await _cache.RemoveAsync($"mfa:{mfaToken}");
-            await _cache.RemoveAsync(webauthnFailKey);
-            MetricsService.AuthMfaVerificationFailuresTotal.WithLabels("webauthn", "lockout").Inc();
-            return StatusCode(429, new { error = "Too many failed WebAuthn attempts. Please log in again." });
-        }
+        var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
 
         Shared.Entities.UserEntity? user = await _db.Users.FindAsync(parsedId);
 
         if (user == null)
             return Unauthorized(new { error = "Invalid credentials" });
+
+        // A locked account is refused before the assertion is looked at.
+        if (AccountStateGate.IsBlocked(user, out var blockedBefore))
+        {
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = blockedBefore, Flow = "webauthn-verify" },
+                success: false);
+            return StatusCode(403, new { error = AccountStateGate.ClientMessage });
+        }
+
+        if (!await SecondFactorAttempts.TryTakeAsync(_cache, _replayGuard, SignInFactors.WebAuthn, user.Id,
+                Math.Max(1, verifySecPolicy.StepUpFailureThreshold), LoginAttemptWindow, HttpContext.RequestAborted))
+        {
+            // The pending token is left alone: a request over the limit must not cancel one in
+            // flight that took a slot, and wrong codes also count toward the account lockout.
+            MetricsService.AuthMfaVerificationFailuresTotal.WithLabels("webauthn", "lockout").Inc();
+            return StatusCode(429, new { error = "Too many failed WebAuthn attempts. Please log in again." });
+        }
 
         var cacheKey = $"webauthn:assert:{user.Id}";
         var optionsJson = await _cache.GetStringAsync(cacheKey);
@@ -416,7 +435,11 @@ public class WebAuthnController : ControllerBase
             .FirstOrDefault(c => c.CredentialId.AsSpan().SequenceEqual(assertionCredIdBytes));
 
         if (storedCredential == null)
+        {
+            await SignInFailures.CountAsync(_db, user, _securityPolicy, _notifications, "security key", sourceIp);
+            MetricsService.AuthMfaVerificationFailuresTotal.WithLabels("webauthn", "unknown_credential").Inc();
             return Unauthorized(new { error = "Unknown credential" });
+        }
 
         // Callback to check that the credential belongs to the expected user
         IsUserHandleOwnerOfCredentialIdAsync userHandleCallback = async (args, ct) =>
@@ -443,13 +466,10 @@ public class WebAuthnController : ControllerBase
         }
         catch (Fido2VerificationException ex)
         {
-            // AUTH-009: increment per-user failure counter on failed assertion
-            webauthnFailCount++;
-            await _cache.SetStringAsync(webauthnFailKey, webauthnFailCount.ToString(),
-                new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15) });
+            await SignInFailures.CountAsync(_db, user, _securityPolicy, _notifications, "security key", sourceIp);
 
-            Log.Warning(ex, "WebAuthn assertion verification failed for user {UserId} (attempt {FailCount}/{Threshold})",
-                user?.Id, webauthnFailCount, failureThreshold);
+            Log.Warning(ex, "WebAuthn assertion verification failed for user {UserId} (failed sign-ins {FailCount})",
+                user.Id, user.FailedLoginAttempts);
             MetricsService.AuthMfaVerificationFailuresTotal.WithLabels("webauthn", "verification_failed").Inc();
             return Unauthorized(new { error = "WebAuthn verification failed. Contact administrator if the problem persists." });
         }
@@ -459,8 +479,6 @@ public class WebAuthnController : ControllerBase
         // MakeAssertionAsync's internal validator already throws when UV was not
         // satisfied. The catch block above handles that case — no extra branch
         // needed here.
-
-        var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
 
         // The verification above is not single-use: every concurrent request carrying the same
         // signed assertion passes it, and a sign counter does not tell them apart (many
@@ -498,8 +516,7 @@ public class WebAuthnController : ControllerBase
         // Clean up the assertion session
         await _cache.RemoveAsync(cacheKey);
 
-        // AUTH-009: clear per-user failure counter on successful assertion
-        await _cache.RemoveAsync(webauthnFailKey);
+        await SecondFactorAttempts.ResetAsync(_cache, SignInFactors.WebAuthn, user.Id, LoginAttemptWindow);
 
         MetricsService.AuthMfaVerificationsTotal.WithLabels("webauthn").Inc();
 
@@ -509,6 +526,7 @@ public class WebAuthnController : ControllerBase
         // for an administrator to disable or lock the account while its owner is part-way through
         // MFA. Completing the second factor must not resurrect a session the operator just took
         // away.
+        await _db.Entry(user).ReloadAsync();
         if (AccountStateGate.IsBlocked(user, out var blockedAtIssue))
         {
             await _audit.LogAsync(
@@ -527,10 +545,12 @@ public class WebAuthnController : ControllerBase
             .ToListAsync();
         // A default access badge starts the session narrowed, as on every sign-in path.
         var defaultBadge = await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Authorization.AccessBadgeService>().GetDefaultClaimAsync(user.Id);
-        var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, badge: defaultBadge);
+        var factors = SignInFactors.Of(pending.Value.FirstFactor, SignInFactors.WebAuthn);
+        var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, badge: defaultBadge, factors: factors);
         var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
         var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash,
-            await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext));
+            await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext),
+            factors: factors);
         refreshToken.AccessBadgeId = defaultBadge?.Id;
         // Plaintext goes to the client; DB stores the hash.
         var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;

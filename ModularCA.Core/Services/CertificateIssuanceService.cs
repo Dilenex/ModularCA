@@ -1203,18 +1203,19 @@ namespace ModularCA.Core.Services
 
             // The replacement is issued, stored and linked; only now is the predecessor revoked. A
             // failure here leaves both certificates valid, never neither: the predecessor is
-            // already marked reissued, so a retry cannot issue a second replacement.
+            // already marked reissued, so a retry cannot issue a second replacement. The
+            // supersession is the product's own consequence of the reissue, so its fact takes the
+            // queue rather than waiting for the signer's journal before the commit.
             Exception? revocationFailure = null;
             if (revokePredecessor)
             {
                 try
                 {
+                    var actor = options.Actor ?? new RevocationActor(null, "system");
                     if (options.QuietRevocation)
-                        await _revocation.RevokeQuietlyAsync(prevCert.CertificateId, Shared.Enums.RevocationReason.Superseded, options.Actor ?? new RevocationActor(null, "system"));
-                    else if (options.Actor != null)
-                        await _revocation.RevokeCertificateAsync(prevCert.CertificateId, null, Shared.Enums.RevocationReason.Superseded, null, options.Actor);
+                        await _revocation.RevokeQuietlyAsync(prevCert.CertificateId, Shared.Enums.RevocationReason.Superseded, actor, RevocationJournaling.Queued);
                     else
-                        await _revocation.RevokeCertificateAsync(prevCert.CertificateId, null, Shared.Enums.RevocationReason.Superseded);
+                        await _revocation.RevokeCertificateAsync(prevCert.CertificateId, null, Shared.Enums.RevocationReason.Superseded, null, actor, RevocationJournaling.Queued);
                 }
                 catch (Exception ex)
                 {
@@ -2061,8 +2062,7 @@ namespace ModularCA.Core.Services
 
             // Match the DB cert row to the in-memory trusted authority by raw DER bytes
             // (unambiguous — avoids BouncyCastle vs DB DN formatting mismatches like
-            // "CN=X, O=Y" vs "CN=X,O=Y"). Falls back to SubjectDN contains-match for
-            // legacy rows where RawCertificate is null.
+            // "CN=X, O=Y" vs "CN=X,O=Y").
             var trustedCAs = _keystore.GetTrustedAuthorities();
             X509Certificate? caMatch = null;
             if (refCACert.RawCertificate != null && refCACert.RawCertificate.Length > 0)
@@ -2071,17 +2071,58 @@ namespace ModularCA.Core.Services
                     ca.GetEncoded().AsSpan().SequenceEqual(refCACert.RawCertificate));
             }
             // A CA certificate the registry has not been told of yet (one just renewed, on a node
-            // that has not refreshed) is read from its own row. Without this the name match below
+            // that has not refreshed) is read from its own row. Without this the match below
             // would pick an earlier certificate of the same CA, with its earlier validity.
             if (caMatch == null && refCACert.RawCertificate is { Length: > 0 }
                 && await _db.CertificateAuthorities.AsNoTracking().AnyAsync(a => a.CertificateId == refCACert.CertificateId))
                 caMatch = new X509Certificate(refCACert.RawCertificate);
-            caMatch ??= trustedCAs.Find(ca =>
-                ca.SubjectDN.ToString().Contains(refCACert.SubjectDN, StringComparison.OrdinalIgnoreCase));
+            caMatch ??= MatchTrustedAuthority(refCACert, trustedCAs);
             if (caMatch == null)
                 throw new ResourceNotFoundException("Certificate authority", $"No CA found with subject matching: {refCACert.SubjectDN}");
 
             return (caMatch, refCACert);
+        }
+
+        /// <summary>
+        /// The trusted authority that is the CA certificate of <paramref name="row"/> when its DER
+        /// matched none (a legacy row without <c>RawCertificate</c>, or a CA certificate the registry
+        /// lists only as another certificate over the same key). The subject must be an equivalent
+        /// name, never a substring of one; and the key must be the row's own when the row's
+        /// certificate can be read, else the serial must be the row's. Of several that fit, the one
+        /// with the row's serial, else the newest. Null when none fits.
+        /// </summary>
+        internal static X509Certificate? MatchTrustedAuthority(CertificateEntity row, IReadOnlyList<X509Certificate> trusted)
+        {
+            X509Certificate? own;
+            try
+            {
+                own = row.RawCertificate is { Length: > 0 } raw ? new X509Certificate(raw)
+                    : !string.IsNullOrWhiteSpace(row.Pem) ? CertificateUtil.ParseFromPem(row.Pem) : null;
+            }
+            catch (Exception)
+            {
+                own = null;
+            }
+
+            X509Name subject;
+            try
+            {
+                subject = own?.SubjectDN ?? new X509Name(row.SubjectDN);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            var ownKey = own?.CertificateStructure.SubjectPublicKeyInfo.GetDerEncoded();
+            var fits = trusted
+                .Where(ca => ca.SubjectDN.Equivalent(subject, true))
+                .Where(ca => ownKey != null
+                    ? ca.CertificateStructure.SubjectPublicKeyInfo.GetDerEncoded().AsSpan().SequenceEqual(ownKey)
+                    : CertificateUtil.SameSerial(CertificateUtil.FormatSerialNumber(ca.SerialNumber), row.SerialNumber))
+                .ToList();
+            return fits.FirstOrDefault(ca => CertificateUtil.SameSerial(CertificateUtil.FormatSerialNumber(ca.SerialNumber), row.SerialNumber))
+                ?? fits.OrderByDescending(ca => ca.NotBefore).FirstOrDefault();
         }
 
         /// <summary>

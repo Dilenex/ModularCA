@@ -22,7 +22,7 @@ describe('the badge of the signer\'s journal', () => {
         expect(journalBadge({ status })).toMatchObject({ tone: 'warn', status: 'held' });
     });
 
-    it.each(['critical_space', 'crl_refused', 'unavailable'])('is critical for %s', (status) => {
+    it.each(['critical_space', 'crl_refused', 'revocations_waiting', 'unavailable'])('is critical for %s', (status) => {
         expect(journalBadge({ status })).toMatchObject({ tone: 'crit', status: 'revoked' });
     });
 
@@ -40,7 +40,7 @@ describe('the badge of the signer\'s journal', () => {
     });
 
     it('keeps every label to a few words', () => {
-        for (const status of ['ok', 'none', 'merge_running', 'merge_pending', 'awaiting_restore_marker', 'not_verified', 'low_space', 'stale_checkpoint', 'critical_space', 'crl_refused', 'unavailable'])
+        for (const status of ['ok', 'none', 'merge_running', 'merge_pending', 'awaiting_restore_marker', 'not_verified', 'low_space', 'stale_checkpoint', 'critical_space', 'crl_refused', 'revocations_waiting', 'unavailable'])
             expect(words(journalBadge({ status })!.label)).toBeLessThanOrEqual(3);
     });
 });

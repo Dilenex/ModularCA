@@ -105,7 +105,7 @@ public class PostgresSystemKeyRekeyTests
     }
 
     private static SignerBootstrap Start(string connection, string directory)
-        => SignerBootstrap.Unlock(Path.Combine(directory, "keystore.yaml"), directory, connection);
+        => SignerBootstrap.Unlock(Path.Combine(directory, "keystore.yaml"), directory, connection, completeSystemKeyMove: true);
 
     /// <summary>
     /// Designated in one transaction, moved at the first start (each file re-signed, then the pin

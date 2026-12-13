@@ -1148,7 +1148,9 @@ public partial class KeystoreService : IDisposable
     /// <see cref="CryptographicException"/> says so, which the audit records as an unlock failure;
     /// when it does open it, the row was altered and a <see cref="SecurityException"/>
     /// "SPKI pin MAC mismatch" is thrown, recorded as tampering. The probe costs one scrypt
-    /// derivation and runs only on a mismatch.
+    /// derivation and runs only on a mismatch; a row whose scrypt cost is above the 1 GiB ceiling
+    /// is not probed (its cost is not authenticated) and the loader's
+    /// <see cref="InvalidDataException"/> is thrown instead.
     /// </summary>
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void ThrowPinMacMismatch(ModularCADbContext db, string keystoreName, string secondary)
@@ -1189,14 +1191,28 @@ public partial class KeystoreService : IDisposable
     /// count is behind its file because a write stopped between the two. The tracked row is
     /// verified again first, so only a MAC that still verifies is replaced. A database that
     /// refuses the write leaves the row as it was, with a warning; the next load tries again, and
-    /// the keystore that loaded is still used.
+    /// the keystore that loaded is still used. An authenticated count (version 2 or later) is never
+    /// lowered unless <paramref name="rewrite"/> says the caller means it: a load or an append that
+    /// ran beside a later append would otherwise undo the rollback protection that append recorded.
+    /// The row is then left as it is, with a warning.
     /// </summary>
-    private static void SealRow(ModularCADbContext db, string keystoreName, string secondary, int entryCount)
+    /// <param name="db">The application database.</param>
+    /// <param name="keystoreName">The keystore's name, as its row carries it.</param>
+    /// <param name="secondary">The keystore's secondary passphrase.</param>
+    /// <param name="entryCount">The entries of the file that verified.</param>
+    /// <param name="rewrite">Whether the file was deliberately rewritten with fewer entries, so the count may go down.</param>
+    internal static void SealRow(ModularCADbContext db, string keystoreName, string secondary, int entryCount, bool rewrite = false)
     {
         var row = db.Keystores.First(k => k.Name == keystoreName);
         var version = PinMacVersion(row, secondary);
         if (version == 0)
             ThrowPinMacMismatch(db, keystoreName, secondary);
+        if (!rewrite && version >= 2 && row.EntryCount is int recorded && entryCount < recorded)
+        {
+            Console.Error.WriteLine($"[WARNING] '{keystoreName}': its row records {recorded} entries and a file of {entryCount} was offered to seal it; "
+                + "the count is not lowered.");
+            return;
+        }
         var (previousMac, previousCount) = (row.SigningCaSpkiSha256Mac, row.EntryCount);
         row.EntryCount = entryCount;
         row.SigningCaSpkiSha256Mac = ComputeKeystoreRowMac(row, secondary);
@@ -1483,6 +1499,29 @@ public partial class KeystoreService : IDisposable
         if (report.Backfilled.Count > 0 && persist)
             db.SaveChanges();
         return report;
+    }
+
+    /// <summary>
+    /// Whether the row's scrypt cost (N, r, p) is authenticated: its pin MAC is version 2 or
+    /// later, which covers them, and verifies under <paramref name="secondary"/>. False for a
+    /// version 1 MAC, which covers the pin alone, for a row with no pin or MAC, and for a MAC of
+    /// a form no build writes.
+    /// </summary>
+    /// <param name="row">The keystore's row.</param>
+    /// <param name="secondary">The keystore's secondary passphrase.</param>
+    internal static bool RowCostIsAuthenticated(ModularCA.Shared.Entities.KeystoreEntryEntity row, string secondary)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        if (string.IsNullOrEmpty(row.SigningCaSpkiSha256) || row.SigningCaSpkiSha256Mac is not { Length: > 0 })
+            return false;
+        try
+        {
+            return PinMacVersion(row, secondary) >= 2;
+        }
+        catch (SecurityException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Whether the pin MAC stored on <paramref name="row"/>, of either version, verifies under <paramref name="secondary"/>.</summary>

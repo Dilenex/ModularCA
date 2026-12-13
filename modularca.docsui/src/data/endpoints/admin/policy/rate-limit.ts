@@ -24,7 +24,7 @@ export const adminRateLimitPolicy: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config' },
         ],
         responseDescription: 'Update confirmation with the list of updated protocol names.',
-        notes: 'Changes take effect on the next request scope (cache invalidated on PUT). A protocol name is one of EST, EST_SHORT, EST_WELLKNOWN, SCEP, SCEP_SHORT, CMP, CMP_SHORT, MSAE, MSAE_SHORT, ACME, PUBLIC_ENROLL, OCSP, OCSP_SHORT, TSA, TSA_SHORT, Integration, CRL, CRL_SHORT, CA, CA_SHORT and HEALTH, matched without case and stored in that spelling. Any other name, or one name given twice in different case, is refused with 400 and no row in the body is changed.',
+        notes: 'Changes take effect on the next request scope (cache invalidated on PUT). A protocol name is one of EST, EST_SHORT, EST_WELLKNOWN, SCEP, SCEP_SHORT, CMP, CMP_SHORT, MSAE, MSAE_SHORT, ACME, ACME_SHORT, PUBLIC_ENROLL, OCSP, OCSP_SHORT, TSA, TSA_SHORT, Integration, CRL, CRL_SHORT, CA, CA_SHORT and HEALTH, matched without case and stored in that spelling. Any other name, or one name given twice in different case, is refused with 400 and no row in the body is changed.',
     },
     {
         method: 'DELETE',

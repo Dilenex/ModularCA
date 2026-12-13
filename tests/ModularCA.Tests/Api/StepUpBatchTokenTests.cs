@@ -113,7 +113,6 @@ public class StepUpBatchTokenTests
         ];
 
         Assert.All(added, op => Assert.Contains(op, StepUpOps.All));
-        Assert.All(added, op => Assert.DoesNotContain(op, StepUpOps.AllowedViaMtls));
     }
 
     /// <summary>

@@ -73,8 +73,8 @@ public class PostgresAcmeEabTests
             Assert.Equal((ModularCA.Journal.TokenKind.AcmeExternalAccountBinding, eab.Id.ToString("D")), (spent.Kind, spent.Id));
 
             // A restore leaves its marker in the same queue, and the queue is handed to the signer in order.
-            Assert.True(await ModularCA.Bootstrap.BackupRestore.QueueRestoreMarkerAsync(connection, "modularca-backup-test.enc",
-                "{\"Version\":\"1.0\",\"Timestamp\":\"2026-11-12T01:00:07Z\",\"InstanceId\":\"" + new string('9', 64) + "\"}"));
+            Assert.Equal(ModularCA.Bootstrap.BackupRestore.RestoreMarkerQueue.Queued, (await ModularCA.Bootstrap.BackupRestore.QueueRestoreMarkerAsync(connection, "modularca-backup-test.enc",
+                "{\"Version\":\"1.0\",\"Timestamp\":\"2026-11-12T01:00:07Z\",\"InstanceId\":\"" + new string('9', 64) + "\"}")).Outcome);
             using var sandbox = new ModularCA.Tests.Journal.JournalSandbox();
             await using var journal = new ModularCA.Keystore.Signing.SignerJournal(() => sandbox.Options(),
                 new ModularCA.Keystore.Signing.SignerJournalSettings(sandbox.Home, true, "test", new byte[32]), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);

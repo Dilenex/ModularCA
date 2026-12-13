@@ -281,6 +281,26 @@ public class SignerJournalWireTests
         Assert.Equal(SigningRefusalReason.SignerUnavailable, down.Reason);
     }
 
+    /// <summary>
+    /// A signer that judges a fact's arguments invalid answers InvalidArgument; the node reads
+    /// that as the fact not accepted, which its queue sets aside, and not as a failure that
+    /// holds every later fact back.
+    /// </summary>
+    [Fact]
+    public async Task A_fact_the_signer_finds_invalid_arrives_as_not_accepted()
+    {
+        var (signer, answers) = SignerFactQueueTests.FactSigner.Create();
+        answers.Answer = (_, _) => new ArgumentException("The fact's time is out of range.");
+        await using var host = await HostedSigner.StartAsync(signer);
+        using var node = host.Connect();
+
+        var refused = await Assert.ThrowsAsync<SigningRefusedException>(() => node.RecordFactAsync(RecordType.Disabled,
+            new DisabledPayload(DisabledKind.Ca, "ca-7", 99).Encode(), new SigningContext("node", SigningPurpose.JournalFact, null, null)));
+
+        Assert.Equal(SigningRefusalReason.FactNotAccepted, refused.Reason);
+        Assert.Contains("out of range", refused.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_signer_that_keeps_no_journal_says_so_over_the_wire()
     {

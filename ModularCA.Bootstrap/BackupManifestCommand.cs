@@ -76,7 +76,10 @@ public static class BackupManifestCommand
     /// <param name="HasAuditDatabase">Whether the archive holds an audit database, which <c>--restore-audit</c> needs.</param>
     /// <param name="CaCount">How many CAs the application database held.</param>
     /// <param name="CertificateCount">How many certificates it held.</param>
-    /// <param name="Encryption"><c>RandomKey</c>, <c>StoredPassword</c> or <c>none</c>.</param>
+    /// <param name="Encryption">
+    /// <c>RandomKey</c>, <c>StoredPassword</c> or <c>none</c>. A restore refuses an archive that is
+    /// <c>none</c> unless the command line gives <see cref="BackupArchiveFile.AllowUnencryptedFlag"/>.
+    /// </param>
     /// <param name="SizeBytes">The size of the archive file.</param>
     /// <param name="ReadByVersion">The product version of the build that read the archive.</param>
     public sealed record Summary(
@@ -155,7 +158,9 @@ public static class BackupManifestCommand
                 return RestoreExit.Refused;
             }
 
-            zip = BackupArchiveFile.ReadZip(archivePath, KeysFrom(args), baseDirectory, out var encryption);
+            // A plain ZIP is read and reported as such ("encryption": "none"): this only reads. A
+            // restore refuses one unless the command line allows it.
+            zip = BackupArchiveFile.ReadZip(archivePath, KeysFrom(args), baseDirectory, out var encryption, allowUnencrypted: true);
             var manifestJson = BackupArchiveFile.ReadManifest(zip, out var hasAuditDump)
                 ?? throw new BackupArchiveException("The archive holds no manifest.json: it is not a ModularCA backup archive.");
             var summary = Summarise(manifestJson, Path.GetFileName(archivePath), new FileInfo(archivePath).Length, encryption, hasAuditDump);

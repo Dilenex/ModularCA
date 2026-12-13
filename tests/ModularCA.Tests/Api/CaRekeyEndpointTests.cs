@@ -319,14 +319,14 @@ public sealed class CaRekeyEndpointTests
         Json(await bench.RekeyAsync(bench.Admin, issuing.Id, activate: true));
 
         Assert.Equal(403, Assert.IsAssignableFrom<ObjectResult>(await Bench.Call(bench.CaController(bench.Nobody), "PlanKeyRetirement", issuing.Id, 1)).StatusCode);
-        Assert.Equal(403, Assert.IsAssignableFrom<ObjectResult>(await Bench.Call(bench.CaController(bench.Nobody), "RetireKey", issuing.Id, 1)).StatusCode);
+        Assert.Equal(403, Assert.IsAssignableFrom<ObjectResult>(await Bench.Call(bench.CaController(bench.Nobody), "RetireKey", issuing.Id, 1, null)).StatusCode);
         var plan = Json(await Bench.Call(bench.CaController(bench.Admin), "PlanKeyRetirement", issuing.Id, 1));
         Assert.False(plan.GetProperty("requiresCeremony").GetBoolean());
         Assert.Equal(CaKeyGenerationEntity.StateRevocationOnly, plan.GetProperty("state").GetString());
         Assert.Contains(plan.GetProperty("stillValid").EnumerateArray(), c => c.GetProperty("CertificateId").GetGuid() == leaf.CertificateId);
         Assert.Equal(0, plan.GetProperty("blocking").GetArrayLength());
 
-        var retired = Json(await Bench.Call(bench.CaController(bench.Admin), "RetireKey", issuing.Id, 1));
+        var retired = Json(await Bench.Call(bench.CaController(bench.Admin), "RetireKey", issuing.Id, 1, null));
 
         Assert.False(retired.GetProperty("requiresCeremony").GetBoolean());
         Assert.Equal(CaKeyGenerationEntity.StateRetired, retired.GetProperty("state").GetString());
@@ -335,10 +335,10 @@ public sealed class CaRekeyEndpointTests
         Assert.Equal(CaKeyGenerationEntity.StateRetired, keys[0].GetProperty("State").GetString());
         Assert.NotEqual(JsonValueKind.Null, keys[0].GetProperty("FinalCrlNumber").ValueKind);
         Assert.NotEqual(JsonValueKind.Null, keys[0].GetProperty("RetiredAt").ValueKind);
-        Assert.Equal(ErrorCodes.CaRekeyState, (await Assert.ThrowsAsync<ResourceConflictException>(() => Bench.Call(bench.CaController(bench.Admin), "RetireKey", issuing.Id, 1))).Code);
+        Assert.Equal(ErrorCodes.CaRekeyState, (await Assert.ThrowsAsync<ResourceConflictException>(() => Bench.Call(bench.CaController(bench.Admin), "RetireKey", issuing.Id, 1, null))).Code);
         // The refused call is audited (where the scope waives ceremonies, only a refusal writes this action).
         Assert.Contains(bench.Audit.Entries, e => e.Action == AuditActionType.CaKeyRetirementRequested);
-        Assert.Equal(ErrorCodes.CaRekeyState, (await Assert.ThrowsAsync<ResourceConflictException>(() => Bench.Call(bench.CaController(bench.Admin), "RetireKey", issuing.Id, 2))).Code);
+        Assert.Equal(ErrorCodes.CaRekeyState, (await Assert.ThrowsAsync<ResourceConflictException>(() => Bench.Call(bench.CaController(bench.Admin), "RetireKey", issuing.Id, 2, null))).Code);
     }
 
     /// <summary>
@@ -363,7 +363,7 @@ public sealed class CaRekeyEndpointTests
         w.Db.SaveChanges();
         w.Db.ChangeTracker.Clear();
 
-        var opened = Json(await Bench.Call(bench.CaController(bench.Admin), "RetireKey", issuing.Id, 1));
+        var opened = Json(await Bench.Call(bench.CaController(bench.Admin), "RetireKey", issuing.Id, 1, null));
 
         Assert.True(opened.GetProperty("requiresCeremony").GetBoolean());
         var ceremonyId = opened.GetProperty("ceremonyId").GetGuid();
@@ -374,6 +374,7 @@ public sealed class CaRekeyEndpointTests
         var parameters = CeremonyParametersJson.Read<RetireCaKeyCeremonyParameters>(ceremony.ParametersJson)!;
         var first = bench.World.Generations(issuing.Id)[0];
         Assert.Equal((issuing.Id, 1, first.KeyId, first.HeadCertificateId), (parameters.CaId, parameters.Generation, parameters.KeyId, parameters.HeadCertificateId));
+        Assert.Equal((0, false), (parameters.ValidBelow, parameters.AcknowledgeOldChains));
         Assert.Equal(CaKeyGenerationEntity.StateRevocationOnly, first.State);
         Assert.Contains(bench.Audit.Entries, e => e.Action == AuditActionType.CaKeyRetirementRequested);
 
@@ -389,6 +390,86 @@ public sealed class CaRekeyEndpointTests
         Assert.Equal(ceremonyId, retired.RetireCeremonyId);
         Assert.Contains(bench.Audit.Entries, e => e.Action == AuditActionType.CaKeyRetired);
         Assert.Contains(bench.Audit.Entries, e => e.Action == AuditActionType.KeyCeremonyExecuted);
+    }
+
+    /// <summary>The optional body of the retire call, with or without the acknowledgment of old chains.</summary>
+    private static object RetireBody(bool acknowledgeOldChains)
+    {
+        var body = Activator.CreateInstance(ApiAssembly.TypeNamed(Ns + "AdminCaController+RetireCaKeyRequest"))!;
+        body.GetType().GetProperty("AcknowledgeOldChains")!.SetValue(body, acknowledgeOldChains);
+        return body;
+    }
+
+    /// <summary>A property of an audit entry's anonymous details.</summary>
+    private static object? Detail(object? details, string name) => details?.GetType().GetProperty(name)?.GetValue(details);
+
+    /// <summary>
+    /// A root's earlier key, once its subordinate is re-certified, still has the subordinate's
+    /// earlier certificate with certificates below it. The dry run counts them (validBelow, per
+    /// certificate and in total). Without the acknowledgment the call is refused (MCA-CFG-035,
+    /// audited, no ceremony opened); with it, where the scope requires a ceremony, the ceremony
+    /// carries the count and the acknowledgment, and executing it retires the key and audits the
+    /// count taken again.
+    /// </summary>
+    [Fact]
+    public async Task A_root_retirement_over_old_chains_needs_the_acknowledgment_and_its_ceremony_carries_it()
+    {
+        await using var bench = await Bench.CreateAsync();
+        bench.SignedCrls = true;
+        var world = bench.World;
+        var w = world.W;
+        var root = world.Root;
+        var issuingBefore = world.Issuing.CertificateId!.Value;
+        world.SetBaseUrl(root);
+        await world.StageAsync(root, "ECDSA", 384, 10);
+        await world.Rekey().ActivateAsync(root.Id, "tester");
+        await world.Renewal().RecertifyAsync(world.Issuing.Id, null, null, "tester");
+        var space = w.Db.Spaces.Single(s => s.Id == w.SpaceId);
+        space.RequireKeyCeremony = true;
+        space.CeremonyRequiredApprovals = 1;
+        var third = new UserEntity { Id = Guid.NewGuid(), Username = "third-admin", Email = "third@example.test" };
+        w.Db.Users.Add(third);
+        w.Db.CaGroupMembers.Add(new CaGroupMemberEntity { GroupId = w.Db.CaGroups.Single(g => g.Name == "system-super").Id, UserId = third.Id });
+        w.Db.SaveChanges();
+        w.Db.ChangeTracker.Clear();
+
+        var plan = Json(await Bench.Call(bench.CaController(bench.Admin), "PlanKeyRetirement", root.Id, 1));
+        Assert.Equal(0, plan.GetProperty("blocking").GetArrayLength());
+        var validBelow = plan.GetProperty("validBelow").GetInt32();
+        Assert.True(validBelow > 0);
+        var child = plan.GetProperty("stillValid").EnumerateArray().Single(c => c.GetProperty("CertificateId").GetGuid() == issuingBefore);
+        Assert.Equal(validBelow, child.GetProperty("ValidBelow").GetInt32());
+
+        var refused = await Assert.ThrowsAsync<ConfigurationValidationException>(() => Bench.Call(bench.CaController(bench.Admin), "RetireKey", root.Id, 1, RetireBody(false)));
+        Assert.Equal(ErrorCodes.CaKeyRetirementBlocked, refused.Code);
+        Assert.Contains($"{validBelow} certificate(s)", refused.Message);
+        Assert.Contains("acknowledgeOldChains", refused.Message);
+        Assert.Empty(w.Db.KeyCeremonies.AsNoTracking().Where(c => c.OperationType == RetireCaKeyCeremonyParameters.OperationType));
+        Assert.Contains(bench.Audit.Entries, e => e.Action == AuditActionType.CaKeyRetirementRequested && Equals(Detail(e.Details, "AcknowledgeOldChains"), false));
+        await Assert.ThrowsAsync<ConfigurationValidationException>(() => Bench.Call(bench.CaController(bench.Admin), "RetireKey", root.Id, 1, null));
+
+        var opened = Json(await Bench.Call(bench.CaController(bench.Admin), "RetireKey", root.Id, 1, RetireBody(true)));
+        Assert.True(opened.GetProperty("requiresCeremony").GetBoolean());
+        var ceremonyId = opened.GetProperty("ceremonyId").GetGuid();
+        w.Db.ChangeTracker.Clear();
+        var ceremony = w.Db.KeyCeremonies.Single(c => c.Id == ceremonyId);
+        var parameters = CeremonyParametersJson.Read<RetireCaKeyCeremonyParameters>(ceremony.ParametersJson)!;
+        Assert.Equal((validBelow, true), (parameters.ValidBelow, parameters.AcknowledgeOldChains));
+        Assert.Contains("old chains", ceremony.Description);
+
+        foreach (var approver in new[] { bench.SecondAdmin, third.Id }.Take(ceremony.RequiredApprovals))
+            Assert.IsType<OkObjectResult>(await Bench.Call(bench.CeremonyController(approver), "Approve", ceremonyId,
+                bench.StepUp(approver, StepUpOps.ApproveCeremony, ceremonyId.ToString())));
+        var executed = Json(await Bench.Call(bench.CeremonyController(bench.Admin), "Execute", ceremonyId,
+            bench.StepUp(bench.Admin, StepUpOps.ExecuteCeremony, ceremonyId.ToString())));
+
+        Assert.Equal("Executed", executed.GetProperty("Status").GetString());
+        Assert.Equal(validBelow, executed.GetProperty("validBelow").GetInt32());
+        Assert.Contains(executed.GetProperty("incomplete").EnumerateArray(), i => i.GetString()!.Contains($"{validBelow} certificate(s)"));
+        Assert.Equal(CaKeyGenerationEntity.StateRetired, world.Generations(root.Id)[0].State);
+        var audited = bench.Audit.Entries.Last(e => e.Action == AuditActionType.CaKeyRetired);
+        Assert.Equal((validBelow, validBelow, true),
+            ((int)Detail(audited.Details, "ApprovedValidBelow")!, (int)Detail(audited.Details, "ValidBelow")!, (bool)Detail(audited.Details, "AcknowledgeOldChains")!));
     }
 
     /// <summary>The dry run reads only: no mode gate and no step-up.</summary>

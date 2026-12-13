@@ -117,7 +117,13 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// <summary>
         /// Password login. With a second factor enrolled, returns a pending-MFA token recorded as
         /// password-first; otherwise issues the session, wearing the user's default access badge
-        /// when they have one. The password is checked by <see cref="PasswordCredentialCheck"/>
+        /// when they have one, and recorded as opened by a password (<see cref="SignInFactors"/>).
+        /// A client certificate is offered as the second factor only where
+        /// <see cref="SignInFactors.CertificateMayFollowPassword"/> allows it: not to a member of a
+        /// group <c>WebAuthn.EnforceForGroups</c> names, by group name or template, and not to a
+        /// system-group member who has an authenticator app or security key. Issuing the
+        /// pending-MFA token does not clear the account's failed-attempt count; the second factor
+        /// does, when it completes, so second-factor guesses run into the same lockout. The password is checked by <see cref="PasswordCredentialCheck"/>
         /// according to the account's password source: a Local account against the local hash
         /// only, a Directory account against the directory only, and an Inherit account by the
         /// instance LDAP rule, where a refused directory bind never falls back to the local hash and
@@ -357,34 +363,25 @@ namespace ModularCA.API.Controllers.v1.Auth
             }
 
             // === MFA Check ===
-            // After successful password verification, determine available MFA methods
-            var availableMfaMethods = new List<string>();
-
-            // Check TOTP
             var hasTotpSecret = await _db.TotpSecrets.AnyAsync(t => t.UserId == user.Id && t.IsVerified);
-            if (hasTotpSecret) availableMfaMethods.Add("totp");
-
-            // Check WebAuthn
-            bool hasWebAuthnCredentials = false;
-            if (_config.WebAuthn.Enabled && _fido2 != null)
-            {
-                hasWebAuthnCredentials = await _db.Fido2Credentials.AnyAsync(c => c.UserId == user.Id);
-                if (hasWebAuthnCredentials) availableMfaMethods.Add("webauthn");
-            }
-
-            // Check mTLS credentials
+            var hasWebAuthnCredentials = _config.WebAuthn.Enabled && _fido2 != null
+                && await _db.Fido2Credentials.AnyAsync(c => c.UserId == user.Id);
             var hasMtls = await _db.MtlsCredentials.Where(await ModularCA.Core.Helpers.MtlsCredentialStatus.UsableAsync(_db, DateTime.UtcNow)).AnyAsync(c => c.UserId == user.Id);
-            if (hasMtls) availableMfaMethods.Add("mtls");
 
-            // Check if MFA is enforced for any of the user's groups
             var userGroups = await _db.CaGroupMembers
                 .Where(gm => gm.UserId == user.Id)
                 .Include(gm => gm.Group)
                     .ThenInclude(g => g.Grants)
                 .Select(gm => gm.Group)
                 .ToListAsync();
-            var mfaEnforced = _config.WebAuthn.EnforceForGroups.Count > 0
-                && userGroups.Any(g => _config.WebAuthn.EnforceForGroups.Contains(g.TemplateName ?? "Custom", StringComparer.OrdinalIgnoreCase));
+            var isAdminRole = userGroups.Any(g => g.IsSystemGroup);
+            var mfaEnforced = SignInFactors.IsMfaEnforced(_config.WebAuthn.EnforceForGroups, userGroups);
+
+            var availableMfaMethods = new List<string>();
+            if (hasTotpSecret) availableMfaMethods.Add("totp");
+            if (hasWebAuthnCredentials) availableMfaMethods.Add("webauthn");
+            if (hasMtls && SignInFactors.CertificateMayFollowPassword(isAdminRole, mfaEnforced, hasTotpSecret, hasWebAuthnCredentials))
+                availableMfaMethods.Add("mtls");
 
             if (availableMfaMethods.Count == 0 && mfaEnforced)
             {
@@ -414,10 +411,8 @@ namespace ModularCA.API.Controllers.v1.Auth
                 await ModularCA.Auth.Utils.PendingMfaToken.StoreAsync(_cache, mfaToken, user.Id,
                     ModularCA.Auth.Utils.PendingMfaToken.Password, TimeSpan.FromSeconds(mfaSessionTtl));
 
-                // Reset failed attempts
-                user.FailedLoginAttempts = 0;
-                user.LockoutEndUtc = null;
-                _db.Users.Update(user);
+                // The failed-attempt count stays until the second factor completes: clearing it
+                // here gave every correct password a fresh set of second-factor guesses.
                 await _db.SaveChangesAsync();
 
                 if (availableMfaMethods.Count == 1)
@@ -477,26 +472,19 @@ namespace ModularCA.API.Controllers.v1.Auth
             }
 
             // Successful login — issue tokens (roles refreshed after sync)
-            // Determine whether MFA enrollment is required.
-            // For admin/operator roles (system-wide groups), TOTP or WebAuthn is mandatory;
-            // mTLS alone is not sufficient because those roles can perform privileged operations.
-            // Any user in a system group (admin, operator, auditor) must have TOTP or WebAuthn.
-            // mTLS alone is not sufficient for admin roles — TOTP/WebAuthn provides a second
-            // factor that doesn't depend on the CA infrastructure being operational.
-            var isAdminRole = userGroups.Any(g => g.IsSystemGroup);
-            var mfaSetupRequired = isAdminRole
-                ? !hasTotpSecret && !hasWebAuthnCredentials
-                : !hasTotpSecret && !hasWebAuthnCredentials && !hasMtls;
+            var mfaSetupRequired = SignInFactors.SetupRequired(isAdminRole, hasTotpSecret, hasWebAuthnCredentials, hasMtls);
             var mtlsOnlyWarning = hasMtls && !hasTotpSecret && !hasWebAuthnCredentials;
 
             // Reuse userGroups (already queried above) instead of a duplicate DB round-trip
             var groups = userGroups;
             // A default access badge starts the session narrowed; badgeless otherwise.
             var defaultBadge = await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Authorization.AccessBadgeService>().GetDefaultClaimAsync(user.Id);
-            var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired: mfaSetupRequired, badge: defaultBadge);
+            var passwordOnly = SignInFactors.Of(SignInFactors.Password);
+            var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired: mfaSetupRequired, badge: defaultBadge, factors: passwordOnly);
             var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
             var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash,
-                await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext));
+                await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext),
+                factors: passwordOnly);
             refreshToken.AccessBadgeId = defaultBadge?.Id;
             var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
 
@@ -590,6 +578,13 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// has stops on its next request instead of running until it expires. A token revoked
         /// because its sessions were already ended (a logout, a credential change) was not
         /// rotated; presenting it is a stale device, and ends nothing more.
+        /// </para>
+        /// <para>
+        /// The factors that opened the session ride on the refresh token
+        /// (<see cref="SignInFactors.FromRefreshToken"/>) and are recorded again in the new access
+        /// token and carried by its successor. <c>mfa_setup_required</c> is computed from what the
+        /// account has enrolled by <see cref="SignInFactors.SetupRequired"/>, as at every sign-in,
+        /// with a security key counted only while WebAuthn is on.
         /// </para>
         /// </summary>
         [AllowAnonymous]
@@ -752,16 +747,12 @@ namespace ModularCA.API.Controllers.v1.Auth
                 }
             }
 
-            // Preserve MFA setup requirement on refreshed tokens
             var hasTotp = await _db.TotpSecrets.AnyAsync(t => t.UserId == user.Id && t.IsVerified);
-            var hasWebAuthn = await _db.Fido2Credentials.AnyAsync(c => c.UserId == user.Id);
+            var hasWebAuthn = _config.WebAuthn.Enabled && _fido2 != null
+                && await _db.Fido2Credentials.AnyAsync(c => c.UserId == user.Id);
             var hasMtlsCreds = await _db.MtlsCredentials.Where(await ModularCA.Core.Helpers.MtlsCredentialStatus.UsableAsync(_db, DateTime.UtcNow)).AnyAsync(c => c.UserId == user.Id);
-
-            // All system group members must have TOTP or WebAuthn — mTLS alone is insufficient
-            var isAdminOnRefresh = groups.Any(g => g.IsSystemGroup);
-            var mfaSetupNeeded = isAdminOnRefresh
-                ? !hasTotp && !hasWebAuthn
-                : !hasTotp && !hasWebAuthn && !hasMtlsCreds;
+            var mfaSetupNeeded = SignInFactors.SetupRequired(groups.Any(g => g.IsSystemGroup), hasTotp, hasWebAuthn, hasMtlsCreds);
+            var sessionFactors = SignInFactors.FromRefreshToken(request.RefreshToken);
 
             // Keep the session's access badge across rotation; a deleted badge was already
             // cleared from the row, so the session comes back badgeless.
@@ -772,7 +763,7 @@ namespace ModularCA.API.Controllers.v1.Auth
                 carriedBadge = carried == null ? null : new ModularCA.Auth.Interfaces.AccessBadgeClaim(carried.Id, carried.Name);
             }
             // Neither token outlives the session: the access token stops at the horizon too.
-            var newAccessToken = _jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired: mfaSetupNeeded, badge: carriedBadge, notAfter: sessionHorizon);
+            var newAccessToken = _jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired: mfaSetupNeeded, badge: carriedBadge, notAfter: sessionHorizon, factors: sessionFactors);
             var currentUaHashForNew = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
             // Bind the rotated token to the key the client just proved possession of (or keep the
             // existing binding when this refresh carried no proof). This also upgrades legacy unbound
@@ -780,7 +771,7 @@ namespace ModularCA.API.Controllers.v1.Auth
             // The successor carries the ORIGINAL sign-in time, so the maximum session lifetime is
             // measured from the first login, not from each rotation, and it expires no later than
             // the session's horizon.
-            var newRefreshToken = _jwt.GenerateRefreshToken(stored.UserId, sourceIp, maxSessionHours, currentUaHashForNew, proofJkt ?? stored.CnfJkt, sessionStartedAt);
+            var newRefreshToken = _jwt.GenerateRefreshToken(stored.UserId, sourceIp, maxSessionHours, currentUaHashForNew, proofJkt ?? stored.CnfJkt, sessionStartedAt, sessionFactors);
             newRefreshToken.FamilyId = stored.FamilyId;
             newRefreshToken.AccessBadgeId = carriedBadge?.Id;
             newRefreshToken.LastActivityAt = DateTime.UtcNow;
@@ -1184,12 +1175,14 @@ namespace ModularCA.API.Controllers.v1.Auth
         }
 
         /// <summary>
-        /// Client-certificate login. With TOTP or WebAuthn enrolled, returns a pending-MFA token
-        /// recorded as certificate-first, which certificate completion refuses. A credential whose
-        /// certificate is revoked, on hold or no longer on record is refused and audited. A
-        /// certificate that fails chain validation counts as a failed attempt, and one that locks the
-        /// account sends the account-locked notification, as at password sign-in. A session
-        /// issued here starts wearing the user's default access badge.
+        /// Client-certificate login. A client certificate is one factor and never opens a session on
+        /// its own (<see cref="SignInFactors"/>): with TOTP or WebAuthn enrolled it returns a
+        /// pending-MFA token recorded as certificate-first, which certificate completion refuses;
+        /// without either it is refused with 403 <c>requiresPasswordSignIn</c>, telling the holder to
+        /// sign in with their password. A credential whose certificate is revoked, on hold or no
+        /// longer on record is refused and audited. A certificate that fails chain validation counts
+        /// as a failed attempt, and one that locks the account sends the account-locked
+        /// notification, as at password sign-in.
         /// </summary>
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
@@ -1240,30 +1233,11 @@ namespace ModularCA.API.Controllers.v1.Auth
 
             if (!chainOk)
             {
-                // Treat as a failed login for the identified user and
-                // apply the same FailedLoginAttempts / lockout flow as password logins.
-                await _db.Users
-                    .Where(u => u.Id == user.Id)
-                    .ExecuteUpdateAsync(s => s.SetProperty(u => u.FailedLoginAttempts, u => u.FailedLoginAttempts + 1));
-                await _db.Entry(user).ReloadAsync();
-
-                var maxAttempts = (await _securityPolicy.GetAsync()).MaxFailedLoginAttempts;
-                var lockoutMinutes = (await _securityPolicy.GetAsync()).LockoutMinutes;
-                // Sets the lock on the entity when the threshold is reached, and says whether this
-                // attempt caused it.
-                var causedLock = await ModularCA.Core.Helpers.AccountLockout.LockAtThresholdAsync(_db, user, maxAttempts, lockoutMinutes, DateTime.UtcNow);
-                _db.Users.Update(user);
-                await _db.SaveChangesAsync();
-
+                await SignInFailures.CountAsync(_db, user, _securityPolicy, _notifications, "client certificate", sourceIp);
                 await _audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username,
                     sourceIp: sourceIp, success: false,
                     details: new { reason = "cert_chain_validation_failed", thumbprint, signingCaId = credential.SigningCaId },
                     errorMessage: "LoginFailed");
-                // The same account-locked notification a lockout at password sign-in sends, once
-                // per lockout.
-                if (causedLock)
-                    await _notifications.NotifyAccountLockedAsync(user.Username,
-                        ModularCA.Core.Helpers.AccountLockout.NotificationReason(lockoutMinutes, user.FailedLoginAttempts, "client certificate", sourceIp));
                 MetricsService.AuthLoginFailures.WithLabels("cert_chain_invalid").Inc();
                 return Unauthorized(new { error = "Client certificate failed chain validation" });
             }
@@ -1276,15 +1250,6 @@ namespace ModularCA.API.Controllers.v1.Auth
             if (user.LockoutEndUtc.HasValue && user.LockoutEndUtc > DateTime.UtcNow)
                 return StatusCode(403, new { error = "Account is temporarily locked" });
 
-            // A client certificate is ONE factor. If the account has a second enrolled, require
-            // it — exactly as MtlsController does for the same certificate on the same listener,
-            // and as /auth/login does after a correct password.
-            //
-            // This endpoint went straight from chain validation to GenerateToken, so a user with
-            // TOTP or a security key enrolled — for whom /auth/login enforces MFA — could bypass
-            // it entirely by presenting their enrolled .p12 here instead. Anyone holding that
-            // file had single-factor admin, and the file is written to disk by MtlsController's
-            // enrollment flow.
             var certMfaMethods = new List<string>();
             if (await _db.TotpSecrets.AnyAsync(t => t.UserId == user.Id && t.IsVerified))
                 certMfaMethods.Add("totp");
@@ -1292,92 +1257,41 @@ namespace ModularCA.API.Controllers.v1.Auth
                 && await _db.Fido2Credentials.AnyAsync(c => c.UserId == user.Id))
                 certMfaMethods.Add("webauthn");
 
-            if (certMfaMethods.Count > 0)
+            if (certMfaMethods.Count == 0)
             {
-                var certMfaToken = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
-                var certMfaTtl = Math.Clamp((await _securityPolicy.GetAsync()).MfaSessionTtlSeconds, 60, 900);
-                await ModularCA.Auth.Utils.PendingMfaToken.StoreAsync(_cache, certMfaToken, user.Id,
-                    ModularCA.Auth.Utils.PendingMfaToken.Certificate, TimeSpan.FromSeconds(certMfaTtl));
-
-                return Ok(new
-                {
-                    requiresMfa = true,
-                    mfaToken = certMfaToken,
-                    method = certMfaMethods.Count == 1 ? certMfaMethods[0] : null,
-                    availableMethods = certMfaMethods,
-                    message = "Client certificate accepted. Complete multi-factor authentication to continue."
-                });
-            }
-
-            var groups = await _db.CaGroupMembers
-                .Where(gm => gm.UserId == user.Id)
-                .Include(gm => gm.Group)
-                .Select(gm => gm.Group)
-                .ToListAsync();
-            // mTLS is the only factor here. For a member of a system group that is not enough:
-            // Login computes the same flag and MfaEnrollmentMiddleware confines a token that
-            // carries it to enrollment until a second factor exists. These certificate-primary
-            // paths minted an unrestricted token instead, so an admin whose only factor was a
-            // .p12 had full API access on one possession factor, and a restricted admin could
-            // enroll a .p12 and certificate-login around the restriction.
-            var mfaSetupRequired = groups.Any(g => g.IsSystemGroup);
-            var mfaEnforcedForGroup = _config.WebAuthn.EnforceForGroups.Count > 0
-                && groups.Any(g => _config.WebAuthn.EnforceForGroups.Contains(g.TemplateName ?? "Custom", StringComparer.OrdinalIgnoreCase));
-            if (mfaEnforcedForGroup)
-            {
+                await _audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username,
+                    sourceIp: sourceIp, success: false,
+                    details: new { reason = "certificate_without_second_factor", thumbprint },
+                    errorMessage: "LoginFailed");
+                MetricsService.AuthLoginFailures.WithLabels("cert_without_second_factor").Inc();
                 return StatusCode(403, new
                 {
-                    error = "Multi-factor authentication is required for your group. Sign in with your password to enroll a second factor.",
-                    requiresMfaEnrollment = true
+                    error = CertificateAloneMessage,
+                    requiresPasswordSignIn = true
                 });
             }
-            // A default access badge starts the session narrowed, as on every sign-in path.
-            var defaultBadge = await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Authorization.AccessBadgeService>().GetDefaultClaimAsync(user.Id);
-            var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired: mfaSetupRequired, badge: defaultBadge);
-            var certUserAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
-            var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, certUserAgentHash,
-                await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext));
-            refreshToken.AccessBadgeId = defaultBadge?.Id;
-            var certRefreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
 
-            user.LastLoginAt = DateTime.UtcNow;
-            user.FailedLoginAttempts = 0;
-            user.LockoutEndUtc = null;
+            var certMfaToken = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            var certMfaTtl = Math.Clamp((await _securityPolicy.GetAsync()).MfaSessionTtlSeconds, 60, 900);
+            await ModularCA.Auth.Utils.PendingMfaToken.StoreAsync(_cache, certMfaToken, user.Id,
+                ModularCA.Auth.Utils.PendingMfaToken.Certificate, TimeSpan.FromSeconds(certMfaTtl));
 
-            _db.RefreshTokens.Add(refreshToken);
-            _db.Users.Update(user);
-            await _db.SaveChangesAsync();
-
-            // Enforce concurrent session limit
-            if ((await _securityPolicy.GetAsync()).MaxConcurrentSessions > 0)
+            return Ok(new
             {
-                var activeTokens = await _db.RefreshTokens
-                    .Where(t => t.UserId == user.Id && !t.IsRevoked && t.ExpiresAt > DateTime.UtcNow)
-                    .OrderByDescending(t => t.CreatedAt)
-                    .ToListAsync();
-
-                if (activeTokens.Count > (await _securityPolicy.GetAsync()).MaxConcurrentSessions)
-                {
-                    var tokensToRevoke = activeTokens.Skip((await _securityPolicy.GetAsync()).MaxConcurrentSessions);
-                    foreach (var old in tokensToRevoke)
-                    {
-                        old.IsRevoked = true;
-                        old.RevokedAt = DateTime.UtcNow;
-                    }
-                    await _db.SaveChangesAsync();
-                }
-            }
-
-            await _audit.LogAsync(AuditActionType.UserCertLogin, user.Id, user.Username,
-                sourceIp: sourceIp, details: new { CertThumbprint = thumbprint });
-            MetricsService.AuthLoginTotal.WithLabels("certificate", "true").Inc();
-
-            return Ok(new LoginResponse
-            {
-                Token = Token,
-                ExpiresAt = ExpiresAt,
-                RefreshToken = certRefreshPlaintext
+                requiresMfa = true,
+                mfaToken = certMfaToken,
+                method = certMfaMethods.Count == 1 ? certMfaMethods[0] : null,
+                availableMethods = certMfaMethods,
+                message = "Client certificate accepted. Complete multi-factor authentication to continue."
             });
         }
+
+        /// <summary>
+        /// The answer to a client certificate presented for an account with no authenticator app or
+        /// security key to follow it. The same words as the redirect path's
+        /// <c>certificate_needs_second_factor</c> message in the console.
+        /// </summary>
+        internal const string CertificateAloneMessage =
+            "A client certificate cannot sign in on its own. Sign in with your password, then set up an authenticator app or security key.";
     }
 }

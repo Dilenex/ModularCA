@@ -320,42 +320,27 @@ public static class BackupRestore
                 JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
 
             // 9. The encryption key, before any plaintext archive exists: a missing key ends the
-            // backup with nothing written.
-            var mode = BackupKeyManager.ParseMode(config.Backup?.EncryptionMode);
-
-            // Resolve RandomKey path (containment check uses GetRelativePath helper).
-            var keyRelativePath = config.Backup?.EncryptionKeyPath ?? "config/backup.key";
-            if (keyRelativePath.Contains("..") || Path.IsPathRooted(keyRelativePath))
-                throw new InvalidOperationException("Invalid backup encryption key path — must be relative without '..' sequences.");
-            var randomKeyPath = Path.Combine(AppContext.BaseDirectory, keyRelativePath);
-            if (!PathIsContainedIn(randomKeyPath, AppContext.BaseDirectory))
-                throw new InvalidOperationException("Backup encryption key path escapes application directory.");
-
-            // Resolve StoredPassword path
-            var passwordRelativePath = config.Backup?.PasswordFilePath ?? "config/backup-password.key";
-            if (passwordRelativePath.Contains("..") || Path.IsPathRooted(passwordRelativePath))
-                throw new InvalidOperationException("Invalid backup password file path — must be relative without '..' sequences.");
-            var passwordKeyPath = Path.Combine(AppContext.BaseDirectory, passwordRelativePath);
-            if (!PathIsContainedIn(passwordKeyPath, AppContext.BaseDirectory))
-                throw new InvalidOperationException("Backup password file path escapes application directory.");
-
-            // Load the KEK + scrypt params. FileNotFoundException bubbles up as-is.
-            var (key, saltOrNull, scryptN, scryptR, scryptP) =
-                BackupKeyManager.LoadEncryptionKey(mode, randomKeyPath, passwordKeyPath);
-            if (mode == BackupEncryptionMode.StoredPassword && BackupKeyManager.IsBelowDefaultCost(scryptN, scryptR))
+            // backup with nothing written. FileNotFoundException bubbles up as-is.
+            using var key = BackupArchiveKey.LoadConfigured(config.Backup, AppContext.BaseDirectory);
+            if (key.Mode == BackupEncryptionMode.StoredPassword && BackupKeyManager.IsBelowDefaultCost(key.N, key.R))
             {
-                Console.WriteLine($"  ⚠ The stored backup password was derived with scrypt N={scryptN}, r={scryptR}, below this build's");
+                Console.WriteLine($"  ⚠ The stored backup password was derived with scrypt N={key.N}, r={key.R}, below this build's");
                 Console.WriteLine($"    N={BackupKeyManager.DefaultScryptN}, r={BackupKeyManager.DefaultScryptR}. Set the backup password again to raise it for new archives.");
             }
 
             // 10. Create archive (its path was resolved and contained above).
             Console.Write($"  Creating archive...");
-            // Refuse to silently overwrite an existing archive.
+            // Refuse to silently overwrite an existing archive, or the encrypted one it becomes.
             if (File.Exists(archivePath))
             {
-                BackupKeyManager.ZeroKey(key);
                 throw new InvalidOperationException(
                     $"Backup archive already exists at '{archivePath}'. Refusing to overwrite — choose a different output path or delete the existing file.");
+            }
+            var encPath = EncryptedArchivePath(archivePath);
+            if (File.Exists(encPath))
+            {
+                throw new InvalidOperationException(
+                    $"Encrypted backup archive already exists at '{encPath}'. Refusing to overwrite — choose a different output path or delete the existing file.");
             }
             plaintextArchive = archivePath;
             // The plaintext archive holds the database dumps and config/. It is a new owner-only
@@ -397,71 +382,20 @@ public static class BackupRestore
                 writer.Write(JsonSerializer.Serialize(updatedManifest, new JsonSerializerOptions { WriteIndented = true }));
             }
 
-            // Encrypt the backup archive using the configured mode
-            byte[]? plaintext = null;
-            byte[]? ciphertext = null;
+            // Encrypt the backup archive using the configured mode (BackupArchiveFile.WriteEncrypted).
+            var plaintext = File.ReadAllBytes(archivePath);
             try
             {
-                // Defense-in-depth: verify key length even though LoadEncryptionKey already checks it.
-                if (key.Length != BackupKeyManager.KeySize)
-                    throw new InvalidOperationException(
-                        $"Backup encryption key must be {BackupKeyManager.KeySize} bytes, got {key.Length}.");
-
-                plaintext = File.ReadAllBytes(archivePath);
-                var nonce = RandomNumberGenerator.GetBytes(BackupKeyManager.NonceSize);
-                ciphertext = new byte[plaintext.Length];
-                var tag = new byte[BackupKeyManager.TagSize];
-
-                using (var aes = new AesGcm(key, BackupKeyManager.TagSize))
-                {
-                    aes.Encrypt(nonce, plaintext, ciphertext, tag);
-                }
-
-                // Write new-format encrypted archive:
-                // [4 magic][1 version][1 mode][16 salt][8 N][4 r][4 p][12 nonce][16 tag][ciphertext]
-                var encPath = archivePath.Replace(".zip", ".enc");
-                FileSecurityUtil.CreateOwnerOnly(encPath, fs =>
-                {
-                    fs.Write(BackupKeyManager.MagicBytes);
-                    fs.WriteByte(BackupKeyManager.FormatVersion);
-                    fs.WriteByte((byte)mode);
-
-                    // Salt (16 bytes): real salt in StoredPassword mode, zero-filled in RandomKey mode.
-                    var saltBytes = saltOrNull ?? new byte[BackupKeyManager.SaltSize];
-                    if (saltBytes.Length != BackupKeyManager.SaltSize)
-                        throw new InvalidOperationException($"Unexpected salt length {saltBytes.Length}.");
-                    fs.Write(saltBytes);
-
-                    // Scrypt params (16 bytes total): 8 N + 4 r + 4 p, little-endian.
-                    var nBuf = new byte[8];
-                    var rBuf = new byte[4];
-                    var pBuf = new byte[4];
-                    BinaryPrimitives.WriteInt64LittleEndian(nBuf, scryptN);
-                    BinaryPrimitives.WriteInt32LittleEndian(rBuf, scryptR);
-                    BinaryPrimitives.WriteInt32LittleEndian(pBuf, scryptP);
-                    fs.Write(nBuf);
-                    fs.Write(rBuf);
-                    fs.Write(pBuf);
-
-                    // Nonce, tag, ciphertext
-                    fs.Write(nonce);
-                    fs.Write(tag);
-                    fs.Write(ciphertext);
-                }, replaceExisting: true);
-
-                File.Delete(archivePath); // Remove plaintext ZIP
-                plaintextArchive = null;
-                archiveSize = new FileInfo(encPath).Length;
-                Console.WriteLine($"✓ Encrypted backup archive: {encPath} (mode: {mode})");
-                archivePath = encPath;
+                archiveSize = BackupArchiveFile.WriteEncrypted(encPath, plaintext, key);
             }
             finally
             {
-                // Zero sensitive data from memory
-                if (plaintext != null) CryptographicOperations.ZeroMemory(plaintext);
-                if (ciphertext != null) CryptographicOperations.ZeroMemory(ciphertext);
-                BackupKeyManager.ZeroKey(key);
+                CryptographicOperations.ZeroMemory(plaintext);
             }
+            File.Delete(archivePath); // Remove plaintext ZIP
+            plaintextArchive = null;
+            Console.WriteLine($"✓ Encrypted backup archive: {encPath} (mode: {key.Mode})");
+            archivePath = encPath;
 
             Console.WriteLine($"\n✅ Backup complete: {archivePath}");
             Console.WriteLine($"   Size: {archiveSize / 1024}KB");
@@ -484,8 +418,10 @@ public static class BackupRestore
     /// <param name="instance">The database and the role that dumps it.</param>
     /// <param name="dumpPath">Where the dump is written.</param>
     /// <param name="timeoutMs">How long the tool may run.</param>
+    /// <param name="nothingWritten">What a failure leaves, for the operator: no archive, or no pre-restore snapshot.</param>
     /// <returns>True when the dump can go into an archive.</returns>
-    private static async Task<bool> DumpDatabaseAsync(string label, ModularCA.Shared.Models.Config.DbInstance instance, string dumpPath, int timeoutMs)
+    private static async Task<bool> DumpDatabaseAsync(string label, ModularCA.Shared.Models.Config.DbInstance instance, string dumpPath, int timeoutMs,
+        string nothingWritten = "No archive was written.")
     {
         Console.Write($"  Dumping {label} database...");
         var passFile = WritePgPassFile(instance.Host, instance.Port, instance.Database, instance.Username, instance.Password);
@@ -521,7 +457,7 @@ public static class BackupRestore
 
         Console.WriteLine();
         Console.WriteLine($"❌ The {label} database '{instance.Database}' could not be dumped (exit {exit}): {stderr.Trim()}");
-        Console.WriteLine("   No archive was written. A pg_dump older than the server is refused by pg_dump itself:");
+        Console.WriteLine($"   {nothingWritten} A pg_dump older than the server is refused by pg_dump itself:");
         Console.WriteLine("   install the client tools of the server's major version or newer.");
         return false;
     }
@@ -537,10 +473,14 @@ public static class BackupRestore
     /// <summary>
     /// Restores databases, keystores, and configuration from a backup archive.
     /// Validates the schema version in the manifest against the current database before restoring,
-    /// captures a pre-restore snapshot of the live state for rollback in the backup directory
-    /// (<see cref="PreRestoreSnapshotPath"/>; a backup directory others can reach and that cannot be
-    /// restricted ends the restore, see <see cref="EnsureArchiveDirectory"/>), and refuses
-    /// archives that contain secret-bearing files on the deny-list.
+    /// says what it replaces and which keys it would set aside (<see cref="RestoreKeysSetAside"/>;
+    /// refused without <see cref="RestoreOptions.AcceptKeysSetAside"/> when nobody confirms),
+    /// writes an encrypted pre-restore snapshot of the live state, databases included, in the
+    /// backup directory (<see cref="PreRestoreSnapshotPath"/>; a backup directory others can reach
+    /// and that cannot be restricted ends the restore, see <see cref="EnsureArchiveDirectory"/>),
+    /// refuses a plain ZIP unless <see cref="RestoreOptions.AllowUnencryptedArchive"/>, and refuses
+    /// archives that contain secret-bearing files on the deny-list. As its last database step it
+    /// ends every session (<see cref="EndSessionsAfterRestoreAsync"/>).
     /// The databases are restored into the ones this host's own <c>config/db.yaml</c> names, with
     /// its credentials (<see cref="LoadRestoreTargetDatabases"/>); a host without one is refused
     /// before anything changes. Restored config files keep the access of the files they replace
@@ -592,9 +532,12 @@ public static class BackupRestore
     /// </param>
     /// <returns>
     /// A status from <see cref="RestoreExit"/>: 0 done, 3 refused with nothing changed, 4 failed
-    /// after something was changed, 75 a database could not be reached and nothing was changed.
+    /// after something was changed, 6 applied but the restore marker not queued, 75 a database
+    /// could not be reached and nothing was changed.
     /// </returns>
-    public static async Task<int> Restore(string archivePath, Func<string, ISigningService> signerForAppDatabase, bool skipSchemaCheck = false, string? providedPassword = null, bool interactive = true, bool restoreAudit = false, ModularCA.Database.IRestoreExclusion? exclusion = null)
+    /// <param name="allowUnencryptedArchive">Whether a plain ZIP is restored (<see cref="RestoreOptions.AllowUnencryptedArchive"/>).</param>
+    public static async Task<int> Restore(string archivePath, Func<string, ISigningService> signerForAppDatabase, bool skipSchemaCheck = false, string? providedPassword = null, bool interactive = true, bool restoreAudit = false, ModularCA.Database.IRestoreExclusion? exclusion = null,
+        bool allowUnencryptedArchive = false)
     {
         var result = await RestoreWithVerdictAsync(archivePath, signerForAppDatabase, new RestoreOptions
         {
@@ -603,6 +546,7 @@ public static class BackupRestore
             RestoreAudit = restoreAudit,
             Keys = new BackupKeySource(Password: providedPassword),
             Exclusion = exclusion,
+            AllowUnencryptedArchive = allowUnencryptedArchive,
         });
         Console.WriteLine(result.Verdict);
         return result.ExitCode;
@@ -617,6 +561,12 @@ public static class BackupRestore
         /// directory as they were.
         /// </summary>
         public bool Changed;
+
+        /// <summary>The pre-restore snapshot, once it has been written.</summary>
+        public string? SnapshotPath;
+
+        /// <summary>Whether that snapshot was written without the databases (<see cref="RestoreOptions.SnapshotWithoutDatabase"/>).</summary>
+        public bool SnapshotWithoutDatabase;
     }
 
     /// <summary>
@@ -641,6 +591,16 @@ public static class BackupRestore
     /// <see cref="RestoreExit.Unreachable"/> when it is a database that could not be reached.
     /// </para>
     /// <para>
+    /// <b>Before anything is asked.</b> With the lock taken and the archive checked, the restore
+    /// reads this host's keystores through the signer, works out which keys it would set aside,
+    /// and prints what it replaces, what it sets aside and what the snapshot will hold, on every
+    /// path. A restore that would set keys aside goes ahead only with
+    /// <see cref="RestoreOptions.AcceptKeysSetAside"/> or a person's confirmation. The snapshot
+    /// (<see cref="WritePreRestoreSnapshotAsync"/>) is written after the confirmation and flushed
+    /// to the disk before the first database restore; one that cannot be written is
+    /// <see cref="RestoreExit.Refused"/>.
+    /// </para>
+    /// <para>
     /// <b>The restore lock.</b> Once the databases have answered, and before the confirmation or
     /// the snapshot, the restore takes the application database for itself
     /// (<see cref="TakeExclusionAsync"/>, <see cref="ModularCA.Database.RestoreLock"/>) and keeps
@@ -658,8 +618,10 @@ public static class BackupRestore
     /// before it. One that was killed for running past its time limit, or failed in a way this
     /// process cannot read, may have committed: <see cref="RestoreExit.FailedAfterChanges"/>.
     /// Once one database has been restored, every later failure is
-    /// <see cref="RestoreExit.FailedAfterChanges"/>: the second database, the CRL numbers, a
-    /// keystore the signer refuses, a config file that cannot be written, or any exception.
+    /// <see cref="RestoreExit.FailedAfterChanges"/>: the second database, the CRL numbers, the
+    /// ending of the sessions, a keystore the signer refuses, a config file that cannot be
+    /// written, or any exception. A restore marker that cannot be queued is
+    /// <see cref="RestoreExit.AppliedMarkerNotQueued"/>, with the command that queues it.
     /// </para>
     /// </remarks>
     /// <param name="archivePath">The archive; a ZIP, or one encrypted by a backup.</param>
@@ -670,23 +632,46 @@ public static class BackupRestore
         ArgumentNullException.ThrowIfNull(signerForAppDatabase);
         ArgumentNullException.ThrowIfNull(options);
         var progress = new RestoreProgress();
+        RestoreResult result;
         try
         {
-            return await RestoreCoreAsync(archivePath, signerForAppDatabase, options, progress);
+            result = await RestoreCoreAsync(archivePath, signerForAppDatabase, options, progress);
         }
         catch (BackupArchiveException ex) when (!progress.Changed)
         {
             Console.WriteLine($"❌ {ex.Message}");
-            return RestoreResult.Refused(ex.Message);
+            result = RestoreResult.Refused(ex.Message);
         }
         catch (Exception ex)
         {
             Console.WriteLine($"❌ The restore stopped: {ex.GetType().Name}: {ex.Message}");
-            return progress.Changed
+            result = progress.Changed
                 ? RestoreResult.FailedAfterChanges($"{ex.GetType().Name}: {ex.Message}")
                 : RestoreResult.Refused($"{ex.GetType().Name}: {ex.Message}");
         }
+        return WithSnapshot(result, progress);
     }
+
+    /// <summary>
+    /// <paramref name="result"/> naming the snapshot the restore wrote. When something was changed
+    /// the last line says how to go back: a restore that failed after changes names
+    /// <c>--restore</c> of the snapshot, and a snapshot without the databases is said to be no way back.
+    /// </summary>
+    internal static RestoreResult WithSnapshot(RestoreResult result, string? snapshotPath, bool snapshotWithoutDatabase)
+    {
+        result = result with { SnapshotPath = snapshotPath };
+        if (snapshotPath == null || result.ExitCode is RestoreExit.Refused or RestoreExit.Unreachable)
+            return result;
+        if (snapshotWithoutDatabase)
+            return result with { Verdict = result.Verdict + $" The pre-restore snapshot holds no database ({SnapshotWithoutDatabaseFlag})." };
+        if (result.ExitCode == RestoreExit.FailedAfterChanges)
+            return result with { Verdict = result.Verdict + $" To go back: --restore {snapshotPath}" };
+        return result;
+    }
+
+    /// <summary><see cref="WithSnapshot(RestoreResult, string?, bool)"/> with what <paramref name="progress"/> recorded.</summary>
+    private static RestoreResult WithSnapshot(RestoreResult result, RestoreProgress progress) =>
+        WithSnapshot(result, progress.SnapshotPath, progress.SnapshotWithoutDatabase);
 
     /// <summary>The steps of <see cref="RestoreWithVerdictAsync"/>; what it throws is turned into a verdict there.</summary>
     private static async Task<RestoreResult> RestoreCoreAsync(string archivePath, Func<string, ISigningService> signerForAppDatabase, RestoreOptions options, RestoreProgress progress)
@@ -710,6 +695,11 @@ public static class BackupRestore
         // The restore lock, held from the moment the databases are known to answer until the
         // restore ends, however it ends.
         ModularCA.Database.IRestoreExclusionHold? exclusion = null;
+        // The key the archive opened with: the pre-restore snapshot is encrypted under it when
+        // this host has no backup key of its own.
+        BackupArchiveKey? archiveKey = null;
+        // The key the pre-restore snapshot is encrypted under.
+        BackupArchiveKey? snapshotKey = null;
 
         try
         {
@@ -717,12 +707,15 @@ public static class BackupRestore
 
             // The archive is read where it lies and decrypted in memory: nothing is written
             // beside it, and the decrypted ZIP, which holds every keystore and both database
-            // dumps, never reaches a disk as one file.
-            var zip = BackupArchiveFile.ReadZip(archivePath, options.Keys, AppContext.BaseDirectory, out var encryption);
+            // dumps, never reaches a disk as one file. A plain ZIP is refused unless the command
+            // line allowed it.
+            var zip = BackupArchiveFile.ReadZip(archivePath, options.Keys, AppContext.BaseDirectory, options.AllowUnencryptedArchive, out var encryption, out archiveKey);
             try
             {
                 if (encryption != BackupArchiveFile.NotEncrypted)
                     Console.WriteLine($"  Archive opened (encryption: {encryption}).");
+                else
+                    Console.WriteLine($"  ⚠ The archive is not encrypted: a plain ZIP, restored because {BackupArchiveFile.AllowUnencryptedFlag} was given.");
 
                 // The archive is expanded into a directory of its own, so from extraction onward
                 // that directory holds the keystore files and the database dumps. A directory only
@@ -796,6 +789,12 @@ public static class BackupRestore
             var appDump = Path.Combine(restoreDir, AppDumpFileName);
             if (!File.Exists(appDump) || new FileInfo(appDump).Length == 0)
             {
+                if (IsPreRestoreSnapshot(manifestJson))
+                {
+                    Console.WriteLine($"❌ This pre-restore snapshot was written with {SnapshotWithoutDatabaseFlag}: it holds no database, so it");
+                    Console.WriteLine("   cannot be restored. Nothing was changed.");
+                    return RestoreResult.Refused($"this pre-restore snapshot was written with {SnapshotWithoutDatabaseFlag} and holds no database");
+                }
                 Console.WriteLine($"❌ This archive holds no application database ({AppDumpFileName} is missing or empty).");
                 Console.WriteLine("   The backup that wrote it could not dump the database. Nothing was changed; restore an");
                 Console.WriteLine("   earlier archive.");
@@ -863,14 +862,73 @@ public static class BackupRestore
                     return mismatch;
             }
 
+            // What the restore would do, worked out before anything is asked or changed: this
+            // host's keystores (read through the signer, which also writes them into the
+            // snapshot), the keys the archive does not have, and the key the snapshot is
+            // encrypted under. The signer is the one the keystore files go back through, over the
+            // database the archive is restored into.
+            var signer = signerForAppDatabase(AppConnectionString(target));
+            var liveConfig = LoadLiveConfig(configDir);
+            IReadOnlyList<(string Name, byte[] Bytes)> liveKeystores;
+            try
+            {
+                liveKeystores = await ExportKeystoresAsync(signer, RestoreCaller);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"❌ This host's keystores could not be read through the signer for the pre-restore snapshot: {ex.Message}");
+                Console.WriteLine("   Aborting restore — refusing to destroy live state without a rollback safety net.");
+                return RestoreResult.Refused($"the pre-restore snapshot could not be taken: this host's keystores could not be read: {ex.Message}");
+            }
+
+            var (setAside, setAsideProblem) = await FindKeysSetAsideAsync(target, appDump, restoreDir, liveKeystores, toolTimeoutMs);
+            if (setAsideProblem != null && !options.AcceptKeysSetAside)
+            {
+                Console.WriteLine($"❌ What this restore would set aside could not be worked out: {setAsideProblem}");
+                Console.WriteLine($"   Nothing was changed. Pass {AcceptKeysSetAsideFlag} to restore without knowing; the pre-restore snapshot still keeps this host's keys.");
+                return RestoreResult.Refused($"the keys this restore would set aside could not be worked out ({setAsideProblem}); pass {AcceptKeysSetAsideFlag} to restore anyway");
+            }
+
+            var snapshotPath = PreRestoreSnapshotPath(AppContext.BaseDirectory, configDir, DateTime.UtcNow);
+            string snapshotKeyNote;
+            try
+            {
+                snapshotKey = BackupArchiveKey.LoadConfigured(liveConfig?.Backup, AppContext.BaseDirectory);
+                snapshotKeyNote = $"this host's backup key ({snapshotKey.Mode})";
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                if (archiveKey == null)
+                {
+                    Console.WriteLine($"❌ This host has no backup key to encrypt the pre-restore snapshot under ({ex.Message}), and the archive is not encrypted.");
+                    Console.WriteLine("   The snapshot holds this host's databases and keystores and is never written in the clear. Put this host's");
+                    Console.WriteLine("   backup key in place (config/backup.key), or restore an encrypted archive. Nothing was changed.");
+                    return RestoreResult.Refused("this host has no backup key to encrypt the pre-restore snapshot under, and the archive is not encrypted");
+                }
+                (snapshotKey, archiveKey) = (archiveKey, null);
+                snapshotKeyNote = $"the key that opened the archive ({snapshotKey.Mode}), since this host has no backup key of its own";
+            }
+
+            PrintRestorePlan(target, replacesAudit, manifestJson, restoreDir, liveKeystores, setAside, snapshotPath, snapshotKeyNote, options.SnapshotWithoutDatabase);
+            var keysSetAside = setAside is { SetAside.Count: > 0 };
+            if (setAsideProblem != null)
+                Console.WriteLine($"  ⚠ What this restore sets aside could not be worked out ({setAsideProblem}); {AcceptKeysSetAsideFlag} accepts it.");
+            if (keysSetAside && !options.AcceptKeysSetAside && !options.Interactive)
+            {
+                Console.WriteLine($"❌ This restore would set aside the keys listed above, and {AcceptKeysSetAsideFlag} was not given. Nothing was changed.");
+                return RestoreResult.Refused($"the restore would set aside {setAside!.SetAside.Count} key(s) or keystore(s) this host holds and the archive does not (listed above); pass {AcceptKeysSetAsideFlag} to restore anyway")
+                    with { KeysSetAside = [.. setAside.SetAside] };
+            }
+
             // Confirmation — only consume stdin when running interactively (CLI path). A caller
             // that turned it off has confirmed already: --unattended on the command line, or
             // the console's step-up and single-use restore token.
             if (options.Interactive)
             {
+                var alsoSetAside = keysSetAside ? ", and SET ASIDE the keys listed above" : "";
                 Console.Write(restoreAudit
-                    ? "\n⚠️  This will OVERWRITE current config, keystores, the application database AND the audit database. Type [RESTORE] to confirm: "
-                    : "\n⚠️  This will OVERWRITE current config, keystores and the application database (the audit database is kept). Type [RESTORE] to confirm: ");
+                    ? $"\n⚠️  This will OVERWRITE current config, keystores, the application database AND the audit database{alsoSetAside}. Type [RESTORE] to confirm: "
+                    : $"\n⚠️  This will OVERWRITE current config, keystores and the application database (the audit database is kept){alsoSetAside}. Type [RESTORE] to confirm: ");
                 var typed = Console.ReadLine();
                 if (typed?.Trim() != "RESTORE")
                 {
@@ -897,7 +955,13 @@ public static class BackupRestore
             var plaintextSecrets = BackupWrappedSecrets.PlaintextTargetsIn(archiveConfigDir, BackupWrappedSecrets.Targets(archiveConfigDir, null))
                 .Union(BackupWrappedSecrets.PlaintextSshKeyDirectoriesIn(archiveConfigDir).Select(d => d == "." ? "SSH CA key files in config/" : d), StringComparer.Ordinal)
                 .ToList();
-            if (plaintextSecrets.Count > 0)
+            if (plaintextSecrets.Count > 0 && IsPreRestoreSnapshot(manifestJson))
+            {
+                Console.WriteLine($"⚠  This pre-restore snapshot carries {string.Join(", ", plaintextSecrets)} in plaintext inside its encryption: the restore");
+                Console.WriteLine("   that wrote it could not have them wrapped by the signer. They are restored as before. Anyone holding the");
+                Console.WriteLine("   snapshot and its key can read them; delete it once it is no longer needed.");
+            }
+            else if (plaintextSecrets.Count > 0)
             {
                 Console.WriteLine($"⚠  This archive carries {string.Join(", ", plaintextSecrets)} in plaintext (taken before these travelled wrapped).");
                 Console.WriteLine("   They are restored as before. Take a new backup once the restore is done and destroy this archive:");
@@ -905,29 +969,26 @@ public static class BackupRestore
                 Console.WriteLine("   SSH CA key it carries. The next start imports restored SSH CA key files into the signer and deletes them.");
             }
 
-            // The signer the keystore files go back through, over the database the archive is
-            // restored into. It is also what takes the pre-restore snapshot of the live files.
-            var signer = signerForAppDatabase(AppConnectionString(target));
-
-            // Capture a pre-restore snapshot of the LIVE keystores + config before any
-            // destructive write. If the snapshot fails, abort the restore — operators must not
-            // lose the only copy of the current state to a botched restore. The live keystore
-            // files come from the signer; they are kept in memory too, to put back if the
-            // restore of the keystores fails part way. It goes to the backup directory: the
-            // program files around config/ are root's and read-only to the service.
-            string snapshotPath;
-            IReadOnlyList<(string Name, byte[] Bytes)> liveKeystores;
+            // Capture a pre-restore snapshot of the LIVE state before any destructive write: the
+            // databases the restore replaces (unless --snapshot-without-database), the keystores and
+            // config/, encrypted in the backup format so that --restore of the snapshot is the way
+            // back. If the snapshot fails, abort the restore — operators must not lose the only
+            // copy of the current state to a botched restore. The live keystore files are kept in
+            // memory too, to put back if the restore of the keystores fails part way. It goes to
+            // the backup directory: the program files around config/ are root's and read-only to
+            // the service. It is flushed to the disk, with its directory, before anything changes.
             try
             {
-                snapshotPath = PreRestoreSnapshotPath(AppContext.BaseDirectory, configDir, DateTime.UtcNow);
                 // The snapshot always goes in the backup directory, so that is the directory checked
                 // (and tightened, when it is the backups' own); one others can reach ends the restore here.
                 var snapshotDir = Path.GetDirectoryName(snapshotPath)!;
                 if (EnsureArchiveDirectory(snapshotDir, AppContext.BaseDirectory, snapshotDir))
                     Console.WriteLine($"🔒 {snapshotDir} could be reached by other local users; it is now restricted to this account.");
-                liveKeystores = await ExportKeystoresAsync(signer, RestoreCaller);
-                CreatePreRestoreSnapshot(snapshotPath, configDir, liveKeystores);
-                Console.WriteLine($"  ✓ Pre-restore snapshot saved to: {snapshotPath}");
+                await WritePreRestoreSnapshotAsync(snapshotPath, snapshotKey, target, liveConfig,
+                    withDatabase: !options.SnapshotWithoutDatabase, withAudit: replacesAudit && !options.SnapshotWithoutDatabase,
+                    signer, liveKeystores, configDir, archiveName, toolTimeoutMs);
+                progress.SnapshotPath = snapshotPath;
+                progress.SnapshotWithoutDatabase = options.SnapshotWithoutDatabase;
             }
             catch (Exception ex)
             {
@@ -1012,8 +1073,14 @@ public static class BackupRestore
             // The signer's journal is never written or removed by a restore. What a restore
             // leaves for it is one fact in the restored database's queue: that this restore
             // ran, with what the archive's manifest says of itself. The node offers it to the
-            // signer at its next start, and the signer writes the RestoreMarker.
-            await QueueRestoreMarkerAsync(AppConnectionString(target), archiveName, manifestJson);
+            // signer at its next start, and the signer writes the RestoreMarker. One that cannot be
+            // queued is carried into the last line, with the command that queues it.
+            var marker = await QueueRestoreMarkerAsync(AppConnectionString(target), archiveName, manifestJson);
+
+            // The last database step: every session the restored database knows of ends. Its
+            // security stamps and refresh tokens are the archive's, so a session that was ended or
+            // a token revoked after the archive was taken would otherwise live again.
+            var sessionsEnded = await EndSessionsAfterRestoreAsync(AppConnectionString(target));
 
             // 2. Restore keystores, through the signer. Each file from the archive is offered
             // under the restore context; the signer verifies its signature against the pinned
@@ -1108,7 +1175,8 @@ public static class BackupRestore
 
             // This host's own Web TLS certificate file belongs to the installation the restore
             // replaced, and opens with a password the restored config.yaml does not hold. The
-            // node issues a new one at its next start; the pre-restore snapshot keeps this one.
+            // node issues a new one at its next start. It is on the backup deny-list, so the
+            // pre-restore snapshot does not keep it either.
             var replacedWebCertificate = Path.Combine(configDir, "api-tls.pfx");
             if (File.Exists(replacedWebCertificate)
                 && !string.Equals(backupConfig.Https?.Mode?.Trim(), "Custom", StringComparison.OrdinalIgnoreCase))
@@ -1131,6 +1199,13 @@ public static class BackupRestore
                 return RestoreResult.FailedAfterChanges("the restore was applied, but the CRL number counters could not be raised; do not start the CA until they are");
             }
 
+            if (!sessionsEnded)
+            {
+                Console.WriteLine("\n❌ Restore applied, but the sessions of the archive's time could NOT be ended (see above).");
+                Console.WriteLine("   Do not start the node until they are: a session ended or a token revoked after the archive was taken would work again.");
+                return RestoreResult.FailedAfterChanges("the restore was applied, but the sessions of the archive's time could not be ended; run the statements printed above before starting the node");
+            }
+
             // The lock was this restore's guard against a node starting under it. If its
             // connection dropped on the way, the restore is still done, and the operator is told
             // to look before starting anything.
@@ -1138,6 +1213,17 @@ public static class BackupRestore
             {
                 Console.WriteLine("  ⚠ The restore's lock on the application database was lost while it ran (its connection dropped).");
                 Console.WriteLine("    A node that started meanwhile ran beside the restore: check that none did, and restart any that is running.");
+            }
+
+            // The restore does not replay what was disabled after the archive was taken.
+            Console.WriteLine($"  (i) Accounts, API keys and mTLS sign-in credentials disabled after the archive was taken ({ArchiveTakenAt(manifestJson)})");
+            Console.WriteLine("      come back enabled: the restore does not replay those changes. Disable them again once the node serves.");
+
+            if (marker.Outcome == RestoreMarkerQueue.Failed)
+            {
+                Console.WriteLine("\n❌ Restore applied, but the restore marker for the signer's journal could NOT be queued (see above).");
+                Console.WriteLine($"   Queue it before starting the node: {RequeueCommandLine(archivePath, options)}");
+                return RestoreResult.AppliedMarkerNotQueued(!auditRestored, marker.Problem ?? "unknown", RequeueCommandLine(archivePath, options));
             }
 
             Console.WriteLine("\n✅ Restore complete. Restart the application to apply changes.");
@@ -1149,6 +1235,8 @@ public static class BackupRestore
                 try { await exclusion.DisposeAsync(); } catch { }
             if (restoreDir != null)
                 try { Directory.Delete(restoreDir, true); } catch { }
+            archiveKey?.Dispose();
+            snapshotKey?.Dispose();
         }
     }
 
@@ -1252,11 +1340,13 @@ public static class BackupRestore
     }
 
     /// <summary>
-    /// Refuses a dump taken by a newer build: one whose migration history
-    /// (<see cref="ReadDumpMigrationsAsync"/>) holds a migration this build does not have. Such a
-    /// database would restore, and the node would then refuse to start on it. Returns null when
-    /// the dump may be restored: every migration in it is known, or it carries no history at all
-    /// (which is said, and not refused). Nothing has been changed either way.
+    /// Refuses a dump taken by another build: one whose migration history
+    /// (<see cref="ReadDumpMigrationsAsync"/>) holds a migration this build does not have (a newer
+    /// build; the node would refuse to start on it), or lacks one this build has (an older build;
+    /// the restore's own steps after the database read it through this build's model and would
+    /// fail once the database was replaced). Returns null when the dump may be restored: its
+    /// migrations are this build's, or it carries no history at all (which is said, and not
+    /// refused). Nothing has been changed either way.
     /// </summary>
     /// <param name="label">How the database is named to the operator.</param>
     /// <param name="dumpFile">The dump, extracted from the archive.</param>
@@ -1280,13 +1370,24 @@ public static class BackupRestore
 
         var known = BackupManifestCommand.KnownMigrations(audit);
         var unknown = migrations.Where(id => !known.Contains(id)).OrderBy(id => id, StringComparer.Ordinal).ToList();
+        var build = BackupManifestCommand.ProductVersion();
         if (unknown.Count == 0)
         {
-            Console.WriteLine($"  The {label} database in the archive is at {migrations.Max(StringComparer.Ordinal)}, which this build has.");
-            return null;
+            var missing = known.Where(id => !migrations.Contains(id)).OrderBy(id => id, StringComparer.Ordinal).ToList();
+            if (missing.Count == 0)
+            {
+                Console.WriteLine($"  The {label} database in the archive is at {migrations.Max(StringComparer.Ordinal)}, which this build has.");
+                return null;
+            }
+            // The restore's own steps after the database read it through this build's model, so
+            // an older schema would fail them after the database was replaced.
+            Console.WriteLine($"❌ The {label} database in this archive was taken by an older build than this one ({build}).");
+            Console.WriteLine($"   It lacks {missing.Count} migration(s) this build has: {string.Join(", ", missing.Take(5))}{(missing.Count > 5 ? ", ..." : "")}");
+            Console.WriteLine("   Nothing was changed. Restore it with the build that took it, then upgrade: see \"Restoring an");
+            Console.WriteLine("   archive from an older build\" in README-DEPLOY.");
+            return RestoreResult.Refused($"the archive's {label} schema is older than this build ({build}): it lacks migration {missing[^1]}; restore it with the build that took it, then upgrade");
         }
 
-        var build = BackupManifestCommand.ProductVersion();
         Console.WriteLine($"❌ The {label} database in this archive was taken by a newer build than this one ({build}).");
         Console.WriteLine($"   It holds {unknown.Count} migration(s) this build does not have: {string.Join(", ", unknown.Take(5))}{(unknown.Count > 5 ? ", ..." : "")}");
         Console.WriteLine("   Nothing was changed. Restore it with the build that took it, or a newer one: this build would");
@@ -1878,7 +1979,7 @@ public static class BackupRestore
     /// <param name="pgPassFile">Path to the pgpass file to point PGPASSFILE at; null for a run that contacts no database.</param>
     /// <param name="timeoutMs">How long to wait before killing the process.</param>
     /// <returns>A tuple of (exitCode, stdout, stderr); the exit code is <see cref="ToolTimedOut"/> when the process was killed for running past the limit.</returns>
-    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunPostgresToolAsync(
+    internal static async Task<(int ExitCode, string Stdout, string Stderr)> RunPostgresToolAsync(
         string tool, IReadOnlyList<string> arguments, string? pgPassFile, int timeoutMs)
     {
         var startInfo = new ProcessStartInfo
@@ -1974,6 +2075,26 @@ public static class BackupRestore
         => FileSecurityUtil.CreateOwnerOnlyTempDirectory("modularca-pre-restore-");
 
     /// <summary>
+    /// The path the encrypted archive is written to: <paramref name="archivePath"/> with the
+    /// extension of its file name, and only of its file name, changed to <c>.enc</c> (one is added
+    /// when it has none). Throws <see cref="InvalidOperationException"/> when that is the archive's
+    /// own path (an output path that ends in <c>.enc</c>), which would have the encrypted archive
+    /// written over the plaintext one and then deleted with it.
+    /// </summary>
+    /// <param name="archivePath">The absolute path of the plaintext archive.</param>
+    internal static string EncryptedArchivePath(string archivePath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(archivePath);
+        var directory = Path.GetDirectoryName(archivePath) ?? string.Empty;
+        var encPath = Path.Combine(directory, Path.ChangeExtension(Path.GetFileName(archivePath), ".enc"));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (string.Equals(Path.GetFullPath(encPath), Path.GetFullPath(archivePath), comparison))
+            throw new InvalidOperationException(
+                $"Backup output path '{archivePath}' already ends in '.enc', the name the encrypted archive takes. Choose an output path ending in '.zip'.");
+        return encPath;
+    }
+
+    /// <summary>
     /// The absolute path a backup archive is written to: <paramref name="outputPath"/> when one
     /// is given, otherwise <c>&lt;backupName&gt;.zip</c> in the backup directory
     /// (<see cref="ResolveBackupDirectory"/>), never beside the binary, whose directory is root's
@@ -1999,9 +2120,10 @@ public static class BackupRestore
     }
 
     /// <summary>
-    /// Where a restore writes its pre-restore snapshot: <c>pre-restore-&lt;timestamp&gt;.zip</c> in
-    /// the backup directory this host's <c>config.yaml</c> names, or <c>backups/</c> when there is
-    /// no readable <c>config.yaml</c> yet (a new host).
+    /// Where a restore writes its pre-restore snapshot: <c>pre-restore-&lt;timestamp&gt;.enc</c>, an
+    /// archive in the backup format (<see cref="WritePreRestoreSnapshotAsync"/>), in the backup
+    /// directory this host's <c>config.yaml</c> names, or <c>backups/</c> when there is no
+    /// readable <c>config.yaml</c> yet (a new host). The backup retention never prunes it.
     /// </summary>
     /// <param name="baseDirectory">The application directory.</param>
     /// <param name="liveConfigDir">This host's <c>config/</c> directory.</param>
@@ -2016,7 +2138,7 @@ public static class BackupRestore
             try { configured = YamlConfigLoader.Load(liveConfigPath, _ => { }).Backup?.OutputPath; }
             catch (Exception) { configured = null; }
         }
-        return Path.Combine(ResolveBackupDirectory(baseDirectory, configured), $"pre-restore-{now:yyyyMMdd-HHmmss}.zip");
+        return Path.Combine(ResolveBackupDirectory(baseDirectory, configured), $"pre-restore-{now:yyyyMMdd-HHmmss}.enc");
     }
 
     /// <summary>
@@ -2147,11 +2269,13 @@ public static class BackupRestore
     }
 
     /// <summary>
-    /// Writes one file from an archive's <c>config/</c> over this host's. A file that exists is
-    /// rewritten in place, so it keeps its owner, group and mode (on a split install
-    /// <c>config.yaml</c> keeps the signer's group read); a new one is created owner-only.
-    /// <c>config.yaml</c> loses any <c>DB</c> section an older archive carries: this host's
-    /// <c>db.yaml</c> owns the credentials.
+    /// Writes one file from an archive's <c>config/</c> over this host's, through
+    /// <see cref="DurableFile.WriteKeepingAccess"/>: a file that exists is replaced by a temporary
+    /// file with its owner, group and mode, flushed to the disk and renamed over it, with the
+    /// directory flushed after; where that access cannot be given to a new file (on a split
+    /// install from before 0.4.0, <c>config.yaml</c> with the signer's group) it is rewritten in
+    /// place and flushed. A new one is created owner-only. <c>config.yaml</c> loses any <c>DB</c>
+    /// section an older archive carries: this host's <c>db.yaml</c> owns the credentials.
     /// </summary>
     /// <param name="source">The extracted archive file.</param>
     /// <param name="destination">The path under this host's <c>config/</c>.</param>
@@ -2166,18 +2290,7 @@ public static class BackupRestore
         var bytes = File.ReadAllBytes(source);
         try
         {
-            if (File.Exists(destination))
-            {
-                File.WriteAllBytes(destination, bytes);
-                return;
-            }
-
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            if (!OperatingSystem.IsWindows())
-                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            using (var stream = new FileStream(destination, options))
-                stream.Write(bytes);
-            FileSecurityUtil.SetOwnerOnly(destination);
+            DurableFile.WriteKeepingAccess(destination, bytes);
         }
         finally
         {
@@ -2269,20 +2382,6 @@ public static class BackupRestore
         // Tighten Windows ACL (no-op on POSIX where UnixCreateMode already applied).
         FileSecurityUtil.SetOwnerOnly(tempPath);
         return tempPath;
-    }
-
-    /// <summary>
-    /// Recursively copies a directory and all its contents to a new location.
-    /// </summary>
-    /// <param name="source">The source directory path.</param>
-    /// <param name="destination">The destination directory path.</param>
-    private static void CopyDirectory(string source, string destination)
-    {
-        Directory.CreateDirectory(destination);
-        foreach (var file in Directory.GetFiles(source))
-            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
-        foreach (var dir in Directory.GetDirectories(source))
-            CopyDirectory(dir, Path.Combine(destination, Path.GetFileName(dir)));
     }
 
     /// <summary>
@@ -2446,43 +2545,353 @@ public static class BackupRestore
         return fullCandidate.StartsWith(withSep, StringComparison.Ordinal);
     }
 
+    /// <summary>What a pre-restore snapshot's manifest says it is (<c>Kind</c>); a backup's manifest has no such field.</summary>
+    internal const string PreRestoreSnapshotKind = "pre-restore-snapshot";
+
+    /// <summary>The command-line flag that lets a restore set aside keys this host holds and the archive does not.</summary>
+    public const string AcceptKeysSetAsideFlag = "--accept-keys-set-aside";
+
+    /// <summary>The command-line flag that leaves the databases out of the pre-restore snapshot.</summary>
+    public const string SnapshotWithoutDatabaseFlag = "--snapshot-without-database";
+
+    /// <summary>The command-line flag that queues a restore marker a restore could not queue.</summary>
+    public const string QueueRestoreMarkerFlag = "--queue-restore-marker";
+
     /// <summary>
-    /// Captures a pre-restore snapshot of the live config directory and the live keystore
-    /// files, as the signer exported them, into a timestamped ZIP file, providing a manual
-    /// rollback path if the restore corrupts state. The snapshot intentionally includes the
-    /// secret-bearing config files (it is local-only, is owned by the operator, and is never
-    /// uploaded). The snapshot is the operator's last line of defense and must not be sanitised.
-    /// The files are staged in a directory only this user can reach
-    /// (<see cref="CreatePreRestoreStagingDirectory"/>); when one cannot be made the snapshot
-    /// throws, and the restore stops.
+    /// Writes the pre-restore snapshot: what the restore is about to replace, in the backup format
+    /// and encrypted under <paramref name="key"/>, so that <c>--restore</c> of the snapshot puts
+    /// this host back as it was. It holds the application database, and the audit database when
+    /// the restore replaces it (<c>pg_dump</c>, as a backup takes them), unless
+    /// <paramref name="withDatabase"/> is false; the live keystore files as the signer exported
+    /// them; <c>config/</c> without the files on the backup deny-list
+    /// (<see cref="BackupSecretDenylist"/>), which a restore never replaces; and a manifest whose
+    /// <c>Kind</c> is <see cref="PreRestoreSnapshotKind"/>. The Data Protection key ring and the SSH
+    /// CA key files travel wrapped by the signer, as in a backup, when the signer can wrap (the
+    /// console's); a locked signer (the command line's) cannot, and they are then carried in the
+    /// clear inside the snapshot's encryption, as archives from before the wrapping carried them.
+    /// The file is new, owner-only, and flushed to the disk with its directory before this returns.
+    /// Throws when any part cannot be written; nothing has been changed then.
     /// </summary>
-    /// <param name="destinationZip">Absolute path where the snapshot ZIP is written.</param>
-    /// <param name="configDir">Absolute path to the live <c>config/</c> directory.</param>
-    /// <param name="keystores">The live keystore files by name, as the signer exported them.</param>
-    private static void CreatePreRestoreSnapshot(string destinationZip, string configDir, IReadOnlyList<(string Name, byte[] Bytes)> keystores)
+    /// <param name="snapshotPath">The snapshot file (<see cref="PreRestoreSnapshotPath"/>).</param>
+    /// <param name="key">The key it is encrypted under.</param>
+    /// <param name="target">The databases the restore writes into, with this host's credentials.</param>
+    /// <param name="liveConfig">This host's <c>config.yaml</c>, when it has one, for the journal's directory.</param>
+    /// <param name="withDatabase">Whether the databases are dumped into the snapshot.</param>
+    /// <param name="withAudit">Whether the audit database is dumped too: the restore replaces it.</param>
+    /// <param name="signer">The signer, for wrapping the configuration secrets and the journal head.</param>
+    /// <param name="liveKeystores">This host's keystore files, as the signer exported them.</param>
+    /// <param name="configDir">This host's <c>config/</c>.</param>
+    /// <param name="archiveName">The archive being restored, recorded in the manifest.</param>
+    /// <param name="toolTimeoutMs">How long one <c>pg_dump</c> may run.</param>
+    private static async Task WritePreRestoreSnapshotAsync(string snapshotPath, BackupArchiveKey key,
+        ModularCA.Shared.Models.Config.SystemConfig target, ModularCA.Shared.Models.Config.SystemConfig? liveConfig,
+        bool withDatabase, bool withAudit, ISigningService signer, IReadOnlyList<(string Name, byte[] Bytes)> liveKeystores,
+        string configDir, string archiveName, int toolTimeoutMs)
     {
+        if (File.Exists(snapshotPath))
+            throw new InvalidOperationException($"Snapshot path '{snapshotPath}' already exists.");
+        Console.WriteLine($"  Writing the pre-restore snapshot {snapshotPath}...");
         var stagingDir = CreatePreRestoreStagingDirectory();
+        byte[]? zip = null;
         try
         {
-            if (Directory.Exists(configDir))
-                CopyDirectory(configDir, Path.Combine(stagingDir, "config"));
-            if (keystores.Count > 0)
+            const string nothingWritten = "No snapshot was written, and nothing was changed.";
+            if (withDatabase)
+            {
+                if (!await DumpDatabaseAsync("application", target.DB.App, Path.Combine(stagingDir, AppDumpFileName), toolTimeoutMs, nothingWritten))
+                    throw new InvalidOperationException($"the application database '{target.DB.App.Database}' could not be dumped into it");
+                if (withAudit && !await DumpDatabaseAsync("audit", target.DB.Audit, Path.Combine(stagingDir, AuditDumpFileName), toolTimeoutMs, nothingWritten))
+                    throw new InvalidOperationException($"the audit database '{target.DB.Audit.Database}' could not be dumped into it");
+            }
+
+            if (liveKeystores.Count > 0)
             {
                 var keystoreStaging = Path.Combine(stagingDir, "keystores");
                 Directory.CreateDirectory(keystoreStaging);
-                foreach (var (name, bytes) in keystores)
+                foreach (var (name, bytes) in liveKeystores)
                     File.WriteAllBytes(Path.Combine(keystoreStaging, name), bytes);
             }
 
-            if (File.Exists(destinationZip))
-                throw new InvalidOperationException($"Snapshot path '{destinationZip}' already exists.");
-            // The snapshot holds config/ in the clear: owner-only from creation, not zipped at
-            // default permissions and restricted afterwards.
-            FileSecurityUtil.CreateOwnerOnly(destinationZip, stream => ZipFile.CreateFromDirectory(stagingDir, stream));
+            var legacyKeyFiles = await LegacySshKeyFilesAsync(AppConnectionString(target));
+            var wrappedTargets = BackupWrappedSecrets.Targets(configDir, legacyKeyFiles);
+            var looseKeyFiles = BackupWrappedSecrets.LooseLegacyKeyFiles(configDir, legacyKeyFiles);
+            IReadOnlyList<string> wrapped;
+            IReadOnlyList<string> inClear = [];
+            try
+            {
+                wrapped = await BackupWrappedSecrets.WrapAsync(signer, configDir, wrappedTargets,
+                    Path.Combine(stagingDir, BackupWrappedSecrets.ArchiveDirectory), RestoreCaller);
+            }
+            catch (SigningRefusedException ex)
+            {
+                wrapped = [];
+                try { Directory.Delete(Path.Combine(stagingDir, BackupWrappedSecrets.ArchiveDirectory), true); } catch (DirectoryNotFoundException) { }
+                inClear = BackupWrappedSecrets.PlaintextTargetsIn(configDir, wrappedTargets).Concat(looseKeyFiles).ToList();
+                if (inClear.Count > 0)
+                    Console.WriteLine($"  (i) The signer did not wrap {string.Join(", ", inClear)} ({ex.Message}); the snapshot carries them inside its encryption.");
+            }
+
+            var skipped = new List<string>();
+            if (Directory.Exists(configDir))
+            {
+                var stagedConfig = Path.Combine(stagingDir, "config");
+                if (inClear.Count > 0)
+                    CopyDirectoryFiltered(configDir, stagedConfig, [], out skipped);
+                else
+                    CopyDirectoryFiltered(configDir, stagedConfig, wrappedTargets, out skipped, looseKeyFiles);
+                var stagedConfigYaml = Path.Combine(stagedConfig, "config.yaml");
+                if (File.Exists(stagedConfigYaml))
+                    File.WriteAllText(stagedConfigYaml, ConfigYamlWriter.WithoutDbSection(File.ReadAllText(stagedConfigYaml)));
+            }
+            if (skipped.Count > 0)
+                Console.WriteLine($"  (i) Left out of the snapshot, as out of every backup (a restore never replaces them): {string.Join(", ", skipped)}");
+
+            var appConnection = AppConnectionString(target);
+            var (caCount, certCount, userCount) = await CountEntitiesAsync(target);
+            var manifest = new
+            {
+                Version = "1.0",
+                Kind = PreRestoreSnapshotKind,
+                Timestamp = DateTime.UtcNow,
+                AppDatabase = target.DB.App.Database,
+                AuditDatabase = target.DB.Audit.Database,
+                MachineName = Environment.MachineName,
+                InstanceId = await OrNullAsync(() => ReadInstanceIdAsync(appConnection)),
+                ProductVersion = BackupManifestCommand.ProductVersion(),
+                LatestMigration = await ReadLatestMigrationAsync(appConnection),
+                LatestAuditMigration = withAudit ? await ReadLatestMigrationAsync(PostgresConnection.Build(target.DB.Audit)) : null,
+                SchemaVersion = await ComputeSchemaVersionAsync(target),
+                CaCount = caCount,
+                CertCount = certCount,
+                UserCount = userCount,
+                KeystoreIntegrity = liveKeystores.Count > 0,
+                DbIntegrity = withDatabase,
+                HoldsDatabase = withDatabase,
+                WrappedSecrets = wrapped,
+                SecretsInClear = inClear,
+                LeftOut = skipped,
+                RestoreOf = archiveName,
+                JournalHead = await OrNullAsync(() => ReadJournalHeadAsync(signer, liveConfig ?? target)),
+            };
+            File.WriteAllText(Path.Combine(stagingDir, "manifest.json"),
+                JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
+
+            // Zipped and encrypted in memory: the plaintext never reaches the backup directory.
+            int length;
+            using (var buffer = new MemoryStream())
+            {
+                ZipFile.CreateFromDirectory(stagingDir, buffer);
+                zip = buffer.GetBuffer();
+                length = (int)buffer.Length;
+            }
+            var size = BackupArchiveFile.WriteEncrypted(snapshotPath, zip.AsSpan(0, length), key);
+            Console.WriteLine($"  ✓ Pre-restore snapshot saved to: {snapshotPath} ({size / 1024} KB, {(withDatabase ? "with" : "WITHOUT")} the database{(withAudit ? "s" : "")}).");
         }
         finally
         {
+            if (zip != null) CryptographicOperations.ZeroMemory(zip);
             try { Directory.Delete(stagingDir, true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// What <paramref name="read"/> gives, or null when it throws: for what a snapshot's manifest
+    /// says of the live state, which an empty database or a host without a journal may not have.
+    /// </summary>
+    private static async Task<T?> OrNullAsync<T>(Func<Task<T?>> read) where T : class
+    {
+        try
+        {
+            return await read();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a manifest is a pre-restore snapshot's (<see cref="PreRestoreSnapshotKind"/>).</summary>
+    /// <param name="manifestJson">The manifest's text.</param>
+    internal static bool IsPreRestoreSnapshot(string manifestJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(manifestJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("Kind", out var kind) && kind.ValueKind == JsonValueKind.String
+                && kind.GetString() == PreRestoreSnapshotKind;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>When the archive was taken, as its manifest says, or "when the archive was taken" when it does not say.</summary>
+    /// <param name="manifestJson">The manifest's text.</param>
+    private static string ArchiveTakenAt(string manifestJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(manifestJson);
+            if (doc.RootElement.TryGetProperty("Timestamp", out var taken) && taken.ValueKind == JsonValueKind.String && taken.TryGetDateTimeOffset(out var at))
+                return $"{at.UtcDateTime:yyyy-MM-dd HH:mm} UTC";
+        }
+        catch (JsonException)
+        {
+        }
+        return "its time is not recorded";
+    }
+
+    /// <summary>This host's <c>config.yaml</c> with <c>db.yaml</c> laid over it, or null when it has none or it cannot be read.</summary>
+    /// <param name="configDir">This host's <c>config/</c>.</param>
+    private static ModularCA.Shared.Models.Config.SystemConfig? LoadLiveConfig(string configDir)
+    {
+        var path = Path.Combine(configDir, "config.yaml");
+        if (!File.Exists(path))
+            return null;
+        try
+        {
+            var config = YamlConfigLoader.Load(path, _ => { });
+            OverlayDbYaml(config, configDir);
+            return config;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Works out what the restore would set aside (<see cref="RestoreKeysSetAside"/>): this host's
+    /// key rows and keystore files against the archive's. Returns the finding, or why it could not
+    /// be had. Reads only.
+    /// </summary>
+    private static async Task<(RestoreKeysSetAside.Finding? Finding, string? Problem)> FindKeysSetAsideAsync(
+        ModularCA.Shared.Models.Config.SystemConfig target, string appDump, string restoreDir,
+        IReadOnlyList<(string Name, byte[] Bytes)> liveKeystores, int timeoutMs)
+    {
+        try
+        {
+            var live = await RestoreKeysSetAside.ReadLiveAsync(AppConnectionString(target));
+            var archived = await RestoreKeysSetAside.ReadDumpAsync(appDump, timeoutMs);
+            var keystoreDir = Path.Combine(restoreDir, "keystores");
+            var archiveKeystores = Directory.Exists(keystoreDir)
+                ? Directory.GetFiles(keystoreDir, "*.keystore", SearchOption.TopDirectoryOnly).ToDictionary(p => Path.GetFileName(p), File.ReadAllBytes, StringComparer.Ordinal)
+                : new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            return (RestoreKeysSetAside.Compare(live, archived, liveKeystores, archiveKeystores), null);
+        }
+        catch (Exception ex)
+        {
+            return (null, $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Says, before anything is asked or changed, what the restore replaces, what it sets aside,
+    /// and what the pre-restore snapshot will hold. Printed on every path, the unattended and the
+    /// console's included.
+    /// </summary>
+    private static void PrintRestorePlan(ModularCA.Shared.Models.Config.SystemConfig target, bool replacesAudit, string manifestJson,
+        string restoreDir, IReadOnlyList<(string Name, byte[] Bytes)> liveKeystores, RestoreKeysSetAside.Finding? setAside,
+        string snapshotPath, string snapshotKeyNote, bool snapshotWithoutDatabase)
+    {
+        string? machine = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(manifestJson);
+            if (doc.RootElement.TryGetProperty("MachineName", out var m) && m.ValueKind == JsonValueKind.String)
+                machine = m.GetString();
+        }
+        catch (JsonException)
+        {
+        }
+        var taken = $"taken {ArchiveTakenAt(manifestJson)}{(machine == null ? "" : $" on {machine}")}";
+        var archiveKeystores = Directory.Exists(Path.Combine(restoreDir, "keystores"))
+            ? Directory.GetFiles(Path.Combine(restoreDir, "keystores"), "*.keystore").Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList()
+            : [];
+        var archiveConfig = Path.Combine(restoreDir, "config");
+        var configFiles = Directory.Exists(archiveConfig) ? Directory.GetFiles(archiveConfig, "*", SearchOption.AllDirectories).Length : 0;
+
+        Console.WriteLine();
+        Console.WriteLine($"  This restore replaces, on this host, with the archive's ({taken}):");
+        Console.WriteLine($"    - the application database '{target.DB.App.Database}' on {target.DB.App.Host}:{target.DB.App.Port};");
+        Console.WriteLine(replacesAudit
+            ? $"    - the audit database '{target.DB.Audit.Database}' on {target.DB.Audit.Host}:{target.DB.Audit.Port}: every audit record made since is lost;"
+            : "    - not the audit database, which is kept;");
+        Console.WriteLine(archiveKeystores.Count > 0
+            ? $"    - the keystore files {string.Join(", ", archiveKeystores)}; each file replaced is kept beside it as <name>.bak.<timestamp>;"
+            : "    - no keystore file: the archive holds none;");
+        Console.WriteLine($"    - {configFiles} file(s) under config/; db.yaml, keystore.yaml and the backup key files are never touched;");
+        Console.WriteLine("    - every session: everyone signs in again, and every refresh token is revoked.");
+        Console.WriteLine(snapshotWithoutDatabase
+            ? $"  Before that it writes {snapshotPath}, encrypted under {snapshotKeyNote}, WITHOUT the databases ({SnapshotWithoutDatabaseFlag}):"
+              + " it holds the keystores and config/ only, and cannot be restored to go back."
+            : $"  Before that it writes {snapshotPath}, encrypted under {snapshotKeyNote}, holding the database{(replacesAudit ? "s" : "")} it replaces,"
+              + $" this host's keystores ({liveKeystores.Count} file(s)) and config/; --restore of that file goes back.");
+
+        if (setAside is { SetAside.Count: > 0 })
+        {
+            Console.WriteLine("  ⚠ Keys this host holds and the archive does not, which the restore SETS ASIDE:");
+            foreach (var line in setAside.SetAside)
+                Console.WriteLine($"    - {line}");
+            Console.WriteLine("    Nothing is destroyed: this host's keystore files stay beside the restored ones as <name>.bak.<timestamp>,");
+            Console.WriteLine("    and the snapshot holds them and the database that names them. The restored database does not name them:");
+            Console.WriteLine("    restore the snapshot to use them again.");
+        }
+        else if (setAside != null)
+        {
+            Console.WriteLine("  No key this host holds is set aside: the archive has every CA, key generation and SSH CA key it has.");
+        }
+        foreach (var note in setAside?.Notes ?? [])
+            Console.WriteLine($"  (i) {note}");
+        Console.WriteLine();
+    }
+
+    /// <summary>The command line that queues the restore marker for <paramref name="archivePath"/> with the key options the restore was given; a password is never repeated.</summary>
+    private static string RequeueCommandLine(string archivePath, RestoreOptions options)
+    {
+        var line = new StringBuilder($"ModularCA.API {QueueRestoreMarkerFlag} {archivePath}");
+        if (options.Keys?.KeyFilePath is { } keyFile)
+            line.Append($" {BackupManifestCommand.KeyFileFlag} {keyFile}");
+        if (options.Keys?.Password != null)
+            line.Append($" {BackupManifestCommand.PasswordFileFlag} <file holding the backup password>");
+        if (options.AllowUnencryptedArchive)
+            line.Append($" {BackupArchiveFile.AllowUnencryptedFlag}");
+        return line.ToString();
+    }
+
+    /// <summary>
+    /// Ends every session the restored application database knows of
+    /// (<see cref="UserSessionTermination.EndAllSessionsAsync(ModularCA.Database.ModularCADbContext, IReadOnlyCollection{Guid}, DateTime, CancellationToken)"/>):
+    /// every account's security stamp rotates and every live refresh token is revoked, so a
+    /// session that was ended or a token revoked after the archive was taken does not work
+    /// again. Returns false, with the statements that do the same printed, when it could not.
+    /// </summary>
+    /// <param name="appConnectionString">The restored application database.</param>
+    internal static async Task<bool> EndSessionsAfterRestoreAsync(string appConnectionString)
+    {
+        try
+        {
+            using var db = new ModularCA.Database.ModularCADbContext(
+                new DbContextOptionsBuilder<ModularCA.Database.ModularCADbContext>().UseNpgsql(appConnectionString).Options)
+            {
+                // The restore's own marker says what happened here; no fact rides on this save.
+                SuppressSignerFacts = true,
+            };
+            var userIds = await db.Users.IgnoreQueryFilters().Select(u => u.Id).ToListAsync();
+            var ended = await UserSessionTermination.EndAllSessionsAsync(db, userIds, DateTime.UtcNow);
+            await db.SaveChangesAsync();
+            Console.WriteLine($"  ✓ Every session ended: {ended.Count} account(s) sign in again, {ended.Sum(e => e.RefreshTokensRevoked)} refresh token(s) revoked.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"  ❌ The sessions of the archive's time could not be ended ({ex.GetType().Name}: {ex.GetBaseException().Message}).");
+            Console.WriteLine("     Run, in the application database, before starting the node:");
+            Console.WriteLine("       UPDATE \"Users\" SET \"SecurityStamp\" = gen_random_uuid()::text;");
+            Console.WriteLine("       UPDATE \"RefreshTokens\" SET \"IsRevoked\" = true, \"RevokedAt\" = now() WHERE NOT \"IsRevoked\";");
+            return false;
         }
     }
 
@@ -2522,42 +2931,196 @@ public static class BackupRestore
         return null;
     }
 
+    /// <summary>How queueing a restore marker ended (<see cref="QueueRestoreMarkerAsync"/>).</summary>
+    internal enum RestoreMarkerQueue
+    {
+        /// <summary>The marker is in the queue.</summary>
+        Queued,
+
+        /// <summary>The database has no queue: it is from before the signer's journal, and there is nothing to queue.</summary>
+        NoQueue,
+
+        /// <summary>The marker could not be queued.</summary>
+        Failed,
+    }
+
     /// <summary>
     /// Queues, in the database a restore has just restored, the fact that the restore ran: the
     /// archive's file name and, from its manifest, its instance identifier, its creation time
     /// and the journal head it carries, if any. The node offers the fact to the signer at its
     /// next start. A database from before the queue has no table for it; the restore then says
-    /// so and goes on, as it does for anything else here that fails.
+    /// so and goes on. A failure is reported, and the restore carries it into its last line
+    /// (<see cref="RestoreExit.AppliedMarkerNotQueued"/>).
     /// </summary>
-    internal static async Task<bool> QueueRestoreMarkerAsync(string appConnectionString, string archiveName, string manifestJson)
+    /// <param name="appConnectionString">The restored application database.</param>
+    /// <param name="archiveName">The archive's file name.</param>
+    /// <param name="manifestJson">The archive's manifest.</param>
+    /// <returns>How it ended, and for a failure why.</returns>
+    internal static async Task<(RestoreMarkerQueue Outcome, string? Problem)> QueueRestoreMarkerAsync(string appConnectionString, string archiveName, string manifestJson)
     {
         try
         {
             var payload = RestoreMarkerPayload(archiveName, manifestJson, DateTimeOffset.UtcNow);
             await using var connection = new Npgsql.NpgsqlConnection(appConnectionString);
             await connection.OpenAsync();
-            await using (var exists = new Npgsql.NpgsqlCommand("""SELECT to_regclass('"SignerFactQueue"') IS NOT NULL""", connection))
+            if (!await HasSignerFactQueueAsync(connection))
             {
-                if (await exists.ExecuteScalarAsync() is not true)
-                {
-                    Console.WriteLine("  (i) The restored database is from before the signer's journal: no restore marker is queued for it.");
-                    return false;
-                }
+                Console.WriteLine("  (i) The restored database is from before the signer's journal: no restore marker is queued for it.");
+                return (RestoreMarkerQueue.NoQueue, null);
             }
-            await using var insert = new Npgsql.NpgsqlCommand(
-                """INSERT INTO "SignerFactQueue" ("Type", "Payload", "CreatedAt", "Attempts") VALUES (@type, @payload, @now, 0)""", connection);
-            insert.Parameters.AddWithValue("type", (int)ModularCA.Journal.RecordType.RestoreMarker);
-            insert.Parameters.AddWithValue("payload", payload);
-            insert.Parameters.AddWithValue("now", DateTime.UtcNow);
-            await insert.ExecuteNonQueryAsync();
+            await InsertRestoreMarkerAsync(connection, payload);
             Console.WriteLine("  ✓ Restore marker queued for the signer's journal; the node hands it over at its next start.");
-            return true;
+            return (RestoreMarkerQueue.Queued, null);
         }
         catch (Exception ex)
         {
             Console.WriteLine($"  ⚠ The restore marker for the signer's journal could not be queued ({ex.GetType().Name}: {ex.Message}). The restore goes on.");
-            return false;
+            return (RestoreMarkerQueue.Failed, $"{ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    /// <summary>Whether the database has the signer's fact queue.</summary>
+    private static async Task<bool> HasSignerFactQueueAsync(Npgsql.NpgsqlConnection connection)
+    {
+        await using var exists = new Npgsql.NpgsqlCommand("""SELECT to_regclass('"SignerFactQueue"') IS NOT NULL""", connection);
+        return await exists.ExecuteScalarAsync() is true;
+    }
+
+    /// <summary>Inserts one <c>RestoreMarker</c> fact into the signer's fact queue.</summary>
+    private static async Task InsertRestoreMarkerAsync(Npgsql.NpgsqlConnection connection, byte[] payload)
+    {
+        await using var insert = new Npgsql.NpgsqlCommand(
+            """INSERT INTO "SignerFactQueue" ("Type", "Payload", "CreatedAt", "Attempts") VALUES (@type, @payload, @now, 0)""", connection);
+        insert.Parameters.AddWithValue("type", (int)ModularCA.Journal.RecordType.RestoreMarker);
+        insert.Parameters.AddWithValue("payload", payload);
+        insert.Parameters.AddWithValue("now", DateTime.UtcNow);
+        await insert.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>The exit statuses and the last-line phrase of <see cref="QueueRestoreMarkerFlag"/>.</summary>
+    public static class RequeueExit
+    {
+        /// <summary>The marker is queued.</summary>
+        public const int Queued = 0;
+
+        /// <summary>Refused; nothing was changed.</summary>
+        public const int Refused = RestoreExit.Refused;
+
+        /// <summary>The database could not be reached; nothing was changed.</summary>
+        public const int Unreachable = RestoreExit.Unreachable;
+
+        /// <summary>What the last line starts with.</summary>
+        public const string Marker = "RESTORE MARKER:";
+    }
+
+    /// <summary>
+    /// <c>--queue-restore-marker &lt;archive&gt;</c>: queues the restore marker a restore could not
+    /// queue (<see cref="RestoreExit.AppliedMarkerNotQueued"/>), for the archive that restore
+    /// restored, in the application database this host's <c>config/db.yaml</c> names. Run it
+    /// after that restore and before the node starts. It takes the restore lock, so it is refused
+    /// while a node, the signer service or a restore uses the database, and it is refused when a
+    /// restore marker is queued already: the signer tolerates a marker recorded twice, but a
+    /// second one in the queue says the first was not lost. Returns the exit status
+    /// (<see cref="RequeueExit"/>) and the last line, which starts with
+    /// <see cref="RequeueExit.Marker"/>.
+    /// </summary>
+    /// <remarks>
+    /// What a marker does at the signer: it is written to the journal, it explains a change of
+    /// the system key that the journal would otherwise record, after ten minutes, without an
+    /// explanation, and from it on the journal's key operations recorded before it no longer
+    /// count for a key the signer does not hold (ca-rekey-design §2.4). A marker queued after
+    /// the node has run on the restored database lands after what the node recorded since, so
+    /// it is for the window between the restore and the first start.
+    /// </remarks>
+    /// <param name="archivePath">The archive the restore restored.</param>
+    /// <param name="keys">Where its key comes from.</param>
+    /// <param name="allowUnencrypted">Whether a plain ZIP is read (<see cref="BackupArchiveFile.AllowUnencryptedFlag"/>).</param>
+    /// <param name="configDir">This host's <c>config/</c>.</param>
+    /// <param name="exclusion">How the database is taken; null takes the restore lock on a connection of its own.</param>
+    public static async Task<(int ExitCode, string Verdict)> RequeueRestoreMarkerAsync(string archivePath, BackupKeySource? keys,
+        bool allowUnencrypted, string configDir, ModularCA.Database.IRestoreExclusion? exclusion = null)
+    {
+        var target = LoadRestoreTargetDatabases(configDir, out var targetProblem);
+        if (target == null)
+        {
+            Console.WriteLine($"❌ {targetProblem}");
+            return RequeueRefused(targetProblem ?? "this host names no database");
+        }
+        return await RequeueRestoreMarkerAsync(archivePath, keys, allowUnencrypted, target, exclusion);
+    }
+
+    /// <summary>A refused <see cref="RequeueRestoreMarkerAsync(string, BackupKeySource?, bool, string, ModularCA.Database.IRestoreExclusion?)"/>: status and last line.</summary>
+    private static (int, string) RequeueRefused(string reason) =>
+        (RequeueExit.Refused, $"{RequeueExit.Marker} REFUSED ({RestoreResult.OneLine(reason)}). Nothing was changed.");
+
+    /// <summary>
+    /// <see cref="RequeueRestoreMarkerAsync(string, BackupKeySource?, bool, string, ModularCA.Database.IRestoreExclusion?)"/>
+    /// over the databases <paramref name="target"/> names.
+    /// </summary>
+    internal static async Task<(int ExitCode, string Verdict)> RequeueRestoreMarkerAsync(string archivePath, BackupKeySource? keys,
+        bool allowUnencrypted, ModularCA.Shared.Models.Config.SystemConfig target, ModularCA.Database.IRestoreExclusion? exclusion = null)
+    {
+        static (int, string) Refused(string reason) => RequeueRefused(reason);
+
+        string manifestJson;
+        byte[]? zip = null;
+        try
+        {
+            zip = BackupArchiveFile.ReadZip(archivePath, keys, AppContext.BaseDirectory, out _, allowUnencrypted);
+            manifestJson = BackupArchiveFile.ReadManifest(zip, out _)
+                ?? throw new BackupArchiveException("The archive holds no manifest.json: it is not a ModularCA backup archive.");
+        }
+        catch (BackupArchiveException ex)
+        {
+            Console.WriteLine($"❌ {ex.Message}");
+            return Refused(ex.Message);
+        }
+        finally
+        {
+            if (zip != null) CryptographicOperations.ZeroMemory(zip);
+        }
+
+        var (hold, notTaken) = await TakeExclusionAsync(exclusion ?? ModularCA.Database.RestoreLock.OwnConnection, target.DB.App);
+        if (notTaken != null)
+        {
+            if (notTaken.ExitCode == RestoreExit.Unreachable)
+                return (RequeueExit.Unreachable, $"{RequeueExit.Marker} UNREACHABLE (the application database could not be reached); try again. Nothing was changed.");
+            return Refused(notTaken.DatabaseInUse
+                ? "a node, the signer service or a restore is using the application database: the marker belongs before the node's first start after the restore"
+                : "the restore lock could not be taken in the application database (see above)");
+        }
+        await using (hold)
+        {
+            try
+            {
+                await using var connection = new Npgsql.NpgsqlConnection(AppConnectionString(target));
+                await connection.OpenAsync();
+                if (!await HasSignerFactQueueAsync(connection))
+                    return Refused("the application database has no signer fact queue: it is from before the signer's journal, and a restore of it queues no marker");
+                await using (var queued = new Npgsql.NpgsqlCommand("""SELECT count(*) FROM "SignerFactQueue" WHERE "Type" = @type""", connection))
+                {
+                    queued.Parameters.AddWithValue("type", (int)ModularCA.Journal.RecordType.RestoreMarker);
+                    var count = Convert.ToInt64(await queued.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
+                    if (count > 0)
+                    {
+                        Console.WriteLine($"❌ {count} restore marker(s) are queued already: the node hands them to the signer at its next start.");
+                        return Refused("a restore marker is queued already; start the node");
+                    }
+                }
+                await InsertRestoreMarkerAsync(connection, RestoreMarkerPayload(Path.GetFileName(archivePath), manifestJson, DateTimeOffset.UtcNow));
+            }
+            catch (Exception ex)
+            {
+                var failure = new ModularCA.Database.SchemaConnectException(ex);
+                var described = ModularCA.Database.SchemaFailure.Describe(failure);
+                Console.WriteLine($"❌ The restore marker could not be queued: {described}");
+                return ModularCA.Database.SchemaFailure.Classify(failure) == ModularCA.Database.SchemaFailureKind.Unreachable
+                    ? (RequeueExit.Unreachable, $"{RequeueExit.Marker} UNREACHABLE ({RestoreResult.OneLine(described)}); try again. Nothing was changed.")
+                    : Refused(described);
+            }
+        }
+        Console.WriteLine($"  ✓ Restore marker queued for {Path.GetFileName(archivePath)}; the node hands it to the signer at its next start.");
+        return (RequeueExit.Queued, $"{RequeueExit.Marker} QUEUED (for {Path.GetFileName(archivePath)}). Start the node.");
     }
 
     /// <summary>The <c>RestoreMarker</c> fact for a restore of <paramref name="archiveName"/>, from what its manifest says.</summary>

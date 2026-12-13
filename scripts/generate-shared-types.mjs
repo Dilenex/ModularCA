@@ -220,7 +220,7 @@ function generateStepUpOps() {
     }
     if (!consts.length) throw new Error('StepUpOps.cs: no const string members found');
 
-    // Membership of the two IReadOnlySet initializers, read as C# identifier references.
+    // Membership of the IReadOnlySet initializer, read as C# identifier references.
     const setMembers = (setName) => {
         const anchor = src.indexOf(`All`) >= 0 ? 0 : 0; // placeholder; located below
         const decl = new RegExp(`IReadOnlySet<string>\\s+${setName}\\s*=[^{]*\\{`).exec(src);
@@ -234,7 +234,6 @@ function generateStepUpOps() {
     };
 
     const all = setMembers('All');
-    const viaMtls = setMembers('AllowedViaMtls');
 
     // A constant that exists but is absent from All is exactly the DeleteEabKey defect: the
     // client can name it, MfaStepUpController refuses to mint a token for it, and the operation
@@ -271,17 +270,6 @@ function generateStepUpOps() {
     lines.push('');
     lines.push('/** Every valid operation, for allow-list checks and exhaustiveness tests. */');
     lines.push('export const STEP_UP_OPS_ALL: readonly StepUpOp[] = Object.values(StepUpOps);');
-    lines.push('');
-    lines.push(`/**
- * The subset a client certificate may authorize. Mirrors \`StepUpOps.AllowedViaMtls\` /
- * \`MfaStepUpController.AllowedMtlsStepUpOperations\`: MFA enrollment only. Destructive
- * operations require TOTP or WebAuthn even when the caller holds a valid client certificate.
- */`);
-    lines.push('export const STEP_UP_OPS_VIA_MTLS: readonly StepUpOp[] = [');
-    for (const c of registered.filter((c) => viaMtls.has(c.name))) {
-        lines.push(`    StepUpOps.${c.name},`);
-    }
-    lines.push('];');
     lines.push('');
     lines.push(`/**
  * Declared in C# but absent from \`StepUpOps.All\`, so the server refuses to issue a token for

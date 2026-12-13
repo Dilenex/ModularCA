@@ -23,6 +23,7 @@ import { FieldHint } from '@shared/components/forms';
 import { NameConstraintsView } from '@shared/components/NameConstraintsEditor';
 import { storedPasswordSourceName } from './passwordSource';
 import { advisoryBox } from './caLifecycle';
+import { retireCeremonyOldChains } from './caKeys';
 
 const APPROVALS_HINT = 'Approvals collected / required. The initiator is never counted.';
 
@@ -309,6 +310,16 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
                     <DetailField label="Key ID" value={param(params, 'keyId') || '-'} mono />
                     <DetailField label="Certificate (Serial)" value={param(params, 'headSerialNumber') || '-'} mono />
                     <DetailField label="Certificates Still Valid" value={String(param(params, 'stillValid') ?? 0)} />
+                    {(() => {
+                        const oldChains = retireCeremonyOldChains(param(params, 'validBelow'), param(params, 'acknowledgeOldChains'), ceremony?.initiatedByUsername);
+                        return oldChains && (
+                            <div className={`mt-2 rounded border p-3 ${advisoryBox('warn').box}`}>
+                                <DetailField label="Certificates Below Revoked Child CA Certificates" value={oldChains.count} />
+                                <p className={`mt-1 text-xs ${advisoryBox('warn').text}`}>Their chains through the child CA certificates this revokes stop validating.</p>
+                                <p className="mt-1 text-xs text-ink">{oldChains.acknowledgment}</p>
+                            </div>
+                        );
+                    })()}
                     <p className="mt-1 text-xs text-crit">
                         Irreversible. The certificates this key issued that are still valid are revoked, it signs its last CRL, and then it signs nothing ever again. Their status can no longer change.
                     </p>
@@ -326,7 +337,10 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
                     <DetailField label="Both Directions" value={param(params, 'reverse') ? `Yes; the reverse has path length ${String(param(params, 'issuerPathLength') ?? '-')}` : 'No'} />
                     <DetailField label="Valid Until" value={param(params, 'notAfter') ? String(param(params, 'notAfter')).replace('T', ' ').replace(/\.\d+/, '') : '-'} />
                     <p className="mt-1 text-xs text-ink-muted">
-                        Each root's active key certifies the other's, so clients that trust one root accept what the other issues. The signer signs only these roots, these certificates, this path length and this end of validity.
+                        {param(params, 'reverse')
+                            ? "Each root's active key certifies the other's, so clients that trust one root accept what the other issues."
+                            : "The signing root's active key certifies the root certified, so clients that trust the signing root accept what the root certified issues. The other direction is not signed."}
+                        {' '}The signer signs only these roots, these certificates, this path length and this end of validity.
                     </p>
                 </div>
             )}
@@ -499,7 +513,7 @@ const Ceremonies: React.FC = () => {
                             : ceremony.operationType === 'RekeyCa'
                             ? 'This generates the CA’s new key and has its parent certify it now. A ceremony that stops part way can be executed again; once executed, a mistake means aborting the re-key and a new ceremony.'
                             : ceremony.operationType === 'CrossCertifyCa'
-                            ? 'This has each root certify the other’s key now. A ceremony that stops part way can be executed again and signs no direction twice; a mistake means withdrawing the cross-certificate.'
+                            ? 'This signs the cross-certificates this ceremony names now, in one direction or both as it says. A ceremony that stops part way can be executed again and signs no direction twice; a mistake means withdrawing the cross-certificate.'
                             : ceremony.operationType === 'RetireCaKey'
                             ? 'This revokes what the key issued that is still valid, signs its last CRL and retires it now. It is not undone; a ceremony that stops part way can be executed again.'
                             : isCa

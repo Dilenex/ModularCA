@@ -43,12 +43,13 @@ public sealed class MfaSingleUseConcurrencyTests
         public Task<string?> GetValidatedJktAsync(HttpContext context, CancellationToken ct = default) => Task.FromResult<string?>(null);
     }
 
-    private sealed class FixedPolicy : ISecurityPolicyService
+    private sealed class FixedPolicy(int maxFailedLoginAttempts) : ISecurityPolicyService
     {
         private readonly SecurityPolicyEntity _policy = new()
         {
             SessionIdleTimeoutMinutes = 0, MaxSessionLifetimeHours = 0, LoginResponseDelayMs = 0, MaxConcurrentSessions = 0,
             RequireWebAuthnUserVerification = false, StepUpFailureThreshold = 100,
+            MaxFailedLoginAttempts = maxFailedLoginAttempts, LockoutMinutes = 15,
         };
         public Task<SecurityPolicyEntity> GetAsync() => Task.FromResult(_policy);
         public void InvalidateCache() { }
@@ -99,6 +100,12 @@ public sealed class MfaSingleUseConcurrencyTests
         public IDataProtectionProvider DataProtection { get; } = new EphemeralDataProtectionProvider();
         public IFido2? Fido2 { get; init; }
 
+        /// <summary>The security policy's lockout threshold; high by default so only the lockout tests reach it.</summary>
+        public int MaxFailedLoginAttempts { get; init; } = 100;
+
+        /// <summary>The account-locked notifications sent.</summary>
+        public LockNotifications Notifications { get; } = new();
+
         /// <summary>False for a request that has not loaded its user, as the step-up actions do not: the current-user service then holds only the id.</summary>
         public bool UserLoaded { get; init; } = true;
 
@@ -130,7 +137,7 @@ public sealed class MfaSingleUseConcurrencyTests
             var db = Db();
             var type = ApiAssembly.TypeNamed(controllerName);
             var ctor = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).First();
-            var available = new object?[] { db, Cache, new JwtTokenService(Config), Audit, Config, new FixedPolicy(), DataProtection, Guard, Fido2, new CurrentUserStub(UserId, UserLoaded) };
+            var available = new object?[] { db, Cache, new JwtTokenService(Config), Audit, Config, new FixedPolicy(MaxFailedLoginAttempts), DataProtection, Guard, Fido2, new CurrentUserStub(UserId, UserLoaded), Notifications };
             var controller = ctor.Invoke(ctor.GetParameters()
                 .Select(p => available.FirstOrDefault(a => a != null && p.ParameterType.IsInstanceOfType(a)))
                 .ToArray());
@@ -195,6 +202,12 @@ public sealed class MfaSingleUseConcurrencyTests
             return await Task.WhenAll(calls);
         }
 
+        public UserEntity User()
+        {
+            using var db = Db();
+            return db.Users.AsNoTracking().Single(u => u.Id == UserId);
+        }
+
         public int RefreshTokenCount()
         {
             using var db = Db();
@@ -229,6 +242,17 @@ public sealed class MfaSingleUseConcurrencyTests
         private readonly InProcessReplayGuard _inner = new();
         public Task<bool> TryClaimAsync(string key, TimeSpan lifetime, CancellationToken ct = default)
             => key.StartsWith("webauthn:challenge:", StringComparison.Ordinal) ? Task.FromResult(true) : _inner.TryClaimAsync(key, lifetime, ct);
+    }
+
+    /// <summary>Records the account-locked notifications.</summary>
+    private sealed class LockNotifications : NoopNotificationService
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Locked { get; } = new();
+        public override Task NotifyAccountLockedAsync(string username, string reason)
+        {
+            Locked.Enqueue(reason);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class CurrentUserStub(Guid id, bool loaded = true) : ICurrentUserService
@@ -311,6 +335,55 @@ public sealed class MfaSingleUseConcurrencyTests
         var refusals = w.Audit.Entries.Where(e => e.Action == ModularCA.Shared.Enums.AuditActionType.MfaTotpFailed).ToList();
         Assert.InRange(refusals.Count, 1, Parallel - 1);
         Assert.All(refusals, e => Assert.Contains(e.ErrorMessage, new[] { "TOTP code already used", "Invalid TOTP code" }));
+    }
+
+    /// <summary>
+    /// Sign-in code guesses are limited per account, not per pending token: a new sign-in does not
+    /// give more. Five wrong codes, each on a sign-in of its own, and the right code on a sixth is
+    /// refused with 429 before it is looked at.
+    /// </summary>
+    [Fact]
+    public async Task A_new_sign_in_does_not_give_more_code_guesses()
+    {
+        var w = new World();
+        for (var i = 0; i < 5; i++)
+            Assert.IsType<UnauthorizedObjectResult>(await w.TotpVerifyAsync(await w.PendingAsync(), Code(10)));
+
+        Assert.Equal(429, Assert.IsType<ObjectResult>(await w.TotpVerifyAsync(await w.PendingAsync(), Code())).StatusCode);
+        Assert.Equal(0, w.RefreshTokenCount());
+    }
+
+    /// <summary>
+    /// A wrong sign-in code counts as a failed sign-in against the account: at the policy's
+    /// threshold the account is locked and the lock is notified once, and the right code is then
+    /// refused before it is looked at. A completed sign-in clears the count.
+    /// </summary>
+    [Fact]
+    public async Task Wrong_sign_in_codes_lock_the_account_and_notify_once()
+    {
+        var w = new World { MaxFailedLoginAttempts = 3 };
+        for (var i = 0; i < 3; i++)
+            Assert.IsType<UnauthorizedObjectResult>(await w.TotpVerifyAsync(await w.PendingAsync(), Code(10)));
+
+        Assert.NotNull(w.User().LockoutEndUtc);
+        Assert.Contains("(authenticator app code)", Assert.Single(w.Notifications.Locked));
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await w.TotpVerifyAsync(await w.PendingAsync(), Code())).StatusCode);
+        Assert.Equal(0, w.RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task A_completed_sign_in_clears_the_failed_count_and_records_both_factors()
+    {
+        var w = new World { MaxFailedLoginAttempts = 3 };
+        Assert.IsType<UnauthorizedObjectResult>(await w.TotpVerifyAsync(await w.PendingAsync(), Code(10)));
+        Assert.Equal(1, w.User().FailedLoginAttempts);
+
+        var ok = Assert.IsType<OkObjectResult>(await w.TotpVerifyAsync(await w.PendingAsync(), Code()));
+
+        Assert.Equal(0, w.User().FailedLoginAttempts);
+        var token = (string)ok.Value!.GetType().GetProperty("Token")!.GetValue(ok.Value)!;
+        Assert.Equal("password+totp", new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(token)
+            .Claims.Single(c => c.Type == SignInFactors.ClaimType).Value);
     }
 
     /// <summary>A code used to sign in cannot be used again within its time step, on a new sign-in or for step-up.</summary>

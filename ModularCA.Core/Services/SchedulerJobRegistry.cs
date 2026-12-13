@@ -285,6 +285,10 @@ public sealed class SchedulerJobRegistry : ISchedulerJobRegistry
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Throws <see cref="InvalidOperationException"/> while a restore started from this node's
+    /// console runs or has changed the instance (<see cref="NodeRestoreGate"/>).
+    /// </remarks>
     public Task RunNowAsync(string jobName, CancellationToken cancellationToken = default)
     {
         if (!_entries.TryGetValue(jobName, out var entry))
@@ -296,8 +300,16 @@ public sealed class SchedulerJobRegistry : ISchedulerJobRegistry
         // runs. The runner owns timeout via Scheduler.JobTimeouts. We pass
         // CancellationToken.None as the stopping token because operators expect a manual
         // run to keep going even if their browser disconnects.
+        // The run holds a ticket of the node's restore gate until it ends, taken here while the
+        // request that asked for it still holds its own, so a restore started from the console
+        // waits for it; none starts while such a restore runs.
+        var gate = _serviceProvider.GetService<NodeRestoreGate>();
+        var work = gate?.TryEnterWork();
+        if (gate != null && work == null)
+            throw new InvalidOperationException("No job is run now: a restore started from this node's console is running, or has changed this instance and the node is restarting.");
         _ = Task.Run(async () =>
         {
+            using var held = work;
             try
             {
                 await using var scope = _serviceProvider.CreateAsyncScope();

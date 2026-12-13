@@ -668,12 +668,16 @@ namespace ModularCA.Auth.Services
         }
 
         /// <summary>
-        /// Removes every MFA method of a user (TOTP secrets and WebAuthn credentials) and clears
-        /// <see cref="UserEntity.MfaEnrolledAt"/>, so they must enroll again at next login. Ends the
-        /// account's sessions (<see cref="UserSessionTermination"/>), so none outlives the reset. Returns
-        /// the counts removed, or null when the user does not exist.
+        /// Removes a user's authenticator apps (TOTP secrets) and security keys (WebAuthn
+        /// credentials) and clears <see cref="UserEntity.MfaEnrolledAt"/>, so they must enroll again
+        /// at next login. Client certificates (mTLS credentials) are not removed or revoked: a
+        /// certificate is never a session on its own, so after the reset it can only follow the
+        /// password; revoke it separately when it is not to be trusted. Ends the account's sessions
+        /// (<see cref="UserSessionTermination"/>), so none outlives the reset. Returns the counts
+        /// removed and the number of unrevoked client certificates kept, or null when the user does
+        /// not exist.
         /// </summary>
-        public async Task<(int TotpSecretsRemoved, int WebAuthnCredentialsRemoved)?> ResetUserMfa(Guid userId)
+        public async Task<(int TotpSecretsRemoved, int WebAuthnCredentialsRemoved, int MtlsCredentialsKept)?> ResetUserMfa(Guid userId)
         {
             var user = await _dbContext.Users.FindAsync(userId);
             if (user == null)
@@ -684,11 +688,12 @@ namespace ModularCA.Auth.Services
             var webAuthnCreds = await _dbContext.Fido2Credentials.Where(c => c.UserId == userId).ToListAsync();
             _dbContext.Fido2Credentials.RemoveRange(webAuthnCreds);
             user.MfaEnrolledAt = null;
+            var mtlsKept = await _dbContext.MtlsCredentials.CountAsync(c => c.UserId == userId && !c.IsRevoked);
             await UserSessionTermination.EndAllSessionsAsync(_dbContext, user, DateTime.UtcNow);
             await _dbContext.SaveChangesAsync();
 
-            _logger.LogInformation("MFA reset for user {UserId}", userId);
-            return (totpSecrets.Count, webAuthnCreds.Count);
+            _logger.LogInformation("MFA reset for user {UserId}; {MtlsKept} client certificate(s) kept", userId, mtlsKept);
+            return (totpSecrets.Count, webAuthnCreds.Count, mtlsKept);
         }
 
         /// <summary>

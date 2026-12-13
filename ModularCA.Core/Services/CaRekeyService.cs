@@ -992,8 +992,9 @@ public sealed partial class CaRekeyService(
 
     /// <summary>
     /// Withdraws link certificate <paramref name="certificateId"/> of CA <paramref name="caId"/>
-    /// (section 5.3): it is revoked (cessation of operation) unless it already was, marked
-    /// withdrawn, so it is in no bundle and no chain and is not served by its serial, and the CRL of
+    /// (section 5.3): it is revoked (cessation of operation) unless it already was for good, judged
+    /// under its row lock (<see cref="CertificateRowLock"/>), and a hold's date kept as the
+    /// invalidity date; marked withdrawn, so it is in no bundle and no chain and is not served by its serial; and the CRL of
     /// the key that signed it is generated when that key signs CRLs (active or revocation-only); a
     /// link signed by a staged key is on that key's first CRL. Nothing else is revoked with it.
     /// </summary>
@@ -1012,16 +1013,18 @@ public sealed partial class CaRekeyService(
         if (history.WithdrawnAt != null)
             throw new ResourceConflictException($"Link certificate {certificateId} was withdrawn at {history.WithdrawnAt:O}; there is nothing more to withdraw.", ErrorCodes.CaRekeyState);
         var now = DateTime.UtcNow;
-        var row = await db.Certificates.FirstAsync(c => c.CertificateId == certificateId, ct);
-        history.WithdrawnAt = now;
-        history.SupersededAt ??= now;
-        if (!row.Revoked || RevocationStatus.IsOnHold(row.Revoked, row.RevocationReason))
+        CertificateEntity row;
+        await using (var tx = await CertificateRowLock.BeginAsync(db, ct))
         {
-            row.Revoked = true;
-            row.RevocationDate = now;
-            row.RevocationReason = nameof(RevocationReason.CessationOfOperation);
+            row = (await LockedCertificatesAsync([certificateId], ct)).Single();
+            history.WithdrawnAt = now;
+            history.SupersededAt ??= now;
+            if (!RevocationStatus.IsPermanentlyRevoked(row.Revoked, row.RevocationReason))
+                Revoke(row, now);
+            await db.SaveChangesAsync(ct);
+            if (tx != null)
+                await tx.CommitAsync(ct);
         }
-        await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
         logger.LogWarning("CA {CaId}: {Kind} link certificate {Serial} withdrawn by {Actor}.", caId, history.Kind, row.SerialNumber, actor);
 
@@ -1089,54 +1092,66 @@ public sealed partial class CaRekeyService(
     /// the parent's next CRL, and its history entry marked superseded. For a root (section 2.4)
     /// the new self-signed certificate and every link certificate to or from the abandoned key are
     /// also withdrawn, so none is served again, and revoked: <c>NewWithOld</c> is then on the
-    /// earlier key's next CRL.
+    /// earlier key's next CRL. A certificate is revoked only when it is not revoked at all, judged
+    /// under its row lock (<see cref="CertificateRowLock"/>).
     /// </summary>
     private async Task<string?> AbandonInDatabaseAsync(Guid generationId, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
-        var generation = await db.CaKeyGenerations.FirstAsync(g => g.Id == generationId, ct);
-        generation.State = CaKeyGenerationEntity.StateAbandoned;
-        generation.PendingKeyRef = null;
-        generation.SupersededAt = now;
-        var root = await db.CertificateAuthorities.AsNoTracking().AnyAsync(c => c.Id == generation.CertificateAuthorityId && c.ParentCaId == null, ct);
         string? revoked = null;
-        var head = await db.Certificates.FirstOrDefaultAsync(c => c.CertificateId == generation.HeadCertificateId, ct);
-        if (head is { Revoked: false })
+        await using (var tx = await CertificateRowLock.BeginAsync(db, ct))
         {
-            Revoke(head, now);
-            revoked = head.SerialNumber;
-        }
-        if (await db.CaCertificates.FirstOrDefaultAsync(h => h.CertificateId == generation.HeadCertificateId, ct) is { } history)
-        {
-            history.SupersededAt ??= now;
-            if (root)
-                history.WithdrawnAt ??= now;
-        }
-        if (root)
-        {
-            var links = await db.CaCertificates
-                .Where(h => h.CertificateAuthorityId == generation.CertificateAuthorityId && h.Kind != CaCertificateEntity.KindPrimary
-                            && (h.KeyId == generation.KeyId || h.SignerKeyId == generation.KeyId))
-                .ToListAsync(ct);
+            var generation = await db.CaKeyGenerations.FirstAsync(g => g.Id == generationId, ct);
+            generation.State = CaKeyGenerationEntity.StateAbandoned;
+            generation.PendingKeyRef = null;
+            generation.SupersededAt = now;
+            var root = await db.CertificateAuthorities.AsNoTracking().AnyAsync(c => c.Id == generation.CertificateAuthorityId && c.ParentCaId == null, ct);
+            var links = root
+                ? await db.CaCertificates
+                    .Where(h => h.CertificateAuthorityId == generation.CertificateAuthorityId && h.Kind != CaCertificateEntity.KindPrimary
+                                && (h.KeyId == generation.KeyId || h.SignerKeyId == generation.KeyId))
+                    .ToListAsync(ct)
+                : [];
+            var rows = await LockedCertificatesAsync(links.Select(l => l.CertificateId).Append(generation.HeadCertificateId).Distinct().ToList(), ct);
+            var head = rows.FirstOrDefault(c => c.CertificateId == generation.HeadCertificateId);
+            if (head is { Revoked: false })
+            {
+                Revoke(head, now);
+                revoked = head.SerialNumber;
+            }
+            if (await db.CaCertificates.FirstOrDefaultAsync(h => h.CertificateId == generation.HeadCertificateId, ct) is { } history)
+            {
+                history.SupersededAt ??= now;
+                if (root)
+                    history.WithdrawnAt ??= now;
+            }
             foreach (var link in links)
             {
                 link.WithdrawnAt ??= now;
                 link.SupersededAt ??= now;
-                if (await db.Certificates.FirstOrDefaultAsync(c => c.CertificateId == link.CertificateId, ct) is { Revoked: false } linkRow)
+                if (rows.FirstOrDefault(c => c.CertificateId == link.CertificateId) is { Revoked: false } linkRow)
                     Revoke(linkRow, now);
             }
+            await db.SaveChangesAsync(ct);
+            if (tx != null)
+                await tx.CommitAsync(ct);
         }
-        await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
         return revoked;
     }
 
-    /// <summary>Marks <paramref name="row"/> revoked for cessation of operation at <paramref name="now"/>.</summary>
-    private static void Revoke(CertificateEntity row, DateTime now)
+    /// <summary>
+    /// Marks <paramref name="row"/> revoked at <paramref name="now"/> with <paramref name="reason"/>,
+    /// cessation of operation when null. A hold made permanent keeps its date as the invalidity
+    /// date when none is recorded. The caller judged the row under its lock first.
+    /// </summary>
+    private static void Revoke(CertificateEntity row, DateTime now, string? reason = null)
     {
+        if (RevocationStatus.IsOnHold(row.Revoked, row.RevocationReason) && row.InvalidityDate == null)
+            row.InvalidityDate = row.RevocationDate;
         row.Revoked = true;
         row.RevocationDate = now;
-        row.RevocationReason = nameof(RevocationReason.CessationOfOperation);
+        row.RevocationReason = reason ?? nameof(RevocationReason.CessationOfOperation);
     }
 
     // ── Activate ───────────────────────────────────────────────────────────────────────────
@@ -1330,7 +1345,8 @@ public sealed partial class CaRekeyService(
     /// <summary>
     /// R3 step 3, each step on its own: the new key's OCSP responder, and its timestamp and CMP
     /// signers where the earlier key had them (the earlier responder keeps answering for the
-    /// earlier key); the earlier timestamp and CMP signer certificates revoked as superseded; a
+    /// earlier key); the earlier timestamp and CMP signer certificates revoked as superseded when
+    /// they are not revoked at all, judged under their row locks (<see cref="CertificateRowLock"/>); a
     /// CRL from each key. Returns what did not finish, each with its reason; reconcile repeats it.
     /// The system signing CA gets no OCSP responder, timestamp or CMP signer: it issues nothing.
     /// </summary>
@@ -1363,13 +1379,13 @@ public sealed partial class CaRekeyService(
             try
             {
                 var now = DateTime.UtcNow;
-                foreach (var row in await db.Certificates.Where(c => superseded.Contains(c.CertificateId) && !c.Revoked).ToListAsync(ct))
-                {
-                    row.Revoked = true;
-                    row.RevocationDate = now;
-                    row.RevocationReason = nameof(RevocationReason.Superseded);
-                }
+                await using var tx = await CertificateRowLock.BeginAsync(db, ct);
+                foreach (var row in await LockedCertificatesAsync(superseded, ct))
+                    if (!row.Revoked)
+                        Revoke(row, now, nameof(RevocationReason.Superseded));
                 await db.SaveChangesAsync(ct);
+                if (tx != null)
+                    await tx.CommitAsync(ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

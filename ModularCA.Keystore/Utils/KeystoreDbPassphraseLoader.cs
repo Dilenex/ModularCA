@@ -3,6 +3,7 @@ using ModularCA.Database;
 using ModularCA.Keystore.Config;
 using ModularCA.Keystore.Crypto;
 using ModularCA.Keystore.KeystoreFormat;
+using ModularCA.Keystore.Services;
 using ModularCA.Shared.Utils;
 using System.Text;
 
@@ -38,6 +39,17 @@ namespace ModularCA.Keystore.Utils
         /// them with <see cref="System.Security.Cryptography.CryptographicOperations.ZeroMemory(Span{byte})"/>
         /// after use. Reads no file: the connection and the secondary passphrase come from the
         /// caller, which on the signer role took them from the signer's own files.
+        /// <para>
+        /// The row's scrypt cost is bounded before any derivation. Within the read bounds
+        /// (N up to 2^20, r up to 32) a cost above the 1 GiB a new setting may ask for
+        /// (<see cref="KeystoreScryptPolicy.MaxMemoryBytes"/>) is used only when the row's own MAC
+        /// (version 2 or later, which covers N, r and p) verifies under
+        /// <paramref name="secondaryPassphrase"/>: such a row may have been made under a cost saved
+        /// before the ceiling, and must keep opening. Any other row asking for more, including one
+        /// whose MAC has just failed and is being probed, is refused with
+        /// <see cref="InvalidDataException"/> before scrypt runs, so that a changed row cannot make
+        /// the signer allocate up to 4 GiB.
+        /// </para>
         /// </summary>
         /// <param name="db">The application database the keystore rows live in.</param>
         /// <param name="name">The keystore name, e.g. <c>ca-certs.keystore</c>.</param>
@@ -62,6 +74,12 @@ namespace ModularCA.Keystore.Utils
                 throw new InvalidDataException($"Keystore '{name}' has an out-of-range scrypt r={entry.ScryptR} (expected 1..{MaxScryptR}).");
             if (entry.ScryptP < 1 || entry.ScryptP > MaxScryptP)
                 throw new InvalidDataException($"Keystore '{name}' has an out-of-range scrypt p={entry.ScryptP} (expected 1..{MaxScryptP}).");
+            if (KeystoreScryptPolicy.ExceedsMemoryCeiling(entry.ScryptN, entry.ScryptR)
+                && !KeystoreService.RowCostIsAuthenticated(entry, secondaryPass))
+                throw new InvalidDataException(
+                    $"Keystore '{name}' asks for scrypt N={entry.ScryptN}, r={entry.ScryptR}: {KeystoreScryptPolicy.MemoryBytes(entry.ScryptN, entry.ScryptR) >> 20} MiB "
+                    + $"per derivation, more than the {KeystoreScryptPolicy.MaxMemoryBytes >> 20} MiB allowed for a row whose MAC does not verify under this "
+                    + "secondary passphrase. The secondary passphrase is not this keystore's, or the row was altered; scrypt was not run.");
 
             // nonce(12) + tag(16) + at least one ciphertext byte.
             if (entry.Passblob == null || entry.Passblob.Length < 29)

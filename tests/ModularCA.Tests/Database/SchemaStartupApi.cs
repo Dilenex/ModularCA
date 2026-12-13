@@ -122,6 +122,25 @@ internal static class SchemaStartupApi
         return await (Task<int>)method.Invoke(null, [array, config, output, scopes, installDirectory, readOnly, ct])!;
     }
 
+    /// <summary>
+    /// Calls <c>SchemaStartup.RunMaintenanceAsync</c>, the <c>--run-maintenance</c> verb, on
+    /// <paramref name="application"/>, writing its report to <paramref name="output"/>.
+    /// </summary>
+    public static async Task<int> RunMaintenanceAsync(
+        (string Name, DatabaseKind Kind, DbInstance Instance) application, SchemaConfig config, TextWriter output, CancellationToken ct = default)
+    {
+        var target = Activator.CreateInstance(ApiAssembly.TypeNamed(Namespace + "SchemaTarget"), application.Name, application.Kind, application.Instance);
+        var method = Startup.GetMethod("RunMaintenanceAsync", BindingFlags.Public | BindingFlags.Static)!;
+        return await (Task<int>)method.Invoke(null, [target, config, output, ct])!;
+    }
+
+    /// <summary><c>SchemaStartup.MaintenanceMarker</c>: what the last line of <c>--run-maintenance</c> starts with.</summary>
+    public static string MaintenanceMarker => (string)Startup.GetField("MaintenanceMarker")!.GetRawConstantValue()!;
+
+    /// <summary>Calls <c>SchemaStartup.RecordFromJson</c>: a step's record from its row as <c>to_jsonb</c> gives it.</summary>
+    public static PostMigrationStepRecord RecordFromJson(string json) =>
+        (PostMigrationStepRecord)Startup.GetMethod("RecordFromJson", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [json])!;
+
     /// <summary>Calls <c>SchemaStartup.UpgradeCheckExitCode</c> with <c>UpgradeReadiness</c> values named by <paramref name="readiness"/>.</summary>
     public static int UpgradeCheckExitCode(params string[] readiness)
     {

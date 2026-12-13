@@ -162,7 +162,11 @@ public sealed class RestoreExclusionTests
         // The scheduler, the console's restore and the health answer read the same lock.
         Assert.Contains("() => servingLock.HoldReason", Startup);
         Assert.Contains(".AddCheck<ModularCA.API.HealthChecks.RestoreLockHealthCheck>(\"restore-lock\")", Startup);
-        Assert.Contains("Exclusion = _servingLock,", File.ReadAllText(Path.Combine(Repo, "ModularCA.API", "Controllers", "v1", "Admin", "AdminBackupController.cs")));
+        // The console's restore takes this node's lock through the node's restore gate.
+        var console = File.ReadAllText(Path.Combine(Repo, "ModularCA.API", "Controllers", "v1", "Admin", "AdminBackupController.cs"));
+        Assert.Contains("var exclusion = _restoreGate.Around(_servingLock);", console);
+        Assert.Contains("Exclusion = exclusion,", console);
+        Assert.Contains("restoreGate.TryEnterWork));", Startup);
 
         var signer = File.ReadAllText(Path.Combine(Repo, "ModularCA.API", "Startup", "SignerRole.cs"));
         var signerTaken = signer.IndexOf("SchemaStartup.TakeServingLockAsync(", StringComparison.Ordinal);
@@ -178,6 +182,8 @@ public sealed class RestoreExclusionTests
     /// <summary>
     /// Nothing but a restore and a starting long-running process touches the lock: the files that
     /// name it are these, so a one-off command cannot have come to take or respect it unnoticed.
+    /// <c>--run-maintenance</c> is the one command among them: it reads whether a node holds its
+    /// key, and takes nothing.
     /// </summary>
     [Fact]
     public void Only_the_restore_the_start_and_what_reports_on_them_name_the_lock()
@@ -196,10 +202,12 @@ public sealed class RestoreExclusionTests
             "ModularCA.API/Controllers/v1/Admin/AdminBackupController.cs",
             "ModularCA.API/HealthChecks/RestoreLockHealthCheck.cs",
             "ModularCA.API/StartModularCA.cs",
+            "ModularCA.API/Startup/SchemaStartup.Maintenance.cs",
             "ModularCA.API/Startup/SchemaStartup.RestoreLock.cs",
             "ModularCA.API/Startup/SignerRole.cs",
             "ModularCA.Bootstrap/BackupRestore.cs",
             "ModularCA.Bootstrap/RestoreOutcome.cs",
+            "ModularCA.Core/Services/NodeRestoreGate.cs",
             "ModularCA.Database/RestoreLock.cs",
         ], naming);
     }

@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
     DEFAULT_KEY_FAMILY_OPTIONS, POLICY_PRESETS, POLICY_PRESET_HINT, type PresetPreviewCounts,
-    applyPolicyPreset, findServerPreset, presetBlockedReason, presetPreviewCounts, presetWarning, profileKeyAlgorithms,
+    applyPolicyPreset, findServerPreset, otherServerPresets, presetBlockedReason, presetPreviewCounts, presetRemovalNote, presetRemovals, presetWarning,
+    profileKeyAlgorithms,
 } from '@adminui/pages/policyPresets';
 import { sunsetRuleError } from '@adminui/pages/sunsetRules';
 import {
@@ -80,6 +81,40 @@ describe('the presets', () => {
         const moved = applyPolicyPreset({ ...first, algorithmSunsetRules: respelled }, cas, '2032-06-30');
         expect(moved.algorithmSunsetRules).toEqual([...own, 'EndEntity:RSA:2032-06-30', 'EndEntity:RSA-2048:2032-06-30', 'EndEntity:SHA256withRSA:2032-06-30']);
         expect(moved.forbiddenAlgorithms).toEqual(first.forbiddenAlgorithms);
+    });
+
+    it('take out what the other preset wrote, so the lists say what the last one filled in says', () => {
+        const only = findServerPreset(served, 'post-quantum-only')!;
+        const cas = findServerPreset(served, 'post-quantum-cas')!;
+        expect(otherServerPresets(served, 'post-quantum-only')).toEqual([cas]);
+        expect(otherServerPresets(served, 'post-quantum-cas')).toEqual([only]);
+        expect(otherServerPresets({}, 'post-quantum-cas')).toEqual([]);
+
+        const typed = { forbiddenAlgorithms: ['SHA1WithRSA'], algorithmSunsetRules: ['CA:Ed25519:2028-01-01'] };
+        const first = applyPolicyPreset(typed, only, '', otherServerPresets(served, 'post-quantum-only'));
+        expect(first.forbiddenAlgorithms).toEqual(['SHA1WithRSA', 'RSA', 'RSA-2048', 'SHA256withRSA']);
+
+        // Post-quantum only, then the dated one: classical leaves are no longer forbidden outright.
+        expect(presetRemovals(first, cas, otherServerPresets(served, 'post-quantum-cas'))).toBe(3);
+        const second = applyPolicyPreset(first, cas, '2031-01-01', otherServerPresets(served, 'post-quantum-cas'));
+        expect(second.forbiddenAlgorithms).toEqual(['SHA1WithRSA', 'CA:RSA', 'CA:RSA-2048', 'CA:SHA256withRSA']);
+        expect(second.algorithmSunsetRules).toEqual(['CA:Ed25519:2028-01-01', 'EndEntity:RSA:2031-01-01', 'EndEntity:RSA-2048:2031-01-01', 'EndEntity:SHA256withRSA:2031-01-01']);
+
+        // And back: the dated rules and the CA-only entries go, however they were spelled.
+        const respelled = { ...second, forbiddenAlgorithms: [...second.forbiddenAlgorithms.slice(0, 2), 'ca : RSA-2048', 'CA:SHA256withRSA'], algorithmSunsetRules: [...second.algorithmSunsetRules, 'endentity : RSA : 2032-01-01'] };
+        expect(presetRemovals(respelled, only, [cas])).toBe(7);
+        expect(applyPolicyPreset(respelled, only, '', [cas])).toEqual({ forbiddenAlgorithms: ['SHA1WithRSA', 'RSA', 'RSA-2048', 'SHA256withRSA'], algorithmSunsetRules: ['CA:Ed25519:2028-01-01'] });
+    });
+
+    it('say in the confirmation when a fill took entries out, as a typed entry spelled the same goes too', () => {
+        expect(presetRemovalNote(0)).toBeNull();
+        expect(presetRemovalNote(1)).toContain('took out 1 entry the other preset writes');
+        const note = presetRemovalNote(12)!;
+        expect(note).toContain('took out 12 entries');
+        expect(note).toContain('typed yourself');
+        expect(words(note)).toBeGreaterThanOrEqual(20);
+        expect(words(note)).toBeLessThanOrEqual(40);
+        expect(POLICY_PRESET_HINT).toContain('takes out what the other preset wrote');
     });
 
     it('wait for a real date before the dated one can be filled in', () => {
@@ -213,8 +248,16 @@ describe('the Certificate Policy card', () => {
         expect(source).toContain("onClick={() => (presetFilled ? setConfirmPolicySave(true) : saveSection('certificate-policy', config.certPolicy, 'certPolicy'))}");
         expect(source).toMatch(/<ConfirmModal\s+isOpen=\{confirmPolicySave\}[\s\S]{0,400}tone="warn"/);
         // The names a preset writes come from the server, and the fill is the model's.
-        expect(source).toContain("findServerPreset(await apiGet<any>('/api/v1/admin/config/certificate-policy/presets'), preset.id)");
-        expect(source).toContain('applyPolicyPreset(current.certPolicy, served, presetDate)');
+        expect(source).toContain("const answer = await apiGet<any>('/api/v1/admin/config/certificate-policy/presets');");
+        expect(source).toContain('const served = findServerPreset(answer, preset.id);');
+        expect(source).toContain('const others = otherServerPresets(answer, preset.id);');
+        expect(source).toContain('applyPolicyPreset(current.certPolicy, served, presetDate, others)');
+        expect(source).toContain('{presetRemovalNote(presetFilled.removed) && <p>{presetRemovalNote(presetFilled.removed)}</p>}');
+        // A save that failed or whose step-up was cancelled keeps the confirmation for the next try.
+        expect(source).toContain('const saveSection = async (endpoint: string, data: any, sectionKey: string): Promise<boolean> => {');
+        expect(source).toContain("const saved = await saveSection('certificate-policy', config.certPolicy, 'certPolicy');");
+        expect(source).toContain('if (saved) setPresetFilled(null);');
+        expect(source).not.toMatch(/await saveSection\('certificate-policy'[^;]*;\s*setConfirmPolicySave\(false\);\s*setPresetFilled\(null\);/);
         // The counts come from reads that already exist.
         expect(source).toContain("apiGet<any>('/api/v1/admin/post-quantum/readiness')");
         expect(source).toContain("apiGet<any>('/api/v1/admin/cert-profiles')");

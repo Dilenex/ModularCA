@@ -4,6 +4,7 @@ import {
     linkFileName, linkYearsProblem, rekeyActions, rekeyAlgorithmGroups, rekeyAlgorithmUnder, rekeyYearsProblem, retirementCounts,
     SYSTEM_KEY_REKEY_WARNING, admitsSystemKey, isSystemSigningCa, systemKeyMoveNotice, systemKeyMovePending,
     CROSS_CERTIFICATES_NOTICE, CROSS_CERTIFY_WARNING, canSetCrossInChains, crossBadge, crossFileName, crossPathLengthProblem, crossRoleLabel, crossYearsProblem,
+    OLD_CHAINS_ACKNOWLEDGE, oldChainsWarning, retireCeremonyOldChains, retireDisabled, retireRequestBody, retirementValidBelow,
     type CaCrossCertificateRow, type CaKeyGenerationRow,
 } from '@adminui/pages/caKeys';
 
@@ -161,5 +162,52 @@ describe('the cross-certificates of a root', () => {
             expect(words(text)).toBeGreaterThanOrEqual(20);
             expect(words(text)).toBeLessThanOrEqual(40);
         }
+    });
+});
+
+describe('old chains below a retired key', () => {
+    const words = (text: string) => text.trim().split(/\s+/).length;
+    const cert = (validBelow?: number) => ({ certificateId: 'c', serialNumber: '01', subjectDN: 'CN=x', notAfter: '', kind: 'ChildCa', reason: 'CessationOfOperation', onHold: false, validBelow });
+
+    it('takes the plan total, else sums the certificates', () => {
+        expect(retirementValidBelow({ stillValid: [cert(2)], validBelow: 5 })).toBe(5);
+        expect(retirementValidBelow({ stillValid: [cert(2), cert(3), cert()] })).toBe(5);
+        expect(retirementValidBelow({ stillValid: [] })).toBe(0);
+    });
+
+    it('keeps Retire disabled while something blocks or old chains are unacknowledged', () => {
+        expect(retireDisabled({ stillValid: [], validBelow: 0, blocking: [] }, false)).toBe(false);
+        expect(retireDisabled({ stillValid: [], validBelow: 0, blocking: ['child'] }, true)).toBe(true);
+        expect(retireDisabled({ stillValid: [], validBelow: 3, blocking: [] }, false)).toBe(true);
+        expect(retireDisabled({ stillValid: [], validBelow: 3, blocking: [] }, true)).toBe(false);
+        expect(retireDisabled({ stillValid: [], validBelow: 3, blocking: ['child'] }, true)).toBe(true);
+    });
+
+    it('sends the acknowledgment only when there are old chains and it was given', () => {
+        expect(retireRequestBody({ stillValid: [], validBelow: 3 }, true)).toEqual({ acknowledgeOldChains: true });
+        expect(retireRequestBody({ stillValid: [], validBelow: 3 }, false)).toEqual({ acknowledgeOldChains: false });
+        expect(retireRequestBody({ stillValid: [], validBelow: 0 }, true)).toEqual({ acknowledgeOldChains: false });
+    });
+
+    it('warns with the count in 20 to 40 words', () => {
+        for (const count of [1, 1234]) {
+            const text = oldChainsWarning(count);
+            expect(text).toContain(String(count));
+            expect(words(text)).toBeGreaterThanOrEqual(20);
+            expect(words(text)).toBeLessThanOrEqual(40);
+        }
+        expect(oldChainsWarning(1)).toContain('1 certificate issued');
+        expect(OLD_CHAINS_ACKNOWLEDGE).toMatch(/stop validating/);
+    });
+
+    it('shows the count a ceremony carries and whether it was acknowledged', () => {
+        expect(retireCeremonyOldChains(0, true, 'alice')).toBeNull();
+        expect(retireCeremonyOldChains(undefined, undefined, 'alice')).toBeNull();
+        const yes = retireCeremonyOldChains(7, true, 'alice')!;
+        expect(yes).toMatchObject({ count: '7', acknowledged: true });
+        expect(yes.acknowledgment).toContain('alice');
+        const no = retireCeremonyOldChains('2', false, null)!;
+        expect(no).toMatchObject({ count: '2', acknowledged: false });
+        expect(no.acknowledgment).toMatch(/refused/);
     });
 });

@@ -567,7 +567,13 @@ public class OcspResponderService : IOcspService
     /// <paramref name="caLabel"/>; falls back to CA-direct signing only when
     /// <see cref="SecurityPolicyEntity.AllowCaDirectSigning"/> is on. The CA is the one owning the
     /// signer certificate the request's issuer key and name hashes matched
-    /// (<see cref="FindCaForSignerAsync"/>), not one found by subject DN.
+    /// (<see cref="FindCaForSignerAsync"/>), not one found by subject DN. A matching signer
+    /// certificate outside its validity window is passed over, since a renewal over the same key
+    /// lists the earlier certificate too; the answer is <see cref="ResolveOutcome.CaExpired"/> only
+    /// when no other signer fits. The revocation checked is that of the key generation the request
+    /// names: the CA's current certificate for its active key, the generation's head for a key the
+    /// CA no longer issues with, unless that head was revoked for cessation of operation or as
+    /// superseded, as a retirement revokes it, when the key's responder goes on answering.
     /// </summary>
     private async Task<ResolveResult> ResolveSigningCaAsync(CertificateID certId, string? caLabel, CancellationToken ct)
     {
@@ -581,6 +587,7 @@ public class OcspResponderService : IOcspService
 
         var now = DateTime.UtcNow;
         bool sawLabelMismatch = false;
+        bool sawExpired = false;
 
         foreach (var signer in signers)
         {
@@ -604,11 +611,12 @@ public class OcspResponderService : IOcspService
                 continue;
             }
 
-            // Validity window.
+            // Validity window. Another certificate over the same key (a renewal) may still be in its own.
             if (now < caCert.NotBefore.ToUniversalTime() || now > caCert.NotAfter.ToUniversalTime())
             {
                 _logger.LogWarning("OCSP: matched signer '{Subject}' is outside validity window", caCert.SubjectDN);
-                return new ResolveResult(ResolveOutcome.CaExpired);
+                sawExpired = true;
+                continue;
             }
 
             // Load the CA entity and verify it's enabled + its
@@ -637,7 +645,29 @@ public class OcspResponderService : IOcspService
                 return new ResolveResult(ResolveOutcome.CaDisabled);
             }
 
-            if (caEntity.Certificate != null && caEntity.Certificate.Revoked)
+            // The key the request named is the CA's active key, answered for by the CA row, or one
+            // it no longer issues with, answered for by that key generation's own head and responder.
+            var generation = caEntity.Certificate != null && SameCertificate(caEntity.Certificate, caCert.GetEncoded())
+                ? null
+                : await CaKeyRing.NonActiveGenerationOfAsync(_db, caEntity.Id, caCert, ct);
+            var headCertificateId = generation?.HeadCertificateId ?? caEntity.CertificateId;
+            var responderCertificateId = generation != null ? generation.OcspResponderCertificateId : caEntity.OcspResponderCertificateId;
+
+            // The revocation that counts is that of the key generation answered for: its head, not the
+            // CA's current certificate. A replaced key's head revoked for cessation of operation or as
+            // superseded (a retirement does so) leaves its responder answering for what the key issued.
+            var headRevoked = caEntity.Certificate?.Revoked == true;
+            if (generation != null)
+            {
+                var head = await _db.Certificates.AsNoTracking()
+                    .Where(c => c.CertificateId == generation.HeadCertificateId)
+                    .Select(c => new { c.Revoked, c.RevocationReason })
+                    .FirstOrDefaultAsync(ct);
+                headRevoked = head is { Revoked: true }
+                    && !string.Equals(head.RevocationReason, nameof(ModularCA.Shared.Enums.RevocationReason.CessationOfOperation), StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(head.RevocationReason, nameof(ModularCA.Shared.Enums.RevocationReason.Superseded), StringComparison.OrdinalIgnoreCase);
+            }
+            if (headRevoked)
             {
                 _logger.LogWarning("OCSP: CA '{Label}' certificate is revoked — refusing to answer", caEntity.Label ?? caEntity.Name);
                 return new ResolveResult(ResolveOutcome.CaRevoked);
@@ -654,14 +684,6 @@ public class OcspResponderService : IOcspService
                     continue;
                 }
             }
-
-            // The key the request named is the CA's active key, answered for by the CA row, or one
-            // it no longer issues with, answered for by that key generation's own head and responder.
-            var generation = caEntity.Certificate != null && SameCertificate(caEntity.Certificate, caCert.GetEncoded())
-                ? null
-                : await CaKeyRing.NonActiveGenerationOfAsync(_db, caEntity.Id, caCert, ct);
-            var headCertificateId = generation?.HeadCertificateId ?? caEntity.CertificateId;
-            var responderCertificateId = generation != null ? generation.OcspResponderCertificateId : caEntity.OcspResponderCertificateId;
 
             // Prefer delegated responder;
             // fall back to CA-direct only when the config allows it.
@@ -722,6 +744,10 @@ public class OcspResponderService : IOcspService
             };
         }
 
+        if (sawExpired)
+        {
+            return new ResolveResult(ResolveOutcome.CaExpired);
+        }
         if (sawLabelMismatch)
         {
             return new ResolveResult(ResolveOutcome.LabelMismatch);
@@ -735,7 +761,8 @@ public class OcspResponderService : IOcspService
     /// verifies id-kp-OCSPSigning EKU, id-pkix-ocsp-nocheck extension (gated
     /// by <see cref="SecurityPolicyEntity.RequireNoCheckExtension"/>), validity
     /// window, that the CA issued and signed it (<see cref="OcspResponderRules.IssuerProblem"/>),
-    /// and the parent CA chain state (validity + revoked + enabled). The responder is
+    /// and the issuing CA certificate's validity (its revocation and enabled state are the
+    /// caller's, <see cref="ResolveSigningCaAsync"/>). The responder is
     /// <paramref name="responderCertificateId"/>: the CA row's for its active key, the key
     /// generation's for a key the CA no longer issues with.
     /// </summary>
@@ -783,18 +810,11 @@ public class OcspResponderService : IOcspService
                 responderCert.SubjectDN);
         }
 
-        // Also verify the issuer CA's own cert is within its
-        // window and is not revoked/disabled. (caEntity checks already ran in
-        // the caller; here we re-verify the cert chain state for the CA that
-        // actually signed the responder cert — they should match.)
+        // The issuer CA's own certificate must be within its window. Its revocation (that of the
+        // key generation answered for) and enabled state were checked by the caller.
         if (now > caCert.NotAfter.ToUniversalTime() || now < caCert.NotBefore.ToUniversalTime())
         {
             _logger.LogWarning("OCSP: responder's issuer CA '{Subject}' is outside validity window", caCert.SubjectDN);
-            return new DelegatedResolveResult(DelegatedOutcome.ResponderInvalid);
-        }
-        if (caEntity.Certificate != null && caEntity.Certificate.Revoked)
-        {
-            _logger.LogWarning("OCSP: responder's issuer CA '{Subject}' is revoked", caCert.SubjectDN);
             return new DelegatedResolveResult(DelegatedOutcome.ResponderInvalid);
         }
 

@@ -12,11 +12,12 @@ import { apiGet, apiPostWithMfa, apiPutWithMfa } from '../api/client';
 import { useStepUp } from './StepUpMfaContext';
 import { useAuth } from '../context/AuthContext';
 import ConfirmModal from './ConfirmModal';
+import CaKeyOutcomeNotice from './CaKeyOutcomeNotice';
 import { advisoryBox } from '../pages/caLifecycle';
 import {
-    CROSS_CERTIFICATES_NOTICE, CROSS_CERTIFY_WARNING, CROSS_IN_CHAINS_HINT, advisoriesToAcknowledge, canSetCrossInChains, crossBadge, crossFileName,
-    crossPathLengthProblem, crossRoleLabel, crossYearsProblem,
-    type CaCrossCertificateRow, type CrossCertifyCandidate, type RekeyAdvisory,
+    CROSS_CERTIFICATES_NOTICE, CROSS_CERTIFY_WARNING, CROSS_IN_CHAINS_HINT, CROSS_NEEDS_SYSTEM_ADMIN, advisoriesToAcknowledge, caKeyOutcome, canSetCrossInChains,
+    crossBadge, crossFileName, crossPathLengthProblem, crossRoleLabel, crossYearsProblem,
+    type CaCrossCertificateRow, type CaKeyOutcome, type CrossCertifyCandidate, type RekeyAdvisory,
 } from '../pages/caKeys';
 
 function day(value: string | null | undefined): string {
@@ -42,16 +43,18 @@ const digits = (value: string): number | '' => { const v = value.replace(/\D/g, 
 /// system administrator, the form that cross-certifies this root with another root of the
 /// instance (both directions by default), acknowledging the warnings the server answers 409 with
 /// and opening a CrossCertifyCa ceremony where either scope requires one. Every change is behind
-/// step-up.
+/// step-up. A manager of the CA who is not a system administrator is told why nothing here is
+/// offered. What an action answered stays shown while the page reloads around the panel.
 /// </summary>
 const CaCrossCertificatesPanel: React.FC<{ ca: any; onChanged: () => void }> = ({ ca, onChanged }) => {
     const { requireStepUp } = useStepUp();
     const { can } = useAuth();
     const isSystemAdmin = can(Capabilities.SystemManage);
+    const managesCa = can(Capabilities.CaManage, ca.id);
 
     const [rows, setRows] = useState<CaCrossCertificateRow[] | null>(null);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [message, setMessage] = useState<string | null>(null);
+    const [outcome, setOutcome] = useState<CaKeyOutcome | null>(null);
     const [busy, setBusy] = useState(false);
     const [withdrawing, setWithdrawing] = useState<CaCrossCertificateRow | null>(null);
 
@@ -73,9 +76,19 @@ const CaCrossCertificatesPanel: React.FC<{ ca: any; onChanged: () => void }> = (
 
     useEffect(() => { load(); }, [load]);
 
+    // Errors are shown in the panel, so the client does not toast them as well.
+    const quiet = { toast: false } as const;
+
+    const done = (res: any) => {
+        const answer = caKeyOutcome(res);
+        setOutcome(answer);
+        load();
+        if (answer?.tone !== 'ceremony') onChanged();
+    };
+
     const openForm = async () => {
         setError(null);
-        setMessage(null);
+        setOutcome(null);
         setAdvisories([]);
         setAcknowledged([]);
         try {
@@ -91,7 +104,7 @@ const CaCrossCertificatesPanel: React.FC<{ ca: any; onChanged: () => void }> = (
     const crossCertify = async () => {
         setBusy(true);
         setError(null);
-        setMessage(null);
+        setOutcome(null);
         try {
             const res = await apiPostWithMfa<any>(`/api/v1/admin/authorities/${ca.id}/cross-certify`, {
                 issuerCaId,
@@ -100,12 +113,10 @@ const CaCrossCertificatesPanel: React.FC<{ ca: any; onChanged: () => void }> = (
                 pathLength: pathLength === '' ? null : pathLength,
                 reversePathLength: reverse && reversePathLength !== '' ? reversePathLength : null,
                 acknowledge: acknowledged,
-            }, requireStepUp, StepUpOps.RekeyCa, ca.id);
-            setMessage(res?.message ?? null);
+            }, requireStepUp, StepUpOps.RekeyCa, ca.id, quiet);
             setAdvisories([]);
             setOpen(false);
-            load();
-            onChanged();
+            done(res);
         } catch (err: any) {
             const toAcknowledge = advisoriesToAcknowledge(err);
             if (toAcknowledge.length > 0) setAdvisories(toAcknowledge);
@@ -118,12 +129,9 @@ const CaCrossCertificatesPanel: React.FC<{ ca: any; onChanged: () => void }> = (
     const run = async (what: string, call: () => Promise<any>) => {
         setBusy(true);
         setError(null);
-        setMessage(null);
+        setOutcome(null);
         try {
-            const res = await call();
-            setMessage(res?.message ?? null);
-            load();
-            onChanged();
+            done(await call());
         } catch (err: any) {
             if (err?.message !== 'Step-up MFA cancelled') setError(errorNotice(err, what));
         } finally {
@@ -136,12 +144,12 @@ const CaCrossCertificatesPanel: React.FC<{ ca: any; onChanged: () => void }> = (
         setWithdrawing(null);
         if (!row) return;
         await run('The cross-certificate was not withdrawn', () =>
-            apiPostWithMfa(`/api/v1/admin/authorities/${ca.id}/cross-certificates/${row.certificateId}/withdraw`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id));
+            apiPostWithMfa(`/api/v1/admin/authorities/${ca.id}/cross-certificates/${row.certificateId}/withdraw`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id, quiet));
     };
 
     const setInChains = (row: CaCrossCertificateRow, value: boolean) =>
         run('The setting was not saved', () =>
-            apiPutWithMfa(`/api/v1/admin/authorities/${ca.id}/cross-certificates/${row.certificateId}/in-chains`, { inChains: value }, requireStepUp, StepUpOps.RekeyCa, ca.id));
+            apiPutWithMfa(`/api/v1/admin/authorities/${ca.id}/cross-certificates/${row.certificateId}/in-chains`, { inChains: value }, requireStepUp, StepUpOps.RekeyCa, ca.id, quiet));
 
     const columns: DataTableColumn<CaCrossCertificateRow>[] = [
         { key: 'role', header: 'Cross-certificate', exportValue: (r) => crossRoleLabel(r), render: (r) => <span className="text-ink" title={crossRoleLabel(r)}>{crossRoleLabel(r)}</span> },
@@ -186,8 +194,9 @@ const CaCrossCertificatesPanel: React.FC<{ ca: any; onChanged: () => void }> = (
                 />
             )}
             {rows.some((r) => canSetCrossInChains(r)) && isSystemAdmin && <p className="text-xs text-ink-muted max-w-3xl">{CROSS_IN_CHAINS_HINT}</p>}
-            {message && <p className="rounded border border-ok/40 bg-ok-soft p-3 text-xs text-ok max-w-3xl">{message}</p>}
+            <CaKeyOutcomeNotice outcome={outcome} />
             {error && <InlineNotice notice={error} />}
+            {!isSystemAdmin && managesCa && <p className="text-xs text-ink-muted max-w-3xl">{CROSS_NEEDS_SYSTEM_ADMIN}</p>}
 
             {isSystemAdmin && !open && (
                 <button type="button" className={actionButton} disabled={busy} onClick={openForm}>Cross-certify with another root</button>

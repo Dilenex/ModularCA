@@ -17,7 +17,9 @@ namespace ModularCA.API.Controllers.v1.Auth;
 /// Puts an access badge on, takes it off, or switches to another. Mints a fresh access token
 /// carrying the badge and records it on the session's refresh token so later refreshes keep it.
 /// The fresh access token stops at the session's horizon (the security policy's maximum session
-/// lifetime, <see cref="ModularCA.Shared.Utils.SessionLifetime"/>), like one issued by a refresh.
+/// lifetime, <see cref="ModularCA.Shared.Utils.SessionLifetime"/>), like one issued by a refresh,
+/// and records the factors that opened the session, read from its refresh token
+/// (<see cref="ModularCA.Auth.Utils.SignInFactors"/>).
 /// </summary>
 /// <remarks>
 /// Narrowing is free; broadening (taking a badge off, or switching to one that keeps a source
@@ -99,7 +101,8 @@ public class AccessBadgeSwitchController(
         var claim = target == null ? null : new AccessBadgeClaim(target.Id, target.Name);
         var horizon = ModularCA.Shared.Utils.SessionLifetime.Horizon(
             session.FamilyCreatedAt ?? session.CreatedAt, (await securityPolicy.GetAsync()).MaxSessionLifetimeHours);
-        var (token, expiresAt) = jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired, claim, notAfter: horizon);
+        var (token, expiresAt) = jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired, claim, notAfter: horizon,
+            factors: ModularCA.Auth.Utils.SignInFactors.FromRefreshToken(request.RefreshToken));
 
         session.AccessBadgeId = target?.Id;
         session.LastActivityAt = DateTime.UtcNow;

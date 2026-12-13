@@ -50,6 +50,49 @@ public class AcmeAccountRateLimiter(IDistributedCache? cache = null) : IAcmeAcco
     public Task<bool> TryRecordFailedValidationAsync(Guid accountId)
         => TryRecordAsync($"acme-acct:{accountId}:failed-validation", FailedValidationLimit.max, FailedValidationLimit.window);
 
+    /// <inheritdoc />
+    public Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId)
+        => RetryAfterAsync($"acme-acct:{accountId}:failed-validation", FailedValidationLimit.max, FailedValidationLimit.window);
+
+    /// <summary>
+    /// Null while bucket <paramref name="key"/> holds fewer than <paramref name="max"/> entries
+    /// inside <paramref name="window"/>; otherwise the time until the oldest of them leaves the
+    /// window. Records nothing.
+    /// </summary>
+    private async Task<TimeSpan?> RetryAfterAsync(string key, int max, TimeSpan window)
+    {
+        var now = DateTime.UtcNow;
+        var cutoff = now - window;
+        if (_cache != null)
+        {
+            try
+            {
+                var raw = await _cache.GetStringAsync(key);
+                var timestamps = (raw != null ? JsonSerializer.Deserialize<List<long>>(raw) : null) ?? new List<long>();
+                var live = timestamps.Select(DateTime.FromBinary).Where(t => t >= cutoff).OrderBy(t => t).ToList();
+                return live.Count < max ? null : Wait(live[live.Count - max]);
+            }
+            catch
+            {
+                // Fall through to local fallback on cache failure.
+            }
+        }
+
+        if (!_local.TryGetValue(key, out var queue))
+            return null;
+        lock (queue)
+        {
+            var live = queue.Where(t => now - t <= window).ToList();
+            return live.Count < max ? null : Wait(live[live.Count - max]);
+        }
+
+        TimeSpan Wait(DateTime oldestCounted)
+        {
+            var wait = oldestCounted + window - now;
+            return wait > TimeSpan.Zero ? wait : TimeSpan.FromSeconds(1);
+        }
+    }
+
     private async Task<bool> TryRecordAsync(string key, int max, TimeSpan window)
     {
         var now = DateTime.UtcNow;
@@ -89,4 +132,17 @@ public class AcmeAccountRateLimiter(IDistributedCache? cache = null) : IAcmeAcco
             return true;
         }
     }
+}
+
+/// <summary>
+/// An ACME request refused because the account's budget for the operation is spent. The ACME
+/// controllers answer it 429 with problem type <c>rateLimited</c> and a <c>Retry-After</c> of
+/// <see cref="RetryAfter"/> (RFC 8555 §6.6).
+/// </summary>
+/// <param name="message">The detail the client is given.</param>
+/// <param name="retryAfter">How long until the account may try again.</param>
+public sealed class AcmeRateLimitedException(string message, TimeSpan retryAfter) : Exception(message)
+{
+    /// <summary>How long until the account may try again.</summary>
+    public TimeSpan RetryAfter { get; } = retryAfter;
 }

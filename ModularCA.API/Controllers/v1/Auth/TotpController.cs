@@ -76,7 +76,9 @@ public class TotpController : ControllerBase
     /// <summary>
     /// Generates a new TOTP secret and returns the base32-encoded secret along with
     /// a provisioning URI suitable for QR code display. Requires an authenticated session.
-    /// If the user already has an unverified secret, it is replaced.
+    /// If the user already has an unverified secret, it is replaced. With a security key enrolled,
+    /// step-up with it is required; without one this is a first enrollment
+    /// (<see cref="EnrollmentGate"/>), allowed only in a session opened with a password.
     /// </summary>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
@@ -96,17 +98,9 @@ public class TotpController : ControllerBase
         if (existingVerified)
             return Conflict(new { error = "TOTP is already configured. Remove the existing TOTP secret before setting up a new one." });
 
-        // If the user already has a verified MFA factor
-        // (WebAuthn or mTLS), adding a new TOTP must be step-up gated. The
-        // bootstrap case — no existing factor — stays open so `mfa_setup_required`
-        // users can enroll their first method without chicken-and-egg deadlock.
         var hasWebAuthn = await _db.Fido2Credentials.AnyAsync(c => c.UserId == userId.Value);
-        var hasActiveMtls = await _db.MtlsCredentials.Where(await ModularCA.Core.Helpers.MtlsCredentialStatus.UsableAsync(_db, DateTime.UtcNow)).AnyAsync(c => c.UserId == userId.Value);
-        if (hasWebAuthn || hasActiveMtls)
-        {
-            if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.TotpSetup))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
-        }
+        if (await EnrollmentGate.RefusalAsync(_cache, HttpContext, hasWebAuthn, mfaToken, StepUpOps.TotpSetup) is { } refused)
+            return refused;
 
         // Remove any unverified secrets (abandoned setup attempts)
         var unverified = await _db.TotpSecrets.Where(t => t.UserId == userId.Value && !t.IsVerified).ToListAsync();
@@ -148,7 +142,8 @@ public class TotpController : ControllerBase
     /// enrolled their authenticator app. Marks the secret as verified on success and returns ten
     /// one-time recovery codes, stored only as per-user salted PBKDF2 hashes (<see cref="RecoveryCodeHash"/>).
     /// The code's time step is claimed through <see cref="MfaSingleUse.TryClaimTotpStepAsync"/>, so
-    /// one code cannot complete two concurrent enrollments.
+    /// one code cannot complete two concurrent enrollments. Gated as <see cref="Setup"/> is
+    /// (<see cref="EnrollmentGate"/>).
     /// </summary>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
@@ -162,16 +157,9 @@ public class TotpController : ControllerBase
         if (string.IsNullOrWhiteSpace(request.Code))
             return BadRequest(new { error = "TOTP code is required" });
 
-        // Same rule as Setup — if the user already has
-        // another verified factor, VerifySetup requires step-up. Bootstrap users
-        // without any factor can still complete first-time enrollment.
         var hasWebAuthnPrecheck = await _db.Fido2Credentials.AnyAsync(c => c.UserId == userId.Value);
-        var hasMtlsPrecheck = await _db.MtlsCredentials.Where(await ModularCA.Core.Helpers.MtlsCredentialStatus.UsableAsync(_db, DateTime.UtcNow)).AnyAsync(c => c.UserId == userId.Value);
-        if (hasWebAuthnPrecheck || hasMtlsPrecheck)
-        {
-            if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.TotpVerifySetup))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
-        }
+        if (await EnrollmentGate.RefusalAsync(_cache, HttpContext, hasWebAuthnPrecheck, mfaToken, StepUpOps.TotpVerifySetup) is { } refused)
+            return refused;
 
         var totpSecret = await _db.TotpSecrets
             .FirstOrDefaultAsync(t => t.UserId == userId.Value && !t.IsVerified);
@@ -400,6 +388,17 @@ public class TotpController : ControllerBase
     /// one code, exactly one issues a session. The token is read without consuming it first, so a
     /// mistyped code can be retried.
     /// </para>
+    /// <para>
+    /// Brute force: each attempt takes one of <see cref="LoginAttemptLimit"/> per-account slots
+    /// (<see cref="SecondFactorAttempts"/>) before the code is checked, atomically and across
+    /// nodes; the slots run out by themselves after <see cref="LoginAttemptWindow"/>, and a new
+    /// <c>/auth/login</c> does not hand out more. A wrong or replayed code also counts as a failed
+    /// sign-in against the account (<see cref="SignInFailures"/>), which locks it at the security
+    /// policy's threshold; the count is cleared only when the second factor completes. The account
+    /// is refused while locked before the code is checked, and read again before the session is
+    /// issued, so a lock set by a concurrent guess applies.
+    /// The session records its factors (<see cref="SignInFactors"/>).
+    /// </para>
     /// </summary>
     /// <param name="request">The pending-MFA token and the TOTP code.</param>
     [AllowAnonymous]
@@ -432,24 +431,30 @@ public class TotpController : ControllerBase
             return Unauthorized(new { error = "MFA token is invalid or expired" });
         }
 
-        // Brute-force failure counter is scoped by userId (not
-        // by MFA token), so attackers can't trivially reset it by reissuing a
-        // fresh MFA token via a new /auth/login call. If the counter trips we
-        // also nuke the MFA-token cache entry so re-login is still required.
-        var failKey = $"mfa-fail:{userId}";
-        var failCountStr = await _cache.GetStringAsync(failKey);
-        var failCount = int.TryParse(failCountStr, out var fc) ? fc : 0;
-
-        if (failCount >= 5)
-        {
-            await _cache.RemoveAsync($"mfa:{request.MfaToken}");
-            await _cache.RemoveAsync(failKey);
-            return StatusCode(429, new { error = "Too many failed MFA attempts. Please log in again." });
-        }
-
         var user = await _db.Users.FindAsync(userId);
         if (user == null)
             return Unauthorized(new { error = "User not found" });
+
+        // A locked account is refused before the code is looked at, so guesses made while it is
+        // locked cannot tell a right code from a wrong one.
+        if (AccountStateGate.IsBlocked(user, out var blockedBefore))
+        {
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = blockedBefore, Flow = "totp-verify" },
+                success: false);
+            return StatusCode(403, new { error = AccountStateGate.ClientMessage });
+        }
+
+        if (!await SecondFactorAttempts.TryTakeAsync(_cache, _replayGuard, SignInFactors.Totp, userId, LoginAttemptLimit, LoginAttemptWindow, HttpContext.RequestAborted))
+        {
+            // The pending token is left alone: a request over the limit must not cancel one in
+            // flight that took a slot, and wrong codes also count toward the account lockout.
+            MetricsService.AuthMfaVerificationFailuresTotal.WithLabels("totp", "lockout").Inc();
+            return StatusCode(429, new { error = "Too many failed MFA attempts. Please log in again." });
+        }
 
         // Find the user's verified TOTP secret
         var totpSecret = await _db.TotpSecrets
@@ -465,12 +470,10 @@ public class TotpController : ControllerBase
         var replayed = valid && !await MfaSingleUse.TryClaimTotpStepAsync(_replayGuard, userId, timeStep);
         if (!valid || replayed)
         {
-            failCount++;
-            await _cache.SetStringAsync(failKey, failCount.ToString(),
-                new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5) });
+            await SignInFailures.CountAsync(_db, user, _securityPolicy, _notifications, "authenticator app code", sourceIp);
 
-            Log.Warning("TOTP verification failed for {Username} (attempt {FailCount}/5, serverUtc={ServerUtc})",
-                user.Username, failCount, DateTimeOffset.UtcNow.ToString("O"));
+            Log.Warning("TOTP verification failed for {Username} (failed sign-ins {FailCount}, serverUtc={ServerUtc})",
+                user.Username, user.FailedLoginAttempts, DateTimeOffset.UtcNow.ToString("O"));
 
             // Increment the Prometheus failure counter so
             // operators can alert on brute-force in progress without SIEM.
@@ -509,10 +512,10 @@ public class TotpController : ControllerBase
         totpSecret.LastUsedAt = DateTime.UtcNow;
         MetricsService.AuthMfaVerificationsTotal.WithLabels("totp").Inc();
 
-        // Clear the failure counter.
-        await _cache.RemoveAsync(failKey);
+        await SecondFactorAttempts.ResetAsync(_cache, SignInFactors.Totp, userId, LoginAttemptWindow);
 
         // MFA is complete; issue the JWT.
+        await _db.Entry(user).ReloadAsync();
         // Re-check account state at issuance. The gate ran when AuthController.Login minted the
         // MFA token, but that was up to MfaSessionTtlSeconds ago (clamped to 900s) — long enough
         // for an administrator to disable or lock the account while its owner is part-way through
@@ -536,10 +539,12 @@ public class TotpController : ControllerBase
             .ToListAsync();
         // A default access badge starts the session narrowed, as on every sign-in path.
         var defaultBadge = await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Authorization.AccessBadgeService>().GetDefaultClaimAsync(user.Id);
-        var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, badge: defaultBadge);
+        var factors = SignInFactors.Of(pending.Value.FirstFactor, SignInFactors.Totp);
+        var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, badge: defaultBadge, factors: factors);
         var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
         var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash,
-            await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext));
+            await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext),
+            factors: factors);
         refreshToken.AccessBadgeId = defaultBadge?.Id;
         // Hand the plaintext back to the client; the DB stores the hash.
         var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
@@ -587,6 +592,12 @@ public class TotpController : ControllerBase
             RefreshToken = refreshPlaintext
         });
     }
+
+    /// <summary>How many authenticator app codes one account may try at sign-in within <see cref="LoginAttemptWindow"/>.</summary>
+    internal const int LoginAttemptLimit = 5;
+
+    /// <summary>How long a sign-in code attempt counts against <see cref="LoginAttemptLimit"/>.</summary>
+    internal static readonly TimeSpan LoginAttemptWindow = TimeSpan.FromMinutes(5);
 
     // ── Removal ─────────────────────────────────────────────────────
 

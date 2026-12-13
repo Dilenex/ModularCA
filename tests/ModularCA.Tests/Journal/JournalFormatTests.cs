@@ -373,4 +373,64 @@ public class JournalFormatTests
         Assert.Throws<FormatException>(() => NodeFacts.Normalize(RecordType.Unrevocation,
             new UnrevocationPayload([1], [1, 2, 3], null, 5).Encode()));
     }
+
+    /// <summary>Microseconds that wrap or fall outside what a date can hold when multiplied out to ticks.</summary>
+    private const long FarFuture = 1_000_000_000_000_000_000;
+
+    [Fact]
+    public void A_time_outside_what_a_date_holds_is_a_format_error_and_never_wraps()
+    {
+        Assert.Equal(DateTimeOffset.MinValue, JournalFormat.FromMicros(JournalFormat.MinMicros));
+        Assert.Equal(JournalFormat.MaxMicros, JournalFormat.ToMicros(JournalFormat.FromMicros(JournalFormat.MaxMicros)));
+        foreach (var micros in new[] { FarFuture, long.MaxValue, long.MinValue, JournalFormat.MaxMicros + 1, JournalFormat.MinMicros - 1 })
+        {
+            Assert.False(JournalFormat.TryFromMicros(micros, out _));
+            Assert.Throws<FormatException>(() => JournalFormat.FromMicros(micros));
+        }
+    }
+
+    public static TheoryData<string, ushort, byte[]> FactsWithATime(long time) => new()
+    {
+        { "a revocation", RecordType.Revocation, new RevocationPayload([1], new byte[32], "ca", 1, time, true, RevocationForm.Revoked).Encode() },
+        { "a released hold", RecordType.Unrevocation, new UnrevocationPayload([1], new byte[32], "ca", time).Encode() },
+        { "a spent token", RecordType.SpentWithoutCertificate, new SpentWithoutCertificatePayload(TokenKind.AcmeExternalAccountBinding, "eab", time).Encode() },
+        { "a restore's time", RecordType.RestoreMarker, new RestoreMarkerPayload("a.enc", "inst", 5, null, time).Encode() },
+        { "a restore's archive time", RecordType.RestoreMarker, new RestoreMarkerPayload("a.enc", "inst", time, null, 5).Encode() },
+        { "a changed incarnation", RecordType.ContinuityEvent, new ContinuityEventPayload(new byte[32], new byte[32], time).Encode() },
+        { "a disabled CA", RecordType.Disabled, new DisabledPayload(DisabledKind.Ca, "ca", time).Encode() },
+        { "a restore of certificates", RecordType.CertificatesRestored, new CertificatesRestoredPayload("ca", 1, 1, 1, time).Encode() },
+    };
+
+    public static TheoryData<string, ushort, byte[]> FactsWithAFarTime() => FactsWithATime(FarFuture);
+
+    public static TheoryData<string, ushort, byte[]> FactsWithAnEarlyTime()
+        => FactsWithATime(JournalFormat.ToMicros(new DateTimeOffset(1949, 12, 31, 0, 0, 0, TimeSpan.Zero)));
+
+    [Theory]
+    [MemberData(nameof(FactsWithAFarTime))]
+    [MemberData(nameof(FactsWithAnEarlyTime))]
+    public void A_fact_with_a_time_outside_1950_to_9999_is_refused(string what, ushort type, byte[] payload)
+    {
+        var refused = Assert.Throws<FormatException>(() => NodeFacts.Normalize(type, payload));
+        Assert.Contains("outside 1950-01-01 to 9999-12-31", refused.Message, StringComparison.Ordinal);
+        Assert.NotNull(what);
+    }
+
+    [Fact]
+    public void A_fact_at_either_end_of_the_window_is_taken()
+    {
+        foreach (var time in new[] { NodeFacts.EarliestTime, NodeFacts.LatestTime })
+            foreach (var row in FactsWithATime(time))
+                NodeFacts.Normalize((ushort)row[1], (byte[])row[2]);
+    }
+
+    [Fact]
+    public void An_integer_below_the_signed_64_bit_range_is_a_format_error()
+    {
+        // {61: -2^64}: major type 1 with the largest argument.
+        var payload = Convert.FromHexString("a1183d3bffffffffffffffff");
+
+        Assert.Throws<FormatException>(() => CborMap.Decode(payload));
+        Assert.Throws<FormatException>(() => NodeFacts.Normalize(RecordType.Disabled, payload));
+    }
 }

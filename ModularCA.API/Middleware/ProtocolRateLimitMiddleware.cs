@@ -57,6 +57,10 @@ public class ProtocolRateLimitMiddleware
         { "MSAE", "/api/v1/msae" },
         { "MSAE_SHORT", "/msae/" },
         { "ACME", "/api/v1/acme" },
+        // The directory advertises /acme/{caLabel}/..., so that is the form ACME clients use. Only
+        // the /api/v1 form had a protocol-wide bucket; the short form had the per-operation
+        // buckets below and nothing else.
+        { "ACME_SHORT", "/acme/" },
         { "OCSP", "/api/v1/public/ocsp" },
         { "OCSP_SHORT", "/ocsp" },
         { "TSA", "/api/v1/public/tsa" },
@@ -125,6 +129,7 @@ public class ProtocolRateLimitMiddleware
         { "MSAE", (100, 1) },
         { "MSAE_SHORT", (100, 1) },
         { "ACME", (200, 1) },
+        { "ACME_SHORT", (200, 1) },
         { "Integration", (60, 1) },
         { "CRL", (60, 1) },
         { "CRL_SHORT", (60, 1) },
@@ -139,7 +144,7 @@ public class ProtocolRateLimitMiddleware
 
     /// <summary>
     /// Per-operation ACME buckets applied in addition to
-    /// the protocol-wide /api/v1/acme bucket above. Keyed on path fragment so
+    /// the protocol-wide /api/v1/acme and /acme/ buckets above. Keyed on path fragment so
     /// both /api/v1/acme/* and /acme/{label}/* variants match. Per-IP limits
     /// with hour-long windows are the conventional "fair use" defaults used by
     /// Let's Encrypt Boulder. Per-account limits live in

@@ -1661,6 +1661,8 @@ export interface RetireCaKeyCeremonyParameters {
     headCertificateId: string;
     headSerialNumber: string;
     stillValid: number;
+    validBelow: number;
+    acknowledgeOldChains: boolean;
     spaceId?: string | null;
 }
 

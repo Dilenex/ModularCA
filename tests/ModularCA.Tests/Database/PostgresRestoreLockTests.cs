@@ -69,12 +69,19 @@ public sealed class PostgresRestoreLockTests
     }
 
     /// <summary>Ends, from the server's side, every connection that holds a restore lock in the database, as a database restart does.</summary>
+    /// <remarks>Waits for the sessions that existed then to be gone, not for no lock to be held: the node may take its lock again at once.</remarks>
     private static async Task DropLockConnectionsAsync(OwnershipFixture f)
     {
+        var before = await f.CountAsync(f.AppDatabase, "SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint");
         await f.ExecuteAsync(f.AppDatabase,
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'ModularCA restore lock'");
         var waited = Stopwatch.StartNew();
-        while (await LockSessionsAsync(f) > 0)
+        while (await f.CountAsync(f.AppDatabase,
+                   "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'ModularCA restore lock' "
+                   + $"AND backend_start <= 'epoch'::timestamptz + ({before} * interval '1 microsecond')") > 0
+               || await f.CountAsync(f.AppDatabase,
+                   $"SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE l.locktype = 'advisory' AND l.classid = {RestoreLock.LockClass} "
+                   + "AND d.datname = current_database() AND l.pid NOT IN (SELECT pid FROM pg_stat_activity WHERE application_name = 'ModularCA restore lock')") > 0)
         {
             Assert.True(waited.Elapsed < TimeSpan.FromSeconds(20), "the server did not close the terminated sessions");
             await Task.Delay(50);
@@ -420,8 +427,9 @@ public sealed class PostgresRestoreLockTests
         Assert.NotNull(hold);
         Assert.True(node.RestoringHere);
         Assert.Equal("A restore started from this node's console is running.", node.HoldReason);
+        // The node answers nothing else while it restores, so it is not ready.
         var (status, data) = await HealthAsync(node);
-        Assert.Equal(HealthStatus.Healthy, status);
+        Assert.Equal(HealthStatus.Unhealthy, status);
         Assert.Equal("restoring", data.GetProperty("status").GetString());
         // One connection holds the node's key twice over; no second connection was opened for it.
         Assert.Equal(1, await f.CountAsync(f.AppDatabase,
@@ -489,6 +497,102 @@ public sealed class PostgresRestoreLockTests
         await DropLockConnectionsAsync(f);
         Assert.False(await recovered!.StillHeldAsync());
         await recovered.DisposeAsync();
+    }
+
+    [RequiresEnvironmentFact(ServerVariable)]
+    public async Task The_consoles_restore_through_the_nodes_gate_waits_for_running_work_and_is_refused_with_nothing_held_when_it_does_not_end()
+    {
+        await using var f = await OwnershipFixture.CreateAsync(Server, OwnershipLayout.Fresh);
+        await using var node = Node(f);
+        Assert.Null(await SchemaStartupApi.TakeServingLockAsync(node, f.App, new ModularCA.Shared.Models.Config.SchemaConfig()));
+        var gate = new ModularCA.Core.Services.NodeRestoreGate(drainTimeout: TimeSpan.FromMilliseconds(300));
+
+        // A request still running past the wait: refused, the key held shared alone, and the node serving.
+        using (gate.TryEnterWork())
+        {
+            var (none, refused) = await BackupRestore.TakeExclusionAsync(gate.Around(node), f.App);
+            Assert.Null(none);
+            Assert.NotNull(refused);
+            Assert.Equal(RestoreExit.Refused, refused!.ExitCode);
+            Assert.True(refused.DatabaseInUse);
+            Assert.Contains("still running on this node", refused.Verdict);
+            Assert.EndsWith("Nothing was changed.", refused.Verdict);
+        }
+        Assert.False(node.RestoringHere);
+        Assert.Null(node.HoldReason);
+        Assert.Equal(ModularCA.Core.Services.NodeRestoreState.Serving, gate.State);
+        await AssertLocksAsync(f, 1);
+        AssertInUse((await BackupRestore.TakeExclusionAsync(CommandLine, f.App)).Verdict, "a node is serving");
+
+        // A request that ends within the wait: the restore takes the key and the gate stays closed.
+        var patient = new ModularCA.Core.Services.NodeRestoreGate(drainTimeout: TimeSpan.FromSeconds(20));
+        var request = patient.TryEnterWork()!;
+        var taking = BackupRestore.TakeExclusionAsync(patient.Around(node), f.App);
+        await Task.Delay(200);
+        Assert.False(taking.IsCompleted);
+        Assert.Null(patient.TryEnterWork());
+        request.Dispose();
+        var (hold, verdict) = await taking;
+        Assert.Null(verdict);
+        Assert.True(node.RestoringHere);
+        Assert.Equal(ModularCA.Core.Services.NodeRestoreState.Restoring, patient.State);
+        AssertInUse((await BackupRestore.TakeExclusionAsync(CommandLine, f.App)).Verdict, "another restore is running");
+        await hold!.DisposeAsync();
+    }
+
+    [RequiresEnvironmentFact(ServerVariable)]
+    public async Task A_second_console_restore_on_the_same_node_is_refused_by_its_gate_and_does_not_end_the_first()
+    {
+        await using var f = await OwnershipFixture.CreateAsync(Server, OwnershipLayout.Fresh);
+        await using var node = Node(f);
+        Assert.Null(await SchemaStartupApi.TakeServingLockAsync(node, f.App, new ModularCA.Shared.Models.Config.SchemaConfig()));
+        var gate = new ModularCA.Core.Services.NodeRestoreGate();
+
+        var first = gate.Around(node);
+        var (hold, none) = await BackupRestore.TakeExclusionAsync(first, f.App);
+        Assert.Null(none);
+
+        // The lock alone would grant it, on the same session; the gate refuses it.
+        var (second, refused) = await BackupRestore.TakeExclusionAsync(gate.Around(node), f.App);
+        Assert.Null(second);
+        Assert.Contains("another restore started from this node's console is running", refused!.Verdict);
+        Assert.True(node.RestoringHere);
+        Assert.True(await hold!.StillHeldAsync());
+
+        await hold.DisposeAsync();
+        first.End(changed: false);
+        Assert.Equal(ModularCA.Core.Services.NodeRestoreState.Serving, gate.State);
+        Assert.Equal(ServingLockState.Held, node.State);
+    }
+
+    [RequiresEnvironmentFact(ServerVariable)]
+    public async Task After_a_console_restore_that_changed_the_instance_the_node_reports_restart_needed_holds_its_jobs_and_keeps_its_key()
+    {
+        await using var f = await OwnershipFixture.CreateAsync(Server, OwnershipLayout.Fresh);
+        await using var node = Node(f);
+        Assert.Null(await SchemaStartupApi.TakeServingLockAsync(node, f.App, new ModularCA.Shared.Models.Config.SchemaConfig()));
+        var gate = new ModularCA.Core.Services.NodeRestoreGate();
+
+        var exclusion = gate.Around(node);
+        var (hold, _) = await BackupRestore.TakeExclusionAsync(exclusion, f.App);
+        await hold!.DisposeAsync();
+        exclusion.End(changed: true);
+        node.MarkRestartNeeded();
+
+        Assert.Equal(ServingLockState.RestartNeeded, node.State);
+        Assert.NotNull(node.HoldReason);
+        var check = (IHealthCheck)Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.HealthChecks.RestoreLockHealthCheck"), node, gate)!;
+        var result = await check.CheckHealthAsync(new HealthCheckContext());
+        Assert.Equal(HealthStatus.Unhealthy, result.Status);
+        Assert.Equal("restart_needed", JsonDocument.Parse(JsonSerializer.Serialize(result.Data["restoreLock"])).RootElement.GetProperty("status").GetString());
+        // The keeper's checks find the key still held here and do not take it for a restore beside the node.
+        var foundBeside = 0;
+        node.RestoreFoundBeside = () => foundBeside++;
+        await node.CheckNowAsync();
+        Assert.Equal(0, foundBeside);
+        // Until the process ends no other node starts and no restore runs.
+        AssertInUse((await BackupRestore.TakeExclusionAsync(CommandLine, f.App)).Verdict, "a node is serving");
+        Assert.Null(gate.TryEnterWork());
     }
 
     /// <summary>A logger factory over the static Serilog logger, as the product builds the lock's logger.</summary>

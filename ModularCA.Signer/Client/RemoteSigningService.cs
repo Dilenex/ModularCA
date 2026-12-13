@@ -502,9 +502,9 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
 
     /// <inheritdoc />
     /// <remarks>
-    /// A signer that does not answer is reported as <see cref="SignerHealth.Unreachable"/>
-    /// rather than thrown: the callers of this are the readiness checks and the enrollment
-    /// filter, which need a state to show, not an exception to explain.
+    /// A signer that predates the call is <see cref="SigningRefusalReason.OperationUnsupported"/>;
+    /// one that answers that the request is not valid (the fact itself, which it will refuse
+    /// however often it is offered) is <see cref="SigningRefusalReason.FactNotAccepted"/>.
     /// </remarks>
     public async Task<ulong> RecordFactAsync(ushort type, byte[] payload, SigningContext context, CancellationToken cancellationToken = default)
     {
@@ -527,6 +527,11 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
         {
             throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported,
                 $"The signer at {_options.Endpoint} predates the issuance journal: it has no call that records a fact. Upgrade the signer; the fact stays queued.");
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.InvalidArgument)
+        {
+            // The signer judged the fact itself, not its own state: offered again, it is refused again.
+            throw new SigningRefusedException(SigningRefusalReason.FactNotAccepted, ex.Status.Detail);
         }
     }
 

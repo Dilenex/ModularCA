@@ -31,8 +31,10 @@ namespace ModularCA.API.Controllers.v1.Auth;
 /// claim, so a leaked step-up token cannot be replayed from a different session
 /// even if the attacker has a valid JWT for the same user.
 /// </para>
-/// mTLS is not accepted for step-up on destructive operations — only MFA
-/// enrollment actions can be authorized with a client certificate.
+/// A client certificate never satisfies step-up, for any operation: <c>verify-stepup/mtls</c>
+/// refuses every request (<see cref="VerifyStepUpMtls"/>), and every token records the method that
+/// verified it, so a token a certificate authorized before this rule cannot be spent
+/// (<see cref="ValidateStepUpTokenAsync(IDistributedCache, ModularCA.Auth.Services.IReplayGuard, Guid, string?, string?, string, string?)"/>).
 /// </summary>
 [ApiController]
 [Route("api/v1/auth/mfa")]
@@ -180,7 +182,7 @@ public class MfaStepUpController : ControllerBase
         await _cache.RemoveAsync(StepUpFailKey(userId.Value));
 
         var jti = ExtractJti(User);
-        var stepUpToken = await IssueStepUpTokenAsync(userId.Value, jti, request.Operation, request.TargetId, request.TargetIds);
+        var stepUpToken = await IssueStepUpTokenAsync(StepUpMethodTotp, userId.Value, jti, request.Operation, request.TargetId, request.TargetIds);
         var ttl = await GetEffectiveStepUpTtlSecondsAsync();
 
         await _audit.LogAsync(
@@ -362,7 +364,7 @@ public class MfaStepUpController : ControllerBase
         await _cache.RemoveAsync(StepUpFailKey(userId.Value));
 
         var jti = ExtractJti(User);
-        var stepUpToken = await IssueStepUpTokenAsync(userId.Value, jti, request.Operation, request.TargetId, request.TargetIds);
+        var stepUpToken = await IssueStepUpTokenAsync(StepUpMethodWebAuthn, userId.Value, jti, request.Operation, request.TargetId, request.TargetIds);
         var ttl = await GetEffectiveStepUpTtlSecondsAsync();
 
         await _audit.LogAsync(
@@ -375,81 +377,30 @@ public class MfaStepUpController : ControllerBase
     }
 
     /// <summary>
-    /// Issues a step-up token for an operation on the mTLS-restricted allow-list from the client
-    /// certificate on the connection. The certificate must match one of the caller's unrevoked,
-    /// unexpired credentials, its certificate must not be revoked or on hold, and it must chain to
-    /// the credential's signing CA; a revoked certificate is refused and audited.
+    /// Refuses every request with 403 <c>MTLS_STEP_UP_NOT_ACCEPTED</c>: a client certificate is at
+    /// most one factor of a sign-in and never satisfies step-up, for any operation. The route stays
+    /// so a console from before this rule gets a clear refusal rather than a missing endpoint; the
+    /// certificate on the connection is not looked at, and the attempt is audited.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-stepup/mtls")]
-    public async Task<IActionResult> VerifyStepUpMtls([FromBody] StepUpMtlsRequest request)
+    public async Task<IActionResult> VerifyStepUpMtls()
     {
         var userId = _currentUser.UserId;
         if (userId == null)
             return Unauthorized(new { error = "Authentication required" });
 
-        if (string.IsNullOrWhiteSpace(request.Operation))
-            return BadRequest(new { error = "Operation is required" });
-
-        // Even for mTLS, the operation must be in the canonical
-        // registry before we apply the mTLS-restricted allow-list check.
-        if (!StepUpOps.All.Contains(request.Operation))
-            return BadRequest(new { error = "invalid_step_up_operation", operation = request.Operation });
-
-        if (!StepUpOps.AllowedViaMtls.Contains(request.Operation))
-            return StatusCode(403, new { error = $"mTLS step-up is not allowed for operation '{request.Operation}'. Use TOTP or WebAuthn for this operation." });
-
-        var clientCert = await HttpContext.Connection.GetClientCertificateAsync();
-        if (clientCert == null)
-            return Unauthorized(new { error = "No client certificate presented. Ensure your browser has a client certificate configured." });
-
-        var thumbprint = clientCert.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256);
-
-        var match = await ModularCA.Core.Helpers.MtlsCredentialStatus.FindForAuthenticationAsync(_db, thumbprint, userId.Value, DateTime.UtcNow);
-        var credential = match.Credential;
-
-        if (credential == null)
-            return Unauthorized(new { error = "Client certificate does not match any active mTLS credential" });
-
-        if (!match.Authenticates)
-        {
-            await _audit.LogAsync(
-                AuditActionType.MfaStepUpFailed,
-                userId.Value, ActorUsername,
-                sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
-                details: new { reason = match.AuditReason, request.Operation, credentialId = credential.Id, certificateId = credential.CertificateId },
-                errorMessage: "StepUpFailed");
-            return Unauthorized(new { error = "This client certificate has been revoked and can no longer be used for verification" });
-        }
-
-        // Validate the chain, as the sibling mTLS paths do. Matching a thumbprint against a
-        // credential row proves no issuer binding, and the Kestrel handshake runs with
-        // RevocationMode.Offline; the certificate's own revocation status was checked above.
-        var stepUpChainOk = await MtlsChainValidator.ValidateAgainstCredentialCaAsync(
-            _db, credential.SigningCaId, clientCert,
-            requireRevocationCheck: (await _securityPolicy.GetAsync()).RequireMtlsOcspCheck);
-        if (!stepUpChainOk)
-        {
-            await _audit.LogAsync(
-                AuditActionType.MfaStepUpFailed,
-                userId.Value, ActorUsername,
-                sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
-                details: new { reason = "mtls_chain_or_revocation_check_failed", request.Operation },
-                errorMessage: "StepUpFailed");
-            return Unauthorized(new { error = "Client certificate failed chain or revocation validation" });
-        }
-
-        var jti = ExtractJti(User);
-        var stepUpToken = await IssueStepUpTokenAsync(userId.Value, jti, request.Operation, request.TargetId);
-        var ttl = await GetEffectiveStepUpTtlSecondsAsync();
-
         await _audit.LogAsync(
-            AuditActionType.MfaStepUpVerified,
-            userId.Value,
-            ActorUsername,
-            details: new { Method = "mTLS-restricted", request.Operation, request.TargetId });
-
-        return Ok(new { mfaToken = stepUpToken, expiresInSeconds = ttl, operation = request.Operation, targetId = request.TargetId });
+            AuditActionType.MfaStepUpFailed,
+            userId.Value, ActorUsername,
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
+            details: new { reason = "mtls_step_up_not_accepted" },
+            errorMessage: "StepUpFailed");
+        return StatusCode(403, new
+        {
+            error = "A client certificate cannot be used for step-up verification. Use your authenticator app or security key.",
+            code = "MTLS_STEP_UP_NOT_ACCEPTED",
+        });
     }
 
     /// <summary>
@@ -462,8 +413,30 @@ public class MfaStepUpController : ControllerBase
         return _protector.Unprotect(entity.EncryptedSecretKey);
     }
 
+    /// <summary>The method tag of a token an authenticator app code verified.</summary>
+    internal const string StepUpMethodTotp = "totp";
+
+    /// <summary>The method tag of a token a security key verified.</summary>
+    internal const string StepUpMethodWebAuthn = "webauthn";
+
     /// <summary>
-    /// Issues an operation-scoped step-up token cached for the configured TTL.
+    /// The operations a client certificate could once authorize. A cached token written before
+    /// tokens recorded their method may have been verified by a certificate only for one of these,
+    /// so for them an untagged token is refused.
+    /// </summary>
+    private static readonly HashSet<string> OnceCertificateAuthorizable = new(StringComparer.OrdinalIgnoreCase)
+    {
+        StepUpOps.TotpSetup, StepUpOps.TotpVerifySetup, StepUpOps.TotpRemove,
+        StepUpOps.WebAuthnRegister, StepUpOps.WebAuthnDelete,
+        StepUpOps.MtlsEnroll, StepUpOps.MtlsDelete,
+    };
+
+    /// <summary>The cached value for a token <paramref name="method"/> verified: the method, a colon, the token.</summary>
+    internal static string StepUpCacheValue(string method, string token) => $"{method}:{token}";
+
+    /// <summary>
+    /// Issues an operation-scoped step-up token cached for the configured TTL, recording the
+    /// <paramref name="method"/> that verified it (<see cref="StepUpCacheValue"/>).
     /// The cache key includes the JWT <c>jti</c> claim (when available), the
     /// operation, and the target so the token can only be used from the same
     /// session for the specific action it was authorized for.
@@ -473,26 +446,26 @@ public class MfaStepUpController : ControllerBase
     /// is still bound to this operation and that target and is spent by its first use, so one
     /// verification covers a listed batch and nothing outside it.
     /// </remarks>
-    private async Task<string> IssueStepUpTokenAsync(Guid userId, string? jti, string operation, string? targetId, IReadOnlyCollection<string>? targetIds = null)
+    private async Task<string> IssueStepUpTokenAsync(string method, Guid userId, string? jti, string operation, string? targetId, IReadOnlyCollection<string>? targetIds = null)
     {
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        await StoreStepUpTokenAsync(_cache, userId, jti, operation, targetId, targetIds, token, await GetEffectiveStepUpTtlSecondsAsync());
+        await StoreStepUpTokenAsync(_cache, userId, jti, operation, targetId, targetIds, StepUpCacheValue(method, token), await GetEffectiveStepUpTtlSecondsAsync());
         return token;
     }
 
-    /// <summary>Writes a verified token to the cache: once, or once per listed target.</summary>
+    /// <summary>Writes a verified token's cached value to the cache: once, or once per listed target.</summary>
     internal static async Task StoreStepUpTokenAsync(IDistributedCache cache, Guid userId, string? jti, string operation,
-        string? targetId, IReadOnlyCollection<string>? targetIds, string token, int ttlSeconds)
+        string? targetId, IReadOnlyCollection<string>? targetIds, string value, int ttlSeconds)
     {
         var expiry = new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(ttlSeconds) };
         if (targetIds == null)
         {
-            await cache.SetStringAsync(BuildStepUpCacheKey(userId, jti, operation, targetId), token, expiry);
+            await cache.SetStringAsync(BuildStepUpCacheKey(userId, jti, operation, targetId), value, expiry);
             return;
         }
 
         foreach (var target in targetIds.Distinct(StringComparer.Ordinal))
-            await cache.SetStringAsync(BuildStepUpCacheKey(userId, jti, operation, target), token, expiry);
+            await cache.SetStringAsync(BuildStepUpCacheKey(userId, jti, operation, target), value, expiry);
     }
 
     /// <summary>The most targets one verification may cover.</summary>
@@ -645,6 +618,13 @@ public class MfaStepUpController : ControllerBase
     /// then removing the entry, as this used to, let two simultaneous requests with one token both
     /// pass, each performing the guarded operation.
     /// </para>
+    /// <para>
+    /// The cached value records the method that verified the token (<see cref="StepUpCacheValue"/>);
+    /// only an authenticator app or a security key is accepted. A value without a method was
+    /// written before methods were recorded, and is accepted only for an operation a client
+    /// certificate could never authorize, so a token a certificate authorized before this release
+    /// is refused.
+    /// </para>
     /// </summary>
     /// <param name="cache">The distributed cache holding issued step-up tokens.</param>
     /// <param name="replayGuard">The atomic single-use guard that spends the token.</param>
@@ -667,8 +647,24 @@ public class MfaStepUpController : ControllerBase
         if (cached == null)
             return false;
 
+        string cachedToken;
+        var sep = cached.IndexOf(':');
+        if (sep < 0)
+        {
+            if (OnceCertificateAuthorizable.Contains(operation))
+                return false;
+            cachedToken = cached;
+        }
+        else
+        {
+            var method = cached[..sep];
+            if (method != StepUpMethodTotp && method != StepUpMethodWebAuthn)
+                return false;
+            cachedToken = cached[(sep + 1)..];
+        }
+
         if (!CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(cached),
+                Encoding.UTF8.GetBytes(cachedToken),
                 Encoding.UTF8.GetBytes(token)))
             return false;
 
@@ -743,14 +739,3 @@ public class StepUpWebAuthnRequest
     public List<string>? TargetIds { get; set; }
 }
 
-/// <summary>
-/// Request body for mTLS-based step-up verification. Only allowed for MFA enrollment operations.
-/// </summary>
-public class StepUpMtlsRequest
-{
-    /// <summary>The MFA enrollment operation being authorized (e.g., "totp-setup", "webauthn-register").</summary>
-    public string Operation { get; set; } = string.Empty;
-
-    /// <summary>The target entity ID for the operation. Null for operations without a specific target.</summary>
-    public string? TargetId { get; set; }
-}

@@ -84,7 +84,7 @@ export const acme: ApiEndpoint[] = [
         auth: 'ACME JWS',
         category: 'ACME',
         responseDescription: 'Revocation confirmation.',
-        notes: 'Every refusal (a certificate not issued over ACME, one issued to another account, a reason an account holder may not set, an unreadable request) writes a RevokeRefused row on the ACME tab of the audit log.',
+        notes: 'Every refusal (a certificate not issued over ACME, one issued to another account, a reason an account holder may not set, an unreadable request) writes a RevokeRefused row on the ACME tab of the audit log. From 0.4.7 the revocation takes effect only once the signer journal has recorded it. When it cannot, nothing is changed and the answer is 503 with the RFC 8555 section 6.7 type urn:ietf:params:acme:error:serverInternal and Retry-After: 30, and a RevokeRefused row is written; the client may try again later.',
     },
     {
         method: 'POST',

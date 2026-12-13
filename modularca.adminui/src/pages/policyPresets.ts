@@ -4,8 +4,10 @@
  *
  * A preset is a fill: the server says which classical algorithm names each preset writes
  * (`GET /api/v1/admin/config/certificate-policy/presets`, AlgorithmPolicyPresets, taken from its
- * own lists so none is copied here), the editor adds them to what the two lists hold, and nothing
- * changes until the operator saves. What a fill would stop is
+ * own lists so none is copied here), the editor adds them to what the two lists hold and takes
+ * out what the other preset writes, and nothing changes until the operator saves. An entry the
+ * operator typed that is spelled as the other preset's is taken out with it: the stored policy
+ * does not say who wrote an entry, so the editor says so when it happens. What a fill would stop is
  * counted from two reads that already exist: the post-quantum readiness report and the
  * certificate profile list.
  *
@@ -42,7 +44,8 @@ export const POLICY_PRESETS: readonly PolicyPresetText[] = [
 ];
 
 /** Under the presets: what pressing one does. */
-export const POLICY_PRESET_HINT = 'A preset fills in Forbidden Algorithms and Algorithm Sunset Rules above. Nothing changes until you save.';
+export const POLICY_PRESET_HINT =
+    'A preset fills in Forbidden Algorithms and Algorithm Sunset Rules above, and takes out what the other preset wrote there. Nothing changes until you save.';
 
 /** One preset as `GET certificate-policy/presets` gives it: what it adds to each list, the sunset rules without their date. */
 export interface ServerPolicyPreset {
@@ -59,33 +62,70 @@ export function findServerPreset(answer: unknown, id: PolicyPresetId): ServerPol
     return { id, forbiddenAlgorithms: found.forbiddenAlgorithms.map(String), sunsetAlgorithms: found.sunsetAlgorithms.map(String) };
 }
 
+/** The presets of the server's answer other than `id`: what filling in `id` takes out of the lists. */
+export function otherServerPresets(answer: unknown, id: PolicyPresetId): ServerPolicyPreset[] {
+    return POLICY_PRESETS.filter((p) => p.id !== id).map((p) => findServerPreset(answer, p.id)).filter((p): p is ServerPolicyPreset => p !== null);
+}
+
+/** A forbidden entry or a sunset rule head as compared: without case or spaces. */
+const entryKey = (entry: string): string => entry.replace(/\s+/g, '').toLowerCase();
+
 /** `[SCOPE:]ALG` of a stored sunset rule, in lower case: everything before its last colon. */
 const sunsetHead = (rule: string): string => {
     const colon = rule.lastIndexOf(':');
     return (colon < 0 ? rule : rule.slice(0, colon)).replace(/\s+/g, '').toLowerCase();
 };
 
+type PolicyLists = { forbiddenAlgorithms?: unknown; algorithmSunsetRules?: unknown } | null | undefined;
+
+/** What the other presets write and `preset` does not: the forbidden entries and the sunset rule heads a fill of `preset` takes out. */
+function writtenByOthers(preset: ServerPolicyPreset, others: readonly ServerPolicyPreset[]): { forbidden: Set<string>; sunset: Set<string> } {
+    const own = new Set(preset.forbiddenAlgorithms.map(entryKey));
+    const ownSunset = new Set(preset.sunsetAlgorithms.map(entryKey));
+    const rest = others.filter((o) => o.id !== preset.id);
+    return {
+        forbidden: new Set(rest.flatMap((o) => o.forbiddenAlgorithms.map(entryKey)).filter((k) => !own.has(k))),
+        sunset: new Set(rest.flatMap((o) => o.sunsetAlgorithms.map(entryKey)).filter((k) => !ownSunset.has(k))),
+    };
+}
+
 /**
- * The two lists with a preset filled in. Forbidden Algorithms keeps what it held and gains the
- * preset's entries it did not hold (compared without case). The sunset rules keep every rule the
- * preset does not write and gain the preset's rules with the date; a rule the preset wrote
- * earlier with another date is replaced, so filling in a new date moves it.
+ * The two lists with a preset filled in. Forbidden Algorithms loses the entries only another
+ * preset (`others`) writes, keeps the rest and gains the preset's entries it did not hold
+ * (compared without case). The sunset rules lose the rules only another preset writes, keep every
+ * other rule the preset does not write, and gain the preset's rules with the date; a rule the
+ * preset wrote earlier with another date is replaced, so filling in a new date moves it.
  */
 export function applyPolicyPreset(
-    policy: { forbiddenAlgorithms?: unknown; algorithmSunsetRules?: unknown } | null | undefined, preset: ServerPolicyPreset, sunsetDate: string,
+    policy: PolicyLists, preset: ServerPolicyPreset, sunsetDate: string, others: readonly ServerPolicyPreset[] = [],
 ): { forbiddenAlgorithms: string[]; algorithmSunsetRules: string[] } {
-    const forbidden = listFromValue(policy?.forbiddenAlgorithms);
-    const held = new Set(forbidden.map((a) => a.toLowerCase()));
+    const theirs = writtenByOthers(preset, others);
+    const forbidden = listFromValue(policy?.forbiddenAlgorithms).filter((a) => !theirs.forbidden.has(entryKey(a)));
+    const held = new Set(forbidden.map(entryKey));
     for (const entry of preset.forbiddenAlgorithms) {
-        if (!held.has(entry.toLowerCase())) {
+        if (!held.has(entryKey(entry))) {
             forbidden.push(entry);
-            held.add(entry.toLowerCase());
+            held.add(entryKey(entry));
         }
     }
-    const written = new Set(preset.sunsetAlgorithms.map((a) => a.toLowerCase()));
-    const sunset = listFromValue(policy?.algorithmSunsetRules).filter((rule) => !written.has(sunsetHead(rule)));
+    const written = new Set(preset.sunsetAlgorithms.map(entryKey));
+    const sunset = listFromValue(policy?.algorithmSunsetRules).filter((rule) => !written.has(sunsetHead(rule)) && !theirs.sunset.has(sunsetHead(rule)));
     sunset.push(...preset.sunsetAlgorithms.map((a) => `${a}:${sunsetDate.trim()}`));
     return { forbiddenAlgorithms: forbidden, algorithmSunsetRules: sunset };
+}
+
+/** How many entries of the two lists a fill of `preset` takes out because another preset writes them. */
+export function presetRemovals(policy: PolicyLists, preset: ServerPolicyPreset, others: readonly ServerPolicyPreset[]): number {
+    const theirs = writtenByOthers(preset, others);
+    return listFromValue(policy?.forbiddenAlgorithms).filter((a) => theirs.forbidden.has(entryKey(a))).length
+        + listFromValue(policy?.algorithmSunsetRules).filter((rule) => theirs.sunset.has(sunsetHead(rule))).length;
+}
+
+/** Beside a preset's warning when its fill took entries out: an entry typed by hand is not told apart from the other preset's. */
+export function presetRemovalNote(removed: number): string | null {
+    if (removed <= 0) return null;
+    return `Filling this in took out ${removed} ${removed === 1 ? 'entry' : 'entries'} the other preset writes, from Forbidden Algorithms and the sunset rules. `
+        + 'An entry you typed yourself that is spelled the same was taken out too.';
 }
 
 /** Why a preset cannot be filled in yet, or null when it can: the dated one needs a real YYYY-MM-DD date. */

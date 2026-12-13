@@ -37,7 +37,9 @@ namespace ModularCA.API.Controllers.v1.Auth;
 
 /// <summary>
 /// mTLS client certificate endpoints for enrolling, listing, revoking, and verifying
-/// mTLS credentials used as a multi-factor authentication method.
+/// mTLS credentials. A client certificate is one sign-in factor (<see cref="SignInFactors"/>): it
+/// follows a password, or comes first when an authenticator app or security key follows it. It
+/// never opens a session on its own and never satisfies step-up.
 /// Certificates are signed by a CA configured per-group via <see cref="CaGroupEntity.MtlsSigningCaId"/>.
 /// </summary>
 [ApiController]
@@ -172,6 +174,9 @@ public class MtlsController : ControllerBase
     /// exists but its signing key is currently unavailable (keystore state prevents signing).
     /// A CA in a PQC Only scope issues no sign-in certificate, whose key is always RSA 2048: 400
     /// <c>MCA-POL-002</c> before any key is generated (<see cref="PqcOnlyGuard.EnsureSignInCredentialAsync"/>).
+    /// Step-up with an authenticator app or security key is always required; an account with
+    /// neither is refused with 403 and told to set one up first, since a certificate is never a
+    /// first or only factor to enroll.
     /// </summary>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -182,18 +187,12 @@ public class MtlsController : ControllerBase
         if (userId == null)
             return Unauthorized(new { error = "Authentication required" });
 
-        // Enrolling a new mTLS credential is an MFA-equivalent
-        // action — the resulting PKCS#12 becomes a valid login + step-up factor
-        // for a year. Require step-up gate unless the user has no existing MFA
-        // factor at all (bootstrap), mirroring TOTP `setup`/WebAuthn `register`.
         var hasTotpPrecheck = await _db.TotpSecrets.AnyAsync(t => t.UserId == userId.Value && t.IsVerified);
         var hasWebAuthnPrecheck = await _db.Fido2Credentials.AnyAsync(c => c.UserId == userId.Value);
-        var hasActiveMtlsPrecheck = await _db.MtlsCredentials.Where(await ModularCA.Core.Helpers.MtlsCredentialStatus.UsableAsync(_db, DateTime.UtcNow)).AnyAsync(c => c.UserId == userId.Value);
-        if (hasTotpPrecheck || hasWebAuthnPrecheck || hasActiveMtlsPrecheck)
-        {
-            if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.MtlsEnroll))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
-        }
+        if (!hasTotpPrecheck && !hasWebAuthnPrecheck)
+            return StatusCode(403, new { error = "Set up an authenticator app or security key first. Enrolling a client certificate needs step-up verification with one of them." });
+        if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.MtlsEnroll))
+            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
         var user = await _db.Users.FindAsync(userId.Value);
         if (user == null)
@@ -505,7 +504,9 @@ public class MtlsController : ControllerBase
     /// holder left to sign out. A certificate already revoked or on hold is left as it is, as
     /// before; one revoked by another path between the check and the call is not an error, and
     /// neither is one deleted in between: there is nothing left to revoke, and the credential
-    /// itself is already revoked.
+    /// itself is already revoked. The certificate's revocation follows from the credential's,
+    /// which is already committed, so its fact takes the queue
+    /// (<see cref="RevocationJournaling.Queued"/>) rather than refusing after the fact.
     /// </summary>
     /// <param name="certificateId">The credential's certificate.</param>
     /// <param name="credentialId">The credential that was revoked.</param>
@@ -517,7 +518,8 @@ public class MtlsController : ControllerBase
 
         try
         {
-            await _revocation.RevokeCertificateAsync(certificateId, null, RevocationReason.Superseded);
+            await _revocation.RevokeCertificateAsync(certificateId, null, RevocationReason.Superseded, null,
+                new RevocationActor(null, "system"), RevocationJournaling.Queued);
         }
         catch (ModularCA.Shared.Errors.ResourceNotFoundException)
         {
@@ -542,7 +544,13 @@ public class MtlsController : ControllerBase
 
     /// <summary>
     /// Verifies mTLS during the login MFA flow. Reads the client certificate from the TLS connection,
-    /// validates it against the user's stored mTLS credentials, and issues a full JWT on success.
+    /// validates it against the user's stored mTLS credentials, and issues the session on success,
+    /// recorded as opened by a password and a certificate. Where
+    /// <see cref="SignInFactors.CertificateMayFollowPassword"/> does not allow the certificate (an
+    /// enforced group, or a system-group member with an authenticator app or security key) it is
+    /// refused with 403. <c>mfa_setup_required</c> comes from <see cref="SignInFactors.SetupRequired"/>,
+    /// as at every sign-in and refresh, so a system-group member without an authenticator app or
+    /// security key gets a session confined to enrolling one.
     /// Accepts the temporary MFA token from the login endpoint (no JWT required), consumed once,
     /// also against concurrent requests on other nodes (<see cref="PendingMfaToken.ConsumeAsync"/>);
     /// a token minted by a certificate login is refused, since one certificate is not two factors.
@@ -609,31 +617,14 @@ public class MtlsController : ControllerBase
             requireRevocationCheck: (await _securityPolicy.GetAsync()).RequireMtlsOcspCheck);
         if (!chainOk)
         {
-            // Increment failed-login counter for the identified user.
-            await _db.Users
-                .Where(u => u.Id == user.Id)
-                .ExecuteUpdateAsync(s => s.SetProperty(u => u.FailedLoginAttempts, u => u.FailedLoginAttempts + 1));
-            await _db.Entry(user).ReloadAsync();
-            var maxAttempts = (await _securityPolicy.GetAsync()).MaxFailedLoginAttempts;
-            var lockoutMinutes = (await _securityPolicy.GetAsync()).LockoutMinutes;
-            // Sets the lock on the entity when the threshold is reached, and says whether this
-            // attempt caused it.
-            var causedLock = await ModularCA.Core.Helpers.AccountLockout.LockAtThresholdAsync(_db, user, maxAttempts, lockoutMinutes, DateTime.UtcNow);
-            _db.Users.Update(user);
-            await _db.SaveChangesAsync();
-
             var failedFrom = HttpContext.Connection.RemoteIpAddress?.ToString();
+            await SignInFailures.CountAsync(_db, user, _securityPolicy, _notifications, "client certificate", failedFrom);
             await _audit.LogAsync(
                 Shared.Enums.AuditActionType.UserLoginFailed,
                 user.Id, user.Username,
                 sourceIp: failedFrom, success: false,
                 details: new { reason = "cert_chain_validation_failed", thumbprint, signingCaId = credential.SigningCaId },
                 errorMessage: "LoginFailed");
-            // The same account-locked notification a lockout at password sign-in sends, once per
-            // lockout.
-            if (causedLock)
-                await _notifications.NotifyAccountLockedAsync(user.Username,
-                    ModularCA.Core.Helpers.AccountLockout.NotificationReason(lockoutMinutes, user.FailedLoginAttempts, "client certificate", failedFrom));
             return Unauthorized(new { error = "Client certificate failed chain validation" });
         }
 
@@ -668,32 +659,17 @@ public class MtlsController : ControllerBase
             return StatusCode(403, new { error = AccountStateGate.ClientMessage });
         }
 
-        var groups = await _db.CaGroupMembers
-            .Where(gm => gm.UserId == user.Id)
-            .Include(gm => gm.Group)
-            .Select(gm => gm.Group)
-            .ToListAsync();
-        // mTLS is the only factor here. For a member of a system group that is not enough:
-        // Login computes the same flag and MfaEnrollmentMiddleware confines a token that
-        // carries it to enrollment until a second factor exists. These certificate-primary
-        // paths minted an unrestricted token instead, so an admin whose only factor was a
-        // .p12 had full API access on one possession factor, and a restricted admin could
-        // enroll a .p12 and certificate-login around the restriction.
-        var mfaSetupRequired = groups.Any(g => g.IsSystemGroup);
-        var mfaEnforcedForGroup = _config.WebAuthn.EnforceForGroups.Count > 0
-            && groups.Any(g => _config.WebAuthn.EnforceForGroups.Contains(g.TemplateName ?? "Custom", StringComparer.OrdinalIgnoreCase));
-        if (mfaEnforcedForGroup)
+        var standing = await CertificateAfterPasswordAsync(user.Id);
+        if (!standing.Allowed)
         {
-            return StatusCode(403, new
-            {
-                error = "Multi-factor authentication is required for your group. Sign in with your password to enroll a second factor.",
-                requiresMfaEnrollment = true
-            });
+            await AuditCertificateNotAcceptedAsync(user, "mtls-verify");
+            return StatusCode(403, new { error = CertificateNotAcceptedMessage });
         }
+        var factors = SignInFactors.Of(SignInFactors.Password, SignInFactors.Certificate);
         var defaultBadge = await GetDefaultBadgeAsync(user.Id);
-        var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired: mfaSetupRequired, badge: defaultBadge);
+        var (Token, ExpiresAt) = _jwt.GenerateToken(user, standing.Groups, sourceIp, mfaSetupRequired: standing.SetupRequired, badge: defaultBadge, factors: factors);
         var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
-        var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash, await GetDpopJktAsync());
+        var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash, await GetDpopJktAsync(), factors: factors);
         refreshToken.AccessBadgeId = defaultBadge?.Id;
         // Plaintext is returned to the client; DB stores the hash.
         var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
@@ -737,7 +713,8 @@ public class MtlsController : ControllerBase
         {
             Token = Token,
             ExpiresAt = ExpiresAt,
-            RefreshToken = refreshPlaintext
+            RefreshToken = refreshPlaintext,
+            MfaSetupRequired = standing.SetupRequired ? true : null
         });
     }
 
@@ -776,6 +753,86 @@ public class MtlsController : ControllerBase
     }
 
     /// <summary>
+    /// Cookie that ties a redirect sign-in's one-time code to the browser that started the flow
+    /// (<see cref="SetFlowBinding"/>). HttpOnly, Secure and SameSite=Strict like the other auth
+    /// cookies, scoped like <see cref="MfaHandoffCookie"/> so both hosts read it.
+    /// </summary>
+    private const string FlowBindingCookie = "MtlsFlowBinding";
+
+    /// <summary>How long a redirect sign-in may take from its start to the code exchange.</summary>
+    private static readonly TimeSpan FlowBindingLifetime = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long an exchanged code's claim is remembered; longer than the code lives.</summary>
+    private static readonly TimeSpan ExchangeClaimLifetime = TimeSpan.FromMinutes(2);
+
+    /// <summary>The answer when a certificate may not follow the password (<see cref="SignInFactors.CertificateMayFollowPassword"/>).</summary>
+    private const string CertificateNotAcceptedMessage =
+        "A client certificate cannot finish this sign-in. Use your authenticator app or security key.";
+
+    /// <summary>
+    /// What a certificate after a password means for <paramref name="userId"/>: whether it is
+    /// allowed (<see cref="SignInFactors.CertificateMayFollowPassword"/>), the groups for the token,
+    /// and whether the session is confined to enrollment (<see cref="SignInFactors.SetupRequired"/>).
+    /// A security key counts only while WebAuthn is on.
+    /// </summary>
+    private async Task<(bool Allowed, bool SetupRequired, List<CaGroupEntity> Groups)> CertificateAfterPasswordAsync(Guid userId)
+    {
+        var groups = await _db.CaGroupMembers
+            .Where(gm => gm.UserId == userId)
+            .Include(gm => gm.Group)
+            .Select(gm => gm.Group)
+            .ToListAsync();
+        var hasTotp = await _db.TotpSecrets.AnyAsync(t => t.UserId == userId && t.IsVerified);
+        var hasWebAuthn = _config.WebAuthn.Enabled && await _db.Fido2Credentials.AnyAsync(c => c.UserId == userId);
+        var systemGroupMember = groups.Any(g => g.IsSystemGroup);
+        var allowed = SignInFactors.CertificateMayFollowPassword(
+            systemGroupMember, SignInFactors.IsMfaEnforced(_config.WebAuthn.EnforceForGroups, groups), hasTotp, hasWebAuthn);
+        return (allowed, SignInFactors.SetupRequired(systemGroupMember, hasTotp, hasWebAuthn, hasCertificate: true), groups);
+    }
+
+    /// <summary>Audits a certificate refused as the second factor after a password.</summary>
+    private Task AuditCertificateNotAcceptedAsync(UserEntity user, string flow)
+        => _audit.LogAsync(
+            Shared.Enums.AuditActionType.UserLoginFailed,
+            user.Id, user.Username,
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
+            details: new { reason = "certificate_not_accepted_as_second_factor", Flow = flow },
+            errorMessage: "LoginFailed");
+
+    /// <summary>The cookie options for <see cref="FlowBindingCookie"/>, for setting and deleting it.</summary>
+    private Microsoft.AspNetCore.Http.CookieOptions FlowBindingCookieOptions() => new()
+    {
+        HttpOnly = true,
+        Secure = true,
+        SameSite = Microsoft.AspNetCore.Http.SameSiteMode.Strict,
+        Domain = ComputeHandoffCookieDomain(),
+        Path = "/",
+        MaxAge = FlowBindingLifetime,
+    };
+
+    /// <summary>
+    /// Sets a new <see cref="FlowBindingCookie"/> on this response and returns the hash of its
+    /// value, which the one-time code is stored with. Only the browser that receives the cookie can
+    /// exchange the code (<see cref="ExchangeCode"/>), so a code handed to another browser in a
+    /// link signs nobody in there.
+    /// </summary>
+    private string SetFlowBinding()
+    {
+        var value = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        Response.Cookies.Append(FlowBindingCookie, value, FlowBindingCookieOptions());
+        return HashFlowBinding(value);
+    }
+
+    /// <summary>The stored form of a flow-binding value.</summary>
+    private static string HashFlowBinding(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    /// <summary>Stores a one-time code's payload for 30 seconds, with the hash of the flow binding it belongs to.</summary>
+    private Task StoreCodeAsync(string code, string bindingHash, object payload)
+        => _cache.SetStringAsync($"mtls-code:{code}",
+            JsonSerializer.Serialize(new { Binding = bindingHash, Payload = payload }),
+            new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30) });
+
+    /// <summary>
     /// Sets a short-lived, HttpOnly, Secure cookie carrying the MFA token, scoped to the
     /// shared parent of the main and mTLS subdomains so the subsequent navigation to the
     /// mTLS subdomain's <see cref="VerifyRedirect"/> can read it. Operators call this from
@@ -783,7 +840,8 @@ public class MtlsController : ControllerBase
     /// cookie and returns 200; the UI then does <c>window.location.href = subdomain URL</c>
     /// without any query parameter. Validates the MFA token exists in cache (without
     /// consuming it — <see cref="VerifyRedirect"/> does the consume), and refuses one minted by a
-    /// certificate login.
+    /// certificate login. This is where the flow starts, so it also sets the
+    /// <see cref="FlowBindingCookie"/> the one-time code will be bound to.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("prepare-redirect")]
@@ -814,6 +872,7 @@ public class MtlsController : ControllerBase
             Path = "/",
             MaxAge = cookieMaxAge,
         });
+        SetFlowBinding();
 
         return Ok(new { ok = true });
     }
@@ -824,7 +883,13 @@ public class MtlsController : ControllerBase
     /// to navigate here directly, triggering a fresh TLS handshake and the certificate picker.
     /// On success, redirects back to the admin UI with a one-time auth code in the query; the
     /// session is bound to a DPoP key when that code is exchanged (<see cref="ExchangeCode"/>).
-    /// A credential whose certificate is revoked or on hold is refused and audited.
+    /// The code is bound to the <see cref="FlowBindingCookie"/> <see cref="PrepareRedirect"/> set,
+    /// and a request without that cookie is sent back with <c>error=browser_mismatch</c>.
+    /// A credential whose certificate is revoked or on hold is refused and audited; a certificate
+    /// that fails chain validation counts as a failed attempt and can lock the account, as at
+    /// <see cref="Verify"/>. The certificate must be allowed after a password
+    /// (<see cref="SignInFactors.CertificateMayFollowPassword"/>, else <c>error=certificate_not_accepted</c>),
+    /// and the session carries <c>mfa_setup_required</c> as <see cref="Verify"/> computes it.
     /// <para>
     /// Reads the MFA token only from the <see cref="MfaHandoffCookie"/> cookie set by
     /// <see cref="PrepareRedirect"/>; there is no query-string form. The cookie keeps the token
@@ -849,6 +914,7 @@ public class MtlsController : ControllerBase
         // and undid it: the SPA never sent the query form, but anyone holding a token from a
         // log line could.
         var mfaToken = Request.Cookies[MfaHandoffCookie];
+        var binding = Request.Cookies[FlowBindingCookie];
 
         // Always clear the handoff cookie on the way through so a refresh of this URL
         // doesn't accidentally re-attempt with a stale token.
@@ -874,6 +940,8 @@ public class MtlsController : ControllerBase
 
         if (string.IsNullOrWhiteSpace(mfaToken))
             return Redirect($"{mainOrigin}/login?error=mfa_token_missing");
+        if (string.IsNullOrWhiteSpace(binding))
+            return Redirect($"{mainOrigin}/login?error=browser_mismatch");
 
         var pending = await PendingMfaToken.ConsumeAsync(_cache, _replayGuard, mfaToken);
         if (pending is not { } pendingEntry)
@@ -903,15 +971,21 @@ public class MtlsController : ControllerBase
             return Redirect($"{mainOrigin}/login?error=cert_revoked");
         }
 
+        var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
+
         // Full chain validation against the enrolled signing CA.
         var chainOkRedirect = await MtlsChainValidator.ValidateAgainstCredentialCaAsync(
             _db, credential.SigningCaId, clientCert,
             requireRevocationCheck: (await _securityPolicy.GetAsync()).RequireMtlsOcspCheck);
         if (!chainOkRedirect)
         {
-            // Apply the failed-login counter for cert chain failures too.
-            await _db.Users.Where(u => u.Id == user.Id)
-                .ExecuteUpdateAsync(s => s.SetProperty(u => u.FailedLoginAttempts, u => u.FailedLoginAttempts + 1));
+            await SignInFailures.CountAsync(_db, user, _securityPolicy, _notifications, "client certificate", sourceIp);
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp, success: false,
+                details: new { reason = "cert_chain_validation_failed", Flow = "mtls-verify-redirect", thumbprint, signingCaId = credential.SigningCaId },
+                errorMessage: "LoginFailed");
             return Redirect($"{mainOrigin}/login?error=cert_chain_invalid");
         }
 
@@ -921,10 +995,9 @@ public class MtlsController : ControllerBase
             user.Id, user.Username,
             targetEntityType: "MtlsCredential",
             targetEntityId: credential.Id.ToString(),
-            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            sourceIp: sourceIp,
             details: new { Thumbprint = thumbprint, SigningCaId = credential.SigningCaId, SerialNumber = credential.SerialNumber, Flow = "verify-redirect" });
 
-        var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
         // Re-check account state at issuance. The gate ran when the MFA token was minted, but
         // that was up to MfaSessionTtlSeconds ago (clamped to 900s) — long enough for an
         // administrator to disable or lock the account while its owner is part-way through MFA.
@@ -939,32 +1012,17 @@ public class MtlsController : ControllerBase
             return Redirect($"{mainOrigin}/login?error=account_locked");
         }
 
-        var groups = await _db.CaGroupMembers
-            .Where(gm => gm.UserId == user.Id)
-            .Include(gm => gm.Group)
-            .Select(gm => gm.Group)
-            .ToListAsync();
-        // mTLS is the only factor here. For a member of a system group that is not enough:
-        // Login computes the same flag and MfaEnrollmentMiddleware confines a token that
-        // carries it to enrollment until a second factor exists. These certificate-primary
-        // paths minted an unrestricted token instead, so an admin whose only factor was a
-        // .p12 had full API access on one possession factor, and a restricted admin could
-        // enroll a .p12 and certificate-login around the restriction.
-        var mfaSetupRequired = groups.Any(g => g.IsSystemGroup);
-        var mfaEnforcedForGroup = _config.WebAuthn.EnforceForGroups.Count > 0
-            && groups.Any(g => _config.WebAuthn.EnforceForGroups.Contains(g.TemplateName ?? "Custom", StringComparer.OrdinalIgnoreCase));
-        if (mfaEnforcedForGroup)
+        var standing = await CertificateAfterPasswordAsync(user.Id);
+        if (!standing.Allowed)
         {
-            return StatusCode(403, new
-            {
-                error = "Multi-factor authentication is required for your group. Sign in with your password to enroll a second factor.",
-                requiresMfaEnrollment = true
-            });
+            await AuditCertificateNotAcceptedAsync(user, "mtls-verify-redirect");
+            return Redirect($"{mainOrigin}/login?error=certificate_not_accepted");
         }
+        var factors = SignInFactors.Of(SignInFactors.Password, SignInFactors.Certificate);
         var defaultBadge = await GetDefaultBadgeAsync(user.Id);
-        var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired: mfaSetupRequired, badge: defaultBadge);
+        var (Token, ExpiresAt) = _jwt.GenerateToken(user, standing.Groups, sourceIp, mfaSetupRequired: standing.SetupRequired, badge: defaultBadge, factors: factors);
         var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
-        var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash);
+        var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash, factors: factors);
         refreshToken.AccessBadgeId = defaultBadge?.Id;
         var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
 
@@ -1005,20 +1063,21 @@ public class MtlsController : ControllerBase
 
         // Generate one-time authorization code instead of putting tokens in URL fragment
         var authCode = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        await _cache.SetStringAsync($"mtls-code:{authCode}",
-            JsonSerializer.Serialize(new { Token, ExpiresAt = ExpiresAt.ToString("O"), RefreshToken = refreshPlaintext }),
-            new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30) });
+        await StoreCodeAsync(authCode, HashFlowBinding(binding),
+            new { Token, ExpiresAt = ExpiresAt.ToString("O"), RefreshToken = refreshPlaintext, MfaSetupRequired = standing.SetupRequired });
         return Redirect($"{mainOrigin}/mfa-callback?code={authCode}");
     }
 
     /// <summary>
-    /// Primary mTLS login endpoint. Reads the client certificate from the TLS connection,
-    /// looks up the thumbprint in MtlsCredentials, finds the user, and either issues a full
-    /// JWT (if no other MFA methods) or redirects to MFA verification with a pending-MFA token
-    /// recorded as certificate-first. A credential whose certificate is revoked or on hold is
-    /// refused and audited. Tokens leave through a one-time code whose exchange
-    /// (<see cref="ExchangeCode"/>) binds the session to a DPoP key. The session wears the user's
-    /// default access badge when they have one.
+    /// Certificate-first login by browser navigation. Reads the client certificate from the TLS
+    /// connection and looks up the thumbprint in MtlsCredentials. A certificate never signs in on
+    /// its own (<see cref="SignInFactors"/>): when the account has an authenticator app or security
+    /// key, the browser is sent back with a one-time code for a pending-MFA token recorded as
+    /// certificate-first; otherwise it is sent to <c>/login?error=certificate_needs_second_factor</c>
+    /// and the refusal is audited. The code is bound to a <see cref="FlowBindingCookie"/> set on this
+    /// response (<see cref="ExchangeCode"/>). A credential whose certificate is revoked or on hold is
+    /// refused and audited; a certificate that fails chain validation counts as a failed attempt and
+    /// can lock the account, which sends the account-locked notification.
     /// </summary>
     [HttpGet("login-redirect")]
     [AllowAnonymous]
@@ -1047,20 +1106,27 @@ public class MtlsController : ControllerBase
             return Redirect($"{mainOrigin}/login?error=cert_revoked");
         }
 
+        var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
+
         // Validate chain against the enrolled signing CA.
         var chainOkLogin = await MtlsChainValidator.ValidateAgainstCredentialCaAsync(
             _db, credential.SigningCaId, clientCert,
             requireRevocationCheck: (await _securityPolicy.GetAsync()).RequireMtlsOcspCheck);
         if (!chainOkLogin)
         {
-            await _db.Users.Where(u => u.Id == user.Id)
-                .ExecuteUpdateAsync(s => s.SetProperty(u => u.FailedLoginAttempts, u => u.FailedLoginAttempts + 1));
+            await SignInFailures.CountAsync(_db, user, _securityPolicy, _notifications, "client certificate", sourceIp);
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp, success: false,
+                details: new { reason = "cert_chain_validation_failed", Flow = "login-redirect", thumbprint, signingCaId = credential.SigningCaId },
+                errorMessage: "LoginFailed");
             return Redirect($"{mainOrigin}/login?error=cert_chain_invalid");
         }
 
         // Account-state gate. This is a PRIMARY login path — nothing ran AuthController.Login
         // first — so without this a disabled or locked user holding a valid mTLS credential
-        // logged in normally, and the code below then cleared their lockout as a side effect.
+        // logged in normally.
         //
         // Placed AFTER chain validation so the outcome cannot be used to enumerate account
         // state: a caller who cannot present a certificate chaining to the enrolled CA is turned
@@ -1070,126 +1136,51 @@ public class MtlsController : ControllerBase
             await _audit.LogAsync(
                 Shared.Enums.AuditActionType.UserLoginFailed,
                 user.Id, user.Username,
-                sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
+                sourceIp: sourceIp,
                 details: new { Reason = blockedReason, Flow = "login-redirect", Thumbprint = thumbprint },
                 success: false);
             return Redirect($"{mainOrigin}/login?error=account_locked");
         }
 
-        // Check if user has other MFA methods (TOTP or WebAuthn)
         var hasTotp = await _db.TotpSecrets.AnyAsync(t => t.UserId == user.Id && t.IsVerified);
-        var hasWebAuthn = await _db.Fido2Credentials.AnyAsync(c => c.UserId == user.Id);
-
-        if (hasTotp || hasWebAuthn)
+        var hasWebAuthn = _config.WebAuthn.Enabled && await _db.Fido2Credentials.AnyAsync(c => c.UserId == user.Id);
+        if (!hasTotp && !hasWebAuthn)
         {
-            // User has additional MFA methods — issue temporary MFA token and redirect to MFA verify.
-            // TTL driven by SecurityPolicyEntity.MfaSessionTtlSeconds (DB-backed).
-            var mfaToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-            var mfaSessionTtl = Math.Clamp((await _securityPolicy.GetAsync()).MfaSessionTtlSeconds, 60, 900);
-            await PendingMfaToken.StoreAsync(_cache, mfaToken, user.Id,
-                PendingMfaToken.Certificate, TimeSpan.FromSeconds(mfaSessionTtl));
-
-            // Handed back through a one-time code, exactly as the full-login branch below hands
-            // back its tokens. This used to redirect to /admin/mfa-verify?mfaToken=..., which put
-            // the MFA session secret in browser history, proxy logs and same-origin referers, and
-            // the page it landed on reads only navigation state, so the flow also did not work.
-            var mfaMethods = new List<string>();
-            if (hasTotp) mfaMethods.Add("totp");
-            if (hasWebAuthn) mfaMethods.Add("webauthn");
-            var mfaAuthCode = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            await _cache.SetStringAsync($"mtls-code:{mfaAuthCode}",
-                JsonSerializer.Serialize(new { RequiresMfa = true, MfaToken = mfaToken, AvailableMethods = mfaMethods }),
-                new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30) });
-            return Redirect($"{mainOrigin}/mfa-callback?code={mfaAuthCode}");
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp, success: false,
+                details: new { reason = "certificate_without_second_factor", Flow = "login-redirect", thumbprint },
+                errorMessage: "LoginFailed");
+            return Redirect($"{mainOrigin}/login?error=certificate_needs_second_factor");
         }
 
-        // No other MFA — mTLS is the sole factor. Issue full JWT.
-        var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
-        var groups = await _db.CaGroupMembers
-            .Where(gm => gm.UserId == user.Id)
-            .Include(gm => gm.Group)
-            .Select(gm => gm.Group)
-            .ToListAsync();
-        // mTLS is the only factor here. For a member of a system group that is not enough:
-        // Login computes the same flag and MfaEnrollmentMiddleware confines a token that
-        // carries it to enrollment until a second factor exists. These certificate-primary
-        // paths minted an unrestricted token instead, so an admin whose only factor was a
-        // .p12 had full API access on one possession factor, and a restricted admin could
-        // enroll a .p12 and certificate-login around the restriction.
-        var mfaSetupRequired = groups.Any(g => g.IsSystemGroup);
-        var mfaEnforcedForGroup = _config.WebAuthn.EnforceForGroups.Count > 0
-            && groups.Any(g => _config.WebAuthn.EnforceForGroups.Contains(g.TemplateName ?? "Custom", StringComparer.OrdinalIgnoreCase));
-        if (mfaEnforcedForGroup)
-        {
-            return StatusCode(403, new
-            {
-                error = "Multi-factor authentication is required for your group. Sign in with your password to enroll a second factor.",
-                requiresMfaEnrollment = true
-            });
-        }
-        var defaultBadge = await GetDefaultBadgeAsync(user.Id);
-        var (Token, ExpiresAt) = _jwt.GenerateToken(user, groups, sourceIp, mfaSetupRequired: mfaSetupRequired, badge: defaultBadge);
-        var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
-        var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash);
-        refreshToken.AccessBadgeId = defaultBadge?.Id;
-        var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
+        // TTL driven by SecurityPolicyEntity.MfaSessionTtlSeconds (DB-backed).
+        var mfaToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var mfaSessionTtl = Math.Clamp((await _securityPolicy.GetAsync()).MfaSessionTtlSeconds, 60, 900);
+        await PendingMfaToken.StoreAsync(_cache, mfaToken, user.Id,
+            PendingMfaToken.Certificate, TimeSpan.FromSeconds(mfaSessionTtl));
 
-        user.LastLoginAt = DateTime.UtcNow;
-        user.FailedLoginAttempts = 0;
-        user.LockoutEndUtc = null;
-
-        _db.RefreshTokens.Add(refreshToken);
-        _db.Users.Update(user);
-        await _db.SaveChangesAsync();
-
-        // Enforce concurrent session limit
-        if ((await _securityPolicy.GetAsync()).MaxConcurrentSessions > 0)
-        {
-            var activeTokens = await _db.RefreshTokens
-                .Where(t => t.UserId == user.Id && !t.IsRevoked && t.ExpiresAt > DateTime.UtcNow)
-                .OrderByDescending(t => t.CreatedAt)
-                .ToListAsync();
-
-            if (activeTokens.Count > (await _securityPolicy.GetAsync()).MaxConcurrentSessions)
-            {
-                var tokensToRevoke = activeTokens.Skip((await _securityPolicy.GetAsync()).MaxConcurrentSessions);
-                foreach (var old in tokensToRevoke)
-                {
-                    old.IsRevoked = true;
-                    old.RevokedAt = DateTime.UtcNow;
-                }
-                await _db.SaveChangesAsync();
-            }
-        }
-
-        MetricsService.AuthMfaVerificationsTotal.WithLabels("mtls").Inc();
-        // Dedicated MfaMtlsVerified emission (see /verify).
-        await _audit.LogAsync(
-            Shared.Enums.AuditActionType.MfaMtlsVerified,
-            user.Id, user.Username,
-            targetEntityType: "MtlsCredential",
-            targetEntityId: credential.Id.ToString(),
-            sourceIp: sourceIp,
-            details: new { Thumbprint = thumbprint, SigningCaId = credential.SigningCaId, SerialNumber = credential.SerialNumber, Flow = "login-redirect" });
-        await _audit.LogAsync(
-            Shared.Enums.AuditActionType.UserLogin,
-            user.Id,
-            user.Username,
-            sourceIp: sourceIp,
-            details: new { TwoFactor = "mTLS-LoginRedirect", Thumbprint = thumbprint });
-
-        // Generate one-time authorization code instead of putting tokens in URL fragment
-        var authCode = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        await _cache.SetStringAsync($"mtls-code:{authCode}",
-            JsonSerializer.Serialize(new { Token, ExpiresAt = ExpiresAt.ToString("O"), RefreshToken = refreshPlaintext }),
-            new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30) });
-        return Redirect($"{mainOrigin}/mfa-callback?code={authCode}");
+        // Handed back through a one-time code, never in the URL: a query parameter put the MFA
+        // session secret in browser history, proxy logs and same-origin referers.
+        var mfaMethods = new List<string>();
+        if (hasTotp) mfaMethods.Add("totp");
+        if (hasWebAuthn) mfaMethods.Add("webauthn");
+        var mfaAuthCode = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        await StoreCodeAsync(mfaAuthCode, SetFlowBinding(),
+            new { RequiresMfa = true, MfaToken = mfaToken, AvailableMethods = mfaMethods });
+        return Redirect($"{mainOrigin}/mfa-callback?code={mfaAuthCode}");
     }
 
     /// <summary>
     /// Exchanges a one-time authorization code (issued by verify-redirect or login-redirect)
-    /// for the associated JWT tokens. The code is single-use and expires after 30 seconds.
-    /// A valid DPoP proof on this request binds the session's refresh token to the proving key.
+    /// for what it carries: the session tokens of a password-and-certificate sign-in (with
+    /// <c>mfaSetupRequired</c> when the session is confined to enrollment), or the pending-MFA
+    /// token of a certificate-first one. The code expires after 30 seconds and is claimed through
+    /// <see cref="ModularCA.Auth.Services.IReplayGuard"/>, so of concurrent exchanges exactly one
+    /// gets it. It must come from the browser that holds the <see cref="FlowBindingCookie"/> it was
+    /// bound to; any other request is refused with 401 and the code is spent. A valid DPoP proof on
+    /// this request binds the session's refresh token to the proving key.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("exchange")]
@@ -1200,18 +1191,37 @@ public class MtlsController : ControllerBase
         if (string.IsNullOrWhiteSpace(request.Code) || request.Code.Length != 64)
             return Unauthorized(new { error = "Invalid or expired authorization code" });
 
-        var cached = await _cache.GetStringAsync($"mtls-code:{request.Code}");
-        // Single-use: remove immediately after reading regardless of validity (Finding 4)
-        await _cache.RemoveAsync($"mtls-code:{request.Code}");
+        var key = $"mtls-code:{request.Code}";
+        var cached = await _cache.GetStringAsync(key);
         if (string.IsNullOrEmpty(cached))
             return Unauthorized(new { error = "Invalid or expired authorization code" });
+        if (!await _replayGuard.TryClaimAsync($"mtls-code:used:{request.Code}", ExchangeClaimLifetime, HttpContext.RequestAborted))
+            return Unauthorized(new { error = "Invalid or expired authorization code" });
+        await _cache.RemoveAsync(key);
+
+        var binding = Request.Cookies[FlowBindingCookie];
+        if (binding != null)
+            Response.Cookies.Delete(FlowBindingCookie, FlowBindingCookieOptions());
 
         try
         {
-            var data = JsonSerializer.Deserialize<JsonElement>(cached);
+            var envelope = JsonSerializer.Deserialize<JsonElement>(cached);
+            var boundTo = envelope.TryGetProperty("Binding", out var b) ? b.GetString() : null;
+            if (string.IsNullOrEmpty(binding) || string.IsNullOrEmpty(boundTo)
+                || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(HashFlowBinding(binding)), Encoding.ASCII.GetBytes(boundTo)))
+            {
+                await _audit.LogAsync(
+                    Shared.Enums.AuditActionType.UserLoginFailed,
+                    null, null,
+                    sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
+                    details: new { reason = "mtls_code_from_another_browser" },
+                    errorMessage: "LoginFailed");
+                return Unauthorized(new { error = "Invalid or expired authorization code" });
+            }
+            var data = envelope.GetProperty("Payload");
 
-            // A certificate that identified a user who also has TOTP or WebAuthn does not get
-            // tokens here; it gets the MFA session to finish on the main origin.
+            // A certificate-first sign-in does not get tokens here; it gets the MFA session to
+            // finish on the main origin.
             if (data.TryGetProperty("RequiresMfa", out var requiresMfa) && requiresMfa.GetBoolean())
             {
                 var methods = data.GetProperty("AvailableMethods").EnumerateArray()
@@ -1229,15 +1239,17 @@ public class MtlsController : ControllerBase
 
             var refreshPlaintext = data.GetProperty("RefreshToken").GetString();
             await BindRefreshTokenToProofAsync(refreshPlaintext);
+            var setupRequired = data.TryGetProperty("MfaSetupRequired", out var setup) && setup.ValueKind == JsonValueKind.True;
 
             return Ok(new
             {
                 token = data.GetProperty("Token").GetString(),
                 expiresAt = data.GetProperty("ExpiresAt").GetString(),
-                refreshToken = refreshPlaintext
+                refreshToken = refreshPlaintext,
+                mfaSetupRequired = setupRequired ? true : (bool?)null
             });
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {
             return Unauthorized(new { error = "Invalid or expired authorization code" });
         }

@@ -12,17 +12,21 @@ import { Capabilities, StepUpOps } from '@shared/generated';
 import { apiBlob, apiGet, apiPostWithMfa, apiPutWithMfa } from '../api/client';
 import { useStepUp } from './StepUpMfaContext';
 import { useAuth } from '../context/AuthContext';
+import { can as canOn, canAtSpace } from '../authz';
 import ConfirmModal from './ConfirmModal';
 import CaCrossCertificatesPanel from './CaCrossCertificatesPanel';
+import CaKeyOutcomeNotice from './CaKeyOutcomeNotice';
 import { advisoryBox } from '../pages/caLifecycle';
 import { isHighComputeSlhDsa } from '@shared/slhDsa';
 import { isHighComputeComposite } from '@shared/compositeMlDsa';
 import { hasKeySize, keyAlgorithmHints, requestedKeySize } from '../pages/caKeyChoice';
+import { isRootCa } from '../pages/caRenewal';
 import {
     RECERTIFY_NOTICE, RETIRE_KEY_WARNING, ROOT_LINKS_NOTICE, ROOT_REKEY_WARNING, SYSTEM_KEY_REKEY_WARNING, admitsSystemKey, advisoriesToAcknowledge, allLinks,
-    canRetire, finalCrlSummary, generationBadge, isSystemSigningCa, linkBadge, linkFileName, linkKindLabel, linkYearsProblem, rekeyActions, rekeyAlgorithmGroups,
-    rekeyAlgorithmUnder, rekeyYearsProblem, retirementCounts, systemKeyMoveNotice, systemKeyMovePending,
-    type CaKeyGenerationRow, type CaLinkRow, type RekeyAdvisory, type RetirementPlan,
+    caKeyOutcome, canRetire, finalCrlSummary, generationBadge, isSystemSigningCa, linkBadge, linkFileName, linkKindLabel, linkYearsProblem, recertifyRefusal,
+    rekeyActions, rekeyAlgorithmGroups, rekeyAlgorithmUnder, rekeyKeySize, rekeyKeySizeDefault, rekeyKeySizes, rekeyRefusal, rekeyYearsProblem, retirementCounts,
+    systemKeyMoveNotice, systemKeyMovePending, OLD_CHAINS_ACKNOWLEDGE, oldChainsWarning, retireDisabled, retireRequestBody, retirementValidBelow,
+    type CaKeyGenerationRow, type CaKeyOutcome, type CaLinkRow, type RekeyAdvisory, type RetirementPlan,
 } from '../pages/caKeys';
 
 function day(value: string | null | undefined): string {
@@ -53,21 +57,29 @@ type Pending = { kind: 'activate' | 'abort' | 'reconcile' | 'recertify' } | { ki
 /// the rollover bundle, its cross-certificates with other roots (CaCrossCertificatesPanel), and
 /// the subordinate CAs left to re-certify; for an intermediate it offers re-certification by the
 /// parent's new key. With `pqcOnly` (the CA's scope is in PQC Only mode) the new-key selector
-/// offers post-quantum algorithms only.
+/// offers post-quantum algorithms only. The controls follow the server's rights: a system
+/// administrator for a root or an instance CA, ca.manage across the space for an intermediate;
+/// a manager of the CA the server would refuse is told why. What an action answered (a ceremony
+/// opened, a report) stays shown while the page reloads around the panel.
 /// </summary>
 const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean }> = ({ ca, onChanged, pqcOnly = false }) => {
     const { requireStepUp } = useStepUp();
-    const { can } = useAuth();
-    const isRoot = !ca.parentCaId;
+    const { can, capabilities } = useAuth();
+    const isRoot = isRootCa(ca);
     const systemCa = isSystemSigningCa(ca);
     const withLinks = isRoot && !systemCa;
-    const mayManage = can(Capabilities.CaManage, ca.id);
+    const isSystemAdmin = can(Capabilities.SystemManage);
+    const managesCa = can(Capabilities.CaManage, ca.id);
+    const refusal = rekeyRefusal(ca, isSystemAdmin, !!ca.spaceId && canAtSpace(capabilities, Capabilities.CaManage, ca.spaceId));
+    const mayManage = managesCa && !refusal;
+    const mayRecertify = managesCa && !recertifyRefusal(ca, isSystemAdmin,
+        ca.spaceId ? canAtSpace(capabilities, Capabilities.CaManage, ca.spaceId) : canOn(capabilities, Capabilities.CaManage));
 
     const [rows, setRows] = useState<CaKeyGenerationRow[] | null>(null);
     const [children, setChildren] = useState<any[]>([]);
     const [loadError, setLoadError] = useState<NoticeInput | null>(null);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [message, setMessage] = useState<string | null>(null);
+    const [outcome, setOutcome] = useState<CaKeyOutcome | null>(null);
     const [busy, setBusy] = useState(false);
     const [pending, setPending] = useState<Pending>(null);
 
@@ -81,6 +93,7 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
     const [advisories, setAdvisories] = useState<RekeyAdvisory[]>([]);
     const [acknowledged, setAcknowledged] = useState<string[]>([]);
     const [retirement, setRetirement] = useState<RetirementPlan | null>(null);
+    const [oldChainsAcknowledged, setOldChainsAcknowledged] = useState(false);
 
     const load = useCallback(() => {
         apiGet<CaKeyGenerationRow[]>(`/api/v1/admin/authorities/${ca.id}/keys`, { toast: false })
@@ -94,15 +107,23 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
     useEffect(() => { load(); }, [load]);
     useEffect(() => { setAlgorithm((held) => rekeyAlgorithmUnder(pqcOnly, held)); }, [pqcOnly]);
 
+    // Errors are shown in the panel, so the client does not toast them as well.
+    const quiet = { toast: false } as const;
+
+    const done = (res: any) => {
+        const answer = caKeyOutcome(res);
+        setOutcome(answer);
+        load();
+        if (answer?.tone !== 'ceremony') onChanged();
+    };
+
     const run = async (what: string, call: () => Promise<any>) => {
         setBusy(true);
         setError(null);
-        setMessage(null);
+        setOutcome(null);
         try {
             const res = await call();
-            setMessage(res?.message ?? null);
-            load();
-            onChanged();
+            done(res);
             return res;
         } catch (err: any) {
             if (err?.message !== 'Step-up MFA cancelled') setError(errorNotice(err, what));
@@ -115,21 +136,19 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
     const stage = async () => {
         setBusy(true);
         setError(null);
-        setMessage(null);
+        setOutcome(null);
         try {
             const res = await apiPostWithMfa<any>(`/api/v1/admin/authorities/${ca.id}/rekey`, {
                 keyAlgorithm: algorithm,
-                keySize: hasKeySize(algorithm) ? requestedKeySize(algorithm, keySize) : 0,
+                keySize: hasKeySize(algorithm) ? requestedKeySize(algorithm, shownKeySize) : 0,
                 validityYears: years,
                 activateOnExecute,
                 acknowledge: acknowledged,
                 ...(withLinks ? { issueOldWithNew, linkValidityYears: linkYears } : {}),
-            }, requireStepUp, StepUpOps.RekeyCa, ca.id);
-            setMessage(res?.message ?? null);
+            }, requireStepUp, StepUpOps.RekeyCa, ca.id, quiet);
             setAdvisories([]);
             setOpen(false);
-            load();
-            onChanged();
+            done(res);
         } catch (err: any) {
             const toAcknowledge = advisoriesToAcknowledge(err);
             if (toAcknowledge.length > 0) setAdvisories(toAcknowledge);
@@ -144,17 +163,18 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
         setPending(null);
         if (!p) return;
         const base = `/api/v1/admin/authorities/${ca.id}`;
-        if (p.kind === 'activate') await run('The new key was not activated', () => apiPostWithMfa(`${base}/rekey/activate`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id));
-        if (p.kind === 'abort') await run('The re-key was not abandoned', () => apiPostWithMfa(`${base}/rekey/abort`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id));
-        if (p.kind === 'reconcile') await run('The re-key was not reconciled', () => apiPostWithMfa(`${base}/rekey/reconcile`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id));
-        if (p.kind === 'recertify') await run('The CA was not re-certified', () => apiPostWithMfa(`${base}/recertify`, {}, requireStepUp, StepUpOps.RenewCaCertificate, ca.id));
-        if (p.kind === 'withdraw') await run('The link certificate was not withdrawn', () => apiPostWithMfa(`${base}/links/${p.link.certificateId}/withdraw`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id));
+        if (p.kind === 'activate') await run('The new key was not activated', () => apiPostWithMfa(`${base}/rekey/activate`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id, quiet));
+        if (p.kind === 'abort') await run('The re-key was not abandoned', () => apiPostWithMfa(`${base}/rekey/abort`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id, quiet));
+        if (p.kind === 'reconcile') await run('The re-key was not reconciled', () => apiPostWithMfa(`${base}/rekey/reconcile`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id, quiet));
+        if (p.kind === 'recertify') await run('The CA was not re-certified', () => apiPostWithMfa(`${base}/recertify`, {}, requireStepUp, StepUpOps.RenewCaCertificate, ca.id, quiet));
+        if (p.kind === 'withdraw') await run('The link certificate was not withdrawn', () => apiPostWithMfa(`${base}/links/${p.link.certificateId}/withdraw`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id, quiet));
     };
 
     const planRetirement = async (generation: number) => {
         setBusy(true);
         setError(null);
-        setMessage(null);
+        setOutcome(null);
+        setOldChainsAcknowledged(false);
         try {
             setRetirement(await apiGet<RetirementPlan>(`/api/v1/admin/authorities/${ca.id}/keys/${generation}/retirement`, { toast: false }));
         } catch (err) {
@@ -166,14 +186,16 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
 
     const retire = async () => {
         const plan = retirement;
+        const acknowledged = oldChainsAcknowledged;
         setRetirement(null);
+        setOldChainsAcknowledged(false);
         if (!plan) return;
         await run('The key was not retired', () =>
-            apiPostWithMfa(`/api/v1/admin/authorities/${ca.id}/keys/${plan.generation}/retire`, undefined, requireStepUp, StepUpOps.RekeyCa, ca.id));
+            apiPostWithMfa(`/api/v1/admin/authorities/${ca.id}/keys/${plan.generation}/retire`, retireRequestBody(plan, acknowledged), requireStepUp, StepUpOps.RekeyCa, ca.id, quiet));
     };
 
     const setLinkInChains = (generation: number, value: boolean) =>
-        run('The setting was not saved', () => apiPutWithMfa(`/api/v1/admin/authorities/${ca.id}/keys/${generation}/link-in-chains`, { linkInChains: value }, requireStepUp, StepUpOps.RekeyCa, ca.id));
+        run('The setting was not saved', () => apiPutWithMfa(`/api/v1/admin/authorities/${ca.id}/keys/${generation}/link-in-chains`, { linkInChains: value }, requireStepUp, StepUpOps.RekeyCa, ca.id, quiet));
 
     const downloadBundle = async () => {
         try {
@@ -184,6 +206,7 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
         }
     };
 
+    const shownKeySize = rekeyKeySize(algorithm, keySize);
     const actions = rekeyActions(rows ?? []);
     const links = allLinks(rows ?? []);
     const active = (rows ?? []).find((r) => r.state === 'Active');
@@ -285,19 +308,20 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
                 </div>
             )}
 
-            {message && <p className="rounded border border-ok/40 bg-ok-soft p-3 text-xs text-ok max-w-3xl">{message}</p>}
+            <CaKeyOutcomeNotice outcome={outcome} />
             {error && <InlineNotice notice={error} />}
 
-            {mayManage && (
+            {(mayManage || (mayRecertify && !isRoot)) && (
                 <div className="flex flex-wrap items-center gap-2">
-                    {actions.stage && !open && !movePending && <button type="button" className={actionButton} disabled={busy} onClick={() => { setOpen(true); setAdvisories([]); setAcknowledged([]); }}>Stage a new key</button>}
-                    {actions.activate && <button type="button" className={actionButtonPrimary} disabled={busy} onClick={() => setPending({ kind: 'activate' })}>Activate the new key</button>}
-                    {actions.reconcile && <button type="button" className={actionButton} disabled={busy} onClick={() => setPending({ kind: 'reconcile' })}>Reconcile</button>}
-                    {!isRoot && <button type="button" className={actionButton} disabled={busy} onClick={() => setPending({ kind: 'recertify' })}>Re-certify</button>}
-                    {actions.abort && <button type="button" className={actionButtonDanger} disabled={busy} onClick={() => setPending({ kind: 'abort' })}>Abandon the re-key</button>}
+                    {mayManage && actions.stage && !open && !movePending && <button type="button" className={actionButton} disabled={busy} onClick={() => { setOpen(true); setAdvisories([]); setAcknowledged([]); }}>Stage a new key</button>}
+                    {mayManage && actions.activate && <button type="button" className={actionButtonPrimary} disabled={busy} onClick={() => setPending({ kind: 'activate' })}>Activate the new key</button>}
+                    {mayManage && actions.reconcile && <button type="button" className={actionButton} disabled={busy} onClick={() => setPending({ kind: 'reconcile' })}>Reconcile</button>}
+                    {mayRecertify && !isRoot && <button type="button" className={actionButton} disabled={busy} onClick={() => setPending({ kind: 'recertify' })}>Re-certify</button>}
+                    {mayManage && actions.abort && <button type="button" className={actionButtonDanger} disabled={busy} onClick={() => setPending({ kind: 'abort' })}>Abandon the re-key</button>}
                 </div>
             )}
-            {mayManage && !isRoot && <p className="text-xs text-ink-muted max-w-3xl">{RECERTIFY_NOTICE}</p>}
+            {mayRecertify && !isRoot && <p className="text-xs text-ink-muted max-w-3xl">{RECERTIFY_NOTICE}</p>}
+            {managesCa && refusal && <p className="text-xs text-ink-muted max-w-3xl">{refusal}</p>}
 
             {mayManage && open && (
                 <div className="space-y-3 max-w-3xl">
@@ -307,7 +331,7 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                         <div>
                             <label className={labelClass} htmlFor="ca-rekey-algorithm">New key</label>
-                            <select id="ca-rekey-algorithm" className={inputClass} value={algorithm} onChange={(e) => setAlgorithm(e.target.value)}>
+                            <select id="ca-rekey-algorithm" className={inputClass} value={algorithm} onChange={(e) => { setAlgorithm(e.target.value); setKeySize(rekeyKeySizeDefault(e.target.value)); }}>
                                 {rekeyAlgorithmGroups(pqcOnly, systemCa).map((group, i) => group.label
                                     ? <optgroup key={group.label} label={group.label}>{group.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</optgroup>
                                     : <React.Fragment key={i}>{group.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</React.Fragment>)}
@@ -316,8 +340,8 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
                         {hasKeySize(algorithm) && (
                             <div>
                                 <label className={labelClass} htmlFor="ca-rekey-size">{algorithm === 'RSA' ? 'Key size (bits)' : 'Curve size'}</label>
-                                <select id="ca-rekey-size" className={inputClass} value={keySize} onChange={(e) => setKeySize(e.target.value)}>
-                                    {(algorithm === 'RSA' ? ['3072', '4096'] : ['256', '384', '521']).map((s) => <option key={s} value={s}>{s}</option>)}
+                                <select id="ca-rekey-size" className={inputClass} value={shownKeySize} onChange={(e) => setKeySize(e.target.value)}>
+                                    {rekeyKeySizes(algorithm).map((s) => <option key={s} value={s}>{s}</option>)}
                                 </select>
                             </div>
                         )}
@@ -384,7 +408,7 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
                 title={retirement ? `Retire key generation ${retirement.generation}` : ''}
                 tone="crit"
                 confirmLabel={retirement?.requiresCeremony ? 'Open the ceremony' : 'Retire the key'}
-                confirmDisabled={(retirement?.blocking.length ?? 0) > 0}
+                confirmDisabled={retirement ? retireDisabled(retirement, oldChainsAcknowledged) : true}
                 loading={busy}
                 message={retirement && (
                     <div className="space-y-2">
@@ -393,11 +417,20 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
                         {retirement.finalCrlNextUpdate && <p>Its last CRL stays valid until {day(retirement.finalCrlNextUpdate)}.</p>}
                         {retirement.ocspResponderNotAfter && <p>Its OCSP responder keeps answering until {day(retirement.ocspResponderNotAfter)}.</p>}
                         {retirement.blocking.map((b) => <p key={b} className={`rounded border p-3 text-xs ${advisoryBox('warn').box} ${advisoryBox('warn').text}`}>{b}</p>)}
+                        {retirement.blocking.length === 0 && retirementValidBelow(retirement) > 0 && (
+                            <div className={`rounded border p-3 space-y-2 ${advisoryBox('warn').box}`}>
+                                <p className={`text-xs ${advisoryBox('warn').text}`}>{oldChainsWarning(retirementValidBelow(retirement))}</p>
+                                <label className="flex items-start gap-2 text-xs text-ink cursor-pointer">
+                                    <input type="checkbox" className="mt-0.5" checked={oldChainsAcknowledged} onChange={(e) => setOldChainsAcknowledged(e.target.checked)} />
+                                    {OLD_CHAINS_ACKNOWLEDGE}
+                                </label>
+                            </div>
+                        )}
                         {retirement.requiresCeremony && <p>This CA's scope requires a key ceremony: approvers decide before the key is retired.</p>}
                     </div>
                 )}
                 onConfirm={retire}
-                onCancel={() => setRetirement(null)}
+                onCancel={() => { setRetirement(null); setOldChainsAcknowledged(false); }}
             />
         </div>
     );

@@ -65,8 +65,9 @@ public sealed class HostSelfCheckTests
         var source = File.ReadAllText(Path.Combine(RepoRoot(), "ModularCA.API", "Startup", "UpgradeCheckCommand.cs"));
 
         var selfCheck = source.IndexOf("HostSelfCheck.Run()", StringComparison.Ordinal);
-        var dbYaml = source.IndexOf("File.Exists(dbYamlPath)", StringComparison.Ordinal);
-        Assert.True(selfCheck > 0 && dbYaml > selfCheck, "HostSelfCheck.Run() must come before the db.yaml test");
+        var load = source.IndexOf("= LoadInstalledConfig(configDir)", StringComparison.Ordinal);
+        Assert.True(selfCheck > 0 && load > selfCheck, "HostSelfCheck.Run() must come before the configuration is loaded");
+        Assert.Contains("File.Exists(dbYamlPath)", source[source.IndexOf("InstalledConfig LoadInstalledConfig(", StringComparison.Ordinal)..selfCheck]);
     }
 
     private static string RepoRoot()

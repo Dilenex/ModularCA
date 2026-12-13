@@ -13,7 +13,7 @@ import { useStepUp } from './StepUpMfaContext';
 import { REVOCATION_REASONS } from '../pages/CertificateDetail';
 import ConfirmModal from './ConfirmModal';
 import {
-    bulkBody, missingRows, missingSummary, recordable, revokeAllBody, revokeAllConfirmation, selectionIsWholeList,
+    bulkBody, missingRows, missingSummary, recordable, recordedOutcome, revokeAllBody, revokeAllConfirmation, selectionIsWholeList,
     MISSING_FROM_CRL_ANCHOR, type MissingFromCrl, type MissingSerialRow,
 } from './missingFromCrl';
 
@@ -46,6 +46,8 @@ const MissingFromCrlPanel: React.FC<{ caId: string; caName: string; onChanged?: 
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [done, setDone] = useState<string | null>(null);
+    // The signer journal's refusal, which stopped a request part way: shown beside what was done.
+    const [journalRefusal, setJournalRefusal] = useState<string | null>(null);
     // Revoke all: its own dialog, with the CA's name typed in.
     const [allOpen, setAllOpen] = useState(false);
     const [typedName, setTypedName] = useState('');
@@ -78,7 +80,7 @@ const MissingFromCrlPanel: React.FC<{ caId: string; caName: string; onChanged?: 
 
     const askAll = () => {
         setNote(defaultNote); setTypedName('');
-        setError(null); setDone(null); setAllOpen(true);
+        setError(null); setDone(null); setJournalRefusal(null); setAllOpen(true);
     };
 
     const submitAll = async () => {
@@ -87,10 +89,9 @@ const MissingFromCrlPanel: React.FC<{ caId: string; caName: string; onChanged?: 
         try {
             const res = await apiPostWithMfa<any>(`/api/v1/admin/authorities/${caId}/revoked-serials/missing-from-crl/revoke-all`,
                 revokeAllBody(answer, note), requireStepUp, StepUpOps.RevokeAllMissingSerials, caId);
-            const recorded = typeof res?.recorded === 'number' ? res.recorded : 0;
-            const refused = typeof res?.refusedCount === 'number' ? res.refusedCount : 0;
-            setDone(`All ${recorded} serial${recorded === 1 ? '' : 's'} recorded as revoked${res?.crlNumber ? ` and listed on CRL ${res.crlNumber}` : '; the next CRL lists them'}.`
-                + (refused > 0 ? ` ${refused} could not be recorded: ${res.refused?.[0]?.reason ?? ''}` : ''));
+            const outcome = recordedOutcome(res, true);
+            setDone(outcome.done);
+            setJournalRefusal(outcome.refusal);
             setAllOpen(false);
             setRefresh((r) => r + 1);
             onChanged?.();
@@ -109,7 +110,7 @@ const MissingFromCrlPanel: React.FC<{ caId: string; caName: string; onChanged?: 
         // Every serial on the list is not a selection: that is revoke-all, and the server says the same.
         if (selectionIsWholeList(selected, rows)) { askAll(); return; }
         setNote(defaultNote);
-        setError(null); setDone(null); setPending(recordable(selected));
+        setError(null); setDone(null); setJournalRefusal(null); setPending(recordable(selected));
     };
 
     const submit = async () => {
@@ -117,10 +118,9 @@ const MissingFromCrlPanel: React.FC<{ caId: string; caName: string; onChanged?: 
         setBusy(true); setError(null);
         try {
             const res = await apiPostWithMfa<any>(`/api/v1/admin/authorities/${caId}/revoked-serials/bulk`, bulkBody(pending, note), requireStepUp, StepUpOps.RevokeSerial, caId);
-            const recorded = Array.isArray(res?.recorded) ? res.recorded.length : 0;
-            const refused = Array.isArray(res?.refused) ? res.refused.length : 0;
-            setDone(`${recorded} serial${recorded === 1 ? '' : 's'} recorded as revoked${res?.crlNumber ? ` and listed on CRL ${res.crlNumber}` : '; the next CRL lists them'}.`
-                + (refused > 0 ? ` ${refused} could not be recorded: ${res.refused[0].reason}` : ''));
+            const outcome = recordedOutcome(res, false);
+            setDone(outcome.done);
+            setJournalRefusal(outcome.refusal);
             setPending(null);
             setRefresh((r) => r + 1);
             onChanged?.();
@@ -165,6 +165,7 @@ const MissingFromCrlPanel: React.FC<{ caId: string; caName: string; onChanged?: 
                     <p className="text-xs text-ok">{done}</p>
                 </div>
             )}
+            {journalRefusal && <div className="max-w-3xl"><InlineNotice notice={journalRefusal} severity="error" /></div>}
             <div className="overflow-x-auto">
                 <DataTable<MissingSerialRow>
                     tableId="ca-missing-from-crl"

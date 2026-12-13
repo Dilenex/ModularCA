@@ -325,9 +325,31 @@ public sealed class SessionEndingTests
         using var w = new World();
         w.Change((db, u) => db.TotpSecrets.Add(new TotpSecretEntity { UserId = u.Id, IsVerified = true }));
 
-        Assert.Equal((1, 0), await w.Users(s => s.ResetUserMfa(w.UserId)));
+        Assert.Equal((1, 0, 0), await w.Users(s => s.ResetUserMfa(w.UserId)));
 
         await AssertSessionsEndedAsync(w);
+    }
+
+    /// <summary>
+    /// An MFA reset keeps the user's client certificates, which never sign in on their own, and
+    /// says so: the unrevoked ones are counted as kept, a revoked one is not, and none is revoked.
+    /// </summary>
+    [Fact]
+    public async Task An_administrators_mfa_reset_reports_the_client_certificates_it_keeps()
+    {
+        using var w = new World();
+        var caId = Guid.NewGuid();
+        w.Change((db, u) =>
+        {
+            db.TotpSecrets.Add(new TotpSecretEntity { UserId = u.Id, IsVerified = true });
+            db.CertificateAuthorities.Add(new CertificateAuthorityEntity { Id = caId, Name = "Sign-in CA", Label = "sign-in", Type = "Root" });
+            db.MtlsCredentials.Add(new MtlsCredentialEntity { UserId = u.Id, SigningCaId = caId, Thumbprint = "AA", SerialNumber = "01", ExpiresAt = DateTime.UtcNow.AddDays(30) });
+            db.MtlsCredentials.Add(new MtlsCredentialEntity { UserId = u.Id, SigningCaId = caId, Thumbprint = "BB", SerialNumber = "02", ExpiresAt = DateTime.UtcNow.AddDays(30), IsRevoked = true });
+        });
+
+        Assert.Equal((1, 0, 1), await w.Users(s => s.ResetUserMfa(w.UserId)));
+        using var db = w.Db();
+        Assert.Equal(1, db.MtlsCredentials.Count(c => c.UserId == w.UserId && !c.IsRevoked));
     }
 
     [Fact]
@@ -398,7 +420,7 @@ public sealed class SessionEndingTests
             db.TotpSecrets.Add(new TotpSecretEntity { UserId = u.Id, IsVerified = true });
         });
         var stepUp = Guid.NewGuid().ToString("N");
-        w.Cache.SetString($"mfa-stepup:{w.UserId}:{StepUpOps.WebAuthnDelete}:{credentialId}", stepUp);
+        w.Cache.SetString($"mfa-stepup:{w.UserId}:{StepUpOps.WebAuthnDelete}:{credentialId}", "webauthn:" + stepUp);
 
         Assert.IsType<OkObjectResult>(await w.InvokeAsync(WebAuthnControllerName, "DeleteCredential", credentialId, stepUp));
 
@@ -428,7 +450,7 @@ public sealed class SessionEndingTests
             if (hasAnotherMethod) db.TotpSecrets.Add(new TotpSecretEntity { UserId = u.Id, IsVerified = true });
         });
         var stepUp = Guid.NewGuid().ToString("N");
-        if (steppedUp) w.Cache.SetString($"mfa-stepup:{w.UserId}:{StepUpOps.WebAuthnDelete}:{credentialId}", stepUp);
+        if (steppedUp) w.Cache.SetString($"mfa-stepup:{w.UserId}:{StepUpOps.WebAuthnDelete}:{credentialId}", "webauthn:" + stepUp);
 
         var refused = Assert.IsType<ObjectResult>(await w.InvokeAsync(WebAuthnControllerName, "DeleteCredential", credentialId, stepUp));
 

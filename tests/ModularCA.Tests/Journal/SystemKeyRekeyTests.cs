@@ -263,6 +263,48 @@ public sealed class SystemKeyRekeyTests
     }
 
     /// <summary>
+    /// An unlock that is not the signer's start (a backup run beside a live signer) leaves a
+    /// designated move alone: it reads every keystore, before the move and part way through it,
+    /// and rewrites no file and no pin. The signer's next start completes the move.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task A_maintenance_unlock_reads_the_keystores_during_a_pending_move_and_leaves_the_move_to_the_signers_start(int writesDone)
+    {
+        var (world, caId, pin) = await SystemWorldAsync();
+        using var sandbox = new JournalSandbox();
+        var signer = Signer(world, sandbox.Home);
+        var keyId = await RekeyAndActivateAsync(world, signer, caId);
+        await ((IAsyncDisposable)signer).DisposeAsync();
+        var dbOptions = Options(world);
+        if (writesDone > 0)
+        {
+            // A start of the signer that stopped part way: some files are signed by the new key already.
+            var writes = 0;
+            using var db = new ModularCADbContext(dbOptions);
+            var loaded = StartupKeystoreLoader.LoadAll(world.Files!.Directory, world.Files.YamlPath, db);
+            Assert.Throws<ProcessStopped>(() => SystemKeyMoveAtStart.Complete(world.Files.YamlPath, world.Files.Directory, db, loaded.FullCAs, line =>
+            {
+                if (line.Contains("is signed by the new system key", StringComparison.Ordinal) && ++writes == writesDone)
+                    throw new ProcessStopped($"after write {writesDone}");
+            }));
+        }
+        var files = Files(world);
+        AssertPins(world, pin, keyId);
+
+        var maintenance = SignerBootstrap.Unlock(world.Files!.YamlPath, world.Files.Directory, dbOptions, completeSystemKeyMove: false);
+
+        Assert.True(maintenance.Unlocked);
+        Assert.NotEmpty(maintenance.Certificates.GetSigners());
+        AssertPins(world, pin, keyId);
+        foreach (var (name, bytes) in files)
+            Assert.Equal(bytes, File.ReadAllBytes(world.Files.Path(name)));
+
+        AssertPins(world.Restart(), keyId, null);
+    }
+
+    /// <summary>
     /// The node stops after activation and before the designation: the CA's new key is active
     /// and nothing is designated, the keystores stay on the earlier key, the instance starts,
     /// and reconcile designates it.

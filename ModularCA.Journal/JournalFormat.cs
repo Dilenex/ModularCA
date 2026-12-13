@@ -79,8 +79,31 @@ public static class JournalFormat
     /// <summary>Microseconds since 1970-01-01 UTC, the unit of <c>at</c> and of every time in a payload.</summary>
     public static long ToMicros(DateTimeOffset time) => (time.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10;
 
+    /// <summary>The earliest time a payload can carry: <see cref="DateTimeOffset.MinValue"/>, in microseconds since 1970-01-01 UTC.</summary>
+    public static readonly long MinMicros = ToMicros(DateTimeOffset.MinValue);
+
+    /// <summary>The latest time a payload can carry: <see cref="DateTimeOffset.MaxValue"/>, in microseconds since 1970-01-01 UTC.</summary>
+    public static readonly long MaxMicros = ToMicros(DateTimeOffset.MaxValue);
+
     /// <summary>The instant <paramref name="micros"/> microseconds after 1970-01-01 UTC.</summary>
-    public static DateTimeOffset FromMicros(long micros) => new(DateTimeOffset.UnixEpoch.UtcTicks + micros * 10, TimeSpan.Zero);
+    /// <exception cref="FormatException">The value is outside what a <see cref="DateTimeOffset"/> can hold.</exception>
+    public static DateTimeOffset FromMicros(long micros)
+        => TryFromMicros(micros, out var time) ? time : throw new FormatException($"{micros} microseconds since 1970 is not a time this layout reads.");
+
+    /// <summary>
+    /// The instant <paramref name="micros"/> microseconds after 1970-01-01 UTC, or false when the
+    /// value is outside what a <see cref="DateTimeOffset"/> can hold. Never overflows.
+    /// </summary>
+    public static bool TryFromMicros(long micros, out DateTimeOffset time)
+    {
+        if (micros < MinMicros || micros > MaxMicros)
+        {
+            time = default;
+            return false;
+        }
+        time = new DateTimeOffset(DateTimeOffset.UnixEpoch.UtcTicks + micros * 10, TimeSpan.Zero);
+        return true;
+    }
 }
 
 /// <summary>

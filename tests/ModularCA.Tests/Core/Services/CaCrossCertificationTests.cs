@@ -437,7 +437,8 @@ public sealed class CaCrossCertificationTests
         Assert.Equal(("Cross", nameof(ModularCA.Shared.Enums.RevocationReason.CessationOfOperation)), (listed.Kind, listed.Reason));
         Assert.DoesNotContain(plan.StillValid, c => c.CertificateId == aByB.Row.CertificateId);
 
-        var result = await w.Retirement().RetireKeyAsync(p.A.Id, 1, null, "tester");
+        // The subordinate's earlier certificate still has certificates below it: the old chains are acknowledged.
+        var result = await w.Retirement().RetireKeyAsync(p.A.Id, 1, null, "tester", acknowledgeOldChains: true);
 
         Assert.Equal(CaKeyGenerationEntity.StateRetired, result.Generation.State);
         Assert.DoesNotContain(result.Incomplete, i => i.Contains("cross", StringComparison.OrdinalIgnoreCase));
@@ -525,6 +526,30 @@ public sealed class CaCrossCertificationTests
                 Assert.Equal(1, db.Certificates.Count(c => c.Revoked));
             Assert.Single(await CrossAsync(r, reverse: false));
         }
+    }
+
+    /// <summary>
+    /// A cross-certificate of B's key signed by A, revoked for key compromise, is withdrawn and
+    /// revoked alone. Its compromise reaches only other cross-certificates A signed over the same
+    /// key, never B's own certificates: the caller was authorized on A, the issuer. The cascade
+    /// used to take every certificate of B over the key, B's self-signed root among them.
+    /// </summary>
+    [Fact]
+    public async Task A_cross_certificate_revoked_for_compromise_does_not_revoke_the_certified_roots_own_certificates()
+    {
+        await using var p = await PairAsync();
+        var w = p.World;
+        var cross = Assert.Single(await CrossAsync(p, reverse: false));
+
+        var result = await Revocation(w).RevokeCertificateAsync(cross.Row.CertificateId, null, ModularCA.Shared.Enums.RevocationReason.KeyCompromise, null);
+
+        Assert.Empty(result.AlsoSerialNumbers);
+        var (row, history) = Stored(w, cross);
+        Assert.Equal((true, nameof(ModularCA.Shared.Enums.RevocationReason.KeyCompromise)), (row.Revoked, row.RevocationReason));
+        Assert.NotNull(history.WithdrawnAt);
+        using var db = w.W.World.OpenDb();
+        Assert.False(db.Certificates.Single(c => c.CertificateId == p.B.CertificateId).Revoked);
+        Assert.Equal(1, db.Certificates.Count(c => c.Revoked));
     }
 
     /// <summary>

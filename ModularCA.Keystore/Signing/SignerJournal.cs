@@ -39,7 +39,24 @@ public sealed record JournaledCrl(long Number, bool Delta, DateTime ThisUpdate, 
 /// Serials the newest journaled full CRL of this CA key lists, that were not on hold there, and
 /// that this CRL leaves out. Each has to be shown to be expired before the CRL is signed.
 /// </param>
-public sealed record CrlJudgement(JournaledCrl? Crl, string? Refusal, IReadOnlyList<string> Dropped);
+/// <param name="Unlisted">
+/// Serials a full CRL leaves out that a revocation fact recorded after the newest journaled full
+/// CRL of this CA key revokes, and that the merge would take from the journal: each has to be
+/// shown to need no listing (<see cref="UnlistedRevocation"/>) before the CRL is signed. Empty
+/// for a delta CRL. A serial in <paramref name="Dropped"/> is not repeated here.
+/// </param>
+public sealed record CrlJudgement(JournaledCrl? Crl, string? Refusal, IReadOnlyList<string> Dropped, IReadOnlyList<UnlistedRevocation> Unlisted);
+
+/// <summary>
+/// A serial a full CRL leaves out that an unreleased <c>Revocation</c> fact, recorded after the
+/// newest journaled full CRL of the CA key, revokes. The fact was recorded before its database
+/// commit, or the commit was lost; the merge makes it again from the journal
+/// (<c>docs/architecture/signer-journal.md</c>, section 16), so the CRL must list it unless the
+/// database shows that it needs no listing.
+/// </summary>
+/// <param name="Serial">The serial (upper-case hex in whole octets).</param>
+/// <param name="Hold">Whether the newest fact for it is a hold.</param>
+public sealed record UnlistedRevocation(string Serial, bool Hold);
 
 /// <summary>A CRL offered for a record does not continue the journaled one; raised where the record is placed, after any other CRL of that key.</summary>
 public sealed class JournalCheckException(string message) : Exception(message);
@@ -292,7 +309,9 @@ public sealed class SignerJournal : IAsyncDisposable
     /// <summary>
     /// Keeps the fact that a full CRL for a CA key was refused because it left out
     /// <paramref name="missing"/>, with every serial, so that the health answer can say so and
-    /// the whole list can be read. It stands until a full CRL for the key is recorded.
+    /// the whole list can be read. It stands until a full CRL for the key is recorded. A serial
+    /// the newest journaled full CRL lists carries that CRL's reason and date; one only a later
+    /// revocation fact revokes carries the fact's (a hold as <c>certificateHold</c>).
     /// </summary>
     /// <param name="caPublicKey">The CA key's SubjectPublicKeyInfo.</param>
     /// <param name="caId">The CA's identifier, when there is one.</param>
@@ -309,9 +328,15 @@ public sealed class SignerJournal : IAsyncDisposable
                 number = stream.Full?.Number ?? -1;
                 foreach (var serial in missing)
                 {
-                    var reason = stream.Full != null && stream.Full.Entries.TryGetValue(serial, out var r) ? r : 0;
-                    var at = stream.Full != null && stream.Full.RevocationDates.TryGetValue(serial, out var d) ? d : DateTime.UnixEpoch;
-                    listed.Add(new SignerJournalMissingSerial(serial.ToUpperInvariant(), reason, at));
+                    if (stream.Full != null && stream.Full.Entries.TryGetValue(serial, out var reason))
+                    {
+                        var at = stream.Full.RevocationDates.TryGetValue(serial, out var d) ? d : DateTime.UnixEpoch;
+                        listed.Add(new SignerJournalMissingSerial(serial.ToUpperInvariant(), reason, at));
+                    }
+                    else if (stream.Facts.LastOrDefault(f => f.Serial == serial && !f.Released && f.Form != RevocationForm.Retired) is { } fact)
+                        listed.Add(new SignerJournalMissingSerial(serial.ToUpperInvariant(), fact.Form == RevocationForm.Hold ? ReasonCertificateHold : fact.Reason, fact.At));
+                    else
+                        listed.Add(new SignerJournalMissingSerial(serial.ToUpperInvariant(), 0, DateTime.UnixEpoch));
                 }
             }
         }
@@ -493,8 +518,13 @@ public sealed class SignerJournal : IAsyncDisposable
     /// <summary>The newest key operation recorded on a key: its sequence, the operation and the other key it names.</summary>
     private sealed record KeyOperationEntry(ulong Seq, ulong KeyOp, string? RelatedKey);
 
-    /// <summary>A <c>Revocation</c> or <c>Unrevocation</c> record as the revocation list of its CA key needs it; null for any other record.</summary>
-    private static (string CaKey, RevocationFact Entry)? FactOf(ushort type, ulong seq, byte[] payload, bool vouched)
+    /// <summary>
+    /// A <c>Revocation</c> or <c>Unrevocation</c> record as the revocation list of its CA key
+    /// needs it; null for any other record, and for one whose payload this build does not read
+    /// (a time no date can hold among them, which a build before the range check could have
+    /// recorded). The first such record is logged, once per signer run.
+    /// </summary>
+    private (string CaKey, RevocationFact Entry)? FactOf(ushort type, ulong seq, byte[] payload, bool vouched)
     {
         try
         {
@@ -511,12 +541,17 @@ public sealed class SignerJournal : IAsyncDisposable
                     0, JournalFormat.FromMicros(u.Time).UtcDateTime, 0, vouched));
             }
         }
-        catch (FormatException)
+        catch (FormatException ex)
         {
             // Not a payload this build reads: it says nothing here.
+            if (Interlocked.Exchange(ref _unreadableFactLogged, 1) == 0)
+                _logger.LogWarning("Signer journal: the {Type} record at sequence {Seq} is not one this build reads ({Problem}); it is left out of the revocations the signer knows. Later such records are not logged.",
+                    RecordType.Name(type), seq, ex.Message);
         }
         return null;
     }
+
+    private int _unreadableFactLogged;
 
     /// <summary>
     /// The text the index names a serial by, and the text every answer about the journal gives:
@@ -589,34 +624,70 @@ public sealed class SignerJournal : IAsyncDisposable
     }
 
     /// <summary>
-    /// Judges a CRL before it is signed against the newest one journaled for the same CA key.
-    /// The serials in <see cref="CrlJudgement.Dropped"/> are for the caller to show expired.
+    /// Judges a CRL before it is signed against the newest one journaled for the same CA key and
+    /// the revocation facts recorded after it. The serials in <see cref="CrlJudgement.Dropped"/>
+    /// are for the caller to show expired, those in <see cref="CrlJudgement.Unlisted"/> to show
+    /// in need of no listing.
     /// </summary>
+    /// <remarks>
+    /// A full CRL must list what the merge would make again from the journal
+    /// (<see cref="JournaledRevocationsAsync"/>), so that a revocation recorded with the signer
+    /// and lost by the database is not dropped by the CRL that ends the fact's place in the
+    /// journal's list (<see cref="RecordCrlAsync"/>). The facts after the newest full CRL are
+    /// taken in order as the merge takes them: a revocation or a hold adds the serial, a released
+    /// hold removes it, a retirement adds nothing. A fact counts when the merge would believe it:
+    /// one this run recorded, one the verification vouched for, and one read from the files whose
+    /// verification has not ended, which the merge waits for. None counts when the merge would
+    /// refuse the key's list: its newest full CRL is not vouched for once the verification has
+    /// ended, or its signature was found not to verify. A delta CRL is held to its number only.
+    /// </remarks>
     /// <param name="caPublicKey">The CA key's SubjectPublicKeyInfo.</param>
     /// <param name="tbs">The to-be-signed CRL.</param>
     public async Task<CrlJudgement> JudgeCrlAsync(byte[] caPublicKey, TbsCertificateList tbs)
     {
         var (crl, problem) = Read(tbs);
         if (crl == null)
-            return new CrlJudgement(null, problem, Array.Empty<string>());
+            return new CrlJudgement(null, problem, Array.Empty<string>(), Array.Empty<UnlistedRevocation>());
         Writer();
         await _index.ConfigureAwait(false);
         if (!_crls.TryGetValue(Key(caPublicKey), out var stream))
-            return new CrlJudgement(crl, null, Array.Empty<string>());
+            return new CrlJudgement(crl, null, Array.Empty<string>(), Array.Empty<UnlistedRevocation>());
 
+        var verifying = !_verification.IsCompleted;
         lock (stream)
         {
             if (crl.Number <= stream.LastNumber)
                 return new CrlJudgement(crl,
                     $"The CRL carries number {crl.Number}, and the signer has already journaled number {stream.LastNumber} for this CA key; a CRL must raise the number.",
-                    Array.Empty<string>());
-            if (crl.Delta || stream.Full == null)
-                return new CrlJudgement(crl, null, Array.Empty<string>());
-            var dropped = stream.Full.Entries
-                .Where(e => e.Value != ReasonCertificateHold && !crl.Entries.ContainsKey(e.Key))
-                .Select(e => e.Key)
-                .ToList();
-            return new CrlJudgement(crl, null, dropped);
+                    Array.Empty<string>(), Array.Empty<UnlistedRevocation>());
+            if (crl.Delta)
+                return new CrlJudgement(crl, null, Array.Empty<string>(), Array.Empty<UnlistedRevocation>());
+            var full = stream.Full;
+            var dropped = full == null
+                ? new List<string>()
+                : full.Entries
+                    .Where(e => e.Value != ReasonCertificateHold && !crl.Entries.ContainsKey(e.Key))
+                    .Select(e => e.Key)
+                    .ToList();
+
+            var unlisted = new List<UnlistedRevocation>();
+            var listable = full == null || (full.SignatureOk != false && (full.Vouched || (full.FromDisk && verifying)));
+            if (listable && stream.Facts.Count > 0)
+            {
+                var standing = new Dictionary<string, bool>(StringComparer.Ordinal);
+                foreach (var fact in stream.Facts.Where(f => f.Seq > (full?.RecordSeq ?? 0) && (f.Vouched || (f.FromDisk && verifying))).OrderBy(f => f.Seq))
+                {
+                    if (fact.Released)
+                        standing.Remove(fact.Serial);
+                    else if (fact.Form != RevocationForm.Retired)
+                        standing[fact.Serial] = fact.Form == RevocationForm.Hold;
+                }
+                var alreadyDropped = dropped.ToHashSet(StringComparer.Ordinal);
+                foreach (var (serial, hold) in standing)
+                    if (!crl.Entries.ContainsKey(serial) && !alreadyDropped.Contains(serial))
+                        unlisted.Add(new UnlistedRevocation(serial, hold));
+            }
+            return new CrlJudgement(crl, null, dropped, unlisted);
         }
     }
 
@@ -642,21 +713,30 @@ public sealed class SignerJournal : IAsyncDisposable
     /// set differs from the previous CRL of the same kind (full or delta) for that CA key, and
     /// at the first such CRL of the key in a segment; otherwise it points at the record in the
     /// same segment that holds the same set. Returns after the flush that covers the record.
+    /// What the signer knows of the key's CRLs (the newest number, the newest list, whether it
+    /// is final, a refusal that stood, the facts it covers) changes only once that flush has
+    /// succeeded: a CRL whose record could not be written changes none of it.
     /// </summary>
     /// <exception cref="JournalCheckException">Another CRL of the same key was recorded in between with this number or a higher one.</exception>
     public Task<JournalAppended> RecordCrlAsync(Guid? caId, byte[] caPublicKey, byte[]? caCertificate, JournaledCrl crl,
         byte[] tbsBytes, byte[] signature, SigningContext context)
     {
+        var writer = Writer();
         var caKey = SHA256.HashData(caPublicKey);
-        var stream = _crls.GetOrAdd(Convert.ToHexStringLower(caKey), _ => new CrlStream());
+        var keyText = Convert.ToHexStringLower(caKey);
+        var stream = _crls.GetOrAdd(keyText, _ => new CrlStream());
         var caCert = caCertificate == null ? null : SHA256.HashData(caCertificate);
-        return Writer().AppendAsync(RecordType.Crl, 0, place =>
+        CrlList? updated = null;
+        var placedAt = DateTime.UtcNow;
+        var append = writer.AppendAsync(RecordType.Crl, 0, place =>
         {
             lock (stream)
             {
-                if (crl.Number <= stream.LastNumber)
+                // A CRL placed but not yet flushed counts: two of one key in one batch are caught here too.
+                var highest = Math.Max(stream.LastNumber, stream.PlacedNumber);
+                if (crl.Number <= highest)
                 {
-                    var message = $"The CRL carries number {crl.Number}, and number {stream.LastNumber} was journaled for this CA key while it was being signed; it is not recorded.";
+                    var message = $"The CRL carries number {crl.Number}, and number {highest} was journaled for this CA key while it was being signed; it is not recorded.";
                     if (Settings.Enforce)
                         throw new JournalCheckException(message);
                     _logger.LogWarning("Signer journal (checks: warn): {Message}", message);
@@ -676,22 +756,55 @@ public sealed class SignerJournal : IAsyncDisposable
                     Delta: crl.Delta).Encode();
 
                 // What the signer signs in this run it knows to be its own: vouched for, and signed by the CA key.
-                var updated = new CrlList(whole ? place.Seq : list!.HolderSeq, place.SegmentFirstSeq, crl.SetHash, crl.Number,
+                updated = new CrlList(whole ? place.Seq : list!.HolderSeq, place.SegmentFirstSeq, crl.SetHash, crl.Number,
                     crl.Entries, crl.RevocationDates, place.Seq) { Vouched = true, SignatureOk = true };
-                if (crl.Delta) stream.Delta = updated; else stream.Full = updated;
-                if (!crl.Delta)
+                stream.PlacedNumber = Math.Max(stream.PlacedNumber, crl.Number);
+                return payload;
+            }
+        });
+        return Recorded();
+
+        async Task<JournalAppended> Recorded()
+        {
+            JournalAppended appended;
+            try
+            {
+                appended = await append.ConfigureAwait(false);
+            }
+            catch
+            {
+                lock (stream)
                 {
+                    if (updated != null && stream.PlacedNumber == crl.Number)
+                        stream.PlacedNumber = stream.LastNumber;
+                }
+                throw;
+            }
+
+            lock (stream)
+            {
+                // Two CRLs of one key flushed together may be told in either order; the later record wins.
+                if (crl.Delta)
+                {
+                    if (stream.Delta == null || stream.Delta.RecordSeq < appended.Seq)
+                        stream.Delta = updated;
+                }
+                else
+                {
+                    if (stream.Full == null || stream.Full.RecordSeq < appended.Seq)
+                        stream.Full = updated;
                     // A full CRL the signer signs ends a refusal that stood for the key, and is
                     // the list every later revocation fact is counted from.
-                    _refusals.TryRemove(Convert.ToHexStringLower(caKey), out _);
-                    stream.Facts.RemoveAll(f => f.Seq < place.Seq);
+                    if (_refusals.TryGetValue(keyText, out var refusal) && refusal.At <= placedAt)
+                        _refusals.TryRemove(new KeyValuePair<string, CrlRefusal>(keyText, refusal));
+                    stream.Facts.RemoveAll(f => f.Seq < appended.Seq);
                 }
                 if (crl.Number >= stream.LastNumber)
                     stream.Final = !crl.Delta && FinalCrl.IsFinal(context) ? (crl.Number, crl.NextUpdate) : null;
                 stream.LastNumber = Math.Max(stream.LastNumber, crl.Number);
-                return payload;
             }
-        });
+            return appended;
+        }
     }
 
     /// <summary>
@@ -811,7 +924,7 @@ public sealed class SignerJournal : IAsyncDisposable
                     var key = Convert.ToHexStringLower(record.CaKey);
                     if ((long)record.CrlNumber >= numbers.GetValueOrDefault(key, -1))
                         finals[key] = !record.Delta && string.Equals(record.Context?.Protocol, FinalCrl.Protocol, StringComparison.Ordinal)
-                            ? ((long)record.CrlNumber, record.NextUpdate is long next ? JournalFormat.FromMicros(next).UtcDateTime : null)
+                            ? ((long)record.CrlNumber, record.NextUpdate is long next && JournalFormat.TryFromMicros(next, out var nextUpdate) ? nextUpdate.UtcDateTime : null)
                             : null;
                     numbers[key] = Math.Max(numbers.GetValueOrDefault(key, -1), (long)record.CrlNumber);
                     candidates[key + (record.Delta ? "/d" : "/f")] = new Candidate(record, holder, holderSeq, seq, segment.FirstSeq);
@@ -863,7 +976,7 @@ public sealed class SignerJournal : IAsyncDisposable
             _logger.LogInformation("Signer journal: the newest CRL and the later revocations of {Keys} CA key(s) read from {Segments} segment(s) in {Elapsed} ms.",
                 _crls.Count, segments.Count, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JournalFormatException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JournalFormatException or FormatException or ArgumentException or OverflowException)
         {
             _logger.LogError(ex, "Signer journal: the journaled CRLs could not be read; the CRL and OCSP checks know only the CRLs signed since this start.");
         }
@@ -1431,9 +1544,13 @@ public sealed class SignerJournal : IAsyncDisposable
         if (record.Type != RecordType.Certificate || HashHead(record.Hash) != entry.HashHead)
             return Unreadable(entry, "the record in the journal is not the one the signer listed when it read the journal");
         CertificatePayload payload;
+        DateTime recordedAt, notBefore, notAfter;
         try
         {
             payload = CertificatePayload.Decode(record.Payload);
+            recordedAt = JournalFormat.FromMicros(record.At).UtcDateTime;
+            notBefore = JournalFormat.FromMicros(payload.NotBefore).UtcDateTime;
+            notAfter = JournalFormat.FromMicros(payload.NotAfter).UtcDateTime;
         }
         catch (FormatException ex)
         {
@@ -1443,9 +1560,9 @@ public sealed class SignerJournal : IAsyncDisposable
         var answers = entry.Vouched ? payload.Answers : null;
         var replaces = entry.Vouched ? payload.Replaces : null;
         return new SignerJournaledCertificate(
-            entry.Seq, Convert.ToHexStringLower(record.Hash), JournalFormat.FromMicros(record.At).UtcDateTime, entry.Vouched,
+            entry.Seq, Convert.ToHexStringLower(record.Hash), recordedAt, entry.Vouched,
             SerialKey(new BigInteger(1, payload.Serial)),
-            JournalFormat.FromMicros(payload.NotBefore).UtcDateTime, JournalFormat.FromMicros(payload.NotAfter).UtcDateTime, payload.IsCa,
+            notBefore, notAfter, payload.IsCa,
             Convert.ToHexStringLower(payload.CaKey), payload.CaCert == null ? null : Convert.ToHexStringLower(payload.CaCert),
             bodies ? payload.Tbs : null, bodies ? payload.Signature : null,
             payload.Context?.Purpose, payload.Context?.Protocol, payload.Context?.Requester,
@@ -1480,6 +1597,9 @@ public sealed class SignerJournal : IAsyncDisposable
     private sealed class CrlStream
     {
         public long LastNumber = -1;
+
+        /// <summary>The highest number of a CRL whose record was placed in the journal, flushed or not yet; at least <see cref="LastNumber"/> once flushed.</summary>
+        public long PlacedNumber = -1;
 
         /// <summary>The number and nextUpdate of the key's newest CRL when it is a final one (<see cref="FinalCrl"/>); null otherwise.</summary>
         public (long Number, DateTime? NextUpdate)? Final;

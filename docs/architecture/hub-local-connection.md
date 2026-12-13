@@ -287,10 +287,11 @@ instance already knows about itself.
   | `stale_checkpoint` | records have waited more than a minute for a checkpoint | nothing |
   | `ok` | none of these | nothing |
 
-  - **Only `unavailable` changes the instance's status**, to `degraded`, never `unhealthy`. No
-    status of the journal makes `--check-ready` fail: a runner that waits for ready after a
-    start, an upgrade or a roll-back is not held up by the journal, and reads the journal's
-    state here. A status this list does not have should be shown as not ok.
+  - **Only `unavailable` changes the instance's status**, to `degraded`, never `unhealthy`.
+    `--check-ready` then exits 7, the code for a degraded node, not 1; every other status of
+    the journal leaves it at 0. A runner that waits for ready after a start, an upgrade or a
+    roll-back decides what 7 means to it, and reads the journal's state here. A status this
+    list does not have should be shown as not ok.
   - **At `critical_space` the instance goes on issuing** until a write to the journal fails;
     from then it is `unavailable`. The two levels are options of the signer; `lowSpaceBytes`
     and `criticalSpaceBytes` in the check are the ones in force.
@@ -445,7 +446,8 @@ instance's floor stays however many there are.
   backups prune with (`BackupRetention`), with the request's numbers in place of
   `Backup.RetentionCount`. The archives are the files `modularca-backup-*.enc` and
   `modularca-backup-*.zip` directly in the backup directory, ordered by the file's creation time.
-  Nothing else there is touched; a `pre-restore-*.zip` snapshot is not an archive.
+  Nothing else there is touched; a pre-restore snapshot (`pre-restore-*.enc`, or `.zip` from
+  builds before 0.4.7) is not one of them.
 - **The newest archive is never deleted**, whatever is asked: not by `keep`, which cannot be
   below 1, and not by `maxAgeDays`, however old the newest is.
 - **The instance's floor holds.** An archive younger than `Backup.MinimumRetentionDays` (3 days

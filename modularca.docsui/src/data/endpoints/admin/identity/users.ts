@@ -140,15 +140,15 @@ export const adminUsers: ApiEndpoint[] = [
     {
         method: 'POST',
         path: '/api/v1/admin/users/{id}/reset-mfa',
-        summary: 'Remove all MFA methods (TOTP and WebAuthn) for a user, forcing re-enrollment. Requires step-up MFA.',
+        summary: 'Remove the authenticator apps and security keys (TOTP and WebAuthn) of a user, forcing re-enrollment. Client certificates are kept. Requires step-up MFA.',
         auth: 'Authorize (SystemOperator)',
         category: 'Admin Users',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: false, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup. Required for this operation.' },
         ],
-        responseDescription: '200 with counts of TOTP secrets and WebAuthn credentials removed when applied. 202 with { ceremonyId, requiresCeremony: true, message } when a controlled-user ceremony was opened instead.',
-        notes: 'Refused (403) when the account holds a privileged tier the caller does not dominate. When it holds an admin / operator / CA-admin tier and the caller is not system-super, a controlled-user ceremony is opened (202) and the reset applies when it is executed. While a promotion of the account is pending or approved, a direct reset by anyone but a system-super is refused (409). Triggers a critical security alert (UserMfaReset) when applied. Resets MFA enrollment timestamp so the user must re-enroll on next login, rotates the security stamp and revokes every refresh token.',
+        responseDescription: '200 with counts of TOTP secrets and WebAuthn credentials removed, and mtlsCredentialsKept, the unrevoked client certificates left in place, when applied. 202 with { ceremonyId, requiresCeremony: true, message } when a controlled-user ceremony was opened instead.',
+        notes: 'Refused (403) when the account holds a privileged tier the caller does not dominate. When it holds an admin / operator / CA-admin tier and the caller is not system-super, a controlled-user ceremony is opened (202) and the reset applies when it is executed. While a promotion of the account is pending or approved, a direct reset by anyone but a system-super is refused (409). Triggers a critical security alert (UserMfaReset) when applied. Resets MFA enrollment timestamp so the user must re-enroll on next login, rotates the security stamp and revokes every refresh token. Client certificates are neither removed nor revoked: a certificate never signs in on its own, so afterwards it can only follow the password. Revoke it separately when it is not to be trusted.',
     },
     {
         method: 'POST',

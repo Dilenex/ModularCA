@@ -48,8 +48,14 @@ public sealed class SignerBootstrap
     /// <param name="yamlPath">The keystore configuration file.</param>
     /// <param name="keystorePath">The directory holding <c>ca-certs.keystore</c> and <c>ca-trust.keystore</c>, and <c>ssh-ca.keystore</c> once an SSH CA key exists.</param>
     /// <param name="dbConnectionString">The application database, for the pinned signer.</param>
-    public static SignerBootstrap Unlock(string yamlPath, string keystorePath, string dbConnectionString)
-        => Unlock(yamlPath, keystorePath, new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(dbConnectionString).Options);
+    /// <param name="completeSystemKeyMove">
+    /// True only for the start of the process that will be the signer over these files: a
+    /// designated system key move is then completed (<see cref="SystemKeyMoveAtStart"/>). Any
+    /// other unlock (a backup, the settings step over a signer's files) passes false and leaves
+    /// the move for that start, so that it never rewrites keystore files under a live signer.
+    /// </param>
+    public static SignerBootstrap Unlock(string yamlPath, string keystorePath, string dbConnectionString, bool completeSystemKeyMove)
+        => Unlock(yamlPath, keystorePath, new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(dbConnectionString).Options, completeSystemKeyMove);
 
     /// <summary>
     /// Unlocks the keystores under <paramref name="keystorePath"/> against the application
@@ -57,19 +63,26 @@ public sealed class SignerBootstrap
     /// at all: <c>ssh-ca.keystore</c>, when the install has one, is verified and decrypted
     /// beside the other two, and a failure in it fails the unlock as theirs would. Each SSH CA
     /// key is bound to the <c>SshCaKeys</c> row that carries its public key; a key no row
-    /// carries is left out. When a system key move is designated, the files are then signed by
-    /// the new key and the pin promoted before anything is returned (<see cref="SystemKeyMoveAtStart"/>).
+    /// carries is left out. When a system key move is designated and
+    /// <paramref name="completeSystemKeyMove"/> is true, the files are then signed by the new key
+    /// and the pin promoted before anything is returned (<see cref="SystemKeyMoveAtStart"/>).
+    /// Otherwise the move is left as it is: the files load while it is pending, each verified
+    /// under the current pin or the authenticated next one, whichever signed it.
     /// </summary>
     /// <param name="yamlPath">The keystore configuration file.</param>
     /// <param name="keystorePath">The directory holding the keystore files.</param>
     /// <param name="database">The application database, for the pinned signers, the main passphrases and the SSH CA key rows.</param>
-    public static SignerBootstrap Unlock(string yamlPath, string keystorePath, DbContextOptions<ModularCADbContext> database)
+    /// <param name="completeSystemKeyMove">True only for the start of the process that will be the signer over these files.</param>
+    public static SignerBootstrap Unlock(string yamlPath, string keystorePath, DbContextOptions<ModularCADbContext> database, bool completeSystemKeyMove)
     {
         ArgumentNullException.ThrowIfNull(database);
         using var db = new ModularCADbContext(database);
         var loaded = StartupKeystoreLoader.LoadAll(keystorePath, yamlPath, db);
         var sshKeys = StartupKeystoreLoader.LoadSshKeys(keystorePath, yamlPath, db);
-        SystemKeyMoveAtStart.Complete(yamlPath, keystorePath, db, loaded.FullCAs, Console.WriteLine);
+        if (completeSystemKeyMove)
+            SystemKeyMoveAtStart.Complete(yamlPath, keystorePath, db, loaded.FullCAs, Console.WriteLine);
+        else if (SystemKeyMoveAtStart.IsPending(yamlPath, db))
+            Console.WriteLine("  (i) A system key move is pending; this unlock leaves it for the signer's next start.");
         var signers = loaded.FullCAs
             .Select(x => (x.Cert, (IPrivateKeyHandle)new SoftwarePrivateKeyHandle(x.PrivateKey)))
             .ToList();

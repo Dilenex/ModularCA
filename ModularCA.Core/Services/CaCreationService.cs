@@ -1121,7 +1121,8 @@ public class CaCreationService(
     /// Revoke the certificate being replaced when it is still valid. Default true: two
     /// simultaneously-valid responders for one CA is not a state worth having to reason about.
     /// An already-revoked predecessor is left alone, because re-revoking would overwrite a real
-    /// revocation date and reason with "Superseded" and lose why it was revoked.
+    /// revocation date and reason with "Superseded" and lose why it was revoked; that is judged
+    /// under the predecessor's row lock (<see cref="CertificateRowLock"/>).
     /// </param>
     public async Task<InfrastructureReissueResult> ReissueInfrastructureCertsAsync(
         Guid caId,
@@ -1273,10 +1274,15 @@ public class CaCreationService(
         var supersededRevoked = new List<string>();
         if (revokeSuperseded)
         {
-            foreach (var (oldId, wasReissued) in new[] { (previousOcspId, reissueOcsp), (previousTsaId, reissueTsa), (previousCmpId, reissueCmpSigner) })
+            // Each predecessor is judged under its row lock, so a revocation committed meanwhile stands.
+            var oldIds = new[] { (previousOcspId, reissueOcsp), (previousTsaId, reissueTsa), (previousCmpId, reissueCmpSigner) }
+                .Where(p => p.Item2 && p.Item1 != null).Select(p => p.Item1!.Value).ToList();
+            await using var revocation = await CertificateRowLock.BeginAsync(db);
+            var olds = oldIds.Count == 0 ? [] : await db.Certificates.Where(c => oldIds.Contains(c.CertificateId)).ToListAsync();
+            await CertificateRowLock.LockAsync(db, olds);
+            foreach (var oldId in oldIds)
             {
-                if (!wasReissued || oldId == null) continue;
-                var old = await db.Certificates.FirstOrDefaultAsync(c => c.CertificateId == oldId);
+                var old = olds.FirstOrDefault(c => c.CertificateId == oldId);
                 if (old == null || old.Revoked) continue;
                 old.Revoked = true;
                 old.RevocationDate = DateTime.UtcNow;
@@ -1285,6 +1291,8 @@ public class CaCreationService(
             }
             if (supersededRevoked.Count > 0)
                 await db.SaveChangesAsync();
+            if (revocation != null)
+                await revocation.CommitAsync();
         }
 
         logger.LogInformation(
@@ -1877,7 +1885,7 @@ public class CaCreationService(
                 break;
             }
         }
-        var subjectDn = InfrastructureSubject(caCert, $"{parentCn} {certType}");
+        var subjectDn = InfrastructureSubject(caCert, InfrastructureCommonName(parentCn, certType));
 
         var certProfile = await InfrastructureCertProfiles.ResolveAsync(db, InfrastructureCertProfiles.ChosenId(caEntity, role), role)
             ?? throw new InvalidOperationException($"Infrastructure cert profile '{role.DefaultProfileName}' not found. Run bootstrap to seed it.");
@@ -1930,6 +1938,26 @@ public class CaCreationService(
             await RetireQuietlyAsync(keyContext, generated.Key);
             throw;
         }
+    }
+
+    /// <summary>The longest common name a certificate may carry (X.520 ub-common-name).</summary>
+    private const int CommonNameLimit = 64;
+
+    /// <summary>
+    /// The common name of an infrastructure certificate: the CA's common name, a space and
+    /// <paramref name="certType"/>. A CA name too long for the two to fit in 64 characters is cut
+    /// to what fits, so a CA with a long name still gets its helper certificates.
+    /// </summary>
+    internal static string InfrastructureCommonName(string caCommonName, string certType)
+    {
+        var room = CommonNameLimit - certType.Length - 1;
+        if (caCommonName.Length <= room)
+            return $"{caCommonName} {certType}";
+        if (room <= 0)
+            return certType.Length <= CommonNameLimit ? certType : certType[..CommonNameLimit];
+        if (char.IsHighSurrogate(caCommonName[room - 1]))
+            room--;
+        return $"{caCommonName[..room].TrimEnd()} {certType}";
     }
 
     /// <summary>

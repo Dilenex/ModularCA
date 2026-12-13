@@ -7,7 +7,8 @@ namespace ModularCA.Tests.Shared.Utils;
 
 /// <summary>
 /// <c>config.yaml</c> as the running node writes it: never the <c>db.yaml</c> credentials, and
-/// always in place, so a split install's signer keeps its group read.
+/// with the access the file had, so a split install's signer keeps its group read
+/// (<see cref="DurableFile"/>).
 /// </summary>
 public sealed class ConfigYamlWriterTests : IDisposable
 {
@@ -68,7 +69,7 @@ public sealed class ConfigYamlWriterTests : IDisposable
     }
 
     [Fact]
-    public void An_existing_file_is_rewritten_in_place_and_keeps_its_mode()
+    public void An_existing_file_is_replaced_whole_and_keeps_its_mode()
     {
         var path = Path.Combine(_dir, "config.yaml");
         File.WriteAllText(path, "old: true\n");

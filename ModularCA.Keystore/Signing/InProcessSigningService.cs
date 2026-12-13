@@ -265,7 +265,10 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// </para>
     /// <para>
     /// A CRL is judged by <see cref="SignerJournal.JudgeCrlAsync"/>; each serial it leaves out
-    /// has to be shown expired by <see cref="UnprovenDropsAsync"/>. An OCSP response is judged
+    /// that the newest journaled CRL lists has to be shown expired by <see cref="UnprovenDropsAsync"/>,
+    /// and each that a later revocation fact revokes has to be shown in need of no listing by
+    /// <see cref="UnlistedRevocationsAsync"/>. Either refusal is <see cref="SigningRefusalReason.CrlNotContinuous"/>,
+    /// which the node answers by merging from the journal and generating the CRL once more. An OCSP response is judged
     /// by <see cref="SignerJournal.JudgeOcspAsync"/> under the key of the CA the signing key
     /// belongs to. With <c>Signer.Journal.Checks: warn</c> what a check finds is logged and
     /// signed.
@@ -296,19 +299,31 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
                 var caKey = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(owner.Certificate)).GetDerEncoded();
                 var judgement = await journal.JudgeCrlAsync(caKey, crl);
                 var problem = judgement.Refusal;
-                if (problem == null && judgement.Dropped.Count > 0)
+                if (problem == null && (judgement.Dropped.Count > 0 || judgement.Unlisted.Count > 0))
                 {
-                    var unproven = await UnprovenDropsAsync(owner, judgement.Dropped, judgement.Crl!.ThisUpdate, cancellationToken);
-                    if (unproven.Count > 0)
+                    var unproven = judgement.Dropped.Count > 0
+                        ? await UnprovenDropsAsync(owner, judgement.Dropped, judgement.Crl!.ThisUpdate, cancellationToken)
+                        : new List<string>();
+                    var unrecorded = judgement.Unlisted.Count > 0
+                        ? await UnlistedRevocationsAsync(owner, judgement.Unlisted, judgement.Crl!.ThisUpdate, cancellationToken)
+                        : new List<string>();
+                    if (unproven.Count > 0 || unrecorded.Count > 0)
                     {
-                        problem = $"The CRL leaves out {unproven.Count} serial(s) that the newest CRL the signer journaled for this CA key lists, that were not on hold there "
-                                  + $"and are not shown to be expired: {string.Join(", ", unproven.Take(5))}{(unproven.Count > 5 ? ", ..." : string.Empty)}. "
-                                  + "A revocation is not undone by leaving it off a CRL. If the database was taken back, revoke these serials again (a serial can be revoked without its certificate). "
-                                  + (owner.CaId is Guid listed
-                                      ? $"The whole list: GET /api/v1/admin/authorities/{listed:D}/revoked-serials/missing-from-crl."
-                                      : "The health answer's journal check counts them.");
+                        var all = unproven.Concat(unrecorded).ToList();
+                        var serials = $"{string.Join(", ", all.Take(5))}{(all.Count > 5 ? ", ..." : string.Empty)}";
+                        problem = unrecorded.Count == 0
+                            ? $"The CRL leaves out {unproven.Count} serial(s) that the newest CRL the signer journaled for this CA key lists, that were not on hold there "
+                              + $"and are not shown to be expired: {serials}. "
+                              + "A revocation is not undone by leaving it off a CRL. If the database was taken back, revoke these serials again (a serial can be revoked without its certificate). "
+                            : $"The CRL leaves out {all.Count} serial(s) that the signer's journal holds as revoked: "
+                              + (unproven.Count > 0 ? $"{unproven.Count} that the newest CRL the signer journaled for this CA key lists, not on hold there and not shown to be expired, and " : string.Empty)
+                              + $"{unrecorded.Count} that the node recorded as revoked with the signer after that CRL and that the database does not hold as revoked: {serials}. "
+                              + "A revocation is not undone by leaving it off a CRL. The node makes such revocations again from the journal and generates the CRL once more. ";
+                        problem += owner.CaId is Guid listed
+                            ? $"The whole list: GET /api/v1/admin/authorities/{listed:D}/revoked-serials/missing-from-crl."
+                            : "The health answer's journal check counts them.";
                         if (journal.Settings.Enforce)
-                            journal.NoteCrlRefused(caKey, owner.CaId, unproven);
+                            journal.NoteCrlRefused(caKey, owner.CaId, all);
                     }
                 }
                 if (problem != null)
@@ -435,11 +450,102 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         return unproven;
     }
 
+    /// <summary>
+    /// Of the serials a full CRL leaves out that a revocation fact after the newest journaled CRL
+    /// revokes (<see cref="SignerJournal.JudgeCrlAsync"/>), those the database lacks in a form the
+    /// merge would make again, so the CRL must list them: exactly those for which the merge would
+    /// write something, and no more, so that a CRL refused for one passes once the merge has run.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A serial needs no listing when the CA has a serial revoked with no certificate for it, under
+    /// any key; or when it has certificate rows of this key with it and none of them is both not
+    /// revoked and still valid at <paramref name="thisUpdate"/> (the database holds the revocation,
+    /// or the certificate has expired and is on no CRL); or when it has no such row and the fact is
+    /// a hold, which the merge passes over because a serial with no certificate cannot be held.
+    /// The merge makes each of the others again: it revokes the row, or records the serial with no
+    /// certificate, and the next attempt finds the database holding it. What the database already
+    /// holds and the CRL still leaves out is not the journal's to settle.
+    /// </para>
+    /// <para>
+    /// A row is of this key when its certificate verifies under the key, when the CA certificate it
+    /// names as its issuer carries the key, or, with no issuer row, when it names the CA by the
+    /// name of <paramref name="owner"/>'s certificate: wider than the merge's own scope, so the
+    /// merge never revokes a row this does not see. A key that belongs to no CA is never merged,
+    /// and its CRL is not held to the facts.
+    /// </para>
+    /// </remarks>
+    private async Task<List<string>> UnlistedRevocationsAsync(CachedOwner owner, IReadOnlyList<UnlistedRevocation> unlisted, DateTime thisUpdate, CancellationToken cancellationToken)
+    {
+        var demanded = new List<string>();
+        if (owner.CaId is not Guid caId)
+            return demanded;
+        using var scope = _scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
+        var caPublicKey = KeyCodec.PublicKeyOf(owner.Certificate);
+        var caSpki = KeyCodec.SubjectPublicKeyInfoOf(caPublicKey).GetDerEncoded();
+        var issuerName = owner.Certificate.SubjectDN.ToString();
+        var issuersOfKey = new Dictionary<Guid, bool>();
+        foreach (var entry in unlisted)
+        {
+            var stored = CertificateUtil.NormalizeSerialForLookup(entry.Serial);
+            var forms = CertificateUtil.SerialForms(stored).Append("00" + stored).Distinct().ToArray();
+            if (await db.RevokedSerialTombstones.AsNoTracking()
+                    .AnyAsync(t => forms.Contains(t.SerialNumber.ToUpper()) && t.CertificateAuthorityId == caId, cancellationToken))
+                continue;
+            var rows = await db.Certificates.AsNoTracking()
+                .Where(c => forms.Contains(c.SerialNumber.ToUpper()))
+                .ToListAsync(cancellationToken);
+            var ofKey = new List<(bool Revoked, DateTime NotAfter)>();
+            foreach (var row in rows)
+            {
+                var certificate = TryParse(row);
+                if (certificate != null && !string.Equals(CertificateUtil.FormatSerialNumber(certificate.SerialNumber), stored, StringComparison.Ordinal))
+                    continue;
+                var notAfter = certificate?.NotAfter.ToUniversalTime() ?? DateTime.SpecifyKind(row.NotAfter, DateTimeKind.Utc);
+                if ((certificate != null && VerifiesUnder(certificate, caPublicKey))
+                    || (row.IssuerCertificateId is Guid issuer ? await IssuerCarriesKeyAsync(issuer) : string.Equals(row.Issuer, issuerName, StringComparison.Ordinal)))
+                    ofKey.Add((row.Revoked, notAfter));
+            }
+            var needsListing = ofKey.Count > 0 ? ofKey.Any(r => !r.Revoked && r.NotAfter > thisUpdate) : !entry.Hold;
+            if (needsListing)
+                demanded.Add(entry.Serial);
+        }
+        return demanded;
+
+        async Task<bool> IssuerCarriesKeyAsync(Guid issuerId)
+        {
+            if (issuersOfKey.TryGetValue(issuerId, out var known))
+                return known;
+            var issuerRow = await db.Certificates.AsNoTracking().FirstOrDefaultAsync(c => c.CertificateId == issuerId, cancellationToken);
+            var parsed = issuerRow == null ? null : TryParse(issuerRow);
+            var carries = parsed != null && KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(parsed)).GetDerEncoded().AsSpan().SequenceEqual(caSpki);
+            issuersOfKey[issuerId] = carries;
+            return carries;
+        }
+
+        static bool VerifiesUnder(X509Certificate certificate, Org.BouncyCastle.Crypto.AsymmetricKeyParameter key)
+        {
+            try
+            {
+                SignatureVerification.VerifyCertificate(certificate, key);
+                return true;
+            }
+            catch (Exception ex) when (ex is Org.BouncyCastle.Security.GeneralSecurityException or InvalidOperationException or ArgumentException)
+            {
+                return false;
+            }
+        }
+    }
+
     /// <inheritdoc />
     /// <remarks>
     /// Permitted under <see cref="SigningPurpose.JournalFact"/> only. The fact is checked
     /// against its type, re-encoded and appended with flag bit 0; no key is used and no audit
-    /// row is written, since the journal record is the record.
+    /// row is written, since the journal record is the record. A signer that has not unlocked
+    /// its keystore opens no journal, whether or not one is configured, and answers
+    /// <see cref="SigningRefusalReason.SignerLocked"/>, not that it keeps none: a revocation
+    /// asked for meanwhile is refused rather than taken for one on an instance without a journal.
     /// </remarks>
     public async Task<ulong> RecordFactAsync(ushort type, byte[] payload, SigningContext context, CancellationToken cancellationToken = default)
     {
@@ -448,13 +554,15 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
         if (context.Purpose != SigningPurpose.JournalFact)
             throw new SigningRefusedException(SigningRefusalReason.PurposeNotPermitted,
                 $"A fact is recorded only under a {SigningPurpose.JournalFact} context, not {context.Purpose}.");
+        if (_journal == null && !_unlocked)
+            throw new SigningRefusedException(SigningRefusalReason.SignerLocked, "The signer has not unlocked its keystore.");
         if (_journal == null)
             throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported, "This signer keeps no journal.");
         try
         {
             return (await _journal.RecordFactAsync(type, payload)).Seq;
         }
-        catch (FormatException ex)
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
         {
             throw new SigningRefusedException(SigningRefusalReason.FactNotAccepted, ex.Message);
         }

@@ -121,6 +121,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     private const int FailBadDataFormat = 5;
     private const int FailBadPop = 9;
     private const int FailNotAuthorized = 23;
+    private const int FailSystemUnavail = 24;
     private const int FailSystemFailure = 25;
 
     private readonly ModularCADbContext _db;
@@ -1639,7 +1640,9 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     /// <summary>
     /// Handles CMP revocation requests (rr). Validates that each certificate exists,
     /// was issued by the current CA (issuer DN check), and is not already revoked
-    /// before performing the revocation. Returns per-request PKIStatus codes.
+    /// before performing the revocation. Returns per-request PKIStatus codes. A revocation the
+    /// signer's journal does not record changes nothing and is rejected with
+    /// <c>systemUnavail</c>; the other entries of the request are still tried.
     /// </summary>
     private async Task<byte[]> HandleRevocationRequestAsync(
         PkiBody body,
@@ -1798,6 +1801,16 @@ public class CmpService : ICmpService, IEnrollmentProtocol
                     callerPrincipal: reqCtx.CallerPrincipal);
 
                 statusList.Add(new PkiStatusInfo(StatusGranted));
+            }
+            catch (ModularCA.Shared.Errors.RevocationNotJournaledException ex)
+            {
+                // Nothing changed; the same request succeeds once the signer's journal records again.
+                _logger.LogWarning("CMP revocation refused: {Reason}", ex.Message);
+                await LogRevocationRefusedAsync(null, null, ex.Message, reqCtx);
+                statusList.Add(new PkiStatusInfo(
+                    StatusRejection,
+                    new PkiFreeText(new DerUtf8String(ex.Message + " Try again later.")),
+                    FailureInfo(FailSystemUnavail)));
             }
             catch (Exception ex)
             {

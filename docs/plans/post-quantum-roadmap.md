@@ -1,6 +1,7 @@
 # Post-quantum roadmap
 
-Status: **agreed 2026-12-03; nothing built yet.** Written on `0.4.7-dev` (opened from `0.4.6-dev`
+Status: **agreed 2026-12-03; partly built.** What is built is in `CHANGELOG.md` under 0.4.7;
+a phase that is not named there is not built. Written on `0.4.7-dev` (opened from `0.4.6-dev`
 at `8064ca67`). The owner's decisions are under "Decisions" below: every phase is in scope for
 0.4.7, and composite certificates are the main focus. The inventory comes from a search of the
 code, not from running each path; Phase 0 exists to replace that with tests.
@@ -132,6 +133,53 @@ Not covered yet: setup with a post-quantum system CA, a full backup archive rest
 signer mutual TLS on post-quantum certificates (Q5.1), the HTTP controllers, EST with a
 post-quantum client certificate, and the HSM.
 
+**Built (outside validation, 2026-12-09):** the "Outside validators" workflow
+(`.github/workflows/interop-validators.yml`, `tests/interop-validators/`) has implementations
+other than BouncyCastle check what the product signs. The fixtures come from the product's own
+services in process (`Category=InteropExport`), for each CA algorithm the product offers: the two
+classical controls, ML-DSA-44/65/87, the twelve SLH-DSA sets, the six composites the console
+offers, and a classical root over an ML-DSA issuing CA and the reverse. Each case has:
+
+- a root and an issuing CA;
+- a TLS server certificate;
+- two revoked certificates;
+- a CRL from each CA;
+- delegated OCSP responses for a good and a revoked certificate;
+- a timestamp token;
+- a `.p7b` chain bundle.
+
+Two more cases carry an ML-KEM-768 and an ML-KEM-1024 holder certificate under the ML-DSA-65 CA,
+each with a CMS key delivery to it. The CRLs are assembled as `CrlService` assembles them and
+signed through the signer (F3).
+
+The validators and what they cover:
+
+- **OpenSSL 3.5 LTS** checks the chains, also with `-x509_strict`, the CRLs (signature,
+  listing, `-crl_check_all`), OCSP, timestamps, the bundle, and the ML-KEM certificates and keys.
+  `ts -verify` cannot check a post-quantum token, because it goes through PKCS#7 (OpenSSL issue
+  #27339). Such a token is checked with `cms -verify` instead, without the ESSCertID binding.
+- **OpenSSL 3.6** (Debian forky) runs the same checks and also opens the key deliveries with
+  `cms -decrypt`. 3.6.0 is the first release that reads KEMRecipientInfo.
+- **The JDK** (Temurin 25) checks the ML-DSA and classical chains, the CRLs, CRL path checking,
+  OCSP (as stapled responses) and the bundle. It has no SLH-DSA.
+- **Go 1.27 `crypto/x509`** checks the ML-DSA and classical chains and the CRL signatures. It has
+  no SLH-DSA, no OCSP and no CMS.
+- **BouncyCastle for Java 1.87** is the only outside implementation found of RFC 10073 as
+  published, and it checks the composite cases. It is the same project as BouncyCastle for .NET,
+  though a separate code base.
+
+A check a validator cannot do is reported as SKIP with the reason, and a run where nothing
+post-quantum passes fails.
+
+Run on the development machine on 2026-12-09, outside the containers, two of the validators
+passed every check they made, with no failure:
+
+- OpenSSL 3.5.5 made 206 checks. It skipped the composite cases and the KEM decryption.
+- Go 1.27.4 made 52 checks.
+
+The containers, the JDK, BouncyCastle for Java and OpenSSL 3.6 have not run yet. Their first
+result is the workflow's.
+
 ### Phase 1: a way to move
 
 | # | Item | Effort |
@@ -235,9 +283,10 @@ delivered, once, as CMS AuthEnvelopedData with one KEMRecipientInfo (RFC 5083, R
 RFC 9936) to an ML-KEM-768 or ML-KEM-1024 certificate the caller holds and proved by challenge
 (`POST {user|admin}/requests/{id}/key-cms`). The envelope opens the RFC 9936 Appendix C example
 and reproduces its intermediate values; the rule for the authenticated attributes was checked
-against the text of RFC 5083 section 2.2. Not done: no independent CMS reader has opened a
-message the product sealed (OpenSSL 3.5.5 does not read KEMRecipientInfo), and the product ships
-no opener for the holder. Still to build: CMP (slice 4) and EST server key generation (slice 5).
+against the text of RFC 5083 section 2.2. Not done: no independent CMS reader has yet opened a
+message the product sealed. OpenSSL 3.5 does not read KEMRecipientInfo; 3.6.0 added it, and the
+outside validators' OpenSSL 3.6 run opens a delivery with `cms -decrypt`, but that run has not
+reported yet. The product also ships no opener for the holder. Still to build: CMP (slice 4) and EST server key generation (slice 5).
 
 **Designed, not built (Q2.2, Q2.3):** `docs/plans/ml-kem-design.md`. What it found: BouncyCastle
 2.7.0 has the ML-KEM primitives and encodings but no CMS KEM recipient generator or reader (only
@@ -258,6 +307,10 @@ verification are ours to write, to RFC 10073.
 algorithms. It passes the RFC's own test vectors for every one of them (keys, PKCS#8, the
 self-signed certificate, and the signature without and with a context), and thirteen are also
 cross-checked against the .NET runtime's implementation.
+
+The second implementation for certificates the product issues is BouncyCastle for Java. It is in
+the outside validators (Phase 0), for the six composites the console offers: chains, CRLs, CRL
+path checking, OCSP and the chain bundle. It is not independent in authorship.
 
 **Built (Q3.5, first slice):** a composite key travels as a key like any other. `KeyCodec` reads
 and writes it (SubjectPublicKeyInfo, PKCS#8), `SignatureVerification` checks certificates, CRLs

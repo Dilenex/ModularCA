@@ -400,7 +400,7 @@ public class JournalHubReviewTests
     [
         "status", "message", "available", "seq", "hash", "sizeBytes", "freeBytes", "lowSpaceBytes", "criticalSpaceBytes",
         "lastCheckpointAtUtc", "lastCheckpointAgeSeconds", "uncheckpointedRecords", "queuedFacts",
-        "awaitingRestoreMarkerUntilUtc", "awaitingRestoreMarkerSecondsLeft", "setAsideJournals", "setAsideBytes", "refusedCrls",
+        "oldestRevocationFactAtUtc", "oldestRevocationFactAgeSeconds", "awaitingRestoreMarkerUntilUtc", "awaitingRestoreMarkerSecondsLeft", "setAsideJournals", "setAsideBytes", "refusedCrls",
         "verified", "verificationFault", "verifiedBytes", "verifyTotalBytes", "merge", "certificatesRestored",
     ];
 

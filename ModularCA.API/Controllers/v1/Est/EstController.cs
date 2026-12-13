@@ -39,7 +39,7 @@ namespace ModularCA.API.Controllers.v1.Est;
 [AllowAnonymous]
 [RequireUnlockedSigner]
 [NodeRole(ProcessRole.Enrollment)]
-public class EstController(IEstService estService, ModularCADbContext db) : ControllerBase
+public class EstController(IEstService estService, ModularCADbContext db, ICaResolverService caResolver) : ControllerBase
 {
     private const string Pkcs7MimeType = "application/pkcs7-mime";
     private const string CsrAttrsContentType = "application/csrattrs";
@@ -323,7 +323,11 @@ public class EstController(IEstService estService, ModularCADbContext db) : Cont
     /// configured (client-cert mTLS or HTTP auth). If an admin has saved a CaProtocolConfig
     /// with both <c>EstRequireClientCert</c> and <c>EstHttpAuthEnabled</c> set to false,
     /// this method returns a 403 Forbidden problem+json result to prevent anonymous
-    /// certificate issuance. Returns <c>null</c> when the config is safe to proceed.
+    /// certificate issuance. Returns <c>null</c> when the config is safe to proceed. The CA is the
+    /// one the request addresses, resolved as issuance resolves it
+    /// (<see cref="ICaResolverService.ResolveCaEntityAsync"/>): the labelled CA, or the default
+    /// CA on the label-less routes, whose own EST row is read. Any enabled EST row used to be read
+    /// on the label-less routes, so another CA's settings could decide for the default CA.
     /// </summary>
     /// <remarks>
     /// This check runs BEFORE CSR parsing and before delegation to the enrollment service
@@ -332,11 +336,11 @@ public class EstController(IEstService estService, ModularCADbContext db) : Cont
     /// </remarks>
     private async Task<IActionResult?> EnsureEstAuthConfiguredAsync(string? caLabel)
     {
-        var protocolConfig = await db.CaProtocolConfigs
+        var ca = await caResolver.ResolveCaEntityAsync(caLabel);
+        var protocolConfig = ca == null ? null : await db.CaProtocolConfigs
             .AsNoTracking()
             .Include(c => c.Ca)
-            .Where(c => c.Protocol == "EST" && c.IsEnabled)
-            .FirstOrDefaultAsync(c => caLabel == null || c.Ca.Label == caLabel);
+            .FirstOrDefaultAsync(c => c.CaId == ca.Id && c.Protocol == "EST" && c.IsEnabled);
 
         // If no config exists the downstream service will return an appropriate error;
         // don't short-circuit with 403 here for missing config.

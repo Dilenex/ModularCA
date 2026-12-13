@@ -435,7 +435,8 @@ say so.
 The keys were also in plaintext:
 
 - in every backup archive made so far, under the backup key that sits on the same host;
-- in every `pre-restore-*.zip`, which is unencrypted.
+- in every `pre-restore-*.zip`, which is unencrypted. From 0.4.7 a snapshot is
+  `pre-restore-*.enc`, in the backup format under the backup key.
 
 The upgrade output and the console, on the SSH tab of Authorities, therefore carry one notice: these keys were stored in
 plaintext before this version, and archives and snapshots made before the upgrade still contain
@@ -493,7 +494,8 @@ where it runs:
   imports the restored files. Restoring an old backup is therefore just another migration.
 - The pre-restore snapshot (now written to `backups/`, `BackupRestore.cs:1287`) stops containing
   SSH keys once the directory is gone. Its plaintext handling of the rest of `config/` is unchanged
-  and out of scope here.
+  and out of scope here. (0.4.7 encrypts the snapshot in the backup format, with the databases,
+  and leaves out the files on the backup deny-list.)
 - Reset (`BootstrapModularCA.cs:229-236`) deletes `keystores/ssh-ca.keystore` with the other two,
   and also the legacy `config/ssh-ca-keys` directory, which it misses today.
 
@@ -710,7 +712,8 @@ shared.
   travel wrapped come from the database: the paths of rows that still have one, and of import
   records whose file is not yet removed, plus `config/ssh-ca-keys`. A backup that cannot read
   those rows is not written. A key file directly in `config/` has no directory to wrap and is
-  left out of the archive, with a warning. The pre-restore snapshot is unchanged.
+  left out of the archive, with a warning. The pre-restore snapshot is unchanged (until 0.4.7,
+  which writes it as an archive, wrapping these through the signer where it can).
 - **Restore.** The database comes first, so the keystore's `Keystores` row is there when its
   file is offered, and the persistence now refuses an `ssh-ca.keystore` for which the database
   has no pin instead of verifying it against any CA. When the archive carries none and the

@@ -204,6 +204,30 @@ export function missingAcknowledgments(impact: Pick<PqcOnlyImpact, 'reasons'> | 
 export const allAcknowledged = (impact: Pick<PqcOnlyImpact, 'reasons'> | null | undefined, acknowledged: readonly string[]): boolean =>
     !!impact && missingAcknowledgments(impact, acknowledged).length === 0;
 
+/** Above the preview when turning on was refused because what it would stop changed since the preview was read. */
+export const PQC_ONLY_PREVIEW_CHANGED =
+    'What turning PQC Only on would stop changed since the preview was read. The preview below is current: acknowledge the items it now lists, then turn PQC Only on again.';
+
+/**
+ * The current preview and the reason codes left to acknowledge, from a 409 answer to turning PQC
+ * Only on whose preview went stale; null for any other error.
+ */
+export function stalePreviewOf(err: unknown): { impact: PqcOnlyImpact; missing: string[] } | null {
+    const e = err as { status?: number; problem?: { raw?: unknown } } | null | undefined;
+    if (e?.status !== 409) return null;
+    const raw = e.problem?.raw as { missing?: unknown; impact?: unknown } | undefined;
+    const impact = raw?.impact as PqcOnlyImpact | undefined;
+    if (!impact || typeof impact !== 'object' || !Array.isArray(impact.reasons) || !Array.isArray(raw?.missing)) return null;
+    return { impact, missing: (raw.missing as unknown[]).filter((m): m is string => typeof m === 'string') };
+}
+
+/** What stays ticked once the preview is replaced: the codes ticked before that the new preview still lists and the server did not name as missing. */
+export function acknowledgedAfterStale(impact: Pick<PqcOnlyImpact, 'reasons'>, missing: readonly string[], acknowledged: readonly string[]): string[] {
+    const lost = new Set(missing.map((m) => m.toLowerCase()));
+    const listed = new Set(impact.reasons.map((r) => r.toLowerCase()));
+    return acknowledged.filter((a) => listed.has(a.toLowerCase()) && !lost.has(a.toLowerCase()));
+}
+
 // ── Profiles ──────────────────────────────────────────────────────────────────
 
 /** Where a certificate profile belongs: its bound CA's space, else its own; null is the instance, undefined unknown. */

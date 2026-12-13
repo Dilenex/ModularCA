@@ -380,6 +380,133 @@ public class SignerFactQueueTests
         Assert.Equal(0, facts[1].Attempts);
     }
 
+    /// <summary>A signer that answers <c>RecordFactAsync</c> as a test says, and keeps what it took.</summary>
+    public class FactSigner : DispatchProxy
+    {
+        /// <summary>The answer for one fact: null to take it, or what to throw.</summary>
+        public Func<ushort, byte[], Exception?> Answer { get; set; } = (_, _) => null;
+
+        /// <summary>The facts taken, in the order they were taken.</summary>
+        public List<(ushort Type, byte[] Payload)> Taken { get; } = new();
+
+        /// <summary>Every fact offered, taken or not.</summary>
+        public List<byte[]> Offered { get; } = new();
+
+        /// <inheritdoc />
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod!.Name != nameof(ISigningService.RecordFactAsync))
+                throw new NotSupportedException(targetMethod.Name);
+            var type = (ushort)args![0]!;
+            var payload = (byte[])args[1]!;
+            lock (Taken)
+            {
+                Offered.Add(payload);
+                if (Answer(type, payload) is { } failure)
+                    return Task.FromException<ulong>(failure);
+                Taken.Add((type, payload));
+                return Task.FromResult((ulong)Taken.Count);
+            }
+        }
+
+        /// <summary>Makes one, as the signer the drain offers to and as the object a test sets.</summary>
+        public static (ISigningService Signer, FactSigner Answers) Create()
+        {
+            var signer = DispatchProxy.Create<ISigningService, FactSigner>();
+            return (signer, (FactSigner)(object)signer);
+        }
+    }
+
+    /// <summary>Collects what is logged, with its level.</summary>
+    private sealed class Lines : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<(Microsoft.Extensions.Logging.LogLevel Level, string Text)> Logged { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Logged.Add((logLevel, formatter(state, exception)));
+    }
+
+    [Fact]
+    public async Task A_fact_the_signer_will_never_take_is_set_aside_loudly_and_the_facts_after_it_go_on()
+    {
+        var node = new Node();
+        var (signer, answers) = FactSigner.Create();
+        var refused = new DisabledPayload(DisabledKind.Space, "refused", 1).Encode();
+        answers.Answer = (_, payload) => payload.AsSpan().SequenceEqual(refused)
+            ? new SigningRefusedException(SigningRefusalReason.FactNotAccepted, "time is outside 1950-01-01 to 9999-12-31.")
+            : null;
+        using (var db = node.Open())
+        {
+            db.QueueSignerFact(RecordType.Disabled, refused);
+            db.QueueSignerFact(RecordType.Disabled, new DisabledPayload(DisabledKind.Space, "after-1", 1).Encode());
+            db.QueueSignerFact(RecordType.Disabled, new DisabledPayload(DisabledKind.Space, "after-2", 1).Encode());
+            db.SaveChanges();
+        }
+
+        var lines = new Lines();
+        using (var db = node.Open())
+            Assert.Equal(3, await SignerFactDrain.DrainOnceAsync(db, signer, lines));
+
+        Assert.Equal(new[] { "after-1", "after-2" }, answers.Taken.Select(t => DisabledPayload.Decode(t.Payload).Id));
+        // Kept, not dropped: in the queue with the reason, looked at again a day later.
+        var aside = Assert.Single(node.Facts());
+        Assert.Equal(refused, aside.Payload);
+        Assert.Equal(1, aside.Attempts);
+        Assert.Contains("outside 1950-01-01", aside.LastError!, StringComparison.Ordinal);
+        Assert.InRange((aside.NextAttemptAt!.Value - DateTime.UtcNow).TotalHours, 23, 25);
+        Assert.Contains(lines.Logged, l => l.Level == Microsoft.Extensions.Logging.LogLevel.Error && l.Text.Contains("set aside", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_failure_that_is_not_the_signers_refusal_is_kept_on_its_fact_and_a_later_fact_about_its_serial_waits_for_it()
+    {
+        var node = new Node();
+        var (signer, answers) = FactSigner.Create();
+        var caKey = new byte[32];
+        var first = new RevocationPayload([0x0a], caKey, "ca", 6, 10, true, RevocationForm.Hold).Encode();
+        var other = new RevocationPayload([0x0b], caKey, "ca", 1, 10, true, RevocationForm.Revoked).Encode();
+        var release = new UnrevocationPayload([0x0a], caKey, "ca", 11).Encode();
+        answers.Answer = (_, payload) => payload.AsSpan().SequenceEqual(first) ? new InvalidOperationException("The call failed on the way.") : null;
+        using (var db = node.Open())
+        {
+            db.QueueSignerFact(RecordType.Revocation, first);
+            db.QueueSignerFact(RecordType.Revocation, other);
+            db.QueueSignerFact(RecordType.Unrevocation, release);
+            db.SaveChanges();
+        }
+
+        using (var db = node.Open())
+            Assert.Equal(3, await SignerFactDrain.DrainOnceAsync(db, signer, NullLogger.Instance));
+
+        // The other serial's fact was taken and removed; the failure undid nothing.
+        Assert.Equal(other, Assert.Single(answers.Taken).Payload);
+        Assert.DoesNotContain(answers.Offered, p => p.AsSpan().SequenceEqual(release));
+        var waiting = node.Facts();
+        Assert.Equal(2, waiting.Count);
+        Assert.Equal((1, "The call failed on the way."), (waiting[0].Attempts, waiting[0].LastError));
+        Assert.Equal(release, waiting[1].Payload);
+        Assert.Equal(0, waiting[1].Attempts);
+        Assert.True(waiting[1].NextAttemptAt >= waiting[0].NextAttemptAt, "the release is not offered before the hold it releases");
+
+        // The failure passes: both go, in their order.
+        answers.Answer = (_, _) => null;
+        using (var db = node.Open())
+        {
+            foreach (var fact in db.SignerFacts)
+                fact.NextAttemptAt = DateTime.UtcNow.AddSeconds(-1);
+            db.SuppressSignerFacts = true;
+            db.SaveChanges();
+        }
+        using (var db = node.Open())
+            Assert.Equal(2, await SignerFactDrain.DrainOnceAsync(db, signer, NullLogger.Instance));
+        Assert.Empty(node.Facts());
+        Assert.Equal(new[] { other, first, release }, answers.Taken.Select(t => t.Payload));
+    }
+
     /// <summary>
     /// What each endpoint the mode gate classes as a restriction records in the journal. An
     /// endpoint added to that class has to be listed here, with the fact it produces, and a

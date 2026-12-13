@@ -49,11 +49,98 @@ public sealed record BackupKeySource(string? KeyFilePath = null, string? Passwor
 }
 
 /// <summary>
-/// An archive that cannot be read: it is missing, is not a ModularCA backup archive, or does not
-/// open with the key given. Nothing has been changed when this is thrown.
+/// An archive that cannot be read: it is missing, is not a ModularCA backup archive, does not
+/// open with the key given, or is a plain ZIP that was not allowed. Nothing has been changed when
+/// this is thrown.
 /// </summary>
 /// <param name="message">What is wrong, for a person.</param>
 public sealed class BackupArchiveException(string message) : Exception(message);
+
+/// <summary>
+/// The key an archive is encrypted under, with what the archive's header records of it: the
+/// mode, and in StoredPassword mode the salt and scrypt parameters the key was derived with.
+/// <see cref="Dispose"/> zeroes the key.
+/// </summary>
+public sealed class BackupArchiveKey : IDisposable
+{
+    /// <summary>Creates a key; the instance owns <paramref name="key"/> and zeroes it when disposed.</summary>
+    /// <param name="mode">The archive's encryption mode.</param>
+    /// <param name="key">The 32-byte AES-GCM key.</param>
+    /// <param name="salt">The scrypt salt in StoredPassword mode; null for RandomKey, written as zeros.</param>
+    /// <param name="n">The scrypt cost N; 0 for RandomKey.</param>
+    /// <param name="r">The scrypt block size r; 0 for RandomKey.</param>
+    /// <param name="p">The scrypt parallelism p; 0 for RandomKey.</param>
+    public BackupArchiveKey(BackupEncryptionMode mode, byte[] key, byte[]? salt, long n, int r, int p)
+    {
+        if (key.Length != BackupKeyManager.KeySize)
+            throw new InvalidOperationException($"Backup encryption key must be {BackupKeyManager.KeySize} bytes, got {key.Length}.");
+        if (salt != null && salt.Length != BackupKeyManager.SaltSize)
+            throw new InvalidOperationException($"Unexpected salt length {salt.Length}.");
+        (Mode, Key, Salt, N, R, P) = (mode, key, salt, n, r, p);
+    }
+
+    /// <summary>The archive's encryption mode.</summary>
+    public BackupEncryptionMode Mode { get; }
+
+    /// <summary>The AES-GCM key.</summary>
+    public byte[] Key { get; }
+
+    /// <summary>The scrypt salt in StoredPassword mode; null in RandomKey mode.</summary>
+    public byte[]? Salt { get; }
+
+    /// <summary>The scrypt cost N; 0 in RandomKey mode.</summary>
+    public long N { get; }
+
+    /// <summary>The scrypt block size r; 0 in RandomKey mode.</summary>
+    public int R { get; }
+
+    /// <summary>The scrypt parallelism p; 0 in RandomKey mode.</summary>
+    public int P { get; }
+
+    /// <summary>
+    /// The key a backup on this host encrypts under: the mode <c>Backup.EncryptionMode</c> names,
+    /// and the key file <c>Backup.EncryptionKeyPath</c> or <c>Backup.PasswordFilePath</c> names
+    /// (<c>config/backup.key</c> and <c>config/backup-password.key</c> by default), each relative
+    /// to the application directory and inside it.
+    /// </summary>
+    /// <param name="backup">The backup settings, or null for the defaults.</param>
+    /// <param name="baseDirectory">The application directory.</param>
+    /// <exception cref="InvalidOperationException">A configured path is rooted, holds <c>..</c> or leaves the application directory.</exception>
+    /// <exception cref="FileNotFoundException">The key file the mode needs does not exist.</exception>
+    /// <exception cref="InvalidDataException">The key file is malformed.</exception>
+    public static BackupArchiveKey LoadConfigured(ModularCA.Shared.Models.Config.BackupConfig? backup, string baseDirectory)
+    {
+        var mode = BackupKeyManager.ParseMode(backup?.EncryptionMode);
+
+        var keyRelativePath = backup?.EncryptionKeyPath ?? "config/backup.key";
+        if (keyRelativePath.Contains("..") || Path.IsPathRooted(keyRelativePath))
+            throw new InvalidOperationException("Invalid backup encryption key path — must be relative without '..' sequences.");
+        var randomKeyPath = Path.Combine(baseDirectory, keyRelativePath);
+        if (!BackupRestore.PathIsContainedIn(randomKeyPath, baseDirectory))
+            throw new InvalidOperationException("Backup encryption key path escapes application directory.");
+
+        var passwordRelativePath = backup?.PasswordFilePath ?? "config/backup-password.key";
+        if (passwordRelativePath.Contains("..") || Path.IsPathRooted(passwordRelativePath))
+            throw new InvalidOperationException("Invalid backup password file path — must be relative without '..' sequences.");
+        var passwordKeyPath = Path.Combine(baseDirectory, passwordRelativePath);
+        if (!BackupRestore.PathIsContainedIn(passwordKeyPath, baseDirectory))
+            throw new InvalidOperationException("Backup password file path escapes application directory.");
+
+        var (key, salt, n, r, p) = BackupKeyManager.LoadEncryptionKey(mode, randomKeyPath, passwordKeyPath);
+        try
+        {
+            return new BackupArchiveKey(mode, key, salt, n, r, p);
+        }
+        catch
+        {
+            BackupKeyManager.ZeroKey(key);
+            throw;
+        }
+    }
+
+    /// <summary>Zeroes the key.</summary>
+    public void Dispose() => BackupKeyManager.ZeroKey(Key);
+}
 
 /// <summary>
 /// Reads a backup archive without writing anything: the archive may lie on a read-only mount, and
@@ -62,8 +149,14 @@ public sealed class BackupArchiveException(string message) : Exception(message);
 /// </summary>
 public static class BackupArchiveFile
 {
-    /// <summary>What <see cref="ReadZip"/> says of an archive that was not encrypted.</summary>
+    /// <summary>What <see cref="ReadZip(string, BackupKeySource?, string, out string, bool)"/> says of an archive that was not encrypted.</summary>
     public const string NotEncrypted = "none";
+
+    /// <summary>
+    /// The command-line flag that lets <c>--restore</c> and <c>--queue-restore-marker</c> read a
+    /// plain ZIP. The console has no way to set it.
+    /// </summary>
+    public const string AllowUnencryptedFlag = "--allow-unencrypted-archive";
 
     private static readonly byte[] ZipMagic = [0x50, 0x4B];
 
@@ -111,19 +204,49 @@ public static class BackupArchiveFile
 
     /// <summary>
     /// Returns the archive's ZIP in memory, decrypted when the archive is encrypted. What kind of
-    /// file it is comes from its first bytes, never from its name: a ZIP is taken as it is, the
-    /// current encrypted format starts with <c>MCAB</c> and names its own mode, and anything else
-    /// is tried as the legacy format (<c>[nonce][tag][ciphertext]</c>, RandomKey). Only the archive
-    /// and the key file are read; nothing is written. The caller zeroes the result when done.
+    /// file it is comes from its first bytes, never from its name: a ZIP is taken as it is only
+    /// when <paramref name="allowUnencrypted"/> says so, the current encrypted format starts with
+    /// <c>MCAB</c> and names its own mode, and anything else is tried as the legacy format
+    /// (<c>[nonce][tag][ciphertext]</c>, RandomKey). Only the archive and the key file are read;
+    /// nothing is written. The caller zeroes the result when done.
     /// </summary>
+    /// <remarks>
+    /// A plain ZIP is refused by default: every backup since encryption became the only output is
+    /// encrypted, and AES-GCM is what proves an archive was written by someone holding the backup
+    /// key and not changed since. Anyone who can write a file can write a ZIP.
+    /// </remarks>
     /// <param name="archivePath">The archive.</param>
     /// <param name="keys">Where its key comes from; null reads this host's key files.</param>
     /// <param name="baseDirectory">The application directory, for the default key files.</param>
     /// <param name="encryption"><c>RandomKey</c>, <c>StoredPassword</c>, or <see cref="NotEncrypted"/>.</param>
-    /// <exception cref="BackupArchiveException">The archive is missing or cannot be opened; the message says why.</exception>
-    public static byte[] ReadZip(string archivePath, BackupKeySource? keys, string baseDirectory, out string encryption)
+    /// <param name="allowUnencrypted">
+    /// Whether a plain ZIP is read. True only for <c>--backup-manifest</c>, which reads and
+    /// reports, and for the command-line <see cref="AllowUnencryptedFlag"/>.
+    /// </param>
+    /// <exception cref="BackupArchiveException">The archive is missing, cannot be opened, or is a plain ZIP that is not allowed; the message says why.</exception>
+    public static byte[] ReadZip(string archivePath, BackupKeySource? keys, string baseDirectory, out string encryption, bool allowUnencrypted = false)
+    {
+        var zip = ReadZip(archivePath, keys, baseDirectory, allowUnencrypted, out encryption, out var key);
+        key?.Dispose();
+        return zip;
+    }
+
+    /// <summary>
+    /// <see cref="ReadZip(string, BackupKeySource?, string, out string, bool)"/>, also returning the
+    /// key the archive opened with, which the caller disposes: null for a plain ZIP. A restore
+    /// encrypts its pre-restore snapshot under it when this host has no backup key of its own.
+    /// </summary>
+    /// <param name="archivePath">The archive.</param>
+    /// <param name="keys">Where its key comes from; null reads this host's key files.</param>
+    /// <param name="baseDirectory">The application directory, for the default key files.</param>
+    /// <param name="allowUnencrypted">Whether a plain ZIP is read.</param>
+    /// <param name="encryption"><c>RandomKey</c>, <c>StoredPassword</c>, or <see cref="NotEncrypted"/>.</param>
+    /// <param name="archiveKey">The key, with the header's salt and scrypt parameters; null for a plain ZIP.</param>
+    /// <exception cref="BackupArchiveException">As for the other overload.</exception>
+    public static byte[] ReadZip(string archivePath, BackupKeySource? keys, string baseDirectory, bool allowUnencrypted, out string encryption, out BackupArchiveKey? archiveKey)
     {
         keys ??= new BackupKeySource();
+        archiveKey = null;
         byte[] file;
         try
         {
@@ -138,11 +261,21 @@ public static class BackupArchiveFile
 
         if (file.AsSpan().StartsWith(ZipMagic))
         {
+            if (!allowUnencrypted)
+            {
+                CryptographicOperations.ZeroMemory(file);
+                throw new BackupArchiveException(
+                    "The archive is not encrypted: it is a plain ZIP, and nothing shows who wrote it or that it is unchanged. "
+                    + $"Every backup is encrypted. To restore a plain ZIP you trust, run the restore from the command line with {AllowUnencryptedFlag}.");
+            }
             encryption = NotEncrypted;
             return file;
         }
 
         byte[]? key = null;
+        byte[]? headerSalt = null;
+        long headerN = 0;
+        int headerR = 0, headerP = 0;
         try
         {
             var isNewFormat = file.AsSpan().StartsWith(BackupKeyManager.MagicBytes);
@@ -160,6 +293,8 @@ public static class BackupArchiveFile
                 var n = BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(22, 8));
                 var r = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(30, 4));
                 var p = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(34, 4));
+                if (mode == BackupEncryptionMode.StoredPassword)
+                    (headerSalt, headerN, headerR, headerP) = (salt, n, r, p);
                 nonce = file.AsSpan(38, BackupKeyManager.NonceSize);
                 tag = file.AsSpan(50, BackupKeyManager.TagSize);
                 ciphertext = file.AsSpan(66);
@@ -202,11 +337,60 @@ public static class BackupArchiveFile
                 throw new BackupArchiveException("The backup archive decrypts to something that is not a ZIP: it is not a ModularCA backup archive.");
             }
             encryption = mode.ToString();
+            archiveKey = new BackupArchiveKey(mode, (byte[])key.Clone(), headerSalt, headerN, headerR, headerP);
             return plaintext;
         }
         finally
         {
             if (key != null) BackupKeyManager.ZeroKey(key);
+        }
+    }
+
+    /// <summary>
+    /// Encrypts <paramref name="zip"/> under <paramref name="key"/> with AES-GCM and writes it to
+    /// <paramref name="path"/> in the backup format,
+    /// <c>[4 magic][1 version][1 mode][16 salt][8 N][4 r][4 p][12 nonce][16 tag][ciphertext]</c>, as a
+    /// new owner-only file flushed to the disk with its directory. The ciphertext is built in
+    /// memory and zeroed afterwards. Returns the file's size.
+    /// </summary>
+    /// <param name="path">The file to create; it must not exist.</param>
+    /// <param name="zip">The ZIP to encrypt.</param>
+    /// <param name="key">The key, with its mode and header parameters.</param>
+    /// <exception cref="IOException">The file exists already, or cannot be written.</exception>
+    public static long WriteEncrypted(string path, ReadOnlySpan<byte> zip, BackupArchiveKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var nonce = RandomNumberGenerator.GetBytes(BackupKeyManager.NonceSize);
+        var ciphertext = new byte[zip.Length];
+        var tag = new byte[BackupKeyManager.TagSize];
+        try
+        {
+            using (var aes = new AesGcm(key.Key, BackupKeyManager.TagSize))
+                aes.Encrypt(nonce, zip, ciphertext, tag);
+
+            FileSecurityUtil.CreateOwnerOnly(path, fs =>
+            {
+                fs.Write(BackupKeyManager.MagicBytes);
+                fs.WriteByte(BackupKeyManager.FormatVersion);
+                fs.WriteByte((byte)key.Mode);
+                // Salt (16 bytes): the real salt in StoredPassword mode, zeros in RandomKey mode.
+                fs.Write(key.Salt ?? new byte[BackupKeyManager.SaltSize]);
+                Span<byte> parameters = stackalloc byte[16];
+                BinaryPrimitives.WriteInt64LittleEndian(parameters[..8], key.N);
+                BinaryPrimitives.WriteInt32LittleEndian(parameters.Slice(8, 4), key.R);
+                BinaryPrimitives.WriteInt32LittleEndian(parameters.Slice(12, 4), key.P);
+                fs.Write(parameters);
+                fs.Write(nonce);
+                fs.Write(tag);
+                fs.Write(ciphertext);
+                fs.Flush(flushToDisk: true);
+            });
+            DurableFile.FlushDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            return new FileInfo(path).Length;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(ciphertext);
         }
     }
 

@@ -92,8 +92,8 @@ export const authentication: ApiEndpoint[] = [
             { name: 'X-CSRF-Token', type: 'string', required: true, description: 'Anti-CSRF token: the value of the __Host-CSRF-TOKEN cookie (CSRF-TOKEN over plain HTTP)' },
             { name: 'DPoP', type: 'string', required: false, description: 'DPoP proof for POST to this URL. Binds the session\'s refresh token to the proving key.' },
         ],
-        responseDescription: 'JWT token pair if the certificate matches an active mTLS credential, or an MFA challenge when the user also has TOTP or WebAuthn.',
-        notes: 'Client certificate must be presented at the TLS layer. A certificate that is revoked or on hold is refused with 401 and the attempt is audited, whatever the credential row says. Rate limited per IP (10 requests per 5 minutes).',
+        responseDescription: 'An MFA challenge (requiresMfa, mfaToken, availableMethods) when the account has an authenticator app or security key. Never a session: a certificate is one factor.',
+        notes: 'Client certificate must be presented at the TLS layer. Without an authenticator app or security key the request is refused with 403 { requiresPasswordSignIn: true } and audited as certificate_without_second_factor: sign in with the password and set one up. A certificate that is revoked or on hold is refused with 401 and the attempt is audited, whatever the credential row says. A certificate that fails chain validation counts as a failed sign-in and can lock the account. Rate limited per IP (10 requests per 5 minutes).',
     },
     {
         method: 'POST',

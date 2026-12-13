@@ -27,6 +27,9 @@ export const LOGIN_ERROR_MESSAGES: Readonly<Record<string, string>> = {
     mfa_method_not_allowed: 'You started this sign-in with a certificate, so a certificate cannot be the second step. Use your authenticator app or security key.',
     mfa_failed: 'Certificate verification did not complete. Sign in again.',
     exchange_failed: 'Sign-in could not be completed. Sign in again.',
+    certificate_needs_second_factor: 'A client certificate cannot sign in on its own. Sign in with your password, then set up an authenticator app or security key.',
+    certificate_not_accepted: 'A client certificate cannot finish this sign-in. Sign in again and use your authenticator app or security key.',
+    browser_mismatch: 'This sign-in was started in another browser or its session cookie was lost. Start the sign-in again in this browser.',
 };
 
 /**

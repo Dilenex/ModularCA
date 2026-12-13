@@ -9,7 +9,8 @@ using Serilog;
 namespace ModularCA.API.Startup;
 
 /// <summary>
-/// <c>--restore &lt;archive&gt; [--restore-audit] [--unattended] [--key-file &lt;file&gt;] [--password-file &lt;file&gt;] [--allow-unauthenticated-keystore-pin]</c>:
+/// <c>--restore &lt;archive&gt; [--restore-audit] [--unattended] [--key-file &lt;file&gt;] [--password-file &lt;file&gt;] [--allow-unauthenticated-keystore-pin]
+/// [--accept-keys-set-aside] [--snapshot-without-database] [--allow-unencrypted-archive]</c>:
 /// the command-line restore (<see cref="BackupRestore.RestoreWithVerdictAsync"/>), run with the
 /// node stopped, and on a split install the signer service too. The restore checks: while either
 /// runs, or another restore does, it is refused with status 3 and nothing changed, and while it
@@ -20,9 +21,19 @@ namespace ModularCA.API.Startup;
 /// <b>Exit status and last line.</b> The process exits with a status from
 /// <see cref="RestoreExit"/>, and the last line it writes to standard output starts with the
 /// matching marker: <c>RESTORE: DONE</c> (0), <c>RESTORE: REFUSED</c> (3, nothing was changed),
-/// <c>RESTORE: FAILED AFTER CHANGES</c> (4) or <c>RESTORE: UNREACHABLE</c> (75, nothing was
-/// changed; try again). An orchestrator that gets any other status, or no such line, cannot know
-/// what was changed and treats it as 4.
+/// <c>RESTORE: FAILED AFTER CHANGES</c> (4), <c>RESTORE: APPLIED, MARKER NOT QUEUED</c> (6,
+/// everything was restored but the restore marker; the line gives the
+/// <c>--queue-restore-marker</c> command to run before the node starts) or
+/// <c>RESTORE: UNREACHABLE</c> (75, nothing was changed; try again). An orchestrator that gets
+/// any other status, or no such line, cannot know what was changed and treats it as 4.
+/// </para>
+/// <para>
+/// <b>Before anything changes</b> the restore prints what it replaces, which keys this host holds
+/// that the archive does not (they are set aside), and what the encrypted pre-restore snapshot
+/// will hold. With <see cref="UnattendedFlag"/> a restore that would set keys aside is refused
+/// unless <see cref="AcceptKeysSetAsideFlag"/> is given. <see cref="SnapshotWithoutDatabaseFlag"/>
+/// leaves the databases out of the snapshot, and <see cref="AllowUnencryptedArchiveFlag"/> lets a
+/// plain ZIP be restored; neither can be set from the console.
 /// </para>
 /// <para>
 /// <b>Prompts.</b> There are two, and <see cref="UnattendedFlag"/> turns both off: the word
@@ -68,15 +79,30 @@ public static class RestoreCommand
     /// </summary>
     public const string AllowUnauthenticatedKeystorePinFlag = "--allow-unauthenticated-keystore-pin";
 
+    /// <summary>The flag that lets the restore set aside keys this host holds and the archive does not; see <see cref="BackupRestore.AcceptKeysSetAsideFlag"/>.</summary>
+    public const string AcceptKeysSetAsideFlag = BackupRestore.AcceptKeysSetAsideFlag;
+
+    /// <summary>The flag that leaves the databases out of the pre-restore snapshot; see <see cref="BackupRestore.SnapshotWithoutDatabaseFlag"/>.</summary>
+    public const string SnapshotWithoutDatabaseFlag = BackupRestore.SnapshotWithoutDatabaseFlag;
+
+    /// <summary>The flag that lets the restore read a plain, unencrypted ZIP; see <see cref="BackupArchiveFile.AllowUnencryptedFlag"/>.</summary>
+    public const string AllowUnencryptedArchiveFlag = BackupArchiveFile.AllowUnencryptedFlag;
+
     /// <summary>The usage lines printed for missing or wrong arguments.</summary>
     public const string Usage =
         "Usage: --restore <archive> [--restore-audit] [--unattended] [--key-file <file>] [--password-file <file>] [--allow-unauthenticated-keystore-pin]\n"
+        + "                 [--accept-keys-set-aside] [--snapshot-without-database] [--allow-unencrypted-archive]\n"
         + "  --restore-audit    Replace this host's audit database with the archive's. Without it the audit database is kept.\n"
         + "  --unattended       Ask nothing: no confirmation and no password prompt. For an orchestrator.\n"
         + "  --key-file         The archive's key file (backup.key, or backup-password.key), when it is not this host's.\n"
         + "  --password-file    A file holding the backup password, for an archive protected by one.\n"
         + "  --allow-unauthenticated-keystore-pin  Restore keystores without checking the pin MAC, when keystore.yaml is not in place yet.\n"
-        + "Exit status: 0 done; 3 refused, nothing was changed; 4 failed after something was changed; 75 a database could not be reached, try again.";
+        + "  --accept-keys-set-aside      Go ahead when the restore sets aside keys this host holds and the archive does not.\n"
+        + "  --snapshot-without-database  Leave the databases out of the pre-restore snapshot, which then cannot be restored.\n"
+        + "  --allow-unencrypted-archive  Restore a plain ZIP. Every backup is encrypted; nothing shows who wrote a plain ZIP.\n"
+        + "Exit status: 0 done; 3 refused, nothing was changed; 4 failed after something was changed; "
+        + "6 restored, but the restore marker was not queued: run --queue-restore-marker before starting the node; "
+        + "75 a database could not be reached, try again.";
 
     /// <summary>True when <paramref name="args"/> ask for a restore.</summary>
     /// <param name="args">The process arguments.</param>
@@ -190,8 +216,12 @@ public static class RestoreCommand
             keys = keys with { Password = entered.ToString() };
         }
 
-        Log.Warning("Operator triggered restore (--restore) archive={ArchivePath} restoreAudit={RestoreAudit} unattended={Unattended}",
-            archivePath, restoreAudit, unattended);
+        var acceptKeysSetAside = args.Contains(AcceptKeysSetAsideFlag, StringComparer.OrdinalIgnoreCase);
+        var snapshotWithoutDatabase = args.Contains(SnapshotWithoutDatabaseFlag, StringComparer.OrdinalIgnoreCase);
+        var allowUnencrypted = args.Contains(AllowUnencryptedArchiveFlag, StringComparer.OrdinalIgnoreCase);
+        Log.Warning("Operator triggered restore (--restore) archive={ArchivePath} restoreAudit={RestoreAudit} unattended={Unattended} "
+            + "acceptKeysSetAside={AcceptKeysSetAside} snapshotWithoutDatabase={SnapshotWithoutDatabase} allowUnencrypted={AllowUnencrypted}",
+            archivePath, restoreAudit, unattended, acceptKeysSetAside, snapshotWithoutDatabase, allowUnencrypted);
 
         // As for --backup: run as the signer from its own directory, the restore is recorded in the
         // signer's audit journal. The password is never part of what is recorded.
@@ -204,6 +234,9 @@ public static class RestoreCommand
                 RestoreAudit = restoreAudit,
                 Interactive = !unattended,
                 Keys = keys,
+                AcceptKeysSetAside = acceptKeysSetAside,
+                SnapshotWithoutDatabase = snapshotWithoutDatabase,
+                AllowUnencryptedArchive = allowUnencrypted,
             });
             return result.ExitCode;
         });

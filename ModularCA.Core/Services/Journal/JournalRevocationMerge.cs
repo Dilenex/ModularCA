@@ -153,7 +153,12 @@ public interface IJournalRevocationMerge
 /// <para>
 /// <b>How.</b> In batches of <see cref="BatchSize"/>, each its own save, so a CA with very many
 /// entries holds no long transaction and a pass that is interrupted goes on where the database
-/// then stands: an entry already made again is found revoked and passed over. Each revocation
+/// then stands: an entry already made again is found revoked and passed over. On PostgreSQL a
+/// batch's save is one transaction that locks the certificate rows it changes
+/// (<see cref="CertificateRowLock"/>) and judges each again as it then stands, so a revocation,
+/// hold or release committed meanwhile, or one whose request still holds the row, is waited for
+/// and not overwritten; the locks are held from that reading to the commit, with no call to the
+/// signer in between. Each revocation
 /// made is audited (<see cref="AuditActionType.RevocationMergedFromJournal"/>; above
 /// <see cref="IndividualAuditLimit"/> for the CA and pass, each batch with one
 /// <see cref="AuditActionType.RevocationsMergedFromJournalBatch"/>), each pass that
@@ -544,7 +549,7 @@ public sealed class JournalRevocationMerge(
                             .Select(c => new KnownCertificate(c.CertificateId, c.SerialNumber, c.Revoked, c.RevocationReason, c.RevocationDate, c.NotAfter))
                             .ToListAsync(cancellationToken);
                         var bySerial = known.GroupBy(c => Plain(c.SerialNumber)).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
-                        var changes = new List<(Guid CertificateId, bool Revoke, string? Reason, DateTime? Date)>();
+                        var changes = new List<(KnownCertificate Read, SignerJournaledRevocation Entry)>();
                         var tombstoned = (await db.RevokedSerialTombstones.AsNoTracking()
                                 .Where(t => scope.Contains(t.CaCertificateId) && EF.Parameter(forms).Contains(t.SerialNumber))
                                 .Select(t => t.SerialNumber)
@@ -560,28 +565,10 @@ public sealed class JournalRevocationMerge(
                             {
                                 foreach (var row in rows)
                                 {
-                                    if (!row.Revoked)
-                                    {
-                                        // An expired certificate is on no CRL: there is nothing to give back.
-                                        if (row.NotAfter <= now)
-                                            continue;
-                                        if (counting) { pending++; continue; }
-                                        changes.Add((row.CertificateId, true, reason, entry.RevokedAtUtc));
-                                        made.Add((entry, "certificate", row.CertificateId));
-                                    }
-                                    else
-                                    {
-                                        // Revoked stays revoked. The earlier date stands, and a hold the journal has as permanent becomes permanent.
-                                        var permanent = !entry.Hold && string.Equals(row.RevocationReason, HoldReason, StringComparison.OrdinalIgnoreCase);
-                                        var earlier = row.RevocationDate is not DateTime at || entry.RevokedAtUtc < at.AddSeconds(-1);
-                                        if (!permanent && !earlier)
-                                            continue;
-                                        if (row.NotAfter <= now)
-                                            continue;
-                                        if (counting) { pending++; continue; }
-                                        changes.Add((row.CertificateId, false, permanent ? reason : null, earlier ? entry.RevokedAtUtc : null));
-                                        made.Add((entry, permanent ? "hold made permanent" : "earlier date", row.CertificateId));
-                                    }
+                                    if (Judge(row.Revoked, row.RevocationReason, row.RevocationDate, row.NotAfter, entry, now) == null)
+                                        continue;
+                                    if (counting) { pending++; continue; }
+                                    changes.Add((row, entry));
                                 }
                                 continue;
                             }
@@ -618,29 +605,57 @@ public sealed class JournalRevocationMerge(
                             made.Add((entry, "serial without a certificate", null));
                         }
 
+                        // The batch is written in one transaction, which on PostgreSQL holds the row locks of the
+                        // rows it changes from their reading to the commit, and no longer: no call to the signer
+                        // is made in it.
+                        await using var transaction = !counting && (changes.Count > 0 || made.Count > 0)
+                            ? await CertificateRowLock.BeginAsync(db, cancellationToken)
+                            : null;
                         if (changes.Count > 0)
                         {
-                            // The rows to change, and only those, are loaded to be changed.
-                            var ids = changes.Select(c => c.CertificateId).Distinct().ToList();
+                            // The rows to change, and only those, are loaded, locked and judged again as they now
+                            // stand: a revocation, hold or release committed since the comparison read them is
+                            // not overwritten.
+                            var ids = changes.Select(c => c.Read.CertificateId).Distinct().ToList();
                             var rows = await db.Certificates.Where(c => ids.Contains(c.CertificateId)).ToDictionaryAsync(c => c.CertificateId, cancellationToken);
-                            foreach (var change in changes)
+                            await CertificateRowLock.LockAsync(db, rows.Values, cancellationToken);
+                            foreach (var (read, entry) in changes)
                             {
-                                if (!rows.TryGetValue(change.CertificateId, out var row))
+                                if (!rows.TryGetValue(read.CertificateId, out var row))
                                     continue;
-                                if (change.Revoke)
+                                // Changed since the comparison read it: a release, or a revocation for good, is the newer
+                                // word and is kept as it stands, reason and date; the next pass asks the journal again.
+                                // A hold placed meanwhile is judged as any hold is.
+                                if (ChangedMeanwhile(read, row) && (!row.Revoked || !string.Equals(row.RevocationReason, HoldReason, StringComparison.OrdinalIgnoreCase)))
+                                    continue;
+                                if (Judge(row.Revoked, row.RevocationReason, row.RevocationDate, row.NotAfter, entry, now) is not { } judged)
+                                    continue;
+                                if (!row.Revoked)
+                                {
                                     row.Revoked = true;
-                                if (change.Reason != null)
-                                    row.RevocationReason = change.Reason;
-                                if (change.Date is DateTime date)
-                                    row.RevocationDate = date;
+                                    row.RevocationReason = ReasonName(entry);
+                                    row.RevocationDate = entry.RevokedAtUtc;
+                                }
+                                else
+                                {
+                                    if (judged.Permanent)
+                                        row.RevocationReason = ReasonName(entry);
+                                    if (judged.Earlier)
+                                        row.RevocationDate = entry.RevokedAtUtc;
+                                }
+                                made.Add((entry, judged.What, row.CertificateId));
                             }
                         }
 
-                        if (made.Count > 0)
+                        if (made.Count == 0)
+                            db.ChangeTracker.Clear();
+                        else
                         {
                             try
                             {
                                 await db.SaveChangesAsync(cancellationToken);
+                                if (transaction != null)
+                                    await transaction.CommitAsync(cancellationToken);
                             }
                             catch (DbUpdateException ex) when (PostgresErrorUtil.IsUniqueViolation(ex))
                             {
@@ -829,6 +844,41 @@ public sealed class JournalRevocationMerge(
             return text.Length == 0 ? null : text;
         }
     }
+
+    /// <summary>
+    /// What the merge writes on a certificate row for a journaled entry, judged on the row's
+    /// revocation state as given; null when nothing. A certificate that has expired at
+    /// <paramref name="now"/> is on no CRL and is left as it is. One that is not revoked is
+    /// revoked (<c>certificate</c>). One that is revoked stays revoked: a hold the journal has as
+    /// permanent becomes permanent, and the earlier of the two dates stands; a permanent
+    /// revocation keeps its reason.
+    /// </summary>
+    /// <param name="revoked">Whether the row is revoked.</param>
+    /// <param name="revocationReason">Its revocation reason.</param>
+    /// <param name="revocationDate">Its revocation date.</param>
+    /// <param name="notAfter">Its notAfter.</param>
+    /// <param name="entry">The journaled entry.</param>
+    /// <param name="now">The time the comparison is made at.</param>
+    /// <returns>What is made, for the audit record, and for a revoked row whether its reason becomes the entry's and whether its date does.</returns>
+    internal static (string What, bool Permanent, bool Earlier)? Judge(bool revoked, string? revocationReason, DateTime? revocationDate, DateTime notAfter,
+        SignerJournaledRevocation entry, DateTime now)
+    {
+        if (notAfter <= now)
+            return null;
+        if (!revoked)
+            return ("certificate", false, false);
+        var permanent = !entry.Hold && string.Equals(revocationReason, HoldReason, StringComparison.OrdinalIgnoreCase);
+        var earlier = revocationDate is not DateTime at || entry.RevokedAtUtc < at.AddSeconds(-1);
+        if (!permanent && !earlier)
+            return null;
+        return (permanent ? "hold made permanent" : "earlier date", permanent, earlier);
+    }
+
+    /// <summary>Whether a row's revocation state, reloaded under its lock, is not what the comparison read.</summary>
+    private static bool ChangedMeanwhile(KnownCertificate read, CertificateEntity now)
+        => read.Revoked != now.Revoked
+           || !string.Equals(read.RevocationReason, now.RevocationReason, StringComparison.Ordinal)
+           || read.RevocationDate != now.RevocationDate;
 
     /// <summary>What the comparison reads of a certificate the database holds.</summary>
     private sealed record KnownCertificate(Guid CertificateId, string SerialNumber, bool Revoked, string? RevocationReason, DateTime? RevocationDate, DateTime NotAfter);

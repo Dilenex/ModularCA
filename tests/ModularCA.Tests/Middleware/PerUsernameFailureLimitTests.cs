@@ -54,14 +54,17 @@ public sealed class PerUsernameFailureLimitTests
         }
 
         /// <summary>Sends one request for the username and returns the status the client sees.</summary>
-        public async Task<int> SendAsync(string path = "/auth/login", string? username = null)
+        public Task<int> SendAsync(string path = "/auth/login", string? username = null)
+            => SendBodyAsync($$"""{"username":"{{username ?? Username}}","password":"x","oldPassword":"x"}""", path);
+
+        /// <summary>Sends one request with <paramref name="json"/> as its body and returns the status the client sees.</summary>
+        public async Task<int> SendBodyAsync(string json, string path = "/auth/login")
         {
             var http = new DefaultHttpContext { RequestServices = _services };
             http.Request.Method = "POST";
             http.Request.Path = path;
             http.Request.ContentType = "application/json";
-            http.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(
-                $$"""{"username":"{{username ?? Username}}","password":"x","oldPassword":"x"}"""));
+            http.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
             http.Connection.RemoteIpAddress = new IPAddress(RandomNumberGenerator.GetBytes(16));
             http.Response.Body = new MemoryStream();
             await (Task)_invoke.Invoke(_middleware, new object[] { http })!;
@@ -216,6 +219,27 @@ public sealed class PerUsernameFailureLimitTests
 
         Assert.Equal(StatusCodes.Status429TooManyRequests, await harness.SendAsync("/auth/change-password"));
         Assert.Equal(StatusCodes.Status401Unauthorized, await harness.SendAsync(username: "other-" + Guid.NewGuid().ToString("N")));
+    }
+
+    /// <summary>
+    /// The username is read as model binding reads it: the property name without regard to case,
+    /// and the last of several. A body that spelled the name another way, or named a decoy first
+    /// and the real account last, was counted against nobody or the decoy while signing in as the
+    /// real account.
+    /// </summary>
+    [Fact]
+    public async Task The_username_is_read_without_regard_to_case_and_the_last_one_counts()
+    {
+        var harness = new Harness();
+        harness.Answer(StatusCodes.Status401Unauthorized);
+        var decoy = "decoy-" + Guid.NewGuid().ToString("N");
+
+        await harness.SendBodyAsync($$"""{"USERNAME":"{{harness.Username}}","password":"x"}""");
+        await harness.SendBodyAsync($$"""{"UserName":"{{harness.Username}}","password":"x"}""");
+        await harness.SendBodyAsync($$"""{"username":"{{decoy}}","Username":"{{harness.Username}}","password":"x"}""");
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, await harness.SendAsync());
+        Assert.Equal(StatusCodes.Status401Unauthorized, await harness.SendAsync(username: decoy));
     }
 
     /// <summary>

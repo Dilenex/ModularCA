@@ -15,9 +15,12 @@
          project that names only the provider resolves Relational 10.0.4 and MSBuild reports an
          unresolvable MSB3277 conflict against the 10.0.12 the API pulls in. Same reason the
          previous provider needed this pin, different numbers. -->
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
     <PackageReference Include="NCrontab.Signed" Version="3.4.0" />
-    <PackageReference Include="System.DirectoryServices.Protocols" Version="10.0.15" />
+    <PackageReference Include="System.DirectoryServices.Protocols" Version="10.0.16" />
+    <!-- Microsoft.IdentityModel.Tokens 8.22.0 asks for Microsoft.Bcl.Cryptography 10.0.2, which is
+         affected by CVE-2026-128145; the pin lifts it to the fixed servicing release. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.22.0" />
   </ItemGroup>
 

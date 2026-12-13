@@ -6,6 +6,7 @@
 import { isPqcOnlyCaKey } from '@shared/pqcOnly';
 import { POST_QUANTUM_DEFAULT_ALGORITHM } from '@shared/keyFamily';
 import { caKeyAlgorithmGroups, type CaKeyOptionGroup } from './caKeyChoice';
+import { isRootCa } from './caRenewal';
 
 /** A link certificate of a root re-key, as the keys answer carries it. */
 export interface CaLinkRow {
@@ -82,6 +83,83 @@ export function rekeyAlgorithmUnder(pqcOnly: boolean, algorithm: string): string
     return pqcOnly && !isPqcOnlyCaKey(algorithm) ? POST_QUANTUM_DEFAULT_ALGORITHM : algorithm;
 }
 
+/** The sizes the re-key form offers: RSA in bits, ECDSA by curve; none for any other algorithm. */
+export function rekeyKeySizes(algorithm: string): string[] {
+    if (algorithm === 'RSA') return ['3072', '4096'];
+    if (algorithm === 'ECDSA') return ['256', '384', '521'];
+    return [];
+}
+
+/** The size a change to `algorithm` selects, as the Create CA panel does: RSA 3072, ECDSA P-384. */
+export function rekeyKeySizeDefault(algorithm: string): string {
+    return algorithm === 'RSA' ? '3072' : '384';
+}
+
+/** The size the re-key form shows and sends for `algorithm`: the one held when the algorithm offers it, else the algorithm's default. */
+export function rekeyKeySize(algorithm: string, held: string): string {
+    const sizes = rekeyKeySizes(algorithm);
+    return sizes.length === 0 || sizes.includes(held) ? held : rekeyKeySizeDefault(algorithm);
+}
+
+type CaPlace = { parentCaId?: string | null; parentHidden?: boolean; spaceId?: string | null };
+
+/**
+ * Why the caller may not re-key a CA (stage, activate, abort, reconcile, retire a key, withdraw
+ * or place a link), or null when the server allows it (RekeyForbiddenAsync): a system
+ * administrator for a root or an instance CA, ca.manage across the space (`managesSpace`) for an
+ * intermediate of a space.
+ */
+export function rekeyRefusal(ca: CaPlace, isSystemAdmin: boolean, managesSpace: boolean): string | null {
+    if (isSystemAdmin) return null;
+    if (isRootCa(ca) || !ca.spaceId) return REKEY_NEEDS_SYSTEM_ADMIN;
+    return managesSpace ? null : REKEY_NEEDS_SPACE_MANAGER;
+}
+
+/**
+ * Why the caller may not re-certify an intermediate, or null when the server allows it:
+ * `managesScope` is ca.manage across its space, or at system scope for an instance CA.
+ */
+export function recertifyRefusal(ca: CaPlace, isSystemAdmin: boolean, managesScope: boolean): string | null {
+    if (isSystemAdmin) return null;
+    if (isRootCa(ca)) return REKEY_NEEDS_SYSTEM_ADMIN;
+    return managesScope ? null : REKEY_NEEDS_SPACE_MANAGER;
+}
+
+/** Under the Keys panel of a root or an instance CA, for a CA manager the server would refuse. */
+export const REKEY_NEEDS_SYSTEM_ADMIN =
+    'Re-keying a root or an instance CA, retiring its keys and withdrawing its link certificates need a system administrator. You can see the keys here but not change them.';
+
+/** Under the Keys panel of an intermediate, for a manager of this CA alone. */
+export const REKEY_NEEDS_SPACE_MANAGER =
+    'Re-keying this CA, retiring its keys and re-certifying it need ca.manage across its whole space. A grant on this CA alone lets you see the keys here but not change them.';
+
+/** What the Keys and Cross-certificates panels show after an action the server accepted. */
+export interface CaKeyOutcome {
+    /** `ceremony`: a ceremony was opened and nothing changed yet; `incomplete`: done, with after-steps left to reconcile. */
+    tone: 'done' | 'ceremony' | 'incomplete';
+    message: string;
+    ceremonyId: string | null;
+    incomplete: string[];
+}
+
+/** The outcome of a re-key, retirement, re-certification, withdrawal or cross-certification answer; null when it says nothing. */
+export function caKeyOutcome(res: unknown): CaKeyOutcome | null {
+    const r = res as { message?: unknown; requiresCeremony?: unknown; ceremonyId?: unknown; incomplete?: unknown } | null | undefined;
+    if (!r || typeof r !== 'object') return null;
+    const message = typeof r.message === 'string' ? r.message.trim() : '';
+    const incomplete = Array.isArray(r.incomplete) ? r.incomplete.filter((s): s is string => typeof s === 'string' && s.trim() !== '') : [];
+    if (r.requiresCeremony === true) {
+        return {
+            tone: 'ceremony',
+            message: `${message || 'A key ceremony was opened.'} Nothing changes until the ceremony is approved and executed.`,
+            ceremonyId: typeof r.ceremonyId === 'string' && r.ceremonyId ? r.ceremonyId : null,
+            incomplete: [],
+        };
+    }
+    if (!message && incomplete.length === 0) return null;
+    return { tone: incomplete.length > 0 ? 'incomplete' : 'done', message, ceremonyId: null, incomplete };
+}
+
 /** The critical warning beside a re-key of the system signing CA. */
 export const SYSTEM_KEY_REKEY_WARNING =
     'This is the system signing CA. Its active key becomes the system key: every keystore file and the journal move to it at the signer\'s next restart. Back up first, and restart soon after activation.';
@@ -100,6 +178,8 @@ export interface RetirementCertificate {
     kind: string;
     reason: string;
     onHold: boolean;
+    /** For a child CA's certificate: the unexpired certificates below it, whose chains through it stop validating. */
+    validBelow?: number;
 }
 
 /** The dry run of a key's retirement: `GET /api/v1/admin/authorities/{caId}/keys/{generation}/retirement`. */
@@ -114,9 +194,50 @@ export interface RetirementPlan {
     /** An intermediate's own certificates over the key, revoked once the key is retired. */
     ownCertificates?: RetirementCertificate[];
     blocking: string[];
+    /** The certificates below the child CA certificates the retirement revokes, all together. */
+    validBelow?: number;
     finalCrlNextUpdate: string | null;
     ocspResponderNotAfter: string | null;
     requiresCeremony: boolean;
+}
+
+/** How many certificates sit below the child CA certificates a retirement revokes: the plan's total, else the sum over its certificates. */
+export function retirementValidBelow(plan: Pick<RetirementPlan, 'stillValid' | 'validBelow'>): number {
+    if (typeof plan.validBelow === 'number') return plan.validBelow;
+    return plan.stillValid.reduce((sum, c) => sum + (c.validBelow ?? 0), 0);
+}
+
+/** The amber warning in the retirement dialog when certificates sit below the child CA certificates it revokes (20 to 40 words). */
+export function oldChainsWarning(count: number): string {
+    const what = count === 1 ? '1 certificate issued below the subordinate CA certificates' : `${count} certificates issued below the subordinate CA certificates`;
+    return `${what} this retirement revokes still chain through them. Servers that send those older certificates fail validation: install each subordinate's current chain or reissue first.`;
+}
+
+/** The label of the checkbox that acknowledges the old chains. */
+export const OLD_CHAINS_ACKNOWLEDGE = 'I understand those chains stop validating and want to retire the key.';
+
+/** Whether the retirement dialog keeps Retire disabled: something blocks it, or old chains are not acknowledged. */
+export function retireDisabled(plan: Pick<RetirementPlan, 'stillValid' | 'validBelow' | 'blocking'>, acknowledgedOldChains: boolean): boolean {
+    return plan.blocking.length > 0 || (retirementValidBelow(plan) > 0 && !acknowledgedOldChains);
+}
+
+/** The body of the retire call: the acknowledgment of old chains, sent only when there are any and it was given. */
+export function retireRequestBody(plan: Pick<RetirementPlan, 'stillValid' | 'validBelow'>, acknowledgedOldChains: boolean): { acknowledgeOldChains: boolean } {
+    return { acknowledgeOldChains: retirementValidBelow(plan) > 0 && acknowledgedOldChains };
+}
+
+/** What a RetireCaKey ceremony says of old chains, from its parameters; null when none were counted. */
+export function retireCeremonyOldChains(validBelow: unknown, acknowledged: unknown, initiator: string | null | undefined): { count: string; acknowledgment: string; acknowledged: boolean } | null {
+    const count = typeof validBelow === 'number' ? validBelow : Number(validBelow ?? 0);
+    if (!Number.isFinite(count) || count <= 0) return null;
+    const yes = acknowledged === true;
+    return {
+        count: String(count),
+        acknowledged: yes,
+        acknowledgment: yes
+            ? `Acknowledged by ${initiator || 'the initiator'} when this ceremony was opened. The count is taken again when it is executed.`
+            : 'Not acknowledged: executing this ceremony is refused while any remain.',
+    };
 }
 
 /** Whether a key generation can be retired: only a key a re-key replaced, which is revocation-only. */
@@ -340,6 +461,10 @@ export const CROSS_CERTIFICATES_NOTICE =
 /** The warning beside the cross-certification form (20 to 40 words). */
 export const CROSS_CERTIFY_WARNING =
     'Cross-certification joins two roots: clients that trust the other root will accept everything this root and its CAs issue, within the path length. Withdraw it at once if either root is compromised.';
+
+/** Under the cross-certificates of a root, for a manager of the CA who is not a system administrator. */
+export const CROSS_NEEDS_SYSTEM_ADMIN =
+    'Cross-certifying, withdrawing a cross-certificate and choosing whether chains carry it need a system administrator, since a cross-certification joins two roots and may join two spaces.';
 
 /** The hint beside the in-chains switch. */
 export const CROSS_IN_CHAINS_HINT =

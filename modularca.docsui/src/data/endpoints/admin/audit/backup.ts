@@ -11,7 +11,7 @@ export const adminBackup: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: false, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup. Required for this operation.' },
         ],
-        responseDescription: 'Backup creation confirmation with file path.',
+        responseDescription: "Backup creation confirmation with file path. 503 with code restore_running (Retry-After: 60) while a restore started from this node's console runs, and restore_restarting (Retry-After: 15) after it changed the instance; a backup already running when a restore is asked for makes the restore wait for it.",
     },
     {
         method: 'GET',
@@ -48,6 +48,7 @@ export const adminBackup: ApiEndpoint[] = [
         requestBody: [
             { name: 'fileName', type: 'string', required: true, description: 'Filename of the backup archive to restore. Must match the token.' },
             { name: 'confirmationToken', type: 'string', required: true, description: 'Single-use token from /preview-restore, bound to (user, fileName).' },
+            { name: 'acceptKeysSetAside', type: 'boolean', required: false, description: 'Accept that the restore sets aside CA keys this host holds and the archive does not (CAs or key generations made since the backup). Default false: such a restore is refused with the list.' },
             { name: 'restoreAudit', type: 'boolean', required: false, description: "Replace this instance's audit database with the archive's audit trail. Default false: the live audit history is kept and the restore is recorded in it." },
             { name: 'password', type: 'string', required: false, description: 'Optional DR password for StoredPassword-mode archives when the on-disk key file is missing or rotated.' },
         ],
@@ -55,7 +56,13 @@ export const adminBackup: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to restore-backup.' },
         ],
-        responseDescription: 'Success message; an application restart is required to apply changes. 409 with the reason, and nothing changed, while another node is serving from the same database or another restore is running: stop the other nodes first.',
+        responseDescription: 'While the restore runs this node answers nothing but /health, /health/live, /health/ready and the console files: other requests get 503 with code restore_running (OCSP gets tryLater). '
+            + 'Success: message, verdict, restarting: true and signerRestartRequired (true on a split install: restart the signer service). The node then stops answering (503, code restore_restarting) and exits with status 75 about a second after this answer; the service manager starts it on the restored state, and every user signs in again. '
+            + '409 with keysSetAside (a list) and nothing changed when the restore would set aside keys this host holds and the archive does not; ask again with acceptKeysSetAside. '
+            + '409 with the verdict and nothing changed for an unencrypted archive, an archive whose schema is older or newer than this build, or a pre-restore snapshot that could not be written. '
+            + '500 with stopping: true when the restore was applied but its marker for the signer journal was not queued: the node exits with status 4, and the verdict names the command to run before starting it. '
+            + "409 with the reason, and nothing changed, while another node is serving from the same database, another restore is running, or this node's own requests and jobs did not end within 30 s. "
+            + '500 with stopping: true when the restore failed after it changed the instance: the node exits with status 4 and is not restarted; follow the verdict. 500 without it: failed, nothing changed.',
     },
     {
         method: 'GET',

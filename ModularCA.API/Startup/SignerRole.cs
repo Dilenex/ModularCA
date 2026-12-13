@@ -133,7 +133,7 @@ public static class SignerRole
         SignerBootstrap bootstrap;
         try
         {
-            bootstrap = SignerBootstrap.Unlock(keystoreYamlPath, keystoresDirectory, appConnStr);
+            bootstrap = SignerBootstrap.Unlock(keystoreYamlPath, keystoresDirectory, appConnStr, completeSystemKeyMove: true);
         }
         catch (Exception ex) when (IsKeystoreIntegrityFailure(ex))
         {

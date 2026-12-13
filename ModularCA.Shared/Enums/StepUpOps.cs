@@ -11,6 +11,10 @@ namespace ModularCA.Shared.Enums;
 /// <c>MfaStepUpController.IssueStepUpTokenAsync</c> so a client cannot request a
 /// token for an arbitrary operation string.
 /// </para>
+/// <para>
+/// Every operation needs an authenticator app or a security key. A client certificate satisfies
+/// step-up for none of them.
+/// </para>
 /// </summary>
 public static class StepUpOps
 {
@@ -357,17 +361,5 @@ public static class StepUpOps
         CreateSpace, CreateCertProfile, CreateRequestProfile, CreateSigningProfile, ManageSshTemplate, ApproveRequest, RejectRequest,
         ManageSshLoginNames, SignSshCert,
         RetireCert, UndoRetireCert,
-    };
-
-    /// <summary>
-    /// Restricted mTLS step-up allow-list — only MFA enrollment operations may be
-    /// authorized via a client certificate. Destructive operations require TOTP or
-    /// WebAuthn. Mirrors <c>MfaStepUpController.AllowedMtlsStepUpOperations</c>.
-    /// </summary>
-    public static readonly IReadOnlySet<string> AllowedViaMtls = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        TotpSetup, TotpVerifySetup, TotpRemove,
-        WebAuthnRegister, WebAuthnDelete,
-        MtlsEnroll, MtlsDelete,
     };
 }

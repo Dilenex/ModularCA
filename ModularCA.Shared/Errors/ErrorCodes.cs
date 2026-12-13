@@ -23,6 +23,7 @@ namespace ModularCA.Shared.Errors;
 ///   <item><description><c>POL</c> — a deliberate certificate-policy limit was exceeded.</description></item>
 ///   <item><description><c>PRF</c> — the chosen profile does not permit the key parameters.</description></item>
 ///   <item><description><c>MOD</c> — the instance's mode (restricted, DR mode) holds the operation back.</description></item>
+///   <item><description><c>SGN</c> — the signer, or its journal, cannot do now what the operation needs.</description></item>
 /// </list>
 /// <para>
 /// <b>Codes are append-only.</b> Never renumber one, and never reuse a retired number for a
@@ -258,7 +259,10 @@ public static class ErrorCodes
     /// <summary>
     /// A retirement of a CA's earlier key was refused because something still depends on it: a
     /// child CA whose only certificate in service was signed by that key and has not been
-    /// certified again by the active key (<c>docs/plans/ca-rekey-design.md</c>, section 6, step 1).
+    /// certified again by the active key; a key generation of a child CA whose only certificates
+    /// that key signed while it still has unexpired certificates below it; or, without the
+    /// operator's acknowledgment, unexpired certificates below the child CA certificates it
+    /// revokes (<c>docs/plans/ca-rekey-design.md</c>, section 6, step 1).
     /// </summary>
     public const string CaKeyRetirementBlocked = "MCA-CFG-035";
 
@@ -489,6 +493,20 @@ public static class ErrorCodes
 
     /// <summary>The instance is in maintenance mode, which issues nothing and changes nothing about how it is run, and still revokes.</summary>
     public const string InstanceInMaintenance = "MCA-MOD-003";
+
+    // ---- SGN: the signer cannot do now what the operation needs ---------------------------
+    //
+    // Nothing is wrong with the request: the same request succeeds once the signer, or its
+    // journal, is healthy again. Answered with 503.
+
+    /// <summary>The signer could not do what the operation needed; no narrower classification.</summary>
+    public const string SignerCannotNow = "MCA-SGN-000";
+
+    /// <summary>
+    /// A revocation, a hold or a release was asked for and the signer's journal did not record
+    /// it, so nothing was changed (<c>docs/architecture/signer-journal.md</c>, section 10).
+    /// </summary>
+    public const string RevocationNotJournaled = "MCA-SGN-001";
 
     // ---- PRF: profile key-parameter refusals ------------------------------------------------
 

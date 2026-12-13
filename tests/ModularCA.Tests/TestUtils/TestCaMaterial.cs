@@ -78,13 +78,23 @@ internal sealed class TestCaMaterial
             ? ModularCA.Tests.PostQuantum.CompositeLane.SignatureFactory(key)
             : new Asn1SignatureFactory(SignatureAlgorithmFor(key), key, new SecureRandom());
 
-    /// <summary>Creates a self-signed CA over <paramref name="keyPair"/>, for the tests of a CA whose key is not RSA.</summary>
-    public static TestCaMaterial CreateCa(string subjectDn, AsymmetricCipherKeyPair keyPair)
+    /// <summary>
+    /// <see cref="CreateCa(string)"/> with serial <paramref name="serial"/>, for a test that stores
+    /// two CA certificates of one subject: the certificate rows are unique by serial and issuer.
+    /// </summary>
+    public static TestCaMaterial CreateCa(string subjectDn, long serial)
+        => CreateCa(subjectDn, GenerateRsa(), serial);
+
+    /// <summary>
+    /// Creates a self-signed CA over <paramref name="keyPair"/>, for the tests of a CA whose key is
+    /// not RSA, with serial <paramref name="serial"/>.
+    /// </summary>
+    public static TestCaMaterial CreateCa(string subjectDn, AsymmetricCipherKeyPair keyPair, long serial = 1)
     {
         var dn = new X509Name(subjectDn);
 
         var gen = new X509V3CertificateGenerator();
-        gen.SetSerialNumber(BigInteger.ValueOf(1));
+        gen.SetSerialNumber(BigInteger.ValueOf(serial));
         gen.SetIssuerDN(dn);
         gen.SetSubjectDN(dn);
         gen.SetNotBefore(NotBefore);

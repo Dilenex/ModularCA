@@ -77,6 +77,8 @@ public class AcmeChallengeController(
     /// RFC 7807 detail string so anonymous ACME clients cannot use the response as an
     /// internal-state oracle. Underlying messages are logged at warn level, and written as an
     /// unsuccessful <c>ChallengeRefused</c> row on the ACME tab, which only reached the log file.
+    /// An account that has spent its failed-validation budget is answered 429 <c>rateLimited</c>
+    /// with <c>Retry-After</c> (RFC 8555 §6.6), and the challenge stays pending.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("challenge/{id:guid}")]
@@ -104,6 +106,11 @@ public class AcmeChallengeController(
                 Response.Headers["Link"] = $"<{baseUrl}{CaPrefix()}/authz/{authzId.Value}>;rel=\"up\"";
 
             return Ok(challenge);
+        }
+        catch (ModularCA.Core.Services.Acme.AcmeRateLimitedException ex)
+        {
+            Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(ex.RetryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return AcmeError(429, "urn:ietf:params:acme:error:rateLimited", ex.Message);
         }
         catch (Exception ex) when (ex is RequestValidationException or InvalidOperationException)
         {

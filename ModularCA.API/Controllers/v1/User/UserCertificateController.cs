@@ -470,6 +470,11 @@ public class UserCertificateController(
     /// A certificate that disappears between the ownership check and the revoke answers 404, as a
     /// missing one does; the revocation service's not-found refusal used to come back as a 400.
     /// The audit record names the serial in its stored form, however it was typed.
+    /// <para>
+    /// A revocation the signer's journal does not record changes nothing and answers 503 with
+    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.RevocationNotJournaled"/>; the attempt is
+    /// audited with <c>success=false</c>.
+    /// </para>
     /// </summary>
     /// <param name="serial">The serial number of the certificate to revoke.</param>
     /// <param name="request">Revocation request containing the reason and optional invalidity date.</param>
@@ -522,6 +527,25 @@ public class UserCertificateController(
         {
             // Gone between the ownership check and the revoke: answered as the other not-found cases above.
             return NotFound();
+        }
+        catch (ModularCA.Shared.Errors.RevocationNotJournaledException ex)
+        {
+            // Nothing changed; the refusal is audited as an unsuccessful revocation and answered 503 by the middleware.
+            try
+            {
+                await _audit.LogAsync(
+                    AuditActionType.CertificateRevoked,
+                    _currentUser.User.Id,
+                    _currentUser.User.Username,
+                    "Certificate", CertificateUtil.SerialForAudit(serial),
+                    new { Reason = request.Reason.ToString(), SelfService = true, ex.Code, ex.MayReappear },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message);
+            }
+            catch (Exception auditEx) when (auditEx is not OutOfMemoryException)
+            {
+                // The refusal itself is what the caller needs.
+            }
+            throw;
         }
 
         await _audit.LogAsync(

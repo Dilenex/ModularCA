@@ -118,7 +118,7 @@ public sealed class BackupRetentionTests : IDisposable
     {
         Create(2, ".enc");
         Create(2, ".zip", from: 3);
-        var others = new[] { "pre-restore-20260101-000000.zip", "notes.txt", "modularca-backup-20260101.tar", "other-backup.enc" };
+        var others = new[] { "pre-restore-20260101-000000.zip", "pre-restore-20261209-000000.enc", "notes.txt", "modularca-backup-20260101.tar", "other-backup.enc" };
         foreach (var other in others)
             File.WriteAllText(Path.Combine(_dir, other), "kept");
         Directory.CreateDirectory(Path.Combine(_dir, "modularca-backup-directory.enc"));

@@ -21,10 +21,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The runner label comes from the repository variable MODULARCA_RUNNER_LABEL, so a self-hosted
+# runner can name its own image; where the variable is not set the jobs run on ubuntu-latest.
 jobs:
   dotnet:
     name: .NET build and test
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -60,7 +62,7 @@ jobs:
   # majors. They skip in the job above, which has no MODULARCA_TEST_PG.
   postgres:
     name: PostgreSQL ${{ matrix.pg }} harness
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -90,14 +92,21 @@ jobs:
       # The backup and restore tests run pg_dump and pg_restore from the PATH. The runner's own
       # client is newer than these servers, and a pg_restore of 17 or later issues
       # SET transaction_timeout, which a 14 or 16 server refuses. Use the server's own major.
+      # An image without apt carries the PGDG clients under /usr/pgsql-<major>.
       - name: PostgreSQL ${{ matrix.pg }} client tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-common
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-client-${{ matrix.pg }}
-          echo "/usr/lib/postgresql/${{ matrix.pg }}/bin" >> "$GITHUB_PATH"
-          /usr/lib/postgresql/${{ matrix.pg }}/bin/pg_restore --version
+          sudo=; if command -v sudo >/dev/null; then sudo=sudo; fi
+          if command -v apt-get >/dev/null; then
+            $sudo apt-get update
+            $sudo apt-get install -y postgresql-common
+            $sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            $sudo apt-get install -y postgresql-client-${{ matrix.pg }}
+            bin=/usr/lib/postgresql/${{ matrix.pg }}/bin
+          else
+            bin=/usr/pgsql-${{ matrix.pg }}/bin
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/pg_restore" --version
 
       - name: Build
         run: dotnet build tests/ModularCA.Tests/ModularCA.Tests.csproj -c Debug
@@ -118,7 +127,7 @@ jobs:
 
   web-tests:
     name: Web unit tests
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -136,7 +145,7 @@ jobs:
 
   dependency-policy:
     name: Dependency policy
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -171,7 +180,7 @@ jobs:
 
   typecheck:
     name: Typecheck ${{ matrix.app }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
     strategy:
       # Do not stop at the first failure: when a change to shared/ breaks several SPAs, seeing
       # which ones survived is the fastest route to understanding what broke.

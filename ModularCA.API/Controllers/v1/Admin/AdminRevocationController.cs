@@ -234,6 +234,13 @@ public class AdminRevocationController(
     /// a certificate deleted between the lookup and the revoke is skipped as <c>not_found</c>.
     /// Never aborts the batch on one failure; returns a per-serial summary. Each audit record names
     /// the serial in its stored form, however it was typed.
+    /// <para>
+    /// Each revocation is its own transaction and takes effect only once the signer's journal has
+    /// recorded it. One the journal does not record is <c>journal_refused</c> and unchanged; the
+    /// entries after it are not tried, since the journal that refused one refuses the next, and
+    /// are <c>journal_refused</c> too. They count as <c>failed</c>, and <c>journalRefusal</c> gives
+    /// the refusal's sentence (null when there was none). What was revoked before it stays revoked.
+    /// </para>
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("bulk-revoke")]
@@ -253,9 +260,17 @@ public class AdminRevocationController(
 
         var results = new List<object>();
         int revoked = 0, skipped = 0, failed = 0;
+        RevocationNotJournaledException? journalRefusal = null;
 
         foreach (var serial in request.SerialNumbers.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct())
         {
+            if (journalRefusal != null)
+            {
+                results.Add(new { serialNumber = serial, status = JournalRefusedStatus });
+                failed++;
+                continue;
+            }
+
             // Same resolve-once rule as the single-serial path. An ambiguous serial is reported
             // per-entry as "ambiguous" and skipped rather than aborting the batch — the operator
             // can re-submit that one by certificate ID.
@@ -300,6 +315,13 @@ public class AdminRevocationController(
                 results.Add(new { serialNumber = serial, status = "not_found" });
                 skipped++;
             }
+            catch (RevocationNotJournaledException ex)
+            {
+                await TryAuditRevocationFailureAsync(cert, null, serial, request.Reason, ex);
+                results.Add(new { serialNumber = serial, status = JournalRefusedStatus });
+                failed++;
+                journalRefusal = ex;
+            }
             catch (Exception ex)
             {
                 await TryAuditRevocationFailureAsync(cert, null, serial, request.Reason, ex);
@@ -312,8 +334,11 @@ public class AdminRevocationController(
             _ = _alertService.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical,
                 $"{revoked} certificate(s) bulk-revoked by {_currentUser.User?.Username}", new { Count = revoked, request.Reason });
 
-        return Ok(new { revoked, skipped, failed, results });
+        return Ok(new { revoked, skipped, failed, results, journalRefusal = journalRefusal?.Message, journalRefusalCode = journalRefusal?.Code });
     }
+
+    /// <summary>The per-serial status of a bulk revocation the signer's journal did not record, and of those after it, which were not tried.</summary>
+    public const string JournalRefusedStatus = "journal_refused";
 
     /// <summary>
     /// Places a certificate on hold by its ID. Requires step-up MFA verification.

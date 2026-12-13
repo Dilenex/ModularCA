@@ -33,6 +33,7 @@ const known: Record<string, { tone: JournalTone; label: string; hint?: string }>
     stale_checkpoint: { tone: 'warn', label: 'Checkpoint overdue' },
     critical_space: { tone: 'crit', label: 'Nearly full' },
     crl_refused: { tone: 'crit', label: 'CRL refused' },
+    revocations_waiting: { tone: 'crit', label: 'Revocations waiting', hint: 'The journal lacks revocations the database has.' },
     unavailable: { tone: 'crit', label: 'Unavailable' },
 };
 

@@ -1,5 +1,5 @@
 import { WalkthroughButton } from '../components/tour/WalkthroughButton';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
@@ -58,7 +58,9 @@ function flattenCas(cas: any[]): any[] {
 /// CA Management page), so this page is View-only. Its actions are the reissue of the CA's
 /// infrastructure certificates, the bulk reissue of the certificates it issued (for a caller with
 /// ca.manage on the CA) and, for a caller with cert.revoke on the CA, revoking a serial or
-/// adopting a certificate the CA does not hold.
+/// adopting a certificate the CA does not hold. After a panel's action the CA is read again in
+/// place: only the first read of a CA replaces the page with "Loading…", so a panel keeps what
+/// it is showing (a ceremony opened, a report) through the reload.
 /// </summary>
 const CaDetail: React.FC = () => {
     const { id } = useParams<{ id: string }>();
@@ -72,9 +74,12 @@ const CaDetail: React.FC = () => {
     // Every CA the hierarchy feed returned to this viewer: the parent is named and linked from it.
     const [visibleCas, setVisibleCas] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
+    const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState<NoticeInput | null>(null);
-    // Raised after a renewal, so the page shows the CA's new certificate.
+    // Raised after a renewal or a key action, so the page shows the CA's new certificate and keys.
     const [reload, setReload] = useState(0);
+    // The CA id the page last read; another id is a first read, which shows "Loading…".
+    const loadedFor = useRef<string | undefined>(undefined);
 
     // Infrastructure certificate reissue. OCSP defaults on because a broken responder is the
     // reason to be here; TSA defaults off because reissuing it is rarer and not free.
@@ -100,6 +105,7 @@ const CaDetail: React.FC = () => {
                 requireStepUp,
                 StepUpOps.ReissueInfrastructureCerts,
                 caKey(ca),
+                { toast: false },
             );
             setReissueResult(res);
         } catch (err: any) {
@@ -114,7 +120,9 @@ const CaDetail: React.FC = () => {
 
     useEffect(() => {
         let cancelled = false;
-        setLoading(true);
+        const first = loadedFor.current !== id;
+        if (first) setLoading(true);
+        else setRefreshing(true);
         setError(null);
         apiGet<any>('/api/v1/admin/authorities/hierarchy')
             .then((data) => {
@@ -123,14 +131,22 @@ const CaDetail: React.FC = () => {
                 const flat = flattenCas(items);
                 setVisibleCas(flat);
                 setCa(flat.find((c: any) => caKey(c) === id) || null);
+                loadedFor.current = id;
                 setLoading(false);
+                setRefreshing(false);
             })
-            .catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load CA')); setLoading(false); } });
+            .catch((err) => {
+                if (cancelled) return;
+                setError(errorNotice(err, first ? 'Failed to load CA' : 'The CA could not be read again; what is shown may be out of date'));
+                if (first) setCa(null);
+                setLoading(false);
+                setRefreshing(false);
+            });
         return () => { cancelled = true; };
     }, [id, reload]);
 
     if (loading) return <div className="p-6 text-sm text-ink-muted">Loading…</div>;
-    if (error) return <InlineNotice notice={error} />;
+    if (error && !ca) return <InlineNotice notice={error} />;
     if (!ca) return (
         <div className="p-6 space-y-3">
             <p className="text-sm text-ink-muted">Certificate authority not found.</p>
@@ -163,9 +179,13 @@ const CaDetail: React.FC = () => {
             subtitle={ca.label ? <span className="font-mono">{ca.label}</span> : undefined}
             backTo="/authorities/manage"
             // The plain data-tour wrappers in the body are what this walkthrough points at.
-            actions={<WalkthroughButton tourId="admin-ca-detail" />}
+            actions={<span className="flex items-center gap-3">
+                {refreshing && <span className="text-xs text-ink-muted" role="status">Refreshing…</span>}
+                <WalkthroughButton tourId="admin-ca-detail" />
+            </span>}
         >
             {() => (<>
+                {error && <InlineNotice notice={error} className="mb-3" />}
                 <div data-tour="ca-information">
                 <DetailSection title="CA Information">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">

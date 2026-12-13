@@ -512,7 +512,9 @@ public sealed class CaCrossCertificationService(
     /// <summary>
     /// Withdraws cross-certificate <paramref name="certificateId"/>, which root
     /// <paramref name="caId"/> takes part in as subject or issuer (section 5.3): it is revoked
-    /// (cessation of operation) unless it already was, an on-hold one revoked for good; marked
+    /// (cessation of operation) unless it already was for good, judged under its row lock
+    /// (<see cref="CertificateRowLock"/>), an on-hold one revoked for good with the hold's date as
+    /// its invalidity date; marked
     /// withdrawn, so it is in no bundle and no chain and is not served by its serial; and the CRL
     /// of the key that signed it is generated when that key signs CRLs (active or
     /// revocation-only). Nothing else is revoked with it.
@@ -528,18 +530,28 @@ public sealed class CaCrossCertificationService(
             throw new ResourceConflictException($"Cross-certificate {found.Row.SerialNumber} was withdrawn at {found.History.WithdrawnAt:O}; there is nothing more to withdraw.",
                 ErrorCodes.CaCrossCertificateState);
         var now = DateTime.UtcNow;
-        var history = await db.CaCertificates.FirstAsync(h => h.Id == found.History.Id, ct);
-        var row = await db.Certificates.FirstAsync(c => c.CertificateId == certificateId, ct);
-        history.WithdrawnAt = now;
-        history.SupersededAt ??= now;
-        history.InChains = false;
-        if (!row.Revoked || RevocationStatus.IsOnHold(row.Revoked, row.RevocationReason))
+        CaCertificateEntity history;
+        CertificateEntity row;
+        await using (var tx = await CertificateRowLock.BeginAsync(db, ct))
         {
-            row.Revoked = true;
-            row.RevocationDate = now;
-            row.RevocationReason = nameof(RevocationReason.CessationOfOperation);
+            history = await db.CaCertificates.FirstAsync(h => h.Id == found.History.Id, ct);
+            row = await db.Certificates.FirstAsync(c => c.CertificateId == certificateId, ct);
+            await CertificateRowLock.LockAsync(db, [row], ct);
+            history.WithdrawnAt = now;
+            history.SupersededAt ??= now;
+            history.InChains = false;
+            if (!RevocationStatus.IsPermanentlyRevoked(row.Revoked, row.RevocationReason))
+            {
+                if (RevocationStatus.IsOnHold(row.Revoked, row.RevocationReason) && row.InvalidityDate == null)
+                    row.InvalidityDate = row.RevocationDate;
+                row.Revoked = true;
+                row.RevocationDate = now;
+                row.RevocationReason = nameof(RevocationReason.CessationOfOperation);
+            }
+            await db.SaveChangesAsync(ct);
+            if (tx != null)
+                await tx.CommitAsync(ct);
         }
-        await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
         logger.LogWarning("Cross-certificate {Serial} of CA {SubjectId} by CA {IssuerId} withdrawn by {Actor}.",
             row.SerialNumber, history.CertificateAuthorityId, history.IssuerCertificateAuthorityId, actor);

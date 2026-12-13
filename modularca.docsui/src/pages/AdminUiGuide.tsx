@@ -1148,7 +1148,7 @@ sshd -t && systemctl reload ssh`}</pre>
                     <li><strong>New User</strong> asks for a Username, Email, Password, First Name and Last Name, and the groups to put the user in</li>
                     <li>A user&apos;s page has Reset Password, Reset MFA, Disable Account or Enable Account, and Delete User</li>
                     <li>Reset Password shows a temporary password. It is not offered for a Directory account, whose password lives in LDAP</li>
-                    <li>Reset MFA removes every MFA method of the user, who enrolls again at the next sign-in</li>
+                    <li>Reset MFA removes the user&apos;s authenticator apps and security keys, and the user enrolls again at the next sign-in. Client certificates stay; revoke them separately when they are not to be trusted</li>
                     <li>For a privileged account, resetting the password, enabling and deleting open an approval ceremony instead of acting at once</li>
                     <li>Edit changes the user&apos;s groups</li>
                     <li>See and, in Edit, set a user&apos;s password source: Inherit (the instance LDAP setting), Local (the local password only, for break-glass) or Directory (LDAP only); not on your own account</li>
@@ -1613,7 +1613,7 @@ sshd -t && systemctl reload ssh`}</pre>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Create Backup:</strong> Create Backup Now makes an archive, with step-up MFA</li>
                     <li><strong>Backup History:</strong> the archives, with Filename, Created (UTC) and Size</li>
-                    <li><strong>Restore from Backup:</strong> choose an archive, give the Recovery password if the archive needs one, and decide whether to also replace the audit history with the backup&apos;s, which is off unless you tick it. The restore asks for step-up MFA, and the application has to be restarted afterwards</li>
+                    <li><strong>Restore from Backup:</strong> choose an archive, give the Recovery password if the archive needs one, and decide whether to also replace the audit history with the backup&apos;s, which is off unless you tick it. The restore shows what the archive holds and asks for step-up MFA twice, once to read it and once to restore. While it runs the node answers nothing else; afterwards it restarts by itself, and everyone signs in again</li>
                     <li><strong>Backup Encryption:</strong> an archive is encrypted with a random key kept in a file on the host, or with a password you set, of at least 16 characters</li>
                     <li>When backups run is set under Schedules. Where they are written, how many are kept and whether they are verified are on the Backup card of the General tab of Settings</li>
                     <li>An archive leaves out <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystore.yaml</code></li>

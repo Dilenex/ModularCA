@@ -49,17 +49,13 @@ export const stepUp: ApiEndpoint[] = [
     {
         method: 'POST',
         path: '/api/v1/auth/mfa/verify-stepup/mtls',
-        summary: 'Restricted mTLS step-up verification. Only allowed for MFA enrollment operations.',
+        summary: 'Refuses every request: a client certificate never satisfies step-up.',
         auth: 'Authorize',
         category: 'MFA Step-Up',
-        requestBody: [
-            { name: 'operation', type: 'string', required: true, description: 'MFA enrollment operation (e.g., totp-setup, webauthn-register)' },
-            { name: 'targetId', type: 'string', required: false, description: 'Target entity ID for the operation' },
-        ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'A single-use step-up token for that operation and target, valid for the configured time (90 seconds by default).',
-        notes: 'Only allowed for MFA enrollment operations. Cannot be used for destructive operations.',
+        responseDescription: '403 { error, code: "MTLS_STEP_UP_NOT_ACCEPTED" }. Audited as MfaStepUpFailed.',
+        notes: 'Step-up takes an authenticator app (verify-stepup) or a security key (verify-stepup/webauthn) for every operation. A step-up token minted through this route before it was closed is refused by the enrollment, credential-removal and certificate-enrollment operations it once covered.',
     },
 ];

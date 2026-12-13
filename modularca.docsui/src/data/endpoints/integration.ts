@@ -40,6 +40,7 @@ export const integration: ApiEndpoint[] = [
         auth: 'API Key',
         category: 'Integration',
         responseDescription: 'Revocation confirmation.',
+        notes: 'From 0.4.7 the revocation takes effect only once the signer journal has recorded it; when it cannot, nothing is changed and the answer is 503 { error, code: "MCA-SGN-001", remediation, mayReappear } with Retry-After: 30.',
     },
     {
         method: 'POST',

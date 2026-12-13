@@ -204,6 +204,70 @@ public sealed class CaKeyRetirementTests
         Assert.Equal(ErrorCodes.CaRekeyState, (await Assert.ThrowsAsync<ResourceConflictException>(() => world.Retirement().PlanRetirementAsync(issuing.Id, 1, DateTime.UtcNow))).Code);
     }
 
+    /// <summary>
+    /// Between the last CRL of a key being recorded (step 4) and the key's retirement, the status
+    /// of what it issued no longer changes either: a revocation, a hold or a release is refused
+    /// with MCA-RES-015, as is an adoption that revokes, or that would move a recorded serial's
+    /// revocation onto that key. An adoption as good still goes through.
+    /// </summary>
+    [Fact]
+    public async Task Once_the_last_crl_of_a_key_is_recorded_the_status_of_what_it_issued_no_longer_changes()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        var (valid, _) = await world.LeafAsync(world.Issuing, "last-crl-valid");
+        var (held, _) = await world.LeafAsync(world.Issuing, "last-crl-held");
+        var (lostRow, lost) = await world.LeafAsync(world.Issuing, "last-crl-lost");
+        var (lostRevokedRow, lostRevoked) = await world.LeafAsync(world.Issuing, "last-crl-lost-revoked");
+        var (lostGoodRow, lostGood) = await world.LeafAsync(world.Issuing, "last-crl-lost-good");
+        using (var db = world.W.World.OpenDb())
+        {
+            db.SuppressSignerFacts = true;
+            var gone = new[] { lostRow.CertificateId, lostRevokedRow.CertificateId, lostGoodRow.CertificateId };
+            db.Certificates.RemoveRange(db.Certificates.Where(c => gone.Contains(c.CertificateId)));
+            db.SaveChanges();
+        }
+        await RekeyedAsync(world);
+        SetRevocation(world, held.CertificateId, RevocationReason.CertificateHold, DateTime.UtcNow.AddMinutes(-1));
+        world.W.Db.ChangeTracker.Clear();
+        var serials = new RevokedSerialService(world.W.Db, RecordingCrls.Create().AsService, NullLogger<RevokedSerialService>.Instance);
+        // The lost certificate's serial recorded as revoked without it, while the key still signs CRLs.
+        await serials.RecordTombstoneAsync(world.Issuing.Id, CertificateUtil.FormatSerialNumber(lost.SerialNumber), RevocationReason.KeyCompromise,
+            null, "lost with the database", null, "admin");
+        using (var db = world.W.World.OpenDb())
+        {
+            var generation = db.CaKeyGenerations.Single(g => g.CertificateAuthorityId == world.Issuing.Id && g.Generation == 1);
+            Assert.Equal(CaKeyGenerationEntity.StateRevocationOnly, generation.State);
+            generation.FinalCrlNumber = 42;
+            db.SaveChanges();
+        }
+        world.W.Db.ChangeTracker.Clear();
+        var revocation = new CertificateRevocationService(world.W.Db, world.W.World.Keystore, new CertificateStore(world.W.Db),
+            InstanceCeremonyEndpointTests.Fake<INotificationService>.Create(), world.SignedCrls(), NullLogger<CertificateRevocationService>.Instance);
+
+        var revoke = await Assert.ThrowsAsync<ResourceConflictException>(() => revocation.RevokeCertificateAsync(valid.CertificateId, null, RevocationReason.Superseded, null));
+        Assert.Equal(ErrorCodes.CaKeyRetired, revoke.Code);
+        Assert.Contains("has issued its last CRL (number 42)", revoke.Message, StringComparison.Ordinal);
+        Assert.Equal(ErrorCodes.CaKeyRetired, (await Assert.ThrowsAsync<ResourceConflictException>(() =>
+            revocation.HoldCertificateAsync(valid.CertificateId, null))).Code);
+        Assert.Equal(ErrorCodes.CaKeyRetired, (await Assert.ThrowsAsync<ResourceConflictException>(() =>
+            revocation.UnholdCertificateAsync(held.CertificateId, null))).Code);
+        Assert.False(Row(world, valid.CertificateId).Revoked);
+        Assert.Equal(nameof(RevocationReason.CertificateHold), Row(world, held.CertificateId).RevocationReason);
+
+        world.W.Db.ChangeTracker.Clear();
+        var adoptRevoked = await Assert.ThrowsAsync<ResourceConflictException>(() => serials.AdoptCertificateAsync(world.Issuing.Id,
+            CertificateUtil.ConvertDerToPem(lostRevoked.GetEncoded(), "CERTIFICATE"), "found", RevocationReason.KeyCompromise, null, "admin"));
+        Assert.Equal(ErrorCodes.CaKeyRetired, adoptRevoked.Code);
+        Assert.Contains("is being retired and has issued its last CRL (number 42)", adoptRevoked.Message, StringComparison.Ordinal);
+        world.W.Db.ChangeTracker.Clear();
+        var adoptRecorded = await Assert.ThrowsAsync<ResourceConflictException>(() => serials.AdoptCertificateAsync(world.Issuing.Id,
+            CertificateUtil.ConvertDerToPem(lost.GetEncoded(), "CERTIFICATE"), "found", null, null, "admin"));
+        Assert.Equal(ErrorCodes.CaKeyRetired, adoptRecorded.Code);
+        world.W.Db.ChangeTracker.Clear();
+        var good = await serials.AdoptCertificateAsync(world.Issuing.Id, CertificateUtil.ConvertDerToPem(lostGood.GetEncoded(), "CERTIFICATE"), "found", null, null, "admin");
+        Assert.False(good.Revoked);
+    }
+
     /// <summary>The active key and a key never replaced are not retired; neither is a CA's only key.</summary>
     [Fact]
     public async Task Only_a_revocation_only_key_is_retired()
@@ -308,8 +372,9 @@ public sealed class CaKeyRetirementTests
 
     /// <summary>
     /// A root's earlier key is not retired while a subordinate has only a certificate it signed
-    /// (MCA-CFG-035, nothing changed); once the subordinate is re-certified it is, and its links
-    /// are withdrawn and revoked, the subordinate's earlier certificate is revoked for cessation of
+    /// (MCA-CFG-035, nothing changed); once the subordinate is re-certified it is, with the old
+    /// chains below the subordinate's earlier certificate acknowledged, and its links are
+    /// withdrawn and revoked, the subordinate's earlier certificate is revoked for cessation of
     /// operation, and the last CRL lists them.
     /// </summary>
     [Fact]
@@ -324,8 +389,12 @@ public sealed class CaKeyRetirementTests
         await world.Rekey().ActivateAsync(root.Id, "tester");
 
         var plan = await world.Retirement().PlanRetirementAsync(root.Id, 1, DateTime.UtcNow);
-        Assert.Contains(plan.Blocking, b => b.Contains("Rekey Issuing"));
-        var blocked = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Retirement().RetireKeyAsync(root.Id, 1, null, "tester"));
+        // One line for the one cause: the subordinate's current certificate, naming its current key.
+        var line = Assert.Single(plan.Blocking);
+        Assert.Contains("Rekey Issuing", line);
+        Assert.Contains("key generation 1, its current key", line);
+        Assert.Contains("recertify", line);
+        var blocked = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Retirement().RetireKeyAsync(root.Id, 1, null, "tester", acknowledgeOldChains: true));
         Assert.Equal(ErrorCodes.CaKeyRetirementBlocked, blocked.Code);
         Assert.Equal(CaKeyGenerationEntity.StateRevocationOnly, world.Generations(root.Id)[0].State);
         Assert.False(Row(world, issuingBefore).Revoked);
@@ -335,8 +404,9 @@ public sealed class CaKeyRetirementTests
         Assert.Empty(plan.Blocking);
         Assert.Contains(plan.StillValid, c => c.CertificateId == issuingBefore && c.Kind == "ChildCa" && c.Reason == nameof(RevocationReason.CessationOfOperation));
         Assert.Contains(plan.StillValid, c => c.Kind == "Link");
+        Assert.True(plan.ValidBelow > 0);
 
-        var result = await world.Retirement().RetireKeyAsync(root.Id, 1, null, "tester");
+        var result = await world.Retirement().RetireKeyAsync(root.Id, 1, null, "tester", acknowledgeOldChains: true);
         Assert.Equal(CaKeyGenerationEntity.StateRetired, result.Generation.State);
         Assert.DoesNotContain(result.Incomplete, i => i.Contains("CRL,"));
         Assert.Equal(nameof(RevocationReason.CessationOfOperation), Row(world, issuingBefore).RevocationReason);
@@ -348,6 +418,207 @@ public sealed class CaKeyRetirementTests
         Assert.NotNull(crl.GetRevokedCertificate(world.Certificate(issuingBefore).SerialNumber));
         // The subordinate keeps issuing under its re-certified certificate.
         await world.LeafAsync(world.Issuing, "after-root-retirement");
+    }
+
+    // ── What sits below a child CA ─────────────────────────────────────────────────────────
+
+    /// <summary>The certificates naming one of <paramref name="issuers"/> as issuer that have not expired and are not revoked for good, but <paramref name="except"/>.</summary>
+    private static List<CertificateEntity> LiveBelow(RekeyWorld world, IReadOnlyCollection<Guid> issuers, params Guid?[] except)
+    {
+        using var db = world.W.World.OpenDb();
+        var now = DateTime.UtcNow;
+        return db.Certificates.AsNoTracking().AsEnumerable()
+            .Where(c => c.IssuerCertificateId is Guid i && issuers.Contains(i) && !issuers.Contains(c.CertificateId) && !except.Contains(c.CertificateId)
+                        && c.NotAfter > now && !RevocationStatus.IsPermanentlyRevoked(c.Revoked, c.RevocationReason))
+            .ToList();
+    }
+
+    /// <summary>
+    /// An intermediate re-keyed while the root's first key was active, then the root re-keyed and
+    /// the intermediate's current key re-certified: the intermediate's earlier key has only the
+    /// certificate the root's earlier key signed. Returns the intermediate's earlier head.
+    /// </summary>
+    private static async Task<Guid> StrandedChildGenerationAsync(RekeyWorld world)
+    {
+        world.SetBaseUrl(world.Root);
+        var (childOldHead, _) = await RekeyedAsync(world);
+        await world.StageAsync(world.Root, "ECDSA", 384, 10);
+        await world.Rekey().ActivateAsync(world.Root.Id, "tester");
+        await world.Renewal().RecertifyAsync(world.Issuing.Id, null, null, "tester");
+        return childOldHead;
+    }
+
+    /// <summary>
+    /// A child CA's earlier key generation whose only certificate the root's retiring key signed,
+    /// with a leaf below it, blocks the root's retirement: one line naming the child, the
+    /// generation, how many certificates would lose their chain, and the remedy (retire that key
+    /// of the child, or wait). Its current key, re-certified, adds no line. Once everything that
+    /// generation issued is revoked for good the line is gone.
+    /// </summary>
+    [Fact]
+    public async Task A_child_key_generation_left_with_only_the_retiring_keys_certificate_blocks_until_nothing_below_it_is_valid()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        var (leaf, _) = await world.LeafAsync(world.Issuing, "old-child-key-leaf");
+        var childOldHead = await StrandedChildGenerationAsync(world);
+        var oldResponder = world.Generations(world.Issuing.Id)[0].OcspResponderCertificateId;
+        var below = LiveBelow(world, [childOldHead], oldResponder);
+        Assert.Contains(below, c => c.CertificateId == leaf.CertificateId);
+
+        var plan = await world.Retirement().PlanRetirementAsync(world.Root.Id, 1, DateTime.UtcNow);
+        var line = Assert.Single(plan.Blocking);
+        Assert.Contains("Child CA 'Rekey Issuing' key generation 1 (RevocationOnly)", line);
+        Assert.Contains($"{below.Count} certificate(s) it issued would lose their chain", line);
+        Assert.Contains("retire that key of the child first", line);
+        Assert.Contains("/keys/1/retire", line);
+        Assert.Contains("wait until what it issued has expired", line);
+        var blocked = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Retirement().RetireKeyAsync(world.Root.Id, 1, null, "tester", acknowledgeOldChains: true));
+        Assert.Equal(ErrorCodes.CaKeyRetirementBlocked, blocked.Code);
+        Assert.Contains("key generation 1 (RevocationOnly)", blocked.Message);
+        Assert.Equal(CaKeyGenerationEntity.StateRevocationOnly, world.Generations(world.Root.Id)[0].State);
+        Assert.False(Row(world, childOldHead).Revoked);
+
+        // A hold still counts; a permanent revocation does not.
+        SetRevocation(world, leaf.CertificateId, RevocationReason.CertificateHold, DateTime.UtcNow);
+        Assert.Single((await world.Retirement().PlanRetirementAsync(world.Root.Id, 1, DateTime.UtcNow)).Blocking);
+        foreach (var row in below)
+            SetRevocation(world, row.CertificateId, RevocationReason.KeyCompromise, DateTime.UtcNow);
+        Assert.Empty((await world.Retirement().PlanRetirementAsync(world.Root.Id, 1, DateTime.UtcNow)).Blocking);
+    }
+
+    /// <summary>
+    /// Once the child's earlier key is retired (which revokes its own certificate the root's
+    /// retiring key signed), that key blocks nothing; the root's retirement then needs only the
+    /// acknowledgment of the old chains below the child's current key's earlier certificate.
+    /// </summary>
+    [Fact]
+    public async Task A_retired_child_key_generation_no_longer_blocks()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        await world.LeafAsync(world.Issuing, "old-child-key-leaf");
+        var childOldHead = await StrandedChildGenerationAsync(world);
+        Assert.NotEmpty((await world.Retirement().PlanRetirementAsync(world.Root.Id, 1, DateTime.UtcNow)).Blocking);
+
+        await world.Retirement().RetireKeyAsync(world.Issuing.Id, 1, null, "tester");
+
+        Assert.Equal(CaKeyGenerationEntity.StateRetired, world.Generations(world.Issuing.Id)[0].State);
+        var plan = await world.Retirement().PlanRetirementAsync(world.Root.Id, 1, DateTime.UtcNow);
+        Assert.Empty(plan.Blocking);
+        Assert.DoesNotContain(plan.StillValid, c => c.CertificateId == childOldHead);
+        var result = await world.Retirement().RetireKeyAsync(world.Root.Id, 1, null, "tester", acknowledgeOldChains: plan.ValidBelow > 0);
+        Assert.Equal(CaKeyGenerationEntity.StateRetired, result.Generation.State);
+    }
+
+    /// <summary>
+    /// The count below a child CA's earlier certificate: what names it as issuer and has not
+    /// expired and is not revoked for good (a leaf revoked for good left out, one on hold kept),
+    /// and one level down, what names a grandchild CA's certificate among them. Without the
+    /// acknowledgment the retirement is refused (MCA-CFG-035) and nothing changes; with it, it
+    /// proceeds, revokes the child's earlier certificate and reports the count, beside the
+    /// different count a ceremony carried.
+    /// </summary>
+    [Fact]
+    public async Task Certificates_below_a_child_cas_earlier_certificate_are_counted_and_need_the_acknowledgment()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        var childBefore = world.Issuing.CertificateId!.Value;
+        var (direct, _) = await world.LeafAsync(world.Issuing, "direct-leaf");
+        var (held, _) = await world.LeafAsync(world.Issuing, "held-leaf");
+        var (compromised, _) = await world.LeafAsync(world.Issuing, "compromised-leaf");
+        SetRevocation(world, held.CertificateId, RevocationReason.CertificateHold, DateTime.UtcNow);
+        SetRevocation(world, compromised.CertificateId, RevocationReason.KeyCompromise, DateTime.UtcNow);
+        // A CA certificate below the child's (the world's child allows no CA below it, so the rows
+        // are written as stored ones: the count reads issuer links only), with a leaf below it.
+        var grandchildCertificate = Guid.NewGuid();
+        var deep = Guid.NewGuid();
+        using (var db = world.W.World.OpenDb())
+        {
+            CertificateEntity Stored(Guid id, Guid issuer, bool isCa, string serial) => new()
+            {
+                CertificateId = id, SerialNumber = serial, SubjectDN = $"CN={serial}", Issuer = "CN=Rekey Issuing", IssuerCertificateId = issuer,
+                IsCA = isCa, Pem = "x", NotBefore = DateTime.UtcNow.AddDays(-1), NotAfter = DateTime.UtcNow.AddDays(30),
+            };
+            db.Certificates.Add(Stored(grandchildCertificate, childBefore, true, "7C01"));
+            db.Certificates.Add(Stored(deep, grandchildCertificate, false, "7C02"));
+            db.SaveChanges();
+        }
+        world.SetBaseUrl(world.Root);
+        await world.StageAsync(world.Root, "ECDSA", 384, 10);
+        await world.Rekey().ActivateAsync(world.Root.Id, "tester");
+        await world.Renewal().RecertifyAsync(world.Issuing.Id, null, null, "tester");
+
+        var firstLevel = LiveBelow(world, [childBefore]);
+        var secondLevel = LiveBelow(world, [grandchildCertificate]);
+        Assert.Contains(firstLevel, c => c.CertificateId == direct.CertificateId);
+        Assert.Contains(firstLevel, c => c.CertificateId == held.CertificateId);
+        Assert.Contains(firstLevel, c => c.CertificateId == grandchildCertificate);
+        Assert.DoesNotContain(firstLevel, c => c.CertificateId == compromised.CertificateId);
+        Assert.Equal(deep, Assert.Single(secondLevel).CertificateId);
+        var expected = firstLevel.Count + secondLevel.Count;
+
+        var plan = await world.Retirement().PlanRetirementAsync(world.Root.Id, 1, DateTime.UtcNow);
+        Assert.Empty(plan.Blocking);
+        var child = Assert.Single(plan.StillValid, c => c.CertificateId == childBefore);
+        Assert.Equal("ChildCa", child.Kind);
+        Assert.Equal(expected, child.ValidBelow);
+        Assert.Equal(expected, plan.ValidBelow);
+        Assert.All(plan.StillValid.Where(c => c.Kind != "ChildCa"), c => Assert.Equal(0, c.ValidBelow));
+        var parameters = plan.ToParameters(acknowledgeOldChains: true);
+        Assert.Equal((expected, true), (parameters.ValidBelow, parameters.AcknowledgeOldChains));
+        Assert.Equal((expected, false), (plan.ToParameters().ValidBelow, plan.ToParameters().AcknowledgeOldChains));
+
+        var refused = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Retirement().RetireKeyAsync(world.Root.Id, 1, null, "tester"));
+        Assert.Equal(ErrorCodes.CaKeyRetirementBlocked, refused.Code);
+        Assert.Contains($"{expected} certificate(s)", refused.Message);
+        Assert.Contains("reissue", refused.Message);
+        Assert.Equal(CaKeyGenerationEntity.StateRevocationOnly, world.Generations(world.Root.Id)[0].State);
+        Assert.False(Row(world, childBefore).Revoked);
+
+        var result = await world.Retirement().RetireKeyAsync(world.Root.Id, 1, null, "tester", acknowledgeOldChains: true, acknowledgedValidBelow: expected + 1);
+
+        Assert.Equal(CaKeyGenerationEntity.StateRetired, result.Generation.State);
+        Assert.Equal(expected, result.ValidBelow);
+        var note = Assert.Single(result.Incomplete, i => i.Contains("old chains"));
+        Assert.Contains($"{expected} certificate(s)", note);
+        Assert.Contains($"approved with {expected + 1} counted; {expected} were counted", note);
+        Assert.Equal(nameof(RevocationReason.CessationOfOperation), Row(world, childBefore).RevocationReason);
+        // What sits below is not revoked: only its old chain ends.
+        Assert.False(Row(world, direct.CertificateId).Revoked);
+        Assert.False(Row(world, deep).Revoked);
+    }
+
+    /// <summary>
+    /// A retirement the signer already completed is brought to the database without being asked
+    /// for the acknowledgment, even when certificates are counted below a child CA's earlier
+    /// certificate again (a database taken back).
+    /// </summary>
+    [Fact]
+    public async Task A_resumed_retirement_is_not_blocked_by_old_chains()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        var childBefore = world.Issuing.CertificateId!.Value;
+        world.SetBaseUrl(world.Root);
+        await world.StageAsync(world.Root, "ECDSA", 384, 10);
+        await world.Rekey().ActivateAsync(world.Root.Id, "tester");
+        await world.Renewal().RecertifyAsync(world.Issuing.Id, null, null, "tester");
+        Assert.True((await world.Retirement().PlanRetirementAsync(world.Root.Id, 1, DateTime.UtcNow)).ValidBelow > 0);
+        var stopping = StoppingSigner.Over(world.W.Signer, "RetireKeyAsync", true);
+        await Assert.ThrowsAsync<ProcessStopped>(() => world.Retirement(stopping).RetireKeyAsync(world.Root.Id, 1, null, "tester", acknowledgeOldChains: true));
+        Assert.Equal(CaKeyGenerationEntity.StateRevocationOnly, world.Generations(world.Root.Id)[0].State);
+        using (var db = world.W.World.OpenDb())
+        {
+            var row = db.Certificates.Single(c => c.CertificateId == childBefore);
+            row.Revoked = false;
+            row.RevocationReason = null;
+            row.RevocationDate = null;
+            db.SaveChanges();
+        }
+        Assert.True((await world.Retirement().PlanRetirementAsync(world.Root.Id, 1, DateTime.UtcNow)).ValidBelow > 0);
+
+        var result = await world.Retirement().RetireKeyAsync(world.Root.Id, 1, null, "tester");
+
+        Assert.True(result.Resumed);
+        Assert.Equal(CaKeyGenerationEntity.StateRetired, result.Generation.State);
     }
 
     // ── A database taken back, and a stop between any two steps ─────────────────────────────

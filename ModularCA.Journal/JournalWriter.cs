@@ -330,16 +330,13 @@ public sealed class JournalWriter : IAsyncDisposable
 
                 if (_deferred != null && request.Type == RecordType.RestoreMarker)
                     PlaceDeferredKeyChange(RestoreExplanation(placedPayload));
-                if (_uncheckpointed >= _options.CheckpointRecords)
+                // While a system key change waits, a checkpoint would be signed under a key the chain does not know yet.
+                if (_uncheckpointed >= _options.CheckpointRecords && _deferred == null)
                     PlaceCheckpoint();
             }
 
             var now = Stopwatch.GetTimestamp();
-            if (_deferred != null && now >= _deferred.Deadline)
-            {
-                _options.Log?.Invoke("The journal's system key changed and nothing explained it in time; the change is recorded without an explanation.");
-                PlaceDeferredKeyChange(null);
-            }
+            PlaceDeferredKeyChangeIfDue(now);
             if (_uncheckpointed > 0 && _deferred == null && now >= _firstUncheckpointedAt + Ticks(_options.CheckpointInterval))
                 PlaceCheckpoint();
 
@@ -409,6 +406,18 @@ public sealed class JournalWriter : IAsyncDisposable
         _lastCheckpointSeq = placed.Seq;
     }
 
+    /// <summary>
+    /// Records a system key change that waited for a <c>RestoreMarker</c> without an explanation
+    /// once the wait is over; does nothing while it lasts.
+    /// </summary>
+    private void PlaceDeferredKeyChangeIfDue(long now)
+    {
+        if (_deferred == null || now < _deferred.Deadline)
+            return;
+        _options.Log?.Invoke("The journal's system key changed and nothing explained it in time; the change is recorded without an explanation.");
+        PlaceDeferredKeyChange(null);
+    }
+
     private void PlaceDeferredKeyChange(ChangeExplanation? explains)
     {
         var deferred = _deferred!;
@@ -442,8 +451,15 @@ public sealed class JournalWriter : IAsyncDisposable
         FlushBuffer();
     }
 
+    /// <summary>
+    /// Seals the open segment. A system key change still waiting for a <c>RestoreMarker</c> is
+    /// recorded first if its wait is over, as the loop would have; while the wait lasts it is not,
+    /// and the records taken during it are vouched by the first checkpoint after the change, in a
+    /// later segment or after the next start, through the chain.
+    /// </summary>
     private PreviousSegment SealOpenSegment()
     {
+        PlaceDeferredKeyChangeIfDue(Stopwatch.GetTimestamp());
         if (_uncheckpointed > 0 && _deferred == null)
             PlaceCheckpoint();
         Place(RecordType.Seal, 0, _ => SealPayload.Encode(), activity: false);
@@ -579,7 +595,7 @@ public sealed class JournalWriter : IAsyncDisposable
             // reads the journal's state (the health check, the hub's inventory) saw its age as unknown.
             if (head.Checkpoint is { } onDisk)
             {
-                _lastCheckpointAt = JournalFormat.FromMicros(onDisk.At);
+                _lastCheckpointAt = JournalFormat.TryFromMicros(onDisk.At, out var checkpointAt) ? checkpointAt : null;
                 _lastCheckpointSeq = onDisk.Seq;
             }
             if (!begin)

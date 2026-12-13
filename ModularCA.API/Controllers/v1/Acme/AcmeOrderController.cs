@@ -65,6 +65,11 @@ public class AcmeOrderController(
     /// <c>rejectedIdentifier</c> (RFC 8555 §6.7) before any order is created; such orders used to
     /// be accepted, with authorizations no client could ever validate.
     /// </para>
+    /// <para>
+    /// An order of more than <see cref="AcmeOrderService.MaxIdentifiersPerOrder"/> distinct
+    /// identifiers is refused with 400 <c>malformed</c>, a fault of the request as a whole rather
+    /// than of any one identifier (RFC 8555 §6.7), before any identifier is examined.
+    /// </para>
     /// </summary>
     [AcmeJws]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -83,6 +88,11 @@ public class AcmeOrderController(
         var request = JsonSerializer.Deserialize<CreateAcmeOrderRequest>(jws.Payload, JsonOpts);
         if (request == null || request.Identifiers.Count == 0)
             return AcmeError(400, "urn:ietf:params:acme:error:malformed", "Identifiers are required.");
+
+        var distinct = AcmeOrderService.DistinctIdentifiers(request.Identifiers).Count;
+        if (distinct > AcmeOrderService.MaxIdentifiersPerOrder)
+            return AcmeError(400, "urn:ietf:params:acme:error:malformed",
+                $"An order may carry at most {AcmeOrderService.MaxIdentifiersPerOrder} identifiers; this one carries {distinct}.");
 
         // Validate all identifiers are dns type
         foreach (var id in request.Identifiers)
@@ -275,7 +285,9 @@ public class AcmeOrderController(
     /// a fixed RFC 7807 detail string instead of <c>ex.Message</c>; the underlying message
     /// is logged at warn level so operators retain diagnostic information. The
     /// <c>CertificateRevoked</c> protocol audit row names the CA by label and id; every refusal
-    /// writes a <c>RevokeRefused</c> row (see <see cref="AuditRevokeRefusedAsync"/>).
+    /// writes a <c>RevokeRefused</c> row (see <see cref="AuditRevokeRefusedAsync"/>). A revocation
+    /// the signer's journal does not record changes nothing and is answered 503
+    /// <c>urn:ietf:params:acme:error:serverInternal</c> (RFC 8555 §6.7) with a Retry-After.
     /// </summary>
     // RFC 8555 §6.2 lets revokeCert be signed with an inline jwk. Here that jwk must be an
     // account key: the filter looks the account up by its thumbprint and refuses an unknown key,
@@ -357,6 +369,14 @@ public class AcmeOrderController(
 
             return Ok();
         }
+        catch (RevocationNotJournaledException ex)
+        {
+            // Nothing changed. RFC 8555 §6.7: a server-side failure the client may retry.
+            _logger.LogWarning("ACME revoke-cert refused: {Reason}", ex.Message);
+            await AuditRevokeRefusedAsync(jws, subject, serial, request.Reason, ex.Message);
+            Response.Headers.RetryAfter = "30";
+            return AcmeError(503, "urn:ietf:params:acme:error:serverInternal", ex.Message);
+        }
         catch (Exception ex) when (ex is RequestValidationException or InvalidOperationException or FormatException)
         {
             // Audit findings #23: do not leak service-layer exception messages to anonymous
@@ -424,8 +444,9 @@ public class AcmeOrderController(
     /// The ACME problem a certificate-policy refusal at finalize is answered with: PQC Only's key
     /// refusal is <c>badPublicKey</c> naming the keys the CA takes, and its chain refusal (the CA
     /// issues nothing in the mode) <c>unauthorized</c> with 403; any other refusal of the subject key
-    /// is <c>badPublicKey</c> and the rest <c>badCSR</c>. The detail says nothing of the CA's
-    /// configuration beyond that.
+    /// is <c>badPublicKey</c> and the rest <c>badCSR</c>, a subject that is more than one common
+    /// name (<see cref="AcmeOrderService.CsrSubjectRuleName"/>) with a detail saying so. The detail
+    /// says nothing of the CA's configuration beyond that.
     /// </summary>
     /// <param name="refusal">The refusal.</param>
     internal static (int Status, string Type, string Detail) AnswerForPolicyRefusal(CertificatePolicyViolationException refusal)
@@ -438,6 +459,9 @@ public class AcmeOrderController(
             return (403, "urn:ietf:params:acme:error:unauthorized",
                 "This CA does not issue certificates now: its scope is PQC Only and the CA or a CA above it is not post-quantum. "
                 + "Use another CA's ACME directory.");
+        if (refusal.Violations.Any(v => v.StartsWith($"[{AcmeOrderService.CsrSubjectRuleName}]", StringComparison.Ordinal)))
+            return (400, "urn:ietf:params:acme:error:badCSR",
+                "The CSR's subject must be empty or a single common name; send the names to certify as DNS subject alternative names.");
         return RefusesSubjectKey(refusal)
             ? (400, "urn:ietf:params:acme:error:badPublicKey",
                 $"The CSR's public key is not permitted by the key policy. Allowed: {KeyAlgorithmPolicy.AllowedPublicKeysText}.")

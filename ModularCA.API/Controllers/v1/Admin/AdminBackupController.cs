@@ -35,8 +35,14 @@ public class AdminBackupController(
     ModularCA.Shared.Signing.ISigningService signer,
     ModularCA.Shared.Utils.EnvVarConfigOverlay envOverlay,
     ModularCA.Auth.Services.IReplayGuard replayGuard,
-    ModularCA.Database.ServingDatabaseLock servingLock) : ControllerBase
+    ModularCA.Database.ServingDatabaseLock servingLock,
+    NodeRestoreGate restoreGate) : ControllerBase
 {
+    /// <summary>
+    /// This node's restore gate: a restore from the console stops the node's own requests and
+    /// jobs through it, and ends the process through it once it has changed the instance.
+    /// </summary>
+    private readonly NodeRestoreGate _restoreGate = restoreGate;
     /// <summary>
     /// This node's lock on the application database. A restore from the console asks for the
     /// same key exclusively on the connection that holds it, so the node does not block itself
@@ -249,9 +255,14 @@ public class AdminBackupController(
     /// <summary>
     /// Restores the application from a previously created backup archive.
     /// The backup file must exist in the configured backup directory.
-    /// A restart is required after a successful restore.
     /// Requires step-up MFA verification AND a single-use confirmation token from
     /// <see cref="PreviewRestore"/>.
+    /// While the restore runs, this node answers nothing but its health and the console's files
+    /// (<see cref="NodeRestoreGate"/>); it is refused (409), with nothing changed, when the node's
+    /// own running requests and jobs do not end in time. After a restore that changed anything
+    /// the answer says the node is restarting (<c>restarting</c>, or <c>stopping</c> after one
+    /// that failed part way), and whether the signer service must be restarted
+    /// (<c>signerRestartRequired</c>); the process ends shortly after the answer is sent.
     /// </summary>
     /// <param name="request">The request body containing the backup filename and confirmation token.</param>
     /// <returns>A success message or error details.</returns>
@@ -307,20 +318,73 @@ public class AdminBackupController(
         //
         // The restore takes the restore lock through this node's own lock connection: it is
         // refused, with nothing changed, while another node serves from the same database or
-        // another restore runs, and while it runs no other node starts.
-        var result = await BackupRestore.RestoreWithVerdictAsync(
-            archivePath,
-            _ => _signer,
-            new RestoreOptions
+        // another restore runs, and while it runs no other node starts. The node's restore gate
+        // wraps it: taking the lock also stops this node's own requests and jobs and waits for
+        // those already running, and a restore that changed anything ends this process.
+        var exclusion = _restoreGate.Around(_servingLock);
+        RestoreResult? outcome = null;
+        int? exitAfter;
+        try
+        {
+            outcome = await BackupRestore.RestoreWithVerdictAsync(
+                archivePath,
+                _ => _signer,
+                new RestoreOptions
+                {
+                    SkipSchemaCheck = false,
+                    Keys = new BackupKeySource(Password: string.IsNullOrEmpty(request.Password) ? null : request.Password),
+                    RestoreAudit = request.RestoreAudit,
+                    AcceptKeysSetAside = request.AcceptKeysSetAside,
+                    Interactive = false,
+                    Exclusion = exclusion,
+                });
+        }
+        finally
+        {
+            // An outcome that is not known, past the lock, is taken as a change made and failed.
+            exitAfter = outcome != null
+                ? NodeRestoreGate.ExitAfterRestore(outcome.ExitCode)
+                : exclusion.Entered ? NodeRestoreGate.StopExitCode : null;
+            exclusion.End(changed: exitAfter != null);
+            if (exitAfter is int exitCodeAfter)
             {
-                SkipSchemaCheck = false,
-                Keys = new BackupKeySource(Password: string.IsNullOrEmpty(request.Password) ? null : request.Password),
-                RestoreAudit = request.RestoreAudit,
-                Interactive = false,
-                Exclusion = _servingLock,
-            });
+                // What this process holds in memory is from before the restore: it serves
+                // nothing more but its health, and ends once this answer has been sent.
+                _servingLock.MarkRestartNeeded();
+                var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                Response.OnCompleted(() => { sent.TrySetResult(); return Task.CompletedTask; });
+                _ = _restoreGate.ExitAfter(sent.Task, exitCodeAfter);
+            }
+        }
+        var result = outcome!;
         Console.WriteLine(result.Verdict);
         var exitCode = result.ExitCode;
+        var signerRestartRequired = exitAfter != null && _restoreGate.SignerIsRemote;
+
+        // Restored, but the restore marker for the signer's journal was not queued: the node stops
+        // (NodeRestoreGate.StopExitCode) and the verdict names the command to run before it starts.
+        if (exitCode == RestoreExit.AppliedMarkerNotQueued)
+        {
+            await _audit.LogAsync(
+                AuditActionType.BackupRestored,
+                _currentUser.User?.Id,
+                _currentUser.User?.Username,
+                targetEntityType: "Backup",
+                targetEntityId: sanitized,
+                details: new { archivePath, request.RestoreAudit, request.AcceptKeysSetAside, MarkerQueued = false },
+                sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
+            return StatusCode(500, new
+            {
+                error = "The restore was applied, but its marker for the signer's journal could not be queued. This node stops, and its service manager does not start it again: "
+                    + "run the command the verdict names on the host, then start the node."
+                    + (signerRestartRequired ? " Restart the signer service too, before the node." : string.Empty),
+                exitCode,
+                verdict = result.Verdict,
+                restarting = false,
+                stopping = true,
+                signerRestartRequired,
+            });
+        }
 
         if (exitCode != 0)
         {
@@ -332,20 +396,53 @@ public class AdminBackupController(
                 targetEntityId: sanitized,
                 success: false,
                 errorMessage: result.DatabaseInUse
-                    ? $"Restore refused (exit code {exitCode}): the application database is in use by another node or another restore"
+                    ? $"Restore refused (exit code {exitCode}): {exclusion.Refusal ?? ModularCA.Database.RestoreLock.OtherNodeInUse}"
                     : $"Restore failed with exit code {exitCode}",
                 sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
 
-            // Another node is serving from the database, or another restore is running: nothing
-            // was changed, and the answer says what has to be stopped.
+            // Another node is serving from the database, another restore is running, or this
+            // node's own work did not end in time: nothing was changed, and the answer says what
+            // has to be stopped or waited for.
             if (result.DatabaseInUse)
                 return Conflict(new
                 {
-                    error = "Restore refused: " + ModularCA.Database.RestoreLock.OtherNodeInUse + ". Nothing was changed.",
+                    error = "Restore refused: " + (exclusion.Refusal ?? ModularCA.Database.RestoreLock.OtherNodeInUse) + ". Nothing was changed.",
                     exitCode,
+                    verdict = result.Verdict,
                 });
 
-            return StatusCode(500, new { error = "Restore failed", exitCode });
+            // Failed after it changed something: the instance is part restored, and this node
+            // stops without being restarted (NodeRestoreGate.StopExitCode).
+            if (exitAfter != null)
+                return StatusCode(500, new
+                {
+                    error = "Restore failed after it changed this instance, which is now part restored. This node stops, and its service manager does not start it again: "
+                        + "put back the copy taken before the restore, or fix the cause and restore again from the command line, before starting it."
+                        + (signerRestartRequired ? " Restart the signer service too, before the node." : string.Empty),
+                    exitCode,
+                    verdict = result.Verdict,
+                    restarting = false,
+                    stopping = true,
+                    signerRestartRequired,
+                });
+
+            // Would set aside keys this host holds and the archive does not: the caller sees which,
+            // and asks again accepting it.
+            if (result.KeysSetAside is { Count: > 0 } setAside)
+                return Conflict(new
+                {
+                    error = "Restore refused: it would set aside keys this host holds and the backup does not. Nothing was changed.",
+                    exitCode,
+                    verdict = result.Verdict,
+                    keysSetAside = setAside,
+                });
+
+            // Refused for another reason the verdict gives (an unencrypted archive, a schema older
+            // or newer than this build, a snapshot that could not be written): nothing was changed.
+            if (exitCode == RestoreExit.Refused)
+                return Conflict(new { error = "Restore refused. Nothing was changed.", exitCode, verdict = result.Verdict });
+
+            return StatusCode(500, new { error = "Restore failed. Nothing was changed.", exitCode, verdict = result.Verdict });
         }
 
         await _audit.LogAsync(
@@ -354,11 +451,20 @@ public class AdminBackupController(
             _currentUser.User?.Username,
             targetEntityType: "Backup",
             targetEntityId: sanitized,
-            details: new { archivePath, request.RestoreAudit },
+            details: new { archivePath, request.RestoreAudit, request.AcceptKeysSetAside },
             sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
 
         _ = _alertService.RaiseAlertAsync("BackupRestored", AlertSeverity.Critical, $"Backup restored from {sanitized} by {_currentUser.User?.Username}", new { FileName = sanitized });
-        return Ok(new { message = "Restore complete. Restart the application to apply changes.", fileName = sanitized });
+        return Ok(new
+        {
+            message = signerRestartRequired
+                ? "Restore complete. This node restarts by itself to run on the restored state. Restart the signer service now, so it runs on the restored keystores too. Sign in again once the node answers."
+                : "Restore complete. This node restarts by itself to run on the restored state. Sign in again once it answers.",
+            fileName = sanitized,
+            verdict = result.Verdict,
+            restarting = true,
+            signerRestartRequired,
+        });
     }
 
     /// <summary>
@@ -696,6 +802,14 @@ public class RestoreRequest
     /// to decrypt the archive normally.
     /// </summary>
     public string? Password { get; set; }
+
+    /// <summary>
+    /// Accepts that the restore sets aside keys this host holds and the backup does not (CAs or
+    /// CA key generations made since the backup). Without it such a restore is refused (409) with
+    /// the list (<c>keysSetAside</c>); the keys stay in the pre-restore snapshot and the
+    /// keystores' <c>.bak</c> files.
+    /// </summary>
+    public bool AcceptKeysSetAside { get; set; }
 
     /// <summary>
     /// Single-use confirmation token returned by the <c>/preview-restore</c> endpoint.

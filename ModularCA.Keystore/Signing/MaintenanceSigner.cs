@@ -54,8 +54,10 @@ public static class MaintenanceSigner
     /// <summary>
     /// Creates an unlocked in-process signer for the command-line backup, which has to wrap the
     /// configuration secrets it carries: the keystores are unlocked as the node unlocks them at
-    /// startup, with the passphrases <paramref name="yamlPath"/> and the database supply. Throws
-    /// what <see cref="SignerBootstrap.Unlock"/> throws when they cannot be.
+    /// startup, with the passphrases <paramref name="yamlPath"/> and the database supply. A
+    /// designated system key move is not completed: this runs beside a signer that may be
+    /// live, and only that signer's start rewrites the files. Throws what
+    /// <see cref="SignerBootstrap.Unlock(string, string, string, bool)"/> throws when they cannot be.
     /// </summary>
     /// <param name="keystoresDirectory">The directory holding the keystore files.</param>
     /// <param name="yamlPath">The keystore configuration file the secondary passphrases are read from.</param>
@@ -66,7 +68,7 @@ public static class MaintenanceSigner
         ArgumentNullException.ThrowIfNull(yamlPath);
         ArgumentNullException.ThrowIfNull(appConnectionString);
 
-        return CreateOver(SignerBootstrap.Unlock(yamlPath, keystoresDirectory, appConnectionString),
+        return CreateOver(SignerBootstrap.Unlock(yamlPath, keystoresDirectory, appConnectionString, completeSystemKeyMove: false),
             keystoresDirectory, yamlPath, appConnectionString);
     }
 

@@ -31,3 +31,41 @@ export function selectionScopeKey(view: string, caIdFilter: string, scopeCaId: s
 export function revocableSerials(selected: Iterable<string>, listed: ReadonlyMap<string, unknown>): string[] {
     return Array.from(selected).filter((key) => listed.has(key));
 }
+
+/** One toast after a bulk revoke: its kind and its words. */
+export interface BulkRevokeToast {
+    kind: 'success' | 'warning' | 'error' | 'info';
+    text: string;
+}
+
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
+ * The toasts for the answer of `POST /api/v1/admin/certificates/bulk-revoke`. When the signer's
+ * journal refused a revocation (`journalRefusal`), the batch stopped there: the server's sentence
+ * is shown once, with how many were not revoked, instead of a bare failure count; failures for
+ * other reasons are counted apart.
+ */
+export function bulkRevokeToasts(res: unknown): BulkRevokeToast[] {
+    const answer = (res && typeof res === 'object' ? res : {}) as {
+        revoked?: unknown; skipped?: unknown; failed?: unknown; results?: unknown; journalRefusal?: unknown;
+    };
+    const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
+    const revoked = num(answer.revoked), skipped = num(answer.skipped), failed = num(answer.failed);
+    const refusal = typeof answer.journalRefusal === 'string' && answer.journalRefusal.trim() !== '' ? answer.journalRefusal.trim() : null;
+    const notJournaled = refusal && Array.isArray(answer.results)
+        ? answer.results.filter((r) => r && typeof r === 'object' && (r as { status?: unknown }).status === 'journal_refused').length
+        : 0;
+
+    const toasts: BulkRevokeToast[] = [];
+    if (revoked > 0) toasts.push({ kind: 'success', text: `Revoked ${plural(revoked, 'certificate')}` });
+    if (skipped > 0) toasts.push({ kind: 'warning', text: `${skipped} skipped (already revoked, CA cert, or not permitted)` });
+    if (refusal) {
+        const count = Math.max(notJournaled, 1);
+        toasts.push({ kind: 'error', text: `${plural(count, 'certificate')} not revoked. ${refusal}` });
+    }
+    const otherFailures = failed - (refusal ? Math.max(notJournaled, 1) : 0);
+    if (otherFailures > 0) toasts.push({ kind: 'error', text: `${otherFailures} failed to revoke` });
+    if (toasts.length === 0) toasts.push({ kind: 'info', text: 'No certificates revoked' });
+    return toasts;
+}

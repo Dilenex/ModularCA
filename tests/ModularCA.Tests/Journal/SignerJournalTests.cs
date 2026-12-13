@@ -1044,4 +1044,101 @@ public class SignerJournalTests
         IssueLeaf(TestSigner.Over(world.Keystore, world.DatabaseName, world.Persistence, journal), world["ca-ec"], BigInteger.ValueOf(1));
         Assert.All(sandbox.Records(), r => Assert.Equal(Convert.FromHexString(reading.ValueHash!), r.Record.Incarnation));
     }
+
+    /// <summary>Collects what is logged, one line per entry with its level.</summary>
+    private sealed class Lines : Microsoft.Extensions.Logging.ILogger
+    {
+        private readonly List<(Microsoft.Extensions.Logging.LogLevel Level, string Text)> _logged = new();
+
+        /// <summary>What was logged so far, as a copy: the journal's background verification may still be logging.</summary>
+        public List<(Microsoft.Extensions.Logging.LogLevel Level, string Text)> Logged
+        {
+            get
+            {
+                lock (_logged)
+                    return [.. _logged];
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (_logged)
+                _logged.Add((logLevel, formatter(state, exception)));
+        }
+    }
+
+    [Fact]
+    public async Task A_fact_with_a_time_no_date_can_hold_is_refused_and_nothing_is_recorded()
+    {
+        await using var bench = new Bench();
+        var context = new SigningContext("node", SigningPurpose.JournalFact, null, null);
+        var fact = new RevocationPayload([1, 2], new byte[32], "ca", 1, 1_000_000_000_000_000_000, true, RevocationForm.Revoked).Encode();
+
+        var refused = await Assert.ThrowsAsync<SigningRefusedException>(() => bench.Signer.RecordFactAsync(RecordType.Revocation, fact, context));
+
+        Assert.Equal(SigningRefusalReason.FactNotAccepted, refused.Reason);
+        Assert.DoesNotContain(bench.Sandbox.Records(), r => r.Record.NodeAsserted);
+    }
+
+    /// <summary>
+    /// A build before the range check could record a revocation whose time no date holds. A
+    /// signer started over such a journal reads past it: the record is left out of what it
+    /// knows (logged once), and what comes after it is read.
+    /// </summary>
+    [Fact]
+    public async Task A_journal_that_holds_a_fact_with_an_impossible_time_still_opens_and_reads_past_it()
+    {
+        using var sandbox = new JournalSandbox();
+        var caKey = Enumerable.Repeat((byte)7, 32).ToArray();
+        await using (var writer = sandbox.Open())
+        {
+            foreach (var serial in new byte[] { 1, 2 })
+                await writer.AppendAsync(RecordType.Revocation, JournalFormat.FlagNodeAsserted,
+                    new RevocationPayload([serial], caKey, "ca", 1, 1_000_000_000_000_000_000, true, RevocationForm.Revoked).Encode());
+            await writer.AppendAsync(RecordType.Unrevocation, JournalFormat.FlagNodeAsserted, new UnrevocationPayload([3], caKey, "ca", long.MinValue).Encode());
+            await writer.AppendAsync(RecordType.KeyOperation, 0, new KeyOperationPayload("ca", caKey, KeyOperationKind.Activated, 5).Encode());
+        }
+
+        var lines = new Lines();
+        await using var journal = new SignerJournal(() => sandbox.Options(), new SignerJournalSettings(sandbox.Home, true, "t", new byte[32]), lines);
+
+        var (state, _) = await journal.KeyStateAsync(Convert.ToHexStringLower(caKey), _ => true);
+
+        Assert.Equal("Active", state);
+        Assert.Single(lines.Logged, l => l.Level == Microsoft.Extensions.Logging.LogLevel.Warning && l.Text.Contains("is not one this build reads", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines.Logged, l => l.Level == Microsoft.Extensions.Logging.LogLevel.Error);
+    }
+
+    /// <summary>
+    /// A CRL whose record could not be written changes nothing the signer knows of the key's
+    /// CRLs: the number it carried can be signed again, and a refusal that stood still stands.
+    /// </summary>
+    [Fact]
+    public async Task A_crl_whose_record_could_not_be_flushed_leaves_the_numbers_and_the_standing_refusal_as_they_were()
+    {
+        await using var bench = new Bench();
+        var ca = bench.World["ca-ec"];
+        var kept = (BigInteger.ValueOf(0xA1), CrlReason.KeyCompromise);
+        var lost = (BigInteger.ValueOf(0xB2), CrlReason.Superseded);
+        SignCrl(bench.Signer, ca, 5, [kept, lost]);
+        Assert.Throws<SigningRefusedException>(() => SignCrl(bench.Signer, ca, 6, [kept]));
+        Assert.Single((await bench.Signer.JournalInfoAsync())!.RefusedCrls!);
+
+        bench.Files.FailFlush = _ => new IOException("There is not enough space on the disk.");
+        var failed = Assert.Throws<SigningRefusedException>(() => SignCrl(bench.Signer, ca, 6, [kept, lost]));
+        Assert.Equal(SigningRefusalReason.JournalUnavailable, failed.Reason);
+        bench.Files.FailFlush = null;
+        await Task.Delay(1100);
+
+        // The refusal still stands, and number 6 is still the next one.
+        Assert.Single((await bench.Signer.JournalInfoAsync())!.RefusedCrls!);
+        SignCrl(bench.Signer, ca, 6, [kept, lost]);
+        Assert.Empty((await bench.Signer.JournalInfoAsync())!.RefusedCrls!);
+        Assert.Equal(6ul, CrlPayload.Decode(bench.Records(RecordType.Crl)[^1].Payload).CrlNumber);
+        Assert.Null(bench.Sandbox.Verify().Fault);
+    }
 }

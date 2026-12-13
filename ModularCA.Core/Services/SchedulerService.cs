@@ -58,6 +58,8 @@ namespace ModularCA.Core.Services
         private readonly Func<string?>? _heldBecause;
         // The reason last logged, so a hold is logged once and not on every poll.
         private string? _heldBecauseLogged;
+        // A ticket for one cycle, or null when no work may start (a restore started here).
+        private readonly Func<IDisposable?>? _enterWork;
 
         private bool _firstRun = true;
 
@@ -102,6 +104,9 @@ namespace ModularCA.Core.Services
         /// now, or null when jobs may run: the node passes the state of its restore lock, so
         /// nothing scheduled runs while a restore replaces the database, or after one has until
         /// the process is restarted. Held jobs are not marked as run.
+        /// <paramref name="enterWork"/> takes a ticket for one poll cycle, held until the cycle
+        /// ends, or returns null when no work may start: the node passes its restore gate, so a
+        /// restore started from its console waits for a running cycle and no cycle starts under it.
         /// </summary>
         public SchedulerService(
             IServiceProvider serviceProvider,
@@ -111,9 +116,11 @@ namespace ModularCA.Core.Services
             string? leaseName = null,
             ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null,
             Func<Type, ModularCA.Shared.Modes.ModeOperation>? modeOperationOf = null,
-            Func<string?>? heldBecause = null)
+            Func<string?>? heldBecause = null,
+            Func<IDisposable?>? enterWork = null)
         {
             _heldBecause = heldBecause;
+            _enterWork = enterWork;
             _modeGate = modeGate;
             _modeOperationOf = modeOperationOf;
             _serviceProvider = serviceProvider;
@@ -195,6 +202,11 @@ namespace ModularCA.Core.Services
                 }
                 return;
             }
+            // The cycle holds a ticket to its end; a restore that closed the gate since the look
+            // above holds the cycle the same way, and the next poll says so.
+            using var work = _enterWork?.Invoke();
+            if (_enterWork != null && work == null)
+                return;
             if (_heldBecauseLogged != null)
             {
                 _heldBecauseLogged = null;
@@ -284,6 +296,8 @@ namespace ModularCA.Core.Services
             foreach (var jobType in _jobTypes)
             {
                 if (stoppingToken.IsCancellationRequested) break;
+                // A hold that began during the cycle (a restore waits for it): no further job.
+                if (_heldBecause?.Invoke() != null) break;
 
                 if (holdSignerJobs && typeof(ISignerDependentJob).IsAssignableFrom(jobType))
                     continue;

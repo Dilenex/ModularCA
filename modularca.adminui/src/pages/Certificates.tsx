@@ -27,7 +27,7 @@ import { useAuth } from '../context/AuthContext';
 import { canUseSshTab } from '../authz';
 import { CERT_VIEW } from '../gates';
 import { SshCertificatesTab } from './SshCertificates';
-import { revocableSerials, selectionScopeKey } from './certSelection';
+import { bulkRevokeToasts, revocableSerials, selectionScopeKey } from './certSelection';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -281,11 +281,7 @@ const X509Certificates: React.FC = () => {
         try {
             const res: any = await apiPostWithMfa('/api/v1/admin/certificates/bulk-revoke',
                 { serialNumbers: serials, reason: revokeReason }, requireStepUp, StepUpOps.RevokeCert);
-            const revoked = res?.revoked ?? 0, skipped = res?.skipped ?? 0, failed = res?.failed ?? 0;
-            if (revoked > 0) showToast('success', `Revoked ${revoked} certificate${revoked === 1 ? '' : 's'}`);
-            if (skipped > 0) showToast('warning', `${skipped} skipped (already revoked, CA cert, or not permitted)`);
-            if (failed > 0) showToast('error', `${failed} failed to revoke`);
-            if (revoked === 0 && skipped === 0 && failed === 0) showToast('info', 'No certificates revoked');
+            for (const toast of bulkRevokeToasts(res)) showToast(toast.kind, toast.text);
             setRevokeOpen(false);
             setSelectedKeys(new Set());
             setAllMatching(false);

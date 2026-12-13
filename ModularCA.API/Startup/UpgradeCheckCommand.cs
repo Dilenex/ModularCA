@@ -56,6 +56,50 @@ public static class UpgradeCheckCommand
         }
     }
 
+    /// <summary>What <see cref="LoadInstalledConfig"/> found.</summary>
+    /// <param name="Config">The configuration, or null when it could not be used.</param>
+    /// <param name="DbYamlPath">The <c>db.yaml</c> looked for.</param>
+    /// <param name="NoDbYaml">True when <c>db.yaml</c> is absent or this account may not read it.</param>
+    /// <param name="DbYamlUnreadable">True when this account may not read <c>db.yaml</c>.</param>
+    /// <param name="Problem">Why the configuration cannot be used, when <paramref name="Config"/> is null.</param>
+    internal sealed record InstalledConfig(SystemConfig? Config, string DbYamlPath, bool NoDbYaml, bool DbYamlUnreadable, string? Problem);
+
+    /// <summary>
+    /// The installed configuration in <paramref name="configDir"/> as the control role uses it to
+    /// migrate: <c>config.yaml</c> (the <c>Schema</c> budgets among it), the runtime roles from
+    /// <c>db.yaml</c>, and the environment overlay. Shared with <see cref="MaintenanceCommand"/>.
+    /// </summary>
+    internal static InstalledConfig LoadInstalledConfig(string configDir)
+    {
+        var dbYamlPath = Path.Combine(configDir, "db.yaml");
+        if (!File.Exists(dbYamlPath))
+            return new InstalledConfig(null, dbYamlPath, true, IsUnreadable(dbYamlPath), null);
+        var config = new SystemConfig();
+        try
+        {
+            var configPath = Path.Combine(configDir, "config.yaml");
+            if (File.Exists(configPath))
+                config = YamlConfigLoader.Load(configPath, Console.WriteLine);
+            var dbYaml = YamlDbConfigLoader.Load(dbYamlPath)!;
+            foreach (var (target, source) in new[] { (config.DB.App, dbYaml.App), (config.DB.Audit, dbYaml.Audit) })
+            {
+                target.Host = source.Host;
+                target.Port = source.Port;
+                target.Database = source.Database;
+                target.Username = source.Username;
+                target.Password = source.Password;
+                target.SslMode = source.SslMode;
+            }
+            new EnvVarConfigOverlay().Apply(config);
+            LegacyDatabaseGuard.EnsureNotMySql(config.DB);
+        }
+        catch (Exception ex)
+        {
+            return new InstalledConfig(null, dbYamlPath, false, false, $"The configuration in {configDir} cannot be used by this build: {ex.Message}");
+        }
+        return new InstalledConfig(config, dbYamlPath, false, false, null);
+    }
+
     /// <summary>
     /// Runs the check against the configuration in <paramref name="configDir"/> and returns the
     /// exit status: 0 clean, <see cref="SchemaStartup.ExitCode"/> refused (a configuration this
@@ -86,35 +130,15 @@ public static class UpgradeCheckCommand
             Console.WriteLine("UPGRADE CHECK: REFUSED (this build cannot start). Nothing was changed.");
             return SchemaStartup.ExitCode;
         }
-        var dbYamlPath = Path.Combine(configDir, "db.yaml");
-        if (!File.Exists(dbYamlPath))
+        var loaded = LoadInstalledConfig(configDir);
+        if (loaded.NoDbYaml)
         {
-            Console.Error.WriteLine(NoDbYamlMessage(dbYamlPath, IsUnreadable(dbYamlPath), Environment.UserName));
+            Console.Error.WriteLine(NoDbYamlMessage(loaded.DbYamlPath, loaded.DbYamlUnreadable, Environment.UserName));
             return 1;
         }
-
-        var config = new SystemConfig();
-        try
+        if (loaded.Config is not { } config)
         {
-            var configPath = Path.Combine(configDir, "config.yaml");
-            if (File.Exists(configPath))
-                config = YamlConfigLoader.Load(configPath, Console.WriteLine);
-            var dbYaml = YamlDbConfigLoader.Load(dbYamlPath)!;
-            foreach (var (target, source) in new[] { (config.DB.App, dbYaml.App), (config.DB.Audit, dbYaml.Audit) })
-            {
-                target.Host = source.Host;
-                target.Port = source.Port;
-                target.Database = source.Database;
-                target.Username = source.Username;
-                target.Password = source.Password;
-                target.SslMode = source.SslMode;
-            }
-            new EnvVarConfigOverlay().Apply(config);
-            LegacyDatabaseGuard.EnsureNotMySql(config.DB);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"The configuration in {configDir} cannot be used by this build: {ex.Message}");
+            Console.Error.WriteLine(loaded.Problem);
             Console.WriteLine("UPGRADE CHECK: REFUSED (configuration). Nothing was changed.");
             return SchemaStartup.ExitCode;
         }

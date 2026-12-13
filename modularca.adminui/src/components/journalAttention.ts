@@ -32,6 +32,7 @@ export function consoleRoute(path: unknown): string | null {
 
 const titles: Record<string, { tone: 'warn' | 'crit'; title: string }> = {
     unavailable: { tone: 'crit', title: 'The signer’s journal cannot be written' },
+    revocations_waiting: { tone: 'crit', title: 'Revocations wait for the signer’s journal' },
     critical_space: { tone: 'crit', title: 'The signer’s journal volume is nearly full' },
     low_space: { tone: 'warn', title: 'The signer’s journal volume is low on space' },
     stale_checkpoint: { tone: 'warn', title: 'The signer’s journal is not being checkpointed' },

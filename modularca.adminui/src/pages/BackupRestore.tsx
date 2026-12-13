@@ -1,19 +1,18 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { Link } from 'react-router-dom';
-import { apiGet, apiPostWithMfa, API_BASE } from '../api/client';
+import { apiGet, apiPostWithMfa, apiLogout, API_BASE } from '../api/client';
+import { isApiError } from '@shared-auth/api/problem';
+import { restoreGateToasts } from '@shared-auth/api/restoreGate';
+import {
+    KEYS_SET_ASIDE_WARNING, RESTORE_POLL_MS, classifyHealth, followNotices, manifestSummary, onHealth, onRestoreAnswer, quietsOtherNotices,
+    restoreRefusal, shouldPoll, startFollow, type RestoreAnswer, type RestoreFollowState, type RestorePreview,
+} from './restoreFollow';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { StepUpOps } from '@shared/generated';
 import ConfirmModal from '../components/ConfirmModal';
-
-/** The Restart card on Settings → General (id set in Settings.tsx). */
-const RESTART_PATH = '/settings#restart-application';
-const RestartLink: React.FC<{ children?: React.ReactNode }> = ({ children }) => (
-    <Link to={RESTART_PATH} className="underline hover:text-ink">{children ?? 'Settings → General → Restart Application'}</Link>
-);
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -399,56 +398,146 @@ const BackupHistorySection: React.FC<{ backups: BackupEntry[]; loading: boolean;
 };
 
 /* ─── Restore Section ─── */
+
+/** One look at `/health`: its status, or null when the node did not answer at all. */
+async function readHealth(): Promise<{ status: number | null; body: unknown }> {
+    try {
+        const resp = await fetch(`${API_BASE}/health`, { cache: 'no-store', credentials: 'same-origin' });
+        const body = await resp.json().catch(() => null);
+        return { status: resp.status, body };
+    } catch {
+        return { status: null, body: null };
+    }
+}
+
 const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
     const { requireStepUp } = useStepUp();
     const [selectedFile, setSelectedFile] = useState('');
-    const [restoring, setRestoring] = useState(false);
-    const [confirmRestore, setConfirmRestore] = useState(false);
-    const [status, setStatus] = useState<string | null>(null);
+    const [previewing, setPreviewing] = useState(false);
+    const [preview, setPreview] = useState<RestorePreview | null>(null);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [recoveryPassword, setRecoveryPassword] = useState('');
     // Off by default: a restore keeps this instance's audit history unless the operator asks
     // for the archive's audit trail instead (the API's restoreAudit, the CLI's --restore-audit).
     const [restoreAudit, setRestoreAudit] = useState(false);
-    // Set once a restore has completed, so the "restart the application" instruction is a link
-    // to the restart control rather than a sentence with nowhere to go.
-    const [restored, setRestored] = useState(false);
+    // What the last refusal said: the restore's own last line, and the keys it would set aside.
+    const [verdict, setVerdict] = useState<string | null>(null);
+    const [keysSetAside, setKeysSetAside] = useState<string[]>([]);
+    const [acceptKeysSetAside, setAcceptKeysSetAside] = useState(false);
+    // The restore this tab started, from the click to the sign-in page of the restarted node.
+    const [follow, setFollow] = useState<RestoreFollowState | null>(null);
+    const [now, setNow] = useState(() => Date.now());
+    const followRef = useRef<RestoreFollowState | null>(null);
+    followRef.current = follow;
+
+    const following = follow !== null && shouldPoll(follow);
+    // Nothing in progress: no restore followed, or one whose outcome this tab could not learn.
+    const idle = follow === null || follow.phase === 'unknown';
+    const restoring = follow?.phase === 'restoring';
+
+    // While the node restores or restarts, refused requests from this tab raise no toasts: the
+    // notices below say what is happening.
+    useEffect(() => {
+        restoreGateToasts.setFollowing(follow !== null && quietsOtherNotices(follow));
+    }, [follow]);
+    useEffect(() => () => restoreGateToasts.setFollowing(false), []);
+
+    useEffect(() => {
+        if (!following) return;
+        let stopped = false;
+        const tick = async () => {
+            const seen = await readHealth();
+            if (stopped) return;
+            const at = Date.now();
+            setNow(at);
+            setFollow((s) => (s ? onHealth(s, classifyHealth(seen.status, seen.body), at) : s));
+        };
+        const timer = window.setInterval(tick, RESTORE_POLL_MS);
+        return () => { stopped = true; window.clearInterval(timer); };
+    }, [following]);
+
+    // The restarted node answers: the session is from before the restore, so sign in again.
+    useEffect(() => {
+        if (follow?.phase === 'back') void apiLogout();
+    }, [follow?.phase]);
+
+    const resetChoice = () => {
+        setPreview(null);
+        setError(null);
+        if (follow?.phase === 'unknown') setFollow(null);
+    };
+
+    const handlePreview = async () => {
+        if (!selectedFile) return;
+        setPreviewing(true);
+        setError(null);
+        if (follow?.phase === 'unknown') setFollow(null);
+        try {
+            const result = await apiPostWithMfa<RestorePreview>(
+                '/api/v1/admin/backup/preview-restore',
+                { fileName: selectedFile },
+                requireStepUp,
+                StepUpOps.RestoreBackup,
+            );
+            setPreview(result);
+        } catch (err: any) {
+            if (err.message !== 'Step-up MFA cancelled') setError(errorNotice(err, 'The archive could not be read.'));
+        } finally {
+            setPreviewing(false);
+        }
+    };
 
     const handleRestore = async () => {
-        if (!selectedFile) return;
-        setRestoring(true);
-        setStatus('Restoring from backup... This may take a moment.');
+        if (!preview || !idle) return;
         setError(null);
+        setNow(Date.now());
+        setFollow(startFollow(Date.now()));
+        let answer: RestoreAnswer;
+        let failure: unknown = null;
         try {
-            const result = await apiPostWithMfa<any>(
+            const body = await apiPostWithMfa<unknown>(
                 '/api/v1/admin/backup/restore',
                 {
-                    fileName: selectedFile,
+                    fileName: preview.fileName,
                     password: recoveryPassword ? recoveryPassword : undefined,
                     restoreAudit,
+                    acceptKeysSetAside: acceptKeysSetAside || undefined,
+                    confirmationToken: preview.confirmationToken,
                 },
                 requireStepUp,
                 StepUpOps.RestoreBackup,
-                selectedFile,
+                undefined,
+                { toast: false },
             );
-            setStatus(result.message || 'Restore complete. Restart the application to apply changes.');
-            setRestored(true);
-            setConfirmRestore(false);
-            setRecoveryPassword('');
-            setRestoreAudit(false);
+            answer = { kind: 'ok', body };
         } catch (err: any) {
-            if (err.message === 'Step-up MFA cancelled') {
-                setStatus(null);
-                setConfirmRestore(false);
-                setRestoring(false);
+            if (err?.message === 'Step-up MFA cancelled') {
+                setFollow(null);
                 return;
             }
-            setError(errorNotice(err, 'The request failed.'));
-            setStatus(null);
-        } finally {
-            setRestoring(false);
+            failure = err;
+            answer = isApiError(err) ? { kind: 'failed', status: err.status, body: err.problem.raw } : { kind: 'lost' };
         }
+        const next = onRestoreAnswer(followRef.current ?? startFollow(Date.now()), answer, Date.now());
+        setNow(Date.now());
+        setRecoveryPassword('');
+        // The confirmation token is spent whatever the outcome.
+        setPreview(null);
+        if (next.phase === 'ended') {
+            const refusal = restoreRefusal(answer.kind === 'failed' ? answer.body : null);
+            setFollow(null);
+            setError(errorNotice(failure, 'The restore failed. Nothing was changed.'));
+            setVerdict(refusal.verdict);
+            setKeysSetAside(refusal.keysSetAside);
+            setAcceptKeysSetAside(false);
+            return;
+        }
+        setFollow(next);
     };
+
+    const summary = preview ? manifestSummary(preview.manifest) : [];
+    const notices = follow ? followNotices(follow, now) : [];
+    const locked = previewing || !idle;
 
     return (
         <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
@@ -460,8 +549,8 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
 
             <div className="bg-crit-soft border border-crit/40 rounded p-3 text-sm text-crit">
                 <strong>WARNING:</strong> Restore is a destructive operation. All current data will be replaced
-                with the backup contents. The application will need to be restarted after restore completes
-                (<RestartLink>Settings → General → Restart Application</RestartLink>).
+                with the backup contents. While it runs this node answers nothing else, and once it is done
+                the node restarts by itself and everyone signs in again.
                 This action requires step-up MFA verification.
             </div>
 
@@ -471,7 +560,8 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
                         <label className="block text-xs text-ink-muted mb-1">Select backup to restore</label>
                         <select
                             value={selectedFile}
-                            onChange={(e) => { setSelectedFile(e.target.value); setConfirmRestore(false); }}
+                            disabled={locked}
+                            onChange={(e) => { setSelectedFile(e.target.value); resetChoice(); setVerdict(null); setKeysSetAside([]); setAcceptKeysSetAside(false); }}
                             className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
                         >
                             <option value="">-- Select a backup --</option>
@@ -483,7 +573,7 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
                         </select>
                     </div>
 
-                    {selectedFile && (
+                    {selectedFile && idle && (
                         <div>
                             <label className="block text-xs text-ink-muted mb-1">
                                 Recovery password <span className="text-ink-muted">(optional)</span>
@@ -504,13 +594,13 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
                         </div>
                     )}
 
-                    {selectedFile && (
+                    {selectedFile && idle && (
                         <div>
                             <label className="flex items-start gap-2 text-sm text-ink">
                                 <input
                                     type="checkbox"
                                     checked={restoreAudit}
-                                    onChange={(e) => { setRestoreAudit(e.target.checked); setConfirmRestore(false); }}
+                                    onChange={(e) => setRestoreAudit(e.target.checked)}
                                     className="mt-0.5"
                                 />
                                 <span>Also replace the audit history with the backup's</span>
@@ -527,37 +617,46 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
                         </div>
                     )}
 
-                    {selectedFile && !confirmRestore && (
+                    {selectedFile && !preview && idle && (
                         <button
-                            onClick={() => setConfirmRestore(true)}
-                            className="px-4 py-2 bg-crit hover:bg-crit-hover text-on-accent text-sm font-medium rounded transition-colors"
+                            onClick={handlePreview}
+                            disabled={previewing}
+                            className="px-4 py-2 bg-crit hover:bg-crit-hover disabled:bg-ink-faint text-on-accent text-sm font-medium rounded transition-colors"
                         >
-                            Restore from Selected Backup
+                            {previewing ? 'Reading the archive...' : 'Restore from Selected Backup'}
                         </button>
                     )}
 
-                    {confirmRestore && (
+                    {preview && idle && (
                         <div className="bg-crit-soft border border-crit/40 rounded p-4 space-y-3">
                             <p className="text-crit text-sm font-semibold">
-                                Are you sure you want to restore from "{selectedFile}"?
+                                Are you sure you want to restore from "{preview.fileName}"?
                             </p>
+                            <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-xs text-ink">
+                                <dt className="text-ink-muted">Size</dt>
+                                <dd>{formatSize(preview.sizeBytes)}{preview.encrypted ? ', encrypted' : ''}</dd>
+                                {summary.map((line) => (
+                                    <React.Fragment key={line.label}>
+                                        <dt className="text-ink-muted">{line.label}</dt>
+                                        <dd>{line.label === 'Taken' ? formatDate(line.value) : line.value}</dd>
+                                    </React.Fragment>
+                                ))}
+                            </dl>
                             <p className="text-crit text-xs">
                                 This will overwrite the application database, keystores, and configuration
                                 {restoreAudit ? ", and replace the audit history with the backup's" : '; the audit history is kept'}.
-                                Current data will be permanently replaced. A restart is required afterward
-                                (<RestartLink>Settings → General → Restart Application</RestartLink>).
+                                Current data will be permanently replaced. The node restarts by itself afterward,
+                                and everyone signs in again. The confirmation expires in five minutes.
                             </p>
                             <div className="flex gap-2">
                                 <button
                                     onClick={handleRestore}
-                                    disabled={restoring}
                                     className="px-4 py-2 bg-crit hover:bg-crit-hover disabled:bg-ink-faint text-on-accent text-sm font-medium rounded transition-colors"
                                 >
-                                    {restoring ? 'Restoring...' : 'Yes, Restore Now'}
+                                    Yes, Restore Now
                                 </button>
                                 <button
-                                    onClick={() => setConfirmRestore(false)}
-                                    disabled={restoring}
+                                    onClick={resetChoice}
                                     className="px-4 py-2 bg-sunken hover:bg-hover text-ink text-sm font-medium rounded transition-colors"
                                 >
                                     Cancel
@@ -570,19 +669,37 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
                 <div className="text-sm text-ink-muted">No backups available to restore from. Create a backup first.</div>
             )}
 
-            {status && (
-                <div className="p-3 bg-ok-soft border border-ok/40 rounded text-ok text-sm space-y-1">
-                    <p>{status}</p>
-                    {restored && (
-                        <p>
-                            The restored data is not in use until the service restarts:{' '}
-                            <RestartLink>go to Settings → General → Restart Application</RestartLink>.
-                        </p>
-                    )}
-                </div>
+            {restoring && (
+                <p className="text-xs text-ink-muted" aria-live="polite">
+                    Running for {Math.max(0, Math.round((now - (follow?.startedAt ?? now)) / 1000))} s.
+                </p>
             )}
+            {notices.map((notice) => (
+                <InlineNotice key={notice.title} notice={notice} />
+            ))}
             {error && (
                 <InlineNotice notice={error} />
+            )}
+            {error && verdict && (
+                <p className="text-xs text-ink-muted font-mono break-words">{verdict}</p>
+            )}
+            {keysSetAside.length > 0 && idle && (
+                <div className="bg-warn-soft border border-warn/40 rounded p-3 space-y-2 text-sm text-warn">
+                    <p>{KEYS_SET_ASIDE_WARNING}</p>
+                    <ul className="list-disc pl-5 text-xs">
+                        {keysSetAside.map((entry) => <li key={entry}>{entry}</li>)}
+                    </ul>
+                    <label className="flex items-start gap-2 text-ink">
+                        <input
+                            id="restore-accept-keys-set-aside"
+                            type="checkbox"
+                            checked={acceptKeysSetAside}
+                            onChange={(e) => setAcceptKeysSetAside(e.target.checked)}
+                            className="mt-0.5"
+                        />
+                        <span>Set these keys aside, then choose Restore from Selected Backup again</span>
+                    </label>
+                </div>
             )}
         </div>
     );

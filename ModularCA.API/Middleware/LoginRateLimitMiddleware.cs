@@ -572,9 +572,11 @@ public class LoginRateLimitMiddleware
     /// Best-effort username peek from a buffered JSON login body. The request body is
     /// rewound afterwards so the downstream controller still sees the full payload.
     /// Quietly returns null when the body is missing or not JSON so the per-IP bucket
-    /// remains the only gate.
+    /// remains the only gate. The property is matched without regard to case and, when it
+    /// appears more than once, the last one is read: the value model binding will use, so a
+    /// body cannot be counted against one account and signed in as another.
     /// </summary>
-    private static async Task<string?> TryPeekUsernameAsync(HttpContext context)
+    internal static async Task<string?> TryPeekUsernameAsync(HttpContext context)
     {
         try
         {
@@ -587,11 +589,13 @@ public class LoginRateLimitMiddleware
             if (string.IsNullOrWhiteSpace(body)) return null;
             using var doc = JsonDocument.Parse(body);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
-            if (doc.RootElement.TryGetProperty("username", out var el) && el.ValueKind == JsonValueKind.String)
-                return el.GetString();
-            if (doc.RootElement.TryGetProperty("Username", out var el2) && el2.ValueKind == JsonValueKind.String)
-                return el2.GetString();
-            return null;
+            JsonElement? last = null;
+            foreach (var property in doc.RootElement.EnumerateObject())
+            {
+                if (string.Equals(property.Name, "username", StringComparison.OrdinalIgnoreCase))
+                    last = property.Value;
+            }
+            return last is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
         }
         catch
         {

@@ -45,6 +45,13 @@ namespace ModularCA.Shared.Interfaces
         /// <see cref="ModularCA.Shared.Errors.ResourceConflictException"/> (409,
         /// <see cref="ModularCA.Shared.Errors.ErrorCodes.CertificateSerialAmbiguous"/>).
         /// </para>
+        /// <para>
+        /// Here and on hold and release, the change takes effect only once the signer's journal has
+        /// recorded it (<see cref="RevocationJournaling.BeforeCommit"/>). When the journal cannot,
+        /// nothing is changed and <see cref="ModularCA.Shared.Errors.RevocationNotJournaledException"/>
+        /// (503, <see cref="ModularCA.Shared.Errors.ErrorCodes.RevocationNotJournaled"/>) is thrown.
+        /// A signer that keeps no journal does not refuse.
+        /// </para>
         /// </summary>
         Task<RevocationResult> RevokeCertificateAsync(
             Guid? certificateId,
@@ -98,13 +105,36 @@ namespace ModularCA.Shared.Interfaces
 
         /// <summary>
         /// <see cref="RevokeCertificateAsync(Guid?, string?, RevocationReason, DateTime?, RevocationActor)"/>
+        /// with the journal path chosen by the caller. <see cref="RevocationJournaling.BeforeCommit"/>
+        /// is what every other overload does. <see cref="RevocationJournaling.Queued"/> is for a
+        /// revocation the product makes by itself, which nobody asked for of that certificate (a
+        /// predecessor superseded by a renewal or a reissue): it commits whatever the signer's
+        /// journal says and leaves its fact on the queue, as before 0.4.7. The default ignores
+        /// the choice, for an implementation that keeps no journal.
+        /// </summary>
+        Task<RevocationResult> RevokeCertificateAsync(Guid? certificateId, string? certificateSerialNumber, RevocationReason reason,
+            DateTime? invalidityDate, RevocationActor actor, RevocationJournaling journaling)
+            => RevokeCertificateAsync(certificateId, certificateSerialNumber, reason, invalidityDate, actor);
+
+        /// <summary>
+        /// <see cref="RevokeCertificateAsync(Guid?, string?, RevocationReason, DateTime?, RevocationActor)"/>
         /// as one of many revocations made in a row: no notification is sent for it and the CRL
         /// is not regenerated. The caller regenerates the CRL once for the batch
         /// (<see cref="RegenerateCrlsOfCaAsync"/>); OCSP answers from the row at once either way.
+        /// The signer's journal records it before it commits, as a revocation someone asked for.
         /// The default revokes as a single revocation does, for an implementation that has neither.
         /// </summary>
         Task<RevocationResult> RevokeQuietlyAsync(Guid certificateId, RevocationReason reason, RevocationActor actor)
             => RevokeCertificateAsync(certificateId, null, reason, null, actor);
+
+        /// <summary>
+        /// <see cref="RevokeQuietlyAsync(Guid, RevocationReason, RevocationActor)"/> with the journal
+        /// path chosen by the caller, as on
+        /// <see cref="RevokeCertificateAsync(Guid?, string?, RevocationReason, DateTime?, RevocationActor, RevocationJournaling)"/>.
+        /// The default ignores the choice.
+        /// </summary>
+        Task<RevocationResult> RevokeQuietlyAsync(Guid certificateId, RevocationReason reason, RevocationActor actor, RevocationJournaling journaling)
+            => RevokeQuietlyAsync(certificateId, reason, actor);
 
         /// <summary>
         /// Regenerates the CRL (and the delta CRL, where one is configured) of CA
@@ -125,4 +155,24 @@ namespace ModularCA.Shared.Interfaces
     /// <param name="SourceIp">The address the request came from.</param>
     /// <param name="CeremonyId">The key ceremony the action executes, when there is one.</param>
     public sealed record RevocationActor(Guid? UserId, string? Username, string? SourceIp = null, Guid? CeremonyId = null);
+
+    /// <summary>
+    /// When the signer's journal records a revocation (<c>docs/architecture/signer-journal.md</c>,
+    /// section 10).
+    /// </summary>
+    public enum RevocationJournaling
+    {
+        /// <summary>
+        /// Before the commit: the change takes effect only once the journal has recorded it, and
+        /// is refused, with nothing changed, when it cannot. For every revocation, hold and
+        /// release someone asked for. A signer that keeps no journal is not a refusal.
+        /// </summary>
+        BeforeCommit = 0,
+
+        /// <summary>
+        /// After the commit, from the queue: the change commits and its fact waits for the drain.
+        /// For a revocation the product makes by itself.
+        /// </summary>
+        Queued = 1,
+    }
 }

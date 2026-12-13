@@ -539,8 +539,31 @@ for that CA key:
     node's own rule for leaving an entry off;
   - it was revoked with no certificate, and its `ListedUntil` has passed. This one is the node's
     word: there is no certificate to verify.
-- A delta CRL is held to the number only.
-- A CA key with no journaled CRL has no predecessor: its first CRL is not checked.
+- A full CRL must also list every serial that a revocation fact recorded after the newest
+  journaled full CRL revokes (0.4.7). The facts are taken in order, as the merge takes them: a
+  revocation or a hold puts the serial on, a release takes it off, a retirement adds nothing. The
+  rule is the merge's own, so a full CRL is held to what the merge would make again and no more:
+  - only facts the merge believes count: those a checkpoint covers, and, until the verification
+    of the journal at the signer's start has ended, those read back from the files (the merge
+    waits for that verification, so a fact it then does not believe stops counting);
+  - when the newest journaled full CRL is not believed, or its signature does not verify under
+    the CA key, the merge takes nothing for the key, and no fact counts either;
+  - a serial needs no listing when the database already holds it as revoked: it is recorded
+    for the CA as revoked with no certificate, or every certificate of this key with that
+    serial is revoked or has expired at the CRL's `thisUpdate`. A certificate is of this key
+    when it verifies under it, when the CA certificate it names as its issuer carries the key,
+    or when it names no issuer certificate and its issuer name is the CA's;
+  - a hold on a serial the database has no certificate for needs no listing: the merge passes
+    it over, since a tombstone cannot be released;
+  - a serial the newest journaled full CRL already lists is judged by the rule above, not again.
+
+  The refusal is the same kind as the one for a dropped serial, so the node answers it the same
+  way: it merges and generates the CRL once more (section 16). A full CRL the signer signs ends
+  the facts before it, so the rule then moves on to that CRL. A CA key with no journaled full
+  CRL is held to its facts alone.
+- A delta CRL is held to the number only. A delta does not end the facts before it: the next full
+  CRL is still held to them, and OCSP answers for them meanwhile.
+- A CA key with no journaled CRL and no fact has no predecessor: its first CRL is not checked.
 - A CRL with no CRL number is refused.
 - The node raises its counters past the journal by itself: when a CRL is refused for its number
   (a CRL was signed and its save failed, or the database was taken back), `CrlService` applies
@@ -566,7 +589,7 @@ out revoked serials, it keeps that fact for the CA key until it signs a full CRL
 
 - `checks.journal` has the status `crl_refused`, and `refusedCrls` lists each CA: its
   identifier and name, how many serials are missing, when the signer last refused, the number
-  of the journaled CRL that lists them, and `publishedCrlExpiresAtUtc`, the `nextUpdate` of the
+  of the newest journaled full CRL of the key (-1 when there is none), and `publishedCrlExpiresAtUtc`, the `nextUpdate` of the
   CA's newest stored full CRL, which is when the CRL now published runs out. The console's
   "Needs attention" shows the same.
 - It does not make the node not ready. The instance issues, serves and answers OCSP; only new
@@ -575,7 +598,8 @@ out revoked serials, it keeps that fact for the CA key until it signs a full CRL
   `GET /api/v1/admin/authorities/{caId}/revoked-serials/missing-from-crl`, under the capability
   revocation needs (`cert.revoke` on that CA). Each entry has `serialNumber`, `reason` (the name
   the revocation request takes), `reasonCode` and `revocationDate`, as the journaled CRL gives
-  them, and `certificateHeld`, whether the CA still has a certificate with that serial, under
+  them (for a serial a later fact revokes, as the last such fact gives them; a hold has the
+  reason `certificateHold`), and `certificateHeld`, whether the CA still has a certificate with that serial, under
   any of its keys (0.4.7; before, under its current key only).
   `POST …/revoked-serials` with a `serialNumber`, a `reason` and a note records one as
   revoked again; where the database still has the certificate, revoke the certificate.
@@ -697,6 +721,85 @@ disables something is covered without knowing about the journal:
 `SshRevocationList` is the node's assertion, with flag bit 0: the product's revocation list for
 SSH is built by the node and is not signed, so the signer never sees one.
 
+**A revocation someone asks for is journaled before it commits** (0.4.7, the owner's decision
+of 2026-12-08). A revocation, a hold, a hold made permanent and a release, with the same-key
+CA certificates and cross-certificates they carry along, take effect only once the signer's
+journal has recorded them. There is no override. In one transaction
+(`JournaledRevocation`, in `ModularCA.Core/Services/Journal`):
+
+1. The rows are locked and judged, and the change is saved. The save queues its facts in
+   `SignerFactQueue` as before.
+2. Exactly those facts are offered to the signer, in the drain's waves (`SignerFactWaves`,
+   shared with the drain), and the node waits for the answer, at most 10 seconds
+   (`JournaledRevocation.SignerWait`).
+3. Their queue rows are removed and the transaction commits.
+
+The queue rows are not committed while they are offered, so the drain never sees them: it reads
+committed rows only (`FOR UPDATE SKIP LOCKED` under read committed), whether the row was written
+by a save or by `QueueSignerFactNowAsync`, which runs inside the caller's transaction.
+
+When the signer does not take every fact, the transaction is rolled back and the request is
+refused with 503, code `MCA-SGN-001`, and `Retry-After: 30`: nothing is changed, no CRL is
+generated, no notification is sent, and the attempt is audited as unsuccessful. The ACME
+`revokeCert` answers `urn:ietf:params:acme:error:serverInternal` (RFC 8555 section 6.7); a CMP
+`rr` entry is rejected with `systemUnavail`. In a bulk request the first refusal stops the
+request: that entry and the ones after it are reported as not done, and what was done before it
+stays done.
+
+What the signer's answer means, whatever `checks.journal` said a moment earlier (the act is the
+test, so nothing is checked first and acted on after):
+
+| The signer | The request |
+|---|---|
+| takes every fact | commits |
+| answers `OperationUnsupported`: it keeps no journal (`none`), or predates the call | commits as before 0.4.7; its facts stay queued |
+| answers `JournalUnavailable` (`unavailable`, a full volume, a failed flush) | refused |
+| answers `SignerLocked`: an in-process signer that has not unlocked its keystore | refused |
+| cannot be reached (`SignerUnavailable`), even one that keeps no journal: it cannot be asked | refused |
+| answers `FactNotAccepted`, or any other failure | refused |
+| does not answer within 10 seconds | refused, and the refusal says the change may reappear, at the latest with the CA's next full CRL |
+
+Every other status of section 13 (`not_verified`, `crl_refused`, `merge_pending`,
+`merge_running`, `awaiting_restore_marker`, the space warnings, `stale_checkpoint`) leaves a
+journal that takes records, so the request commits. `not_known` is decided by the signer's
+answer to the fact itself.
+
+**The journal may hold what the database does not.** When the signer took part of the facts,
+did not answer in time, or took them all and the removal or the commit then failed, the journal
+may hold the change and the database does not. That is the accepted direction: the refusal says
+that the change may reappear and asks the caller to check the certificate. The merge (section
+16) makes a lost revocation or hold again when it next runs for the CA (at the next start of the
+node, before its first CRL of the process, or when the signer refuses a CRL). No full CRL ends
+the fact's claim before then: the signer refuses a full CRL that leaves out a serial a fact
+after the newest journaled full CRL revokes (section 9), and the node answers that refusal with
+the merge, so the revocation is in the database, and on the CRL, at the latest with the CA's
+next full CRL. A release the database lacks leaves the certificate on hold, since the merge
+never releases.
+
+A CRL generated while a request waits for the signer meets the same rule. The request holds its
+rows' locks from its save to its commit, its fact already in the journal; the CRL, read from the
+database meanwhile, leaves the serial out and is refused once. The merge that follows waits for
+those row locks (it writes under them, section 16), finds the request's change committed, and
+makes nothing, and the CRL generated once more lists the serial. Had the request been rolled
+back, the merge makes the revocation instead.
+
+**What still takes the queue.** The revocations the product makes by itself commit first and
+leave their facts to the drain, as before: a predecessor superseded by a renewal or a reissue
+(`CertificateIssuanceService`, the bulk reissue, the web TLS reissue), the certificate behind an
+mTLS sign-in credential its holder revoked (the credential's own revocation is already
+committed), the merge's own revocations, a CA key's retirement, and the revocations a CA re-key,
+a CA renewal or a cross-certification makes. A caller chooses this path with
+`RevocationJournaling.Queued`. A change whose fact cannot be built (its issuer's key or its
+serial cannot be read) has nothing to record and commits, with a warning in the log. SSH
+certificates are revoked with `SshRevocationList` facts and keep the queue.
+
+**Health.** `checks.journal` gives `oldestRevocationFactAtUtc` and
+`oldestRevocationFactAgeSeconds`, the oldest `Revocation` or `Unrevocation` fact still queued.
+Older than 5 minutes (`SignerJournalState.RevocationFactWaitLimit`) while the signer keeps a
+journal, the status is `revocations_waiting` and the node is degraded (section 13): the
+database has a change the journal lacks. A signer that keeps no journal leaves its facts queued,
+and that is not reported.
+
 **An account locked out for a time by failed sign-ins is not a `Disabled` fact.** With a
 lockout time in the password policy, too many failed sign-ins set the time the lockout ends
 (`LockoutEndUtc`) and nothing else. That lock is the product's own, it ends by itself, and
@@ -718,7 +821,15 @@ and it is recorded as `Disabled` like any other lock.
 - A restore queues a `RestoreMarker` in the database it has restored: the archive's file name
   and, from its manifest, the instance identifier, the creation time and the journal head. The
   node hands it to the signer at its next start. A database from before the queue has no table
-  for it; the restore says so and goes on.
+  for it; the restore says so and goes on. A marker that cannot be queued ends the restore with
+  status 6, `RESTORE: APPLIED, MARKER NOT QUEUED`, and the line names
+  `--queue-restore-marker <archive>`, which queues it once, with the node stopped (a second is
+  refused while one waits in the queue). A marker recorded twice does no harm: a later one only
+  moves the point before which key operations of keys the signer does not hold stop counting.
+- **A restore does not replay `Disabled` facts.** Accounts, API keys and mTLS credentials
+  disabled after the archive was taken come back enabled; the restore says so as it ends. It
+  does end every session of the restored database, so none of the archive's sessions or refresh
+  tokens work again.
 - **A backup's manifest carries the journal head** (`JournalHead`: `Seq` and `Hash`), read
   before the database is dumped, so records written during the dump may already be in the dump
   and never the other way about. From the signer when it answers; from the files when the
@@ -746,6 +857,7 @@ holds:
 | `none` | the signer keeps no journal | yes |
 | `not_known` | the signer has not answered, so nothing is known of its journal yet: it is still starting, or cannot be reached. Ask again; `checks.signer` says whether the signer can be reached | yes |
 | `unavailable` | the journal cannot take a record: the signer issues no certificate and signs no CRL | **no** |
+| `revocations_waiting` | a `Revocation` or `Unrevocation` fact has waited in the node's queue for more than 5 minutes while the signer keeps a journal (0.4.7, section 10): the database has a change the journal lacks | **no** |
 | `not_verified` | the journal on disk at the signer's start did not verify, as `--journal-verify` would say of it; the signer goes on recording and checking, and revocations are restored only from records a believed checkpoint covers (section 16) | yes |
 | `crl_refused` | the signer refused the last full CRL of at least one CA for leaving out revoked serials (section 9) | yes |
 | `merge_pending` | revocations the journal holds are missing from the database and wait, because the instance is in DR mode (section 16) | yes |
@@ -756,12 +868,14 @@ holds:
 | `stale_checkpoint` | records have waited more than 60 seconds for a checkpoint | yes |
 | `ok` | none of the above | yes |
 
-- **Readiness.** Only `unavailable` degrades the node: `/health/ready` then answers 503 and
-  the hub's `health.read` says `degraded`. Every other status leaves the node healthy, so an
-  upgrade or a roll-back is not reported failed for a warning. The journal's check is never
-  unhealthy, so `/health/live`, which `--check-ready` asks, does not answer 503 for the
-  journal at all: revocation checking goes on without it, and a node taken out of service for
-  it would stop answering OCSP too.
+- **Readiness.** `unavailable` and `revocations_waiting` degrade the node: `/health/ready`
+  then answers 503 and the hub's `health.read` says `degraded`. Every other status leaves the
+  node healthy, so an upgrade or a roll-back is not reported failed for a warning. The
+  journal's check is never unhealthy, so `/health/live`, which `--check-ready` asks, does not
+  answer 503 for the journal at all: revocation checking goes on without it, and a node taken
+  out of service for it would stop answering OCSP too. With `unavailable` or
+  `revocations_waiting`, `--check-ready` exits 7, the code for a degraded node, and 0 with
+  every other status. (Before 0.4.7 only `unavailable` gave 7.)
 - **The two space levels are the signer's settings**, `Signer.Journal.LowSpaceMiB` and
   `Signer.Journal.CriticalSpaceMiB`, in MiB of free space on the journal's volume; 0 turns a
   warning off. They change what is reported and nothing else: **at `critical_space` the
@@ -770,6 +884,8 @@ holds:
 - **Members**, the same in every status: `status`, `message`, `available`, `seq`, `hash`,
   `sizeBytes`, `freeBytes`, `lowSpaceBytes`, `criticalSpaceBytes`, `lastCheckpointAtUtc`,
   `lastCheckpointAgeSeconds`, `uncheckpointedRecords`, `queuedFacts`,
+  `oldestRevocationFactAtUtc` and `oldestRevocationFactAgeSeconds` (when the oldest queued
+  `Revocation` or `Unrevocation` fact was queued, and how long ago; null when none waits),
   `awaitingRestoreMarkerUntilUtc`, `awaitingRestoreMarkerSecondsLeft`, `setAsideJournals`,
   `setAsideBytes` (the journals set aside in the home and what their files take),
   `refusedCrls`, a list of `caId`, `caName`, `caKey`, `missingSerials`, `refusedAtUtc`,
@@ -1007,7 +1123,12 @@ journal as a whole.
   signs or records while it runs is its own and is believed.
 - A full CRL that is not believed makes the answer for its CA a refusal; a delta or a fact
   that is not believed is passed over.
-- The CRL check and the OCSP check use every record, believed or not: they can only refuse.
+- The CRL check and the OCSP check use every CRL record, believed or not: they can only refuse.
+  The CRL check holds a full CRL to the facts after the newest journaled full CRL only as far as
+  the merge would take them (section 9): a fact not believed once the verification has ended,
+  or any fact of a key whose newest full CRL is not believed, holds no CRL up, since no merge
+  could cure that refusal. Until the verification has ended, the facts read back from the files
+  count, and the merge's answer, which waits for it, settles them.
 - `verified` false (`not_verified`) means `--journal-verify` would report a fault. It does not
   by itself stop the merge: the rule above is applied to every record read before the fault,
   and past a change of system key that nothing explains.
@@ -1024,14 +1145,37 @@ journal as a whole.
 
 It never releases, removes or un-revokes anything. Tombstones are permanent.
 
+**Under the rows' locks (0.4.7).** The merge writes a certificate's revocation as a revocation
+someone asks for does (`CertificateRowLock`): each batch's save is one read-committed
+transaction on PostgreSQL that locks the rows it is about to change (`FOR UPDATE`, in the order
+of their ids), reloads them, and judges each again as it now stands before it writes. So a
+revocation, hold or release committed while the merge was reading, or that held the row while it
+waited for the signer, is not overwritten:
+
+- a row released, or revoked for good, since the merge read it is left as it stands, reason and
+  date; the next pass asks the signer again (a release the journal recorded has removed the
+  entry by then);
+- a row put on hold since is judged as any hold is: the journal's permanent revocation makes it
+  permanent;
+- a permanent revocation is never turned into a hold, and a date is only ever moved earlier.
+
+The transaction holds the locks from the reload to the commit and no longer. The signer is
+asked before it begins, and the audit records are written after the commit, so no row lock is
+held across a call to the signer. The certificate half (above) inserts rows that do not exist
+yet, under its advisory lock per CA, so there is no existing row of it to lock.
+
 **When it runs.**
 
 - **In the background after every start of the node**, for every X.509 CA, by the control
   role. The node is ready without waiting for it. It does not depend on the roll-back having
   been detected, or on `Checks`.
 - **Before a CA's first CRL of the process**, which waits for that CA's pass or performs it.
-- **Once more when the signer still refuses a CRL** for dropped serials (a revocation lost
-  while the process ran): the merge runs again, and the CRL is generated again, once.
+- **Once more when the signer still refuses a CRL** for dropped or unlisted serials (a
+  revocation lost while the process ran, or one a request recorded with the signer and had not
+  yet committed when the CRL was read): the merge runs again, and the CRL is generated again,
+  once. It is generated again also when the merge made nothing (`done` or `not_trusted`), since
+  a request's commit may have brought the serial in meanwhile; not when the merge `failed` or is
+  `pending`, where the refusal is the caller's and the next scheduled CRL tries again.
 - In batches of 500, each its own save, so a CA with tens of thousands of entries holds no
   long transaction. A pass that is interrupted goes on where the database stands: an entry
   already made again is found revoked and passed over. Nothing is kept between starts; the
@@ -1112,9 +1256,17 @@ until the CA's next scheduled CRL and a person's action.
 with its list, when: the signer does not answer from its journal for the CA (its entry in
 `merge` is `not_trusted`, with the reason; for one key of a re-keyed CA, nothing of that key,
 and the others are merged); the signer cannot be asked (`failed`,
-tried again every 15 seconds); or a write fails. (A hold on a certificate the database does
-not hold is passed over, and refuses no CRL: the check lets a hold leave.) With the merge
-working that state is rare.
+tried again every 15 seconds); or a write fails (two nodes recording the same serial without
+a certificate at once, for one). (A hold on a certificate the database does not hold is passed
+over, and refuses no CRL: the check lets a hold leave, and does not hold a full CRL to a hold
+fact for it.) With the merge working that state is rare.
+
+A full CRL held to the facts after the newest journaled one (section 9) cannot be stuck by
+them: the check demands exactly what the merge makes again, and a serial the database holds as
+revoked, by the merge or by anyone, needs no listing. The one case the merge does not cure is a
+hold fact for a certificate that verifies under the key and that the merge does not count as
+the key's (a row filed under another CA's certificate); a revocation or hold of that
+certificate through the API cures it.
 
 **Why no step-up.** The merge only adds revocations, and only ones this CA's own signer signed
 onto a CRL, or the node itself recorded with the signer at the time.

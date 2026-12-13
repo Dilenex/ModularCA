@@ -9,7 +9,8 @@ import { CERTIFICATE_PICKER_HINT, GENERIC_LOGIN_ERROR, LOGIN_ERROR_MESSAGES, log
 const KNOWN_CODES = [
     'no_certificate', 'auth_failed', 'cert_not_matched', 'cert_revoked', 'cert_chain_invalid',
     'account_locked', 'user_not_found', 'mfa_token_missing', 'mfa_expired', 'mfa_method_not_allowed',
-    'mfa_failed', 'exchange_failed',
+    'mfa_failed', 'exchange_failed', 'certificate_needs_second_factor', 'certificate_not_accepted',
+    'browser_mismatch',
 ];
 
 describe('loginErrorMessage', () => {
@@ -20,6 +21,11 @@ describe('loginErrorMessage', () => {
             expect(message, code).not.toBe(GENERIC_LOGIN_ERROR);
         }
         expect(Object.keys(LOGIN_ERROR_MESSAGES).sort()).toEqual([...KNOWN_CODES].sort());
+    });
+
+    it('tells a certificate-only sign-in to use the password and set up a second factor', () => {
+        expect(loginErrorMessage('certificate_needs_second_factor')).toMatch(/password/i);
+        expect(loginErrorMessage('certificate_needs_second_factor')).toMatch(/authenticator app or security key/i);
     });
 
     it('explains a revoked certificate plainly', () => {

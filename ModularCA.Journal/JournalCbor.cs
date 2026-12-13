@@ -109,7 +109,7 @@ public sealed class CborMap
     /// <summary>
     /// Decodes a payload: exactly one CBOR map, nothing after it.
     /// </summary>
-    /// <exception cref="FormatException">The bytes are not one well-formed CBOR map.</exception>
+    /// <exception cref="FormatException">The bytes are not one well-formed CBOR map, or carry a negative integer below <see cref="long.MinValue"/>.</exception>
     public static CborMap Decode(ReadOnlyMemory<byte> payload)
     {
         try
@@ -129,6 +129,11 @@ public sealed class CborMap
         catch (InvalidOperationException ex)
         {
             throw new FormatException($"The payload is not well-formed CBOR: {ex.Message}", ex);
+        }
+        catch (OverflowException ex)
+        {
+            // A negative integer below the lowest 64-bit signed value: no member of this layout is one.
+            throw new FormatException($"The payload carries an integer this layout cannot hold: {ex.Message}", ex);
         }
     }
 

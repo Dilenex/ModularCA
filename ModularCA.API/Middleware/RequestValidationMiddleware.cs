@@ -31,7 +31,9 @@ public sealed class RequestValidationMiddleware(
     /// <see cref="ModularCA.API.Services.CeremonyRefusalResponse"/> builds. The signer's PQC Only
     /// refusal (<see cref="ModularCA.Shared.Signing.SigningRefusalReason.PqcOnly"/>) is answered as
     /// the certificate-policy refusal <see cref="ModularCA.Core.Services.PqcOnly.PqcOnlySignerRefusal"/>
-    /// makes of it: 400, <c>MCA-POL-002</c>. Every other signer refusal propagates as before.
+    /// makes of it: 400, <c>MCA-POL-002</c>. A revocation the signer's journal did not record
+    /// (<see cref="RevocationNotJournaledException"/>) is answered 503 with a Retry-After, its code
+    /// and <c>mayReappear</c>. Every other signer refusal propagates as before.
     /// </summary>
     public async Task InvokeAsync(HttpContext context)
     {
@@ -62,6 +64,32 @@ public sealed class RequestValidationMiddleware(
                 remediation = ex.Remediation,
                 correlationId = context.Items.TryGetValue("CorrelationId", out var modeCid) && modeCid is string modeCorrelation
                     ? modeCorrelation
+                    : context.TraceIdentifier,
+            }));
+        }
+        catch (RevocationNotJournaledException ex) when (!context.Response.HasStarted)
+        {
+            // A requested revocation, hold or release the signer's journal did not record: nothing
+            // was changed, and the same request succeeds once the journal records again.
+            logger.LogWarning(
+                "Revocation refused on {Method} {Path}: the signer's journal did not record it ({Message})",
+                context.Request.Method, context.Request.Path, ex.Message);
+            context.Response.Clear();
+            context.Response.StatusCode = ex.Status;
+            context.Response.Headers.RetryAfter = "30";
+            context.Response.ContentType = "application/problem+json";
+            await context.Response.WriteAsync(JsonSerializer.Serialize(new
+            {
+                type = "about:blank",
+                title = ex.Title,
+                status = ex.Status,
+                detail = ex.Message,
+                error = ex.Message,
+                code = ex.Code,
+                remediation = ex.Remediation,
+                mayReappear = ex.MayReappear,
+                correlationId = context.Items.TryGetValue("CorrelationId", out var journalCid) && journalCid is string journalCorrelation
+                    ? journalCorrelation
                     : context.TraceIdentifier,
             }));
         }

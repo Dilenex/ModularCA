@@ -122,6 +122,8 @@ public class AcmeFinalizeTests
     private sealed class Harness
     {
         public required ModularCADbContext Db { get; init; }
+        /// <summary>The in-memory store's name, for a second context over it.</summary>
+        public required string DbName { get; init; }
         public required AcmeOrderService Service { get; init; }
         public required RecordingAudit Audit { get; init; }
         public required FakeIssuance Issuance { get; init; }
@@ -141,7 +143,8 @@ public class AcmeFinalizeTests
     /// </summary>
     private static Harness Build(RequestProfileEntity? prodRequestProfile = null)
     {
-        var db = InMemoryDbContextFactory.Create();
+        var dbName = $"test-{Guid.NewGuid():N}";
+        var db = InMemoryDbContextFactory.Create(dbName);
         var caCert = TestCertificates.CreateCa("CN=Lab Issuing CA, O=ModularCA");
 
         SigningProfileEntity AddCa(string label, bool isDefault, RequestProfileEntity? requestProfile)
@@ -197,6 +200,7 @@ public class AcmeFinalizeTests
         return new Harness
         {
             Db = db,
+            DbName = dbName,
             Audit = audit,
             Issuance = issuance,
             DefaultSigning = defaultSigning,
@@ -650,5 +654,253 @@ public class AcmeFinalizeTests
 
         Assert.Equal(nameof(AcmeChallengeStatus.Pending), (await h.Db.AcmeChallenges.FindAsync(challenge.Id))!.Status);
         Assert.Equal(nameof(AcmeAuthorizationStatus.Expired), (await h.Db.AcmeAuthorizations.FindAsync(authz.Id))!.Status);
+    }
+
+    /// <summary>
+    /// A CSR for <paramref name="identifier"/> as its only DNS name whose subject is
+    /// <paramref name="subjectDer"/>, base64url DER.
+    /// </summary>
+    private static string CsrWithSubject(byte[] subjectDer, string identifier = "device-01.example.com")
+    {
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest(new X500DistinguishedName(subjectDer), key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var sans = new SubjectAlternativeNameBuilder();
+        sans.AddDnsName(identifier);
+        request.CertificateExtensions.Add(sans.Build());
+        return Convert.ToBase64String(request.CreateSigningRequest())
+            .Replace('+', '-').Replace('/', '_').TrimEnd('=');
+    }
+
+    private const string CommonName = "2.5.4.3";
+    private const string Organization = "2.5.4.10";
+    private const string OrganizationalUnit = "2.5.4.11";
+    private const string Country = "2.5.4.6";
+    private const string EmailAddress = "1.2.840.113549.1.9.1";
+
+    /// <summary>
+    /// An X.500 name, DER, written component by component so that multi-valued components can be
+    /// made: each inner array is one RDN, a SET of its attributes. The e-mail address is an
+    /// IA5String and the country a PrintableString, as X.520 and PKCS #9 have them.
+    /// </summary>
+    private static byte[] Name(params (string Oid, string Value)[][] rdns)
+    {
+        var writer = new System.Formats.Asn1.AsnWriter(System.Formats.Asn1.AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            foreach (var rdn in rdns)
+            {
+                using (writer.PushSetOf())
+                {
+                    foreach (var (oid, value) in rdn)
+                    {
+                        using (writer.PushSequence())
+                        {
+                            writer.WriteObjectIdentifier(oid);
+                            var type = oid switch
+                            {
+                                EmailAddress => System.Formats.Asn1.UniversalTagNumber.IA5String,
+                                Country => System.Formats.Asn1.UniversalTagNumber.PrintableString,
+                                _ => System.Formats.Asn1.UniversalTagNumber.UTF8String,
+                            };
+                            writer.WriteCharacterString(type, value);
+                        }
+                    }
+                }
+            }
+        }
+        return writer.Encode();
+    }
+
+    public static TheoryData<string, bool> SubjectsBeyondOneCommonName => new()
+    {
+        { "cn+o", false }, { "cn+o", true },
+        { "two-cns", false }, { "two-cns", true },
+        { "multi-valued", false }, { "multi-valued", true },
+        { "email", false }, { "email", true },
+        { "country", false }, { "country", true },
+        { "ou-only", false }, { "ou-only", true },
+    };
+
+    private static byte[] SubjectNamed(string shape) => shape switch
+    {
+        "cn+o" => Name([(CommonName, "device-01.example.com")], [(Organization, "Evil Corp")]),
+        "two-cns" => Name([(CommonName, "device-01.example.com")], [(CommonName, "evil.example.net")]),
+        "multi-valued" => Name([(CommonName, "device-01.example.com"), (Organization, "Evil Corp")]),
+        "email" => Name([(CommonName, "device-01.example.com")], [(EmailAddress, "ceo@example.net")]),
+        "country" => Name([(Country, "US")], [(CommonName, "device-01.example.com")]),
+        "ou-only" => Name([(OrganizationalUnit, "Payments")]),
+        _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+    };
+
+    /// <summary>
+    /// The finding: finalize checked only the first <c>CN=</c> of the subject, read by splitting
+    /// the rendered name on commas, and the subject reached the certificate unless a request
+    /// profile filtered it. Without a profile every other component was issued as sent; the
+    /// seeded ACME profile forbids only O and OU, so a second common name, a country or an e-mail
+    /// address went through even with it. A subject that is anything but empty or one common name
+    /// is refused now, badCSR, with or without a profile, and nothing is issued.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SubjectsBeyondOneCommonName))]
+    public async Task A_csr_subject_beyond_one_common_name_is_refused(string shape, bool withSeededProfile)
+    {
+        var h = Build(prodRequestProfile: withSeededProfile ? SeededAcmeProfile() : null);
+        var order = ReadyOrder(h);
+
+        var refusal = await Assert.ThrowsAsync<ModularCA.Shared.Errors.CertificatePolicyViolationException>(
+            () => h.Service.FinalizeAsync(order.Id, CsrWithSubject(SubjectNamed(shape)), "https://ca.example.com", h.ProdCa));
+
+        Assert.StartsWith($"[{AcmeOrderService.CsrSubjectRuleName}]", Assert.Single(refusal.Violations));
+        Assert.Empty(h.Issuance.IssuedCsrIds);
+        Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
+        Assert.Equal(nameof(AcmeOrderStatus.Invalid), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
+        Assert.Equal("FinalizeRefused", Assert.Single(h.Audit.Entries).Operation);
+    }
+
+    /// <summary>The seeded "Web Server (ACME)" request profile's subject rules: CN required, O and OU forbidden.</summary>
+    private static RequestProfileEntity SeededAcmeProfile() => new()
+    {
+        Id = Guid.NewGuid(), Name = "Web Server (ACME)",
+        SubjectDnRules = JsonSerializer.Serialize(new object[]
+        {
+            new { Field = "CN", Requirement = "Required" },
+            new { Field = "O", Requirement = "Forbidden" },
+            new { Field = "OU", Requirement = "Forbidden" },
+        }),
+    };
+
+    /// <summary>
+    /// A comma inside the common name is part of the value, not a separator: the name is read
+    /// from the DER, so "device-01.example.com,O=Evil" is one common name that is not a DNS name
+    /// of the order, and the finalize is refused without issuing.
+    /// </summary>
+    [Fact]
+    public async Task A_comma_inside_the_common_name_is_part_of_the_value()
+    {
+        var h = Build();
+        var order = ReadyOrder(h);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.FinalizeAsync(order.Id,
+            CsrWithSubject(Name([(CommonName, "device-01.example.com,O=Evil")])), "https://ca.example.com", h.ProdCa));
+
+        Assert.Empty(h.Issuance.IssuedCsrIds);
+        Assert.Contains("does not match any SAN", Assert.Single(h.Audit.Entries).Error);
+    }
+
+    /// <summary>A comma that hides a second name behind the first common name was the string-splitting reading's blind spot.</summary>
+    [Fact]
+    public async Task A_common_name_that_is_not_the_orders_is_refused_even_after_a_comma()
+    {
+        var h = Build();
+        var order = ReadyOrder(h);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.FinalizeAsync(order.Id,
+            CsrWithSubject(Name([(CommonName, "evil.example.net, CN=device-01.example.com")])), "https://ca.example.com", h.ProdCa));
+
+        Assert.Empty(h.Issuance.IssuedCsrIds);
+    }
+
+    /// <summary>One common name that is the order's, as acme.sh and Traefik (lego) send, and an empty subject, as certbot and Caddy send, are issued.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task One_common_name_or_an_empty_subject_is_issued(bool withCommonName)
+    {
+        var h = Build();
+        var order = ReadyOrder(h);
+        var subject = withCommonName ? Name([(CommonName, "device-01.example.com")]) : Name();
+
+        var dto = await h.Service.FinalizeAsync(order.Id, CsrWithSubject(subject), "https://ca.example.com", h.ProdCa);
+
+        Assert.Equal("valid", dto.Status);
+        Assert.Single(h.Issuance.IssuedCsrIds);
+    }
+
+    /// <summary>The controller answers the subject refusal 400 badCSR with a detail a client can act on.</summary>
+    [Fact]
+    public void The_subject_refusal_is_answered_bad_csr()
+    {
+        var answer = ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Acme.AcmeOrderController")
+            .GetMethod("AnswerForPolicyRefusal", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var refusal = new ModularCA.Shared.Errors.CertificatePolicyViolationException([$"[{AcmeOrderService.CsrSubjectRuleName}] The CSR's subject has 2 components."]);
+
+        var (status, type, detail) = ((int, string, string))answer.Invoke(null, [refusal])!;
+
+        Assert.Equal((400, "urn:ietf:params:acme:error:badCSR"), (status, type));
+        Assert.Contains("single common name", detail);
+    }
+
+    /// <summary>
+    /// The finding: finalize read the order as ready and then saved it as processing, a
+    /// read-modify-write with nothing to stop two finalizes that both read ready from both issuing.
+    /// Here the second finalize holds the order as it read it, ready, while the first has already
+    /// moved it on; the move is conditional on the stored status now, so the second is refused
+    /// orderNotReady and nothing more is issued.
+    /// </summary>
+    [Fact]
+    public async Task A_finalize_that_read_the_order_ready_after_another_took_it_is_refused()
+    {
+        var h = Build();
+        var order = ReadyOrder(h);
+        Assert.Equal(nameof(AcmeOrderStatus.Ready), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
+
+        await using (var first = InMemoryDbContextFactory.Create(h.DbName))
+        {
+            (await first.AcmeOrders.SingleAsync(o => o.Id == order.Id)).Status = nameof(AcmeOrderStatus.Processing);
+            await first.SaveChangesAsync();
+        }
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
+
+        Assert.Contains("not ready", refusal.Message);
+        Assert.Empty(h.Issuance.IssuedCsrIds);
+        await using var read = InMemoryDbContextFactory.Create(h.DbName);
+        Assert.Equal(nameof(AcmeOrderStatus.Processing), (await read.AcmeOrders.SingleAsync(o => o.Id == order.Id)).Status);
+    }
+
+    /// <summary>
+    /// The conditional move on a relational database (SQLite here; concurrently on PostgreSQL in
+    /// <c>PostgresAcmeFinalizeRaceTests</c>): two contexts that both read the order ready, and only
+    /// the first one's move changes the row. The winner's tracked order is processing and not
+    /// marked modified; the loser's is reloaded to the stored status.
+    /// </summary>
+    [Fact]
+    public async Task Only_one_of_two_contexts_that_read_the_order_ready_moves_it_to_processing()
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        ModularCADbContext Open() => new(new DbContextOptionsBuilder<ModularCADbContext>().UseSqlite(connection).Options);
+        var orderId = Guid.NewGuid();
+        await using (var setup = Open())
+        {
+            setup.Database.EnsureCreated();
+            var account = new AcmeAccountEntity { JwkJson = "{}", JwkThumbprint = "t" };
+            setup.AcmeAccounts.Add(account);
+            setup.AcmeOrders.Add(new AcmeOrderEntity
+            {
+                Id = orderId, AccountId = account.Id, Status = nameof(AcmeOrderStatus.Ready),
+                IdentifiersJson = "[]", ExpiresAt = DateTime.UtcNow.AddHours(1), CreatedAt = DateTime.UtcNow,
+            });
+            await setup.SaveChangesAsync();
+        }
+
+        await using var a = Open();
+        await using var b = Open();
+        var seenByA = await a.AcmeOrders.SingleAsync(o => o.Id == orderId);
+        var seenByB = await b.AcmeOrders.SingleAsync(o => o.Id == orderId);
+
+        Assert.True(await AcmeOrderService.TryBeginProcessingAsync(a, seenByA));
+        Assert.False(await AcmeOrderService.TryBeginProcessingAsync(b, seenByB));
+
+        Assert.Equal(nameof(AcmeOrderStatus.Processing), seenByA.Status);
+        Assert.Equal(EntityState.Unchanged, a.Entry(seenByA).State);
+        Assert.Equal(nameof(AcmeOrderStatus.Processing), seenByB.Status);
+
+        // The winner's later write of the outcome goes through the tracked entity as before.
+        seenByA.Status = nameof(AcmeOrderStatus.Valid);
+        await a.SaveChangesAsync();
+        await using var read = Open();
+        Assert.Equal(nameof(AcmeOrderStatus.Valid), (await read.AcmeOrders.SingleAsync(o => o.Id == orderId)).Status);
     }
 }

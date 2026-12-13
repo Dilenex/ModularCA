@@ -67,14 +67,28 @@ public sealed class SignerJournalState
     public const string MergePending = "merge_pending";
     /// <summary>The node is making again the revocations the journal holds and the database lacks.</summary>
     public const string MergeRunning = "merge_running";
+    /// <summary>
+    /// A revocation or a released hold has waited in the node's queue longer than
+    /// <see cref="RevocationFactWaitLimit"/> for a signer whose journal is otherwise writable: the
+    /// journal lacks a change the database has made, and a database taken back now would lose it.
+    /// </summary>
+    public const string RevocationsWaiting = "revocations_waiting";
 
     /// <summary>
-    /// Whether a status makes the node not ready. Only a journal that cannot take a record
-    /// does: then the signer issues nothing. Every other status is a warning, and a node that
+    /// How long the oldest queued <c>Revocation</c> or <c>Unrevocation</c> fact may wait for the
+    /// signer's journal before the node reports <see cref="RevocationsWaiting"/>: five minutes,
+    /// the drain's longest wait between two offers.
+    /// </summary>
+    public static readonly TimeSpan RevocationFactWaitLimit = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Whether a status makes the node not ready: a journal that cannot take a record, when the
+    /// signer issues nothing, and a revocation that has waited too long for the journal
+    /// (<see cref="RevocationsWaiting"/>). Every other status is a warning, and a node that
     /// reported itself not ready for a warning would have an upgrade or a roll-back reported as
     /// failed for it.
     /// </summary>
-    public static bool FailsReadiness(string status) => status == Unavailable;
+    public static bool FailsReadiness(string status) => status is Unavailable or RevocationsWaiting;
 
     private readonly object _gate = new();
     private Observation? _last;
@@ -99,9 +113,13 @@ public sealed class SignerJournalState
 
     /// <summary>
     /// What a reading amounts to, and the sentence to show for it; the sentence is null when
-    /// there is nothing to say.
+    /// there is nothing to say. <paramref name="oldestRevocationFactUtc"/> is when the oldest
+    /// <c>Revocation</c> or <c>Unrevocation</c> fact in the node's queue was queued (null when
+    /// none waits); older than <see cref="RevocationFactWaitLimit"/>, it is
+    /// <see cref="RevocationsWaiting"/>, after <see cref="Unavailable"/> and before every warning.
+    /// A signer that keeps no journal leaves its facts queued, which is not reported.
     /// </summary>
-    public static (string Status, string? Message) Assess(SignerJournalInfo? info, DateTime nowUtc)
+    public static (string Status, string? Message) Assess(SignerJournalInfo? info, DateTime nowUtc, DateTime? oldestRevocationFactUtc = null)
     {
         if (info == null)
             return (None, null);
@@ -109,6 +127,10 @@ public sealed class SignerJournalState
             return (Unavailable,
                 "The signer's issuance journal cannot be written, so the signer issues no certificate and signs no CRL until it can. "
                 + (string.IsNullOrWhiteSpace(info.Fault) ? "Check the journal's directory and the space on its volume." : info.Fault));
+        if (oldestRevocationFactUtc is DateTime oldest && nowUtc - oldest > RevocationFactWaitLimit)
+            return (RevocationsWaiting,
+                $"A revocation or a released hold has waited {Left(nowUtc - oldest)} for the signer's journal (queued {oldest:yyyy-MM-dd HH:mm:ss} UTC). "
+                + "The database has it and the journal does not, so a database taken back now would lose it. queuedFacts gives the count; the node's log says why the signer does not take it.");
         // While the journal waits for a restore marker its system key is not the one it was written under: that wait is the status, below.
         if (info.Verified == false && !(info.AwaitingRestoreMarkerUntilUtc is DateTime waitingUntil && waitingUntil > nowUtc))
             return (NotVerified,

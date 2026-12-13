@@ -67,7 +67,9 @@ public interface IAcmeAccountService
     Task<string?> GetJwkByIdAsync(Guid id);
 
     /// <summary>
-    /// Changes the key associated with an ACME account.
+    /// Changes the key associated with an ACME account. A key that already belongs to another
+    /// account is refused with an <see cref="InvalidOperationException"/> subtype that names that
+    /// account, which the ACME layer answers 409 with its URL (RFC 8555 §7.3.5).
     /// </summary>
     Task KeyChangeAsync(Guid accountId, string newJwkJson, string newThumbprint);
 }

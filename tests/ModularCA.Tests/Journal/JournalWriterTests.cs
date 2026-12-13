@@ -245,7 +245,9 @@ public class JournalWriterTests
             }
             // One rename per sealed segment, from its open name to its sealed name, and no other.
             var renames = files.Events.Where(e => e.StartsWith("rename ", StringComparison.Ordinal)).ToList();
-            Assert.Equal(sealedNames.Count, renames.Count);
+            // The writer may seal one more segment after the names were listed.
+            Assert.All(sealedNames, n => Assert.Single(renames, r => r.EndsWith(" -> " + n, StringComparison.Ordinal)));
+            Assert.Equal(renames.Count, renames.Distinct().Count());
             Assert.All(renames, r => Assert.Matches(@"^rename (\d{20})\.open\.mcaj -> \1\.mcaj$", r));
         }
 

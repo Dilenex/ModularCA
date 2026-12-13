@@ -339,8 +339,10 @@ public class AdminWebTlsController(
             {
                 if (!currentCertEntity.Revoked)
                 {
+                    // The product's own consequence of the reissue: its fact takes the queue.
                     await _revocation.RevokeCertificateAsync(
-                        currentCertEntity.CertificateId, null, RevocationReason.Superseded);
+                        currentCertEntity.CertificateId, null, RevocationReason.Superseded, null,
+                        new RevocationActor(null, "system"), RevocationJournaling.Queued);
                     oldRevoked = true;
                 }
             }

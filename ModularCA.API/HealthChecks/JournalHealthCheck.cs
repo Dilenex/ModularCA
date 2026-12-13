@@ -10,16 +10,20 @@ namespace ModularCA.API.HealthChecks;
 /// <summary>
 /// The signer's issuance journal in <c>/health/ready</c>, under <c>checks.journal</c>: where its
 /// chain stands, its size, the free space on its volume, the age of its last checkpoint, how
-/// many facts wait in the node's queue for it, the journals set aside in its home, whether it
-/// waits for a restore marker, whether it verified, the CAs whose CRL the signer refuses, and
-/// the merge of lost revocations for each CA. The reading is kept
-/// (<see cref="SignerJournalState"/>) for the hub's inventory.
+/// many facts wait in the node's queue for it and since when the oldest revocation or release
+/// among them waits (<c>oldestRevocationFactAtUtc</c>, <c>oldestRevocationFactAgeSeconds</c>),
+/// the journals set aside in its home, whether it waits for a restore marker, whether it
+/// verified, the CAs whose CRL the signer refuses, and the merge of lost revocations for each
+/// CA. The reading is kept (<see cref="SignerJournalState"/>) for the hub's inventory.
 /// </summary>
 /// <remarks>
-/// <b>Readiness.</b> Only <c>unavailable</c> degrades the node: a journal that cannot take a
-/// record stops issuance. A degraded node answers <c>/health/ready</c> with 503 and reports
-/// <c>degraded</c> to the hub's <c>health.read</c>; <c>/health/live</c>, which
-/// <c>--check-ready</c> asks, still answers 200, because the check is never unhealthy:
+/// <b>Readiness.</b> Two statuses degrade the node: <c>unavailable</c>, a journal that cannot
+/// take a record, which stops issuance; and <c>revocations_waiting</c>, a queued revocation or
+/// release older than <see cref="SignerJournalState.RevocationFactWaitLimit"/> while the
+/// signer keeps a journal, which a database taken back would lose. A degraded node answers
+/// <c>/health/ready</c> with 503 and reports <c>degraded</c> to the hub's <c>health.read</c>;
+/// <c>/health/live</c>, which <c>--check-ready</c> asks, still answers 200 with the status
+/// <c>degraded</c> (exit code 7), because the check is never unhealthy:
 /// revocation and revocation checking go on without the journal, and a node taken out of
 /// service for it would stop answering OCSP too. Every other status (<c>none</c>,
 /// <c>not_verified</c>, <c>crl_refused</c>, <c>merge_pending</c>, <c>merge_running</c>,
@@ -55,12 +59,17 @@ public sealed class JournalHealthCheck(IServiceProvider services, SignerJournalS
         state.Observe(info, now);
 
         int? queued = null;
+        DateTime? oldestRevocationFact = null;
         IReadOnlyDictionary<Guid, (string Name, DateTime? NextUpdateUtc)> published = new Dictionary<Guid, (string, DateTime?)>();
         try
         {
             if (services.GetService<ModularCADbContext>() is { } db)
             {
                 queued = await db.SignerFacts.CountAsync(cancellationToken);
+                if (queued > 0)
+                    oldestRevocationFact = await db.SignerFacts
+                        .Where(f => f.Type == ModularCA.Journal.RecordType.Revocation || f.Type == ModularCA.Journal.RecordType.Unrevocation)
+                        .MinAsync(f => (DateTime?)f.CreatedAt, cancellationToken);
                 if (info?.RefusedCrls is { Count: > 0 } asked)
                     published = await CrlDeadline.PublishedForAsync(db, asked.Where(r => r.CaId != null).Select(r => r.CaId!.Value).Distinct().ToList(), cancellationToken);
             }
@@ -70,7 +79,7 @@ public sealed class JournalHealthCheck(IServiceProvider services, SignerJournalS
             // Setup mode, or a database the main check already reports.
         }
 
-        var (status, message) = SignerJournalState.Assess(info, now);
+        var (status, message) = SignerJournalState.Assess(info, now, oldestRevocationFact);
         if (signerAsked && !answered)
         {
             status = SignerJournalState.NotKnown;
@@ -80,7 +89,7 @@ public sealed class JournalHealthCheck(IServiceProvider services, SignerJournalS
         var mergeState = services.GetService<JournalMergeState>();
         var merges = mergeState?.Snapshot() ?? [];
         var certificateMerges = (mergeState?.CertificateSnapshot() ?? []).ToDictionary(c => c.CaId);
-        if (status is not (SignerJournalState.Unavailable or SignerJournalState.NotVerified or SignerJournalState.CrlRefused or SignerJournalState.None or SignerJournalState.NotKnown))
+        if (status is not (SignerJournalState.Unavailable or SignerJournalState.RevocationsWaiting or SignerJournalState.NotVerified or SignerJournalState.CrlRefused or SignerJournalState.None or SignerJournalState.NotKnown))
         {
             if (merges.Where(m => m.State == JournalMergeState.Pending).ToList() is { Count: > 0 } waiting)
             {
@@ -140,6 +149,8 @@ public sealed class JournalHealthCheck(IServiceProvider services, SignerJournalS
             lastCheckpointAgeSeconds = info?.LastCheckpointAtUtc is DateTime at ? (long?)Math.Max(0, (long)(now - at).TotalSeconds) : null,
             uncheckpointedRecords = info?.UncheckpointedRecords,
             queuedFacts = queued,
+            oldestRevocationFactAtUtc = oldestRevocationFact,
+            oldestRevocationFactAgeSeconds = oldestRevocationFact is DateTime oldest ? (long?)Math.Max(0, (long)(now - oldest).TotalSeconds) : null,
             awaitingRestoreMarkerUntilUtc = info?.AwaitingRestoreMarkerUntilUtc,
             awaitingRestoreMarkerSecondsLeft = info?.AwaitingRestoreMarkerUntilUtc is DateTime until && until > now ? (long?)Math.Ceiling((until - now).TotalSeconds) : null,
             setAsideJournals = info?.SetAsideJournals,

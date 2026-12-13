@@ -1400,11 +1400,15 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// (<c>docs/plans/ca-rekey-design.md</c>, section 6): the certificates the key issued that
         /// are still valid, each with the reason it would be revoked with (<c>Superseded</c> for a
         /// leaf or the key's timestamp or CMP signer, <c>CessationOfOperation</c> for a child CA's
-        /// certificate or a link certificate); what stops the retirement now (<c>blocking</c>: a
-        /// child CA not yet certified again by the active key); the nextUpdate the key's last CRL
-        /// would carry; and when its OCSP responder certificate ends. 409 for a generation that is
-        /// not revocation-only, 400 for the system signing CA or a key on a token. Same rights as
-        /// the re-key; nothing changes.
+        /// certificate or a link certificate), a child CA's certificate with the count of unexpired
+        /// certificates below it (<c>validBelow</c>, totalled on the plan), which the retirement
+        /// proceeds over only with <c>acknowledgeOldChains</c>; what stops the retirement now
+        /// (<c>blocking</c>: a child CA not yet certified again by the active key, or a key
+        /// generation of a child CA left with no certificate but those this key signed while it
+        /// has unexpired certificates below it); the nextUpdate the key's last CRL would carry; and
+        /// when its OCSP responder certificate ends. 409 for a generation that is not
+        /// revocation-only, 400 for the system signing CA or a key on a token. Same rights as the
+        /// re-key; nothing changes.
         /// </summary>
         /// <param name="caId">The CA.</param>
         /// <param name="generation">The key generation.</param>
@@ -1435,6 +1439,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             stillValid = plan.StillValid,
             ownCertificates = plan.OwnCertificates,
             blocking = plan.Blocking,
+            validBelow = plan.ValidBelow,
             finalCrlNextUpdate = plan.FinalCrlNextUpdate,
             ocspResponderNotAfter = plan.OcspResponderNotAfter,
             requiresCeremony,
@@ -1451,18 +1456,23 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// longer change. Where the CA's scope requires a key ceremony the call opens a
         /// <c>RetireCaKey</c> ceremony for exactly this generation and key instead
         /// (<c>requiresCeremony: true</c>), at the stricter of the scope's quorum and the CA
-        /// administrators'; the key is retired when the approved ceremony is executed. 409 when the
-        /// generation is not revocation-only or is already retired; 400 when a child CA still has
-        /// only a certificate signed by the key (<c>MCA-CFG-035</c>), for the system signing CA, a
-        /// key on a token, or a signer refusal. Same rights and step-up as the re-key.
+        /// administrators'; the key is retired when the approved ceremony is executed. When
+        /// unexpired certificates sit below the child CA certificates it revokes, the request must
+        /// carry <c>acknowledgeOldChains</c>; the ceremony carries the count and the
+        /// acknowledgment, and the count is taken again when it is executed. 409 when the
+        /// generation is not revocation-only or is already retired; 400 when a child CA still
+        /// depends on the key or the old chains are not acknowledged (<c>MCA-CFG-035</c>), for the
+        /// system signing CA, a key on a token, or a signer refusal. Same rights and step-up as the re-key.
         /// </summary>
         /// <param name="caId">The CA.</param>
         /// <param name="generation">The key generation.</param>
+        /// <param name="request">The acknowledgment of the old chains; an empty body acknowledges nothing.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{caId:guid}/keys/{generation:int}/retire")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
-        public async Task<IActionResult> RetireKey(Guid caId, int generation)
+        public async Task<IActionResult> RetireKey(Guid caId, int generation,
+            [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] RetireCaKeyRequest? request = null)
         {
             await _currentUser.EnsureLoadedAsync();
             if (_currentUser.User == null) return Unauthorized();
@@ -1471,6 +1481,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             if (await RekeyForbiddenAsync(ca) is { } forbidden) return forbidden;
             var userId = _currentUser.User.Id;
             var rekey = HttpContext.RequestServices.GetRequiredService<CaRekeyService>();
+            var acknowledgeOldChains = request?.AcknowledgeOldChains == true;
 
             CaKeyRetirementPlan plan;
             try
@@ -1479,11 +1490,14 @@ namespace ModularCA.API.Controllers.v1.Admin
                 if (plan.Blocking.Count > 0)
                     throw new ConfigurationValidationException(
                         $"Key generation {generation} of CA '{ca.Name}' is not retired yet: {string.Join(" ", plan.Blocking)}", ErrorCodes.CaKeyRetirementBlocked);
+                if (plan.ValidBelow > 0 && !acknowledgeOldChains)
+                    throw new ConfigurationValidationException(
+                        $"Key generation {generation} of CA '{ca.Name}' is not retired yet: {CaRekeyService.OldChainsRefusal(plan.ValidBelow)}", ErrorCodes.CaKeyRetirementBlocked);
             }
             catch (RequestValidationException ex)
             {
                 await _audit.LogAsync(AuditActionType.CaKeyRetirementRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
-                    new { ca.Name, ca.Label, Generation = generation }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    new { ca.Name, ca.Label, Generation = generation, AcknowledgeOldChains = acknowledgeOldChains }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
                     certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
                 throw;
             }
@@ -1491,10 +1505,11 @@ namespace ModularCA.API.Controllers.v1.Admin
             var policy = await new EffectivePolicyResolver(_db).ResolveAsync(ca.SpaceId);
             if (policy.RequireKeyCeremony)
             {
-                var parameters = plan.ToParameters();
+                var parameters = plan.ToParameters(acknowledgeOldChains);
                 var ceremony = await _ceremonySvc.InitiateAsync(
                     RetireCaKeyCeremonyParameters.OperationType,
-                    $"Retire key generation {generation} of CA '{ca.Name}': {plan.StillValid.Count} certificate(s) still valid are revoked, its last CRL is signed and the key signs nothing ever again",
+                    $"Retire key generation {generation} of CA '{ca.Name}': {plan.StillValid.Count} certificate(s) still valid are revoked, its last CRL is signed and the key signs nothing ever again"
+                    + (plan.ValidBelow > 0 ? $"; {plan.ValidBelow} certificate(s) below the child CA certificates it revokes lose their old chains (acknowledged)" : string.Empty),
                     ca.Id.ToString(),
                     userId,
                     _currentUser.User.Username ?? string.Empty,
@@ -1503,7 +1518,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                     $"CA key retirement ceremony created for {ca.Name} by {_currentUser.User.Username}",
                     new { CeremonyId = ceremony.Id, CaId = ca.Id, Generation = generation });
                 await _audit.LogAsync(AuditActionType.CaKeyRetirementRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
-                    new { ca.Name, ca.Label, Generation = generation, plan.Generation.KeyId, StillValid = plan.StillValid.Count, CeremonyId = ceremony.Id },
+                    new { ca.Name, ca.Label, Generation = generation, plan.Generation.KeyId, StillValid = plan.StillValid.Count, plan.ValidBelow, AcknowledgeOldChains = acknowledgeOldChains, CeremonyId = ceremony.Id },
                     HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
                 return Ok(new
                 {
@@ -1517,16 +1532,18 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             try
             {
-                var result = await rekey.RetireKeyAsync(caId, generation, null, _currentUser.User.Username, HttpContext.RequestAborted);
+                var result = await rekey.RetireKeyAsync(caId, generation, null, _currentUser.User.Username, HttpContext.RequestAborted,
+                    acknowledgeOldChains, plan.ValidBelow);
                 await _audit.LogAsync(AuditActionType.CaKeyRetired, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
-                    new { ca.Name, ca.Label, Generation = generation, result.Generation.KeyId, result.Revoked, result.FinalCrlNumber, result.FinalCrlNextUpdate, result.Resumed, result.Incomplete },
+                    new { ca.Name, ca.Label, Generation = generation, result.Generation.KeyId, result.Revoked, result.FinalCrlNumber, result.FinalCrlNextUpdate, result.Resumed, result.Incomplete,
+                        result.ValidBelow, AcknowledgeOldChains = acknowledgeOldChains },
                     HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
                 return Ok(RetirementView(ca, result));
             }
             catch (Exception ex) when (ex is RequestValidationException or ModularCA.Shared.Signing.SigningRefusedException)
             {
                 await _audit.LogAsync(AuditActionType.CaKeyRetired, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
-                    new { ca.Name, ca.Label, Generation = generation }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
+                    new { ca.Name, ca.Label, Generation = generation, AcknowledgeOldChains = acknowledgeOldChains }, HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
                     certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
                 if (ex is ModularCA.Shared.Signing.SigningRefusedException refused)
                     return SignerRefused(refused, "the retirement");
@@ -1546,8 +1563,20 @@ namespace ModularCA.API.Controllers.v1.Admin
             finalCrlNextUpdate = result.FinalCrlNextUpdate,
             resumed = result.Resumed,
             incomplete = result.Incomplete,
+            validBelow = result.ValidBelow,
             message = $"Key generation {result.Generation.Generation} of CA '{ca.Name}' is retired: it signs nothing ever again. Its last CRL (number {result.FinalCrlNumber}) stays served until {result.FinalCrlNextUpdate:yyyy-MM-dd}.",
         };
+
+        /// <summary>Request body for POST /authorities/{caId}/keys/{generation}/retire; optional.</summary>
+        public class RetireCaKeyRequest
+        {
+            /// <summary>
+            /// Whether the operator acknowledges that the chains through the child CA certificates
+            /// the retirement revokes stop validating for the certificates below them. Needed
+            /// whenever the dry run counts any (<c>validBelow</c> above zero).
+            /// </summary>
+            public bool AcknowledgeOldChains { get; set; }
+        }
 
         /// <summary>What the API shows of a root re-key's link certificate.</summary>
         private static object LinkView(CaRekeyLink link) => new

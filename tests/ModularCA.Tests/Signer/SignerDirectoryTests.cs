@@ -68,7 +68,7 @@ public sealed class SignerDirectoryTests : IDisposable
         Assert.DoesNotContain("AppContext.BaseDirectory", role);
         Assert.Contains("var keystoreYamlPath = paths.KeystoreYamlPath;", role);
         Assert.Contains("var keystoresDirectory = paths.KeystoresDirectory;", role);
-        Assert.Contains("SignerBootstrap.Unlock(keystoreYamlPath, keystoresDirectory, appConnStr)", role);
+        Assert.Contains("SignerBootstrap.Unlock(keystoreYamlPath, keystoresDirectory, appConnStr, completeSystemKeyMove: true)", role);
         Assert.Contains("paths.ResolveFile(signerConfig.ServerCertificate)", role);
         // The keystore events go to the journal in the signer's directory, not to a log directory that may not be kept.
         Assert.Contains("KeystoreAuditJournal.Open(", role);

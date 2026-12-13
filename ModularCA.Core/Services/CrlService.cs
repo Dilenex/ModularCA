@@ -115,7 +115,8 @@ public class CrlService : ICrlService
     /// CA's current certificate and any superseded certificate of the same CA with the same name and
     /// key (see <see cref="IssuerChainResolver.SameKeyCaCertificateIdsAsync"/>), and the serials
     /// revoked under them with no certificate row (<see cref="RevokedSerialTombstoneEntity"/>),
-    /// each until its <c>ListedUntil</c>. Emits an
+    /// each until its <c>ListedUntil</c>. Its number is drawn under an advisory lock on the issuer
+    /// name (<see cref="LockIssuerAsync"/>), which every key generation of that name shares. Emits an
     /// <see cref="AuditActionType.CrlGenerated"/> audit record after successful persistence,
     /// with <c>IsDelta=false</c> in the details payload.
     /// </summary>
@@ -130,8 +131,11 @@ public class CrlService : ICrlService
     /// CRL of this process the merge makes again every revocation the signer's journal holds and
     /// the database lacks (<see cref="ModularCA.Core.Services.Journal.JournalRevocationMerge"/>).
     /// When the signer still refuses the CRL for leaving out revoked serials, the merge runs
-    /// once more and the CRL is generated once more; a second refusal is the caller's, and
-    /// stands in the health answer.
+    /// once more and the CRL is generated once more, unless the merge could not run (the signer
+    /// could not be asked, a write failed, or the instance is in DR mode); a second refusal is
+    /// the caller's, and stands in the health answer. The CRL is generated once more also when
+    /// the merge made nothing: a revocation that was being committed when the CRL was read, and
+    /// that the signer's journal had already recorded, holds the serial by then.
     /// </para>
     /// </remarks>
     public Task<string> GenerateCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
@@ -172,10 +176,14 @@ public class CrlService : ICrlService
             // The signer's journal lists revocations this CRL left out. Make them again, once, and generate again.
             _dbContext.ChangeTracker.Clear();
             var merged = await _merge.MergeForCertificateAsync(caCertificateId, cancellationToken);
-            if (merged is not { Merged: > 0 })
+            if (merged is null || merged.State is ModularCA.Core.Services.Journal.JournalMergeState.Failed or ModularCA.Core.Services.Journal.JournalMergeState.Pending)
                 throw;
-            _logger.LogWarning("The signer refused a CRL for CA certificate {CaId} because it left out revoked serials; {Count} revocation(s) were restored from the signer's journal and the CRL is generated again.",
-                caCertificateId, merged.Merged);
+            if (merged.Merged > 0)
+                _logger.LogWarning("The signer refused a CRL for CA certificate {CaId} because it left out revoked serials; {Count} revocation(s) were restored from the signer's journal and the CRL is generated again.",
+                    caCertificateId, merged.Merged);
+            else
+                _logger.LogInformation("The signer refused a CRL for CA certificate {CaId} because it left out revoked serials; the merge made nothing (a revocation committed meanwhile may hold them) and the CRL is generated again.",
+                    caCertificateId);
             return await GenerateCrlNumberedAsync(caCertificateId, final, cancellationToken);
         }
     }
@@ -268,7 +276,10 @@ public class CrlService : ICrlService
         // Use RepeatableRead + row-level lock on the CrlConfigurations row
         // so two concurrent generators can't issue the same number. A plain
         // `SELECT ... FOR UPDATE` is simple and enough for single-node. HA distributed
-        // lock lives in the scheduler.
+        // lock lives in the scheduler. The issuer lock covers the other configurations
+        // (another key generation) whose CRLs share this issuer name and so its number sequence.
+        var issuerDnString = caPubKey.SubjectDN.ToString();
+        await using var issuerLock = await LockIssuerAsync(issuerDnString, cancellationToken);
         using var transaction = await _dbContext.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         try
@@ -289,7 +300,7 @@ public class CrlService : ICrlService
             // a duplicate-key violation. That failure is permanent: every subsequent run
             // recomputes the same number, so the CA silently stops publishing CRLs for good.
             var existingMax = await _dbContext.Crls
-                .Where(c => c.IssuerName == ca.SubjectDN)
+                .Where(c => c.IssuerName == issuerDnString || c.IssuerName == ca.SubjectDN)
                 .Select(c => (long?)c.CrlNumber)
                 .MaxAsync(cancellationToken) ?? 0L;
             newCrlNumber = Math.Max(lockedCrlJob.LastCrlNumber, existingMax) + 1;
@@ -302,7 +313,6 @@ public class CrlService : ICrlService
             // Filter by issuer certificate FK when set, fall back to
             // Issuer-DN match for legacy rows pre-migration. Exclude expired entries per
             // RFC 5280 §3.3.
-            var issuerDnString = caPubKey.SubjectDN.ToString();
             var scope = await IssuerChainResolver.SameKeyCaCertificateIdsAsync(_dbContext, caCertificateId, caPubKey, cancellationToken);
             var revokedCerts = await _dbContext.Certificates
                 .Where(c => c.Revoked
@@ -465,11 +475,16 @@ public class CrlService : ICrlService
     }
 
     /// <summary>
-    /// Generates a delta CRL containing only revocations since the last full CRL.
+    /// Generates a delta CRL against the last full CRL: every unexpired revocation dated after the
+    /// base was generated, and every one the base does not list with the same reason whatever its
+    /// date (one committed after the base's snapshot, or written with a past date by a restore)
+    /// (<see cref="BelongsInDelta"/>), and removeFromCRL for each serial the base lists whose
+    /// certificate is no longer revoked.
     /// RFC 5280 §5.2.4 — includes DeltaCRLIndicator and IssuingDistributionPoint extensions.
     /// Scoped like the full CRL: the CA's certificates that share the signing key, and the
-    /// tombstones recorded under them since the base. Its base, and
+    /// tombstones recorded under them. Its base, and
     /// the delta row it replaces, are this CA certificate's own (by configuration, not issuer DN).
+    /// Its number is drawn under the issuer-name lock of <see cref="LockIssuerAsync"/>, as a full CRL's is.
     /// Audit findings #26: emits an <see cref="AuditActionType.CrlGenerated"/> audit record
     /// with <c>IsDelta=true</c> in the details payload after successful persistence.
     /// </summary>
@@ -551,6 +566,7 @@ public class CrlService : ICrlService
         long newCrlNumber;
         int revokedCount = 0;
 
+        await using var issuerLock = await LockIssuerAsync(issuerDn, cancellationToken);
         using var transaction = await _dbContext.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         try
@@ -575,42 +591,50 @@ public class CrlService : ICrlService
             crlGen.SetThisUpdate(now);
             crlGen.SetNextUpdate(nextUpdate);
 
-            // Delta CRL includes only entries revoked AFTER the base full CRL was generated
-            // and still unexpired (RFC 5280 §3.3).
+            // The delta lists every unexpired revocation (RFC 5280 §3.3) dated after its base was
+            // generated, as it always has, and also every one its base does not list with the same
+            // reason, read from the base CRL itself: the date alone missed a revocation committed
+            // after the base's snapshot with an earlier date and one written with a past date
+            // (restored from the signer's journal).
             var scope = await IssuerChainResolver.SameKeyCaCertificateIdsAsync(_dbContext, caCertificateId, caPubKey, cancellationToken);
-            var revokedSinceBase = await _dbContext.Certificates
+            var baseFullCrlObj = new X509CrlParser().ReadCrl(baseFullCrl.RawData);
+            var revokedInBase = baseFullCrlObj?.GetRevokedCertificates();
+            var baseReasons = BaseEntryReasons(revokedInBase);
+
+            var revokedNow = await _dbContext.Certificates
                 .Where(c => c.Revoked
                     && c.NotAfter > now
-                    && c.RevocationDate != null
-                    && c.RevocationDate > baseFullCrl.GeneratedAt
                     && ((c.IssuerCertificateId != null && scope.Contains(c.IssuerCertificateId.Value))
                         || (c.IssuerCertificateId == null && c.Issuer == issuerDn)))
+                .Select(c => new { c.SerialNumber, c.RevocationReason, c.RevocationDate, c.InvalidityDate })
                 .AsNoTracking()
                 .ToListAsync(cancellationToken);
-            revokedCount = revokedSinceBase.Count;
 
             var listedSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var cert in revokedSinceBase)
+            foreach (var cert in revokedNow)
             {
+                var serial = new BigInteger(cert.SerialNumber, 16);
+                if (!listedSerials.Add(CertificateUtil.NormalizeSerialForLookup(cert.SerialNumber))
+                    || !BelongsInDelta(baseReasons, baseFullCrl.GeneratedAt, serial, cert.RevocationReason, cert.RevocationDate))
+                    continue;
                 var extensions = BuildEntryExtensions(cert.RevocationReason, cert.InvalidityDate);
-                var revocationDate = cert.RevocationDate ?? cert.NotAfter;
+                var revocationDate = cert.RevocationDate ?? now;
                 if (extensions != null)
-                    crlGen.AddCrlEntry(new BigInteger(cert.SerialNumber, 16), revocationDate, extensions);
+                    crlGen.AddCrlEntry(serial, revocationDate, extensions);
                 else
-                    crlGen.AddCrlEntry(new BigInteger(cert.SerialNumber, 16), revocationDate, GetCrlReasonCode(cert.RevocationReason));
-                listedSerials.Add(CertificateUtil.NormalizeSerialForLookup(cert.SerialNumber));
+                    crlGen.AddCrlEntry(serial, revocationDate, GetCrlReasonCode(cert.RevocationReason));
+                revokedCount++;
             }
 
-            // Tombstones recorded after the base, as the certificate rows above.
-            var tombstonesSinceBase = await _dbContext.RevokedSerialTombstones
-                .Where(t => scope.Contains(t.CaCertificateId)
-                    && t.ListedUntil > now
-                    && t.RevocationDate > baseFullCrl.GeneratedAt)
+            // Tombstones, as the certificate rows above.
+            var tombstones = await _dbContext.RevokedSerialTombstones
+                .Where(t => scope.Contains(t.CaCertificateId) && t.ListedUntil > now)
                 .AsNoTracking()
                 .ToListAsync(cancellationToken);
-            foreach (var tombstone in tombstonesSinceBase)
+            foreach (var tombstone in tombstones)
             {
-                if (!listedSerials.Add(CertificateUtil.NormalizeSerialForLookup(tombstone.SerialNumber)))
+                if (!listedSerials.Add(CertificateUtil.NormalizeSerialForLookup(tombstone.SerialNumber))
+                    || !BelongsInDelta(baseReasons, baseFullCrl.GeneratedAt, new BigInteger(tombstone.SerialNumber, 16), tombstone.RevocationReason, tombstone.RevocationDate))
                     continue;
                 AddTombstoneEntry(crlGen, tombstone);
                 revokedCount++;
@@ -619,8 +643,6 @@ public class CrlService : ICrlService
             // Batched removeFromCRL lookup. Collect base CRL serials into a
             // HashSet and query the matching unrevoked cert rows in one shot rather than N
             // per-entry round-trips.
-            var baseFullCrlObj = new X509CrlParser().ReadCrl(baseFullCrl.RawData);
-            var revokedInBase = baseFullCrlObj?.GetRevokedCertificates();
             if (revokedInBase != null)
             {
                 var baseSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -817,23 +839,113 @@ public class CrlService : ICrlService
     }
 
     /// <summary>
-    /// Builds the per-entry CRL extension set — always the reason code,
-    /// plus the invalidity date when the entry carries one. Returns null when no extensions
-    /// are needed so the caller can use the reason-only overload.
+    /// Builds the per-entry CRL extension set when the entry carries an invalidity date: the
+    /// invalidity date, and the reason code unless the reason is unspecified, where RFC 5280
+    /// §5.3.1 says the extension SHOULD be absent (as the reason-only overload already leaves it).
+    /// Returns null when the entry has no invalidity date, so the caller uses the reason-only overload.
     /// </summary>
-    private static X509Extensions? BuildEntryExtensions(string? revocationReason, DateTime? invalidityDate)
+    internal static X509Extensions? BuildEntryExtensions(string? revocationReason, DateTime? invalidityDate)
     {
         if (invalidityDate == null)
             return null;
 
-        var ext = new Dictionary<DerObjectIdentifier, X509Extension>
-        {
-            [X509Extensions.ReasonCode] = new X509Extension(false,
-                new DerOctetString(new CrlReason(GetCrlReasonCode(revocationReason)))),
-            [X509Extensions.InvalidityDate] = new X509Extension(false,
-                new DerOctetString(new Org.BouncyCastle.Asn1.X509.Time(invalidityDate.Value.ToUniversalTime()))),
-        };
+        var ext = new Dictionary<DerObjectIdentifier, X509Extension>();
+        var reasonCode = GetCrlReasonCode(revocationReason);
+        if (reasonCode != CrlReason.Unspecified)
+            ext[X509Extensions.ReasonCode] = new X509Extension(false, new DerOctetString(new CrlReason(reasonCode)));
+        ext[X509Extensions.InvalidityDate] = new X509Extension(false,
+            new DerOctetString(new Org.BouncyCastle.Asn1.X509.Time(invalidityDate.Value.ToUniversalTime())));
         return new X509Extensions(ext);
+    }
+
+    /// <summary>
+    /// The serials a base full CRL lists, each with the reason code of its entry: the reasonCode
+    /// extension's value, unspecified when the entry has none (RFC 5280 §5.3.1).
+    /// </summary>
+    internal static Dictionary<BigInteger, int> BaseEntryReasons(IEnumerable<X509CrlEntry>? entries)
+    {
+        var reasons = new Dictionary<BigInteger, int>();
+        foreach (var entry in entries ?? [])
+        {
+            var value = entry.GetExtensionValue(X509Extensions.ReasonCode);
+            reasons[entry.SerialNumber] = value == null
+                ? CrlReason.Unspecified
+                : DerEnumerated.GetInstance(X509ExtensionUtilities.FromExtensionValue(value)).IntValueExact;
+        }
+        return reasons;
+    }
+
+    /// <summary>
+    /// Whether a base full CRL (<see cref="BaseEntryReasons"/>) already lists <paramref name="serial"/>
+    /// with the reason of <paramref name="revocationReason"/>, so a delta against it leaves the
+    /// serial out. A serial listed with another reason (a hold since revoked for good) is listed again.
+    /// </summary>
+    internal static bool ListedInBase(IReadOnlyDictionary<BigInteger, int> baseReasons, BigInteger serial, string? revocationReason)
+        => baseReasons.TryGetValue(serial, out var listed) && listed == GetCrlReasonCode(revocationReason);
+
+    /// <summary>
+    /// Whether a delta against a base generated at <paramref name="baseGeneratedAt"/> lists a
+    /// revocation: when it is dated after the base was generated, or the base does not list it
+    /// with its reason (<see cref="ListedInBase"/>). A revocation with no date is listed.
+    /// </summary>
+    internal static bool BelongsInDelta(IReadOnlyDictionary<BigInteger, int> baseReasons, DateTime baseGeneratedAt, BigInteger serial,
+        string? revocationReason, DateTime? revocationDate)
+        => revocationDate is not DateTime at || at > baseGeneratedAt || !ListedInBase(baseReasons, serial, revocationReason);
+
+    /// <summary>Advisory-lock class of <see cref="LockIssuerAsync"/>.</summary>
+    private const int CrlNumberLockClass = 0x4D43434C;
+
+    /// <summary>
+    /// Takes a PostgreSQL session advisory lock keyed on <paramref name="issuerName"/> before a
+    /// CRL's transaction opens; disposing the handle releases it and closes the connection it was
+    /// taken on. Every CRL of one issuer name, full or delta and of any key generation, draws its
+    /// number from one sequence (the unique index is <c>(IssuerName, CrlNumber)</c>), and the row
+    /// lock on one configuration does not stop another generation's configuration from reading the
+    /// same highest number. Session-level, not transaction-level: the repeatable-read snapshot is
+    /// taken at the transaction's first statement, so a waiter for a lock taken inside it would go
+    /// on to read the highest number as it stood before the holder committed. Null off PostgreSQL.
+    /// </summary>
+    private async Task<IAsyncDisposable?> LockIssuerAsync(string issuerName, CancellationToken cancellationToken)
+    {
+        if (!_dbContext.Database.IsNpgsql())
+            return null;
+        await _dbContext.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            await _dbContext.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_lock({CrlNumberLockClass}, hashtext({issuerName}))", cancellationToken);
+        }
+        catch
+        {
+            await _dbContext.Database.CloseConnectionAsync();
+            throw;
+        }
+        return new IssuerLock(_dbContext, issuerName, _logger);
+    }
+
+    /// <summary>
+    /// The handle of <see cref="LockIssuerAsync"/>. A failure to release is logged, not thrown, so
+    /// it never hides the CRL's own outcome; a broken connection has released the lock with its
+    /// session, and a pooled connection is reset (its advisory locks dropped) before it is reused.
+    /// </summary>
+    private sealed class IssuerLock(ModularCADbContext db, string issuerName, ILogger logger) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await db.Database.ExecuteSqlAsync(
+                    $"SELECT pg_advisory_unlock({CrlNumberLockClass}, hashtext({issuerName}))", CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Could not release the CRL number lock of issuer {Issuer}.", issuerName);
+            }
+            finally
+            {
+                await db.Database.CloseConnectionAsync();
+            }
+        }
     }
 
     /// <summary>

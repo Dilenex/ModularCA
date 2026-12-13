@@ -465,6 +465,67 @@ public class JournalVerifierTests
     }
 
     [Fact]
+    public async Task No_checkpoint_is_placed_by_record_count_while_a_system_key_change_waits()
+    {
+        using var sandbox = new JournalSandbox();
+        await using (sandbox.Open()) { }
+        sandbox.SystemKey = new TestJournalKey();
+        sandbox.CheckpointKey = new TestJournalKey();
+
+        await using (var writer = sandbox.Open(change: o =>
+        {
+            o.CheckpointRecords = 5;
+            o.CheckpointInterval = TimeSpan.FromHours(1);
+        }))
+        {
+            for (var i = 0; i < 12; i++)
+                await AppendFact(writer, i);
+            Assert.DoesNotContain(sandbox.Records().Where(r => r.Segment == sandbox.Names()[^1]), r => r.Record.Type == RecordType.Checkpoint);
+
+            await writer.AppendAsync(RecordType.RestoreMarker, JournalFormat.FlagNodeAsserted,
+                new RestoreMarkerPayload("modularca-backup-20261112-010000.enc", sandbox.InstanceId, 1_700_000_000_000_000, null).Encode());
+
+            var records = sandbox.Records();
+            var changed = records.Single(r => r.Record.Type == RecordType.CheckpointKeyChanged).Record;
+            var checkpoint = records.Single(r => r.Segment == sandbox.Names()[^1] && r.Record.Type == RecordType.Checkpoint).Record;
+            Assert.Equal(changed.Seq + 1, checkpoint.Seq);
+        }
+
+        Assert.Null(sandbox.Verify().Fault);
+    }
+
+    [Fact]
+    public async Task A_writer_stopped_while_a_system_key_change_waits_leaves_it_for_the_next_start_whose_checkpoint_vouches_for_the_records()
+    {
+        using var sandbox = new JournalSandbox();
+        await using (sandbox.Open()) { }
+        sandbox.SystemKey = new TestJournalKey();
+        sandbox.CheckpointKey = new TestJournalKey();
+
+        ulong lastTaken;
+        await using (var writer = sandbox.Open())
+        {
+            await AppendFact(writer, 1);
+            lastTaken = (await AppendFact(writer, 2)).Seq;
+        }
+        // The stop does not cut the wait short: the change is not recorded without an explanation.
+        Assert.DoesNotContain(sandbox.Records(), r => r.Record.Type == RecordType.CheckpointKeyChanged);
+        Assert.Equal(RecordType.Seal, sandbox.Records()[^1].Record.Type);
+        Assert.Null(sandbox.Verify().Fault);
+
+        await using (var writer = sandbox.Open())
+        {
+            await writer.AppendAsync(RecordType.RestoreMarker, JournalFormat.FlagNodeAsserted,
+                new RestoreMarkerPayload("modularca-backup-20261112-010000.enc", sandbox.InstanceId, 1_700_000_000_000_000, null).Encode());
+        }
+
+        var verification = sandbox.Verify();
+        Assert.Null(verification.Fault);
+        Assert.Equal(ExplanationKind.Restore, Assert.Single(verification.Unvouched).Explains.Kind);
+        Assert.True(verification.Head!.Checkpoint!.Seq > lastTaken);
+    }
+
+    [Fact]
     public async Task A_new_system_key_that_nothing_explains_is_recorded_so_and_the_verifier_reports_it()
     {
         using var sandbox = new JournalSandbox();

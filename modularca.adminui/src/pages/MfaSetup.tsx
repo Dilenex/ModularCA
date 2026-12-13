@@ -1,7 +1,7 @@
 ﻿import React, { useState, useEffect } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
-import { isAuthenticated, isMfaSetupRequired, setMfaSetupRequired } from '../components/auth';
-import { apiGet, apiPost, apiLogout, apiBlob, clearTokens } from '../api/client';
+import { isAuthenticated, isMfaSetupRequired } from '../components/auth';
+import { apiGet, apiPost, clearTokens } from '../api/client';
 import { generateQrSvg } from '@shared-auth/utils/qrcode';
 import { LOGIN_PATH } from '../portal';
 
@@ -30,18 +30,12 @@ const MfaSetup: React.FC = () => {
     const [webauthnError, setWebauthnError] = useState<string | null>(null);
     const [webauthnSuccess, setWebauthnSuccess] = useState(false);
 
-    // mTLS state
+    // Whether the account may enroll client certificates later, from My Security.
     const [mtlsCas, setMtlsCas] = useState<AllowedCa[]>([]);
-    const [mtlsSelectedCa, setMtlsSelectedCa] = useState<string>('');
-    const [mtlsDeviceName, setMtlsDeviceName] = useState('');
-    const [mtlsLoading, setMtlsLoading] = useState(false);
-    const [mtlsError, setMtlsError] = useState<string | null>(null);
-    const [mtlsSuccess, setMtlsSuccess] = useState(false);
-    const [mtlsPassword, setMtlsPassword] = useState<string | null>(null);
 
     const webauthnAvailable = typeof window !== 'undefined' && !!window.PublicKeyCredential;
 
-    // Load allowed CAs for mTLS enrollment
+    // Load the CAs that could sign a client certificate for this account
     useEffect(() => {
         apiGet<AllowedCa[]>('/auth/mtls/allowed-cas')
             .then((cas) => {
@@ -52,7 +46,6 @@ const MfaSetup: React.FC = () => {
                 // error boundary; the user UI, which has none, showed a white screen.
                 const list = Array.isArray(cas) ? cas : [];
                 setMtlsCas(list);
-                if (list.length > 0) setMtlsSelectedCa(list[0].caId);
             })
             .catch(() => setMtlsCas([]));
     }, []);
@@ -181,48 +174,6 @@ const MfaSetup: React.FC = () => {
         }
     };
 
-    const handleMtlsEnroll = async () => {
-        setMtlsLoading(true);
-        setMtlsError(null);
-        try {
-            // Route through apiBlob so auth + CSRF + refresh
-            // handling is shared with the rest of the SPA.
-            const resp = await apiBlob('/auth/mtls/enroll', {
-                method: 'POST',
-                body: JSON.stringify({
-                    caId: mtlsSelectedCa,
-                    deviceName: mtlsDeviceName || undefined,
-                }),
-            });
-
-            // Extract password from header
-            const password = resp.headers.get('X-Pkcs12-Password');
-            setMtlsPassword(password);
-
-            // Download the PKCS#12 file
-            const blob = await resp.blob();
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'mtls-credential.pfx';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-
-            setMtlsSuccess(true);
-            // Don't clear mfaSetupRequired yet — the guard would redirect before
-            // the user can see the password. It's cleared when they click "Log in".
-        } catch (err: any) {
-            setMtlsError(err.message || 'Failed to enroll client certificate');
-        } finally {
-            setMtlsLoading(false);
-        }
-    };
-
-    // Scrub the displayed PKCS#12 password from React state
-    // when the user dismisses or navigates away from the success view.
-    const clearMtlsPassword = () => setMtlsPassword(null);
 
     return (
         <div className="flex justify-center items-start min-h-screen bg-ground py-12 px-4">
@@ -374,79 +325,14 @@ const MfaSetup: React.FC = () => {
                     </div>
                 )}
 
-                {/* mTLS Certificate Setup Card */}
+                {/* Client certificates come after a first factor step-up can use */}
                 {mtlsCas.length > 0 && (
-                    <div className="bg-raised p-6 rounded-lg border border-line space-y-4">
-                        <h3 className="text-lg font-medium text-ink">Client Certificate (mTLS)</h3>
-                        <p className="text-sm text-ink-muted">
-                            Enroll a client certificate signed by your organization's CA for certificate-based MFA.
+                    <div className="bg-info-soft border border-info/40 rounded-lg p-4">
+                        <p className="text-info text-sm">
+                            Client certificates are enrolled from My Security once you have an authenticator app or
+                            security key. A certificate is only ever one of your two sign-in factors and never
+                            counts for step-up.
                         </p>
-
-                        {mtlsSuccess ? (
-                            <div className="space-y-3">
-                                <div className="bg-ok-soft border border-ok/40 text-ok text-sm p-3 rounded">
-                                    Client certificate enrolled successfully.
-                                </div>
-                                {mtlsPassword && (
-                                    <div className="bg-warn-soft border border-warn/40 text-warn text-sm p-3 rounded">
-                                        <p className="font-semibold mb-1">PKCS#12 Password — save this before continuing!</p>
-                                        <code className="text-lg tracking-wider select-all block mt-2 p-2 bg-sunken rounded text-center">{mtlsPassword}</code>
-                                        <p className="text-xs text-warn mt-2">This password will not be shown again. You need it to import the certificate.</p>
-                                    </div>
-                                )}
-                                <button
-                                    onClick={() => { clearMtlsPassword(); setMfaSetupRequired(false); apiLogout(); }}
-                                    className="w-full bg-ok text-on-accent py-2 rounded hover:bg-ok-hover transition-colors"
-                                >
-                                    I've saved the password — Log in with MFA
-                                </button>
-                            </div>
-                        ) : (
-                            <div className="space-y-4">
-                                {mtlsCas.length > 1 && (
-                                    <div>
-                                        <label className="block text-sm font-medium text-ink mb-1">Signing CA</label>
-                                        <select
-                                            value={mtlsSelectedCa}
-                                            onChange={(e) => setMtlsSelectedCa(e.target.value)}
-                                            className="w-full bg-raised border border-line-strong text-ink rounded px-3 py-2 focus:border-accent focus:outline-none"
-                                        >
-                                            {mtlsCas.map((ca) => (
-                                                <option key={ca.caId} value={ca.caId}>{ca.caName}</option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                )}
-                                {mtlsCas.length === 1 && (
-                                    <div className="text-sm text-ink-muted">
-                                        Signed by: <span className="text-ink">{mtlsCas[0].caName}</span>
-                                    </div>
-                                )}
-                                <div>
-                                    <label className="block text-sm font-medium text-ink mb-1">Device Name (optional)</label>
-                                    <input
-                                        type="text"
-                                        className="w-full bg-raised border border-line-strong text-ink rounded px-3 py-2 focus:border-accent focus:outline-none"
-                                        value={mtlsDeviceName}
-                                        onChange={(e) => setMtlsDeviceName(e.target.value)}
-                                        placeholder="e.g., Work Laptop"
-                                    />
-                                </div>
-                                <button
-                                    onClick={handleMtlsEnroll}
-                                    disabled={mtlsLoading || !mtlsSelectedCa}
-                                    className="w-full bg-accent text-on-accent py-2 rounded hover:bg-accent-hover disabled:opacity-50 transition-colors"
-                                >
-                                    {mtlsLoading ? 'Generating certificate...' : 'Enroll Client Certificate'}
-                                </button>
-                            </div>
-                        )}
-
-                        {mtlsError && (
-                            <div className="bg-crit-soft border border-crit/40 text-crit text-sm p-2 rounded">
-                                {mtlsError}
-                            </div>
-                        )}
                     </div>
                 )}
             </div>

@@ -136,6 +136,7 @@ public class ErrorCodeCatalogTests
             "MCA-RES-005", "MCA-RES-006", "MCA-RES-007", "MCA-RES-008", "MCA-RES-009",
             "MCA-RES-010", "MCA-RES-011", "MCA-RES-012", "MCA-RES-013", "MCA-RES-014",
             "MCA-RES-015", "MCA-RES-016",
+            "MCA-SGN-000", "MCA-SGN-001",
         ];
 
         var missing = pinned.Except(ErrorCodes.All, StringComparer.Ordinal).ToList();

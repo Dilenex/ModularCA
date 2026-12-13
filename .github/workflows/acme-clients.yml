@@ -23,10 +23,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The runner label comes from the repository variable MODULARCA_RUNNER_LABEL, so a self-hosted
+# runner can name its own image; where the variable is not set the jobs run on ubuntu-latest.
 jobs:
   matrix:
     name: certbot, acme.sh, Caddy, Traefik
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -56,3 +58,9 @@ jobs:
         env:
           MODULARCA_IMAGE: modularca:ci
         run: bash tests/acme-clients/run.sh
+
+      # Each run leaves the image the one before it built untagged. On a runner that keeps its
+      # engine's store between runs they fill the disk. Through the engine the build used.
+      - name: Prune old images
+        if: always()
+        run: docker image prune -f --filter until=2h

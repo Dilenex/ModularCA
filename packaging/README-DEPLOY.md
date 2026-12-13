@@ -58,8 +58,8 @@ If you point `Backup.OutputPath`, `AuditRetention.ArchivePath` or
 warns about any top-level entry in `/opt/modularca` that `modularca` owns and the build does not
 ship, and leaves it as it is. The command-line `--backup` writes its archive to `Backup.OutputPath`
 (`backups/` by default), as the console and the scheduler do; a path given on the command line
-must also lie inside `/opt/modularca`. A restore writes its pre-restore snapshot to the same
-directory:
+must also lie inside `/opt/modularca`. A restore writes its pre-restore snapshot
+(`pre-restore-<timestamp>.enc`, which the backup retention never deletes) to the same directory:
 
     sudo -u modularca /opt/modularca/ModularCA.API --backup
 
@@ -264,12 +264,29 @@ It exits 0 when both databases are sound and 3 when not, and prints what it foun
 
 ### Upgrading to 0.4.7
 
-0.4.7 adds four migrations: `StoredKeyWrapMarker`, `BulkReissue`, `RequestSubjectPublicKey` and
-`PqcOnlyMode`. None rewrites existing rows. At the first start, in the background, stored private
-keys wrapped with RSA-OAEP are moved to the passphrase-derived wrap, and the instance's sealed
-secrets are resealed in a form that needs the keystore's secondary passphrase as well as the
-system key. 0.4.6 cannot read the new seal, so going back means restoring the backup: take it
-first.
+0.4.7 adds eleven migrations: `StoredKeyWrapMarker`, `BulkReissue`, `RequestSubjectPublicKey`,
+`PqcOnlyMode`, `CaKeyGenerations`, `RekeyLinkCertificates`, `SystemKeyNextPin`,
+`CrossCertificates`, `CertificatesRestoredFromJournal`, `PostMigrationStepRecords` and
+`PostMigrationStepAttempts`. None rewrites existing rows. At the first start, in the background,
+stored private keys wrapped with RSA-OAEP are moved to the passphrase-derived wrap, and the
+instance's sealed secrets are resealed in a form that needs the keystore's secondary passphrase as
+well as the system key. 0.4.6 cannot read the new seal, so going back means restoring a 0.4.6
+backup: take it first.
+
+**Going back to 0.4.6.** 0.4.7 refuses to restore a 0.4.6 archive, with nothing changed: the
+restore's own steps after the database read it through 0.4.7's model. Restore it with 0.4.6, onto
+an empty application database:
+
+1. Stop the units.
+2. Install the 0.4.6 tarball with `sudo ./install.sh --skip-upgrade-check` (the check refuses a
+   database newer than the build).
+3. As the PostgreSQL superuser, drop the application database and create it again, empty and
+   owned by its runtime role, as at install (`config/db.yaml` names both). Keep the audit
+   database: 0.4.7 adds no audit migration.
+4. Move `config/config.yaml` aside. Without it the 0.4.6 restore does not compare the archive's
+   schema with the empty database. If `Backup.EncryptionKeyPath` pointed somewhere other than
+   `config/backup.key`, give the key with `--key-file`.
+5. Run the 0.4.6 `--restore` of the 0.4.6 archive, then start the units.
 
 1. **Algorithm policy.** A forbidden entry now matches key algorithms as well as signature
    algorithms, and a new root or a key ceremony for one is held to the policy. Read the policy
@@ -286,6 +303,11 @@ first.
    host and restart: the instance issues an ECDSA replacement (HTTPS mode SelfIssued only).
 6. **PQC Only is off after an upgrade.** Turning it on, for the instance or a space, is under
    Settings; read its preview first, since classical CAs in scope stop issuing.
+7. **A revocation waits for the signer's journal.** A revocation, hold or release someone asks
+   for takes effect only once the journal has recorded it; while the journal cannot, it is
+   refused with 503 (`MCA-SGN-001`) and nothing changes. A script that revokes should retry
+   after `Retry-After`. A new journal status, `revocations_waiting`, makes `--check-ready` exit 7
+   ("A full volume stops issuance").
 
 The changelog lists the rest.
 
@@ -339,14 +361,31 @@ read, so going back to 0.4.5 means restoring the backup: take it first.
     entries than its row records (an older `.bak`, snapshot or copy) is refused: restore the
     database and the keystore files of one archive together. 0.4.5 cannot read the new pin MAC.
 13. **Old copies of the CA keys.** Earlier builds stored an unused copy of the Root and System
-    Signing CA keys in the database; the `RemoveBootstrapCaKeyCopies` migration clears it. After
-    From 0.4.7 the control role's start then runs `VACUUM (FULL) "Certificates";` itself, once,
-    right after the schema check and before it serves, so the cleared bytes leave the table's
-    files. The table is locked while it runs, which takes longer the more certificates there are;
-    another process of the same instance waits for it. If it fails or runs past
-    `Schema.MigrationCommandTimeoutSeconds`, the start goes on with a warning and the next start
-    tries again. A new install has nothing to rewrite and skips it. Backups, WAL archives and
-    replicas made before the upgrade still hold the copy: protect or retire them.
+    Signing CA keys in the database; the `RemoveBootstrapCaKeyCopies` migration clears it. The
+    control role's first start after the upgrade then runs `VACUUM (FULL) "Certificates";`
+    itself, once, right after the schema check and before it serves, so the cleared bytes leave
+    the table's files. A new install has nothing to rewrite and skips it.
+    - **Before the upgrade.** `--upgrade-check` names this maintenance and the size of the table
+      with its indexes. The rewrite needs about that much free disk space again, plus WAL, and
+      holds an exclusive lock on the table while it runs: another process of the same instance
+      waits for it. The start logs the size before it begins.
+    - **When it is put off.** A session, a standby with `hot_standby_feedback`, a replication
+      slot or a prepared transaction that still holds a snapshot older than the migration would
+      make the rewrite keep the cleared rows. The start then leaves the maintenance unrecorded,
+      logs which kind of holder it was, and the next start tries again.
+    - **When it fails.** A run that fails, runs past `Schema.MigrationCommandTimeoutSeconds` (0
+      is no limit) or is stopped is recorded, the start goes on without it, and no later start
+      tries again by itself: each start warns that the maintenance is outstanding. Stop every
+      process of the instance and run
+      `sudo -u modularca /opt/modularca/ModularCA.API --run-maintenance`. Its last line starts
+      `MAINTENANCE:`. It exits 0 when done or when there is nothing to do; 3 when refused
+      (migrations pending, a node serving, a configuration fault) or failed with the table
+      unchanged; 75 when the database is unreachable, the rewrite was put off for an older
+      snapshot, or the command was stopped.
+    - **Stopping a start.** A stop during the schema step cancels the statement on the server
+      and the process exits 0. A rewrite stopped this way is recorded as failed.
+    - Backups, WAL archives and replicas made before the upgrade still hold the copy: protect or
+      retire them.
 
 The changelog lists the rest.
 
@@ -488,7 +527,7 @@ to 0.4.3 means restoring the backup: take it first.
 3. **The backup directory** must be reachable by the service account alone. **Split installs**
    upgrade the signer with the node; **a pod's signer** has its own configuration volume.
 4. **After it starts,** check that `ModularCA.API.runtimeconfig.json` in the install directory
-   names 10.0.15 and that `logs/` holds a file for today. Expect SCEP's GetCACaps to answer 400 or
+   names 10.0.16 and that `logs/` holds a file for today. Expect SCEP's GetCACaps to answer 400 or
    409 where SCEP is not served, CMP and EST audit rows under new names (`CR`, `KUR`,
    `SimpleReenroll`), and an account to be signed out everywhere when it logs out or removes a
    second factor. The changelog's "Upgrading from 0.4.3" lists the rest.
@@ -1050,6 +1089,13 @@ A restored CA is the CA as it was when the archive was taken.
   someone else's hands, revoke the old web certificate from the console.
 - **Users, passwords, authenticator secrets and passkeys come back as they were.** Passkeys keep
   working only under the same public name.
+- **Accounts, API keys and mTLS sign-in credentials disabled after the backup come back
+  enabled.** The restore does not replay those changes; it says so as it ends. Disable them again
+  once the node serves; a kept audit database lists them.
+- **Every session ends.** As its last database step the restore rotates every account's security
+  stamp and revokes every refresh token, so a session ended or a token revoked after the backup
+  does not work again. Everyone signs in again. After a restore from the console, an access token
+  the running node checked in the last 30 seconds may work until its cached stamp expires.
 
 How much you lose is set by how often you back up and how quickly the archive leaves the host.
 
@@ -1075,16 +1121,52 @@ archive's audit trail instead, add `--restore-audit` (on the Backup page, tick *
 audit history with the backup's*). Every audit record made since the backup was taken is then
 lost, so do that only when this host's own audit history is empty or gone.
 
+**What a restore destroys.** It replaces, with the archive's: the application database (and the
+audit database with `--restore-audit`), the keystore files and the files under `config/` the
+archive holds. It never touches `db.yaml`, `keystore.yaml`, the backup key files or
+`api-tls.pfx`. A CA, key generation or SSH CA key made after the archive was taken is no longer
+named by the restored database: the restore **sets it aside**. Before it asks anything it prints
+what it replaces and lists every key it would set aside; `--unattended` refuses, with nothing
+changed, unless `--accept-keys-set-aside` is given.
+
+**Nothing is lost while the snapshot is kept.** Before the first change the restore writes
+`backups/pre-restore-<timestamp>.enc`, owner-only and flushed to the disk. It is an archive in
+the backup format, encrypted under this host's backup key (or, on a host without one, the key
+that opened the archive), and holds the databases the restore replaces, the keystore files and
+`config/` without the files no backup carries (it names them). If it cannot be written, the
+restore is refused. The replaced keystore files also stay beside the restored ones as
+`keystores/<name>.bak.<timestamp>`; a key in an HSM stays in the HSM.
+
+**To go back**, restore the snapshot, with the service stopped:
+
+    sudo -u modularca /opt/modularca/ModularCA.API --restore /opt/modularca/backups/pre-restore-<timestamp>.enc
+
+A snapshot is as large as a backup and holds what a backup holds. Keep it until the restored node
+has run long enough to trust, then delete it, and the `keystores/*.bak.*` files the restore left,
+as you would an old archive. `--snapshot-without-database` (command line only) leaves the
+databases out when there is no room for them; the snapshot then cannot be restored, and the
+restore's last line says so.
+
 It asks you to type `RESTORE`; `--unattended` restores without asking ("Restoring with nobody at
-the instance", below). Before it changes anything it writes the live `config/` and
-keystores to `backups/pre-restore-<timestamp>.zip`, owner-only. That file holds every secret in
-`config/`; delete it once the restored node is running and you no longer need to go back.
+the instance", below). It restores only an encrypted archive: a plain ZIP is refused unless the
+command line gives `--allow-unencrypted-archive`, which the console cannot.
 
 The last line it prints says how it ended, and the exit status says the same: `RESTORE: DONE`
 (0), `RESTORE: REFUSED ... Nothing was changed.` (3), `RESTORE: UNREACHABLE` (75, a database did
-not answer and nothing was changed) or `RESTORE: FAILED AFTER CHANGES` (4). Before 0.4.5 every
+not answer and nothing was changed), `RESTORE: FAILED AFTER CHANGES` (4, the line names the
+snapshot to go back with) or `RESTORE: APPLIED, MARKER NOT QUEUED` (6, below). Before 0.4.5 every
 failure exited 1, and a restore that could not raise the CRL numbers exited 2; a script that
 tested for those must test for the new ones.
+
+**Status 6.** Everything was restored, but the restore marker for the signer's journal could not
+be queued. Without it the signer waits ten minutes at the node's first start on a system key it
+cannot explain, then records the change unexplained. Before starting the node, run the command
+the line gives, with the same key options:
+
+    sudo -u modularca /opt/modularca/ModularCA.API --queue-restore-marker <archive>
+
+It exits 0 when the marker is queued, 3 when it is refused (a node is running, or a marker is
+queued already) and 75 when the database does not answer.
 
 A database that cannot be restored stops the restore before a keystore or a config file is
 replaced. Each database is restored in one transaction, so one that fails is left as it was.
@@ -1117,7 +1199,11 @@ Stopping the service first is no longer only an instruction. From 0.4.5:
   the same.
 - **The console's restore** runs inside the node and is not stopped by that node. It is refused,
   with the same reason, while *another* node serves from the same database: stop the other
-  nodes first. While it runs, no other node starts.
+  nodes first. While it runs, no other node starts, and that node answers nothing but its health
+  and the console's files (503, OCSP `tryLater`). A restore that changed the instance ends the
+  node with status **75** a second after it answers, and the service manager starts it on the
+  restored state; on a split install, restart the signer service too. After one that failed part
+  way the node exits **4** and stays stopped.
 - **Nothing else is affected.** `--upgrade-check` in both forms, `--backup`,
   `--backup-manifest`, `--db-ownership`, `--settings` and the other one-off commands run beside
   a serving node and beside a restore as before.
@@ -1167,7 +1253,9 @@ without it. A host with no `db.yaml` is refused before anything changes.
    `config/`, replacing the ones a fresh install made, and the archive in `backups/`.
 4. **Restore**, as above, adding `--restore-audit` so the new host gets the archive's audit
    trail; its own audit database is empty. For an archive protected by a password, give the
-   password in a file with `--password-file <file>`, or answer the prompt.
+   password in a file with `--password-file <file>`, or answer the prompt. After the wizard, the
+   new host's own CA is listed as set aside: confirm, or add `--accept-keys-set-aside` with
+   `--unattended`.
 5. **Start the service.** At this start it unwraps the stored-data secrets the restore staged in
    `config/restore-pending/`, issues its web certificate and publishes a new CRL.
 6. **Check it**, from another machine:
@@ -1178,11 +1266,16 @@ without it. A host with no `db.yaml` is refused before anything changes.
      administrator; it should report no breaks.
 7. **Deal with the gap**: reissue what was issued after the backup and revoke the certificates
    it replaces ("Revoking a certificate the CA does not hold", below), revoke again what was
-   revoked after it, take a new backup, and delete `backups/pre-restore-*.zip`.
+   revoked after it, disable again what was disabled after it, and take a new backup. Then
+   delete `backups/pre-restore-*.enc` and `keystores/*.bak.*`: on a new host they hold only the
+   empty CA the wizard made.
 
-Where the host has a `config.yaml` (after the wizard), the restore compares the archive's schema
-with the database's and refuses a difference, which is why step 1 asks for the same build.
-Upgrade after the restore, not before.
+The restore refuses an archive whose migrations are not this build's, newer or older, with
+nothing changed; where the host has a `config.yaml` (after the wizard), it also compares the
+archive's schema with the database's and refuses a difference. That is why step 1 asks for the
+same build. Upgrade after the restore, not before. To restore an archive from an older build,
+install that build, restore, then upgrade; going back from 0.4.7 to 0.4.6 is under "Upgrading to
+0.4.7".
 
 With compose, step 2 is `docker compose up -d` and the wizard, and the rest is:
 
@@ -1220,7 +1313,7 @@ output carries exactly one line, and only on exit 0:
 | `newerThanThisBuild` | `true` when `latestMigration` is one the build reading the archive does not have: a restore with this build is refused. `null` when the archive does not say. |
 | `createdAtUtc` | When the backup was taken. |
 | `hasAuditDatabase` | Whether the archive holds an audit database, which `--restore-audit` needs. |
-| `encryption` | `RandomKey`, `StoredPassword` or `none`. |
+| `encryption` | `RandomKey`, `StoredPassword` or `none`. A restore refuses `none` unless the command line gives `--allow-unencrypted-archive`. |
 | `readByVersion` | The version of the build that read the archive. |
 
 Every field is always present; one the archive does not record is `null`. The counts of users a
@@ -1240,40 +1333,45 @@ exactly that case. A runner that must not put instance A's archive over instance
 #### The restore: `--restore ... --unattended`
 
     ModularCA.API --restore <archive> --unattended [--restore-audit] [--key-file <file>] [--password-file <file>] [--allow-unauthenticated-keystore-pin]
+                  [--accept-keys-set-aside] [--snapshot-without-database] [--allow-unencrypted-archive]
 
 With `--unattended` nothing is asked: not the word `RESTORE`, and not the backup password. The
 node must be stopped, and on a split install the signer too. The restore checks: while either is
 running it exits 3 with nothing changed ("A restore and a running node keep each other out",
-above).
+above). It still prints, before it changes anything, what it replaces, the keys it would set
+aside and what the snapshot will hold; a restore that would set keys aside is refused without
+`--accept-keys-set-aside`.
 
 | Exit | Last line of standard output starts with | Meaning | What the runner does |
 |---|---|---|---|
 | 0 | `RESTORE: DONE` | The restore completed. The line says whether the audit database was kept, and whether the incarnation could not be stored. | Start the node. |
 | 3 | `RESTORE: REFUSED` | Refused, and **nothing was changed**: the line ends `Nothing was changed.` | Start the node again as it was; or, when the line says a node or the signer is using the database, stop it and run the restore again. |
 | 75 | `RESTORE: UNREACHABLE` | A database could not be reached; nothing was changed. | Try again, or start the node again as it was. |
-| 4 | `RESTORE: FAILED AFTER CHANGES` | Something was changed, or may have been, and the restore did not complete. | Put the copied volumes back. |
+| 4 | `RESTORE: FAILED AFTER CHANGES` | Something was changed, or may have been, and the restore did not complete. The line ends `To go back: --restore <snapshot>`. | Put the copied volumes back, or restore the snapshot. |
+| 6 | `RESTORE: APPLIED, MARKER NOT QUEUED` | Everything was restored but the restore marker for the signer's journal. The line ends with the command that queues it. | Run that command (`--queue-restore-marker <archive>`, exit 0), then start the node. |
 
 These are the numbers the schema check uses, with the same meanings (3 nothing applied, 4 failed
-after applying, 75 try again). The reason is in brackets after the phrase, and in full in the
-lines above it. **Any other status, or no such last line** (the process was killed, the host ran
-out of memory) says nothing about what was changed: treat it as 4.
+after applying, 75 try again); 6 is the restore's own. The reason is in brackets after the
+phrase, and in full in the lines above it. **Any other status, or no such last line** (the
+process was killed, the host ran out of memory) says nothing about what was changed: treat it as 4.
 
 "Changed" means the application database, the audit database, the keystores or `config/`. Two
 things a refused restore may leave behind are not counted, because the instance does not run
-from them: the pre-restore snapshot `backups/pre-restore-<timestamp>.zip`, written once the
-archive has passed every check, and the records of the attempt (the log, the signer's audit rows
-for reading the live keystores, the signer's journal entry).
+from them: the pre-restore snapshot `backups/pre-restore-<timestamp>.enc`, written once the
+archive has passed every check and the restore was confirmed, and the records of the attempt (the
+log, the signer's audit rows for reading the live keystores, the signer's journal entry).
 
 What is refused with status 3, before anything is touched:
 
 - no archive named, or a flag without its value; `--password` together with `--unattended`;
 - the archive is missing, is not a ModularCA archive, or does not open with the key or password
+  given; **the archive is a plain, unencrypted ZIP** and `--allow-unencrypted-archive` was not
   given;
 - the archive is from a MySQL/MariaDB installation, holds no application database, or carries a
   file no archive may hold;
-- **the archive was taken by a newer build**: its application database (or, with
-  `--restore-audit`, its audit database) holds a migration this build does not have. This is read
-  from the dump itself, so it holds for archives of any age;
+- **the archive was taken by another build**: its application database (or, with
+  `--restore-audit`, its audit database) holds a migration this build does not have, or lacks one
+  this build has. This is read from the dump itself, so it holds for archives of any age;
 - the archive's schema is not the schema of this host's database, where the host has a
   `config.yaml` (above, "Restoring onto a new host");
 - this host has no usable `db.yaml`, or a database refuses the role it names (the database does
@@ -1284,7 +1382,13 @@ What is refused with status 3, before anything is touched:
   processes writing over each other; it stops the node and runs the restore again. A node that
   the orchestrator starts *while* the restore runs waits for it, or exits 75 and is started
   again;
-- the pre-restore snapshot cannot be written, or no owner-only staging directory can be made;
+- **the restore would set aside keys** this host holds and the archive does not (they are
+  listed), and neither `--accept-keys-set-aside` nor a person's `RESTORE` accepted it; or what it
+  would set aside cannot be worked out (`pg_restore` cannot read the archive's tables), without
+  `--accept-keys-set-aside`;
+- the pre-restore snapshot cannot be written: a database cannot be dumped into it, this host has
+  no backup key and the archive is not encrypted, or the backup directory cannot be written; or
+  no owner-only staging directory can be made;
 - without `--unattended`: standard input is closed, or something other than `RESTORE` was typed.
 
 And one refusal that comes later: **a database restore that fails is rolled back.** Each database
@@ -1295,8 +1399,11 @@ been touched, and the status is 3 with `its one transaction was rolled back` in 
 Status 4 is everything from the first database that committed onward: with `--restore-audit`,
 the audit database was replaced and the application database then failed; the application
 database was replaced and the signer then refused a keystore from the archive, the CRL numbers
-could not be raised, or a config file could not be written; or a `pg_restore` was stopped for
+could not be raised, the sessions could not be ended (the lines above give the two statements
+that end them by hand), or a config file could not be written; or a `pg_restore` was stopped for
 running past `Backup.DatabaseTimeoutMinutes`, which leaves it unknown whether it had committed.
+Config files are replaced whole: each is written to a temporary file with the access of the one it
+replaces, flushed to the disk and renamed over it.
 
 **The audit database is kept**, with or without `--unattended`, unless `--restore-audit` is
 given. The `RESTORE: DONE` line says which: `(the audit database was kept)` or `(the audit
@@ -1339,12 +1446,14 @@ directory (`TMPDIR`, `/tmp` in the image), mode `0700`, removed when the restore
 the outcome. That directory holds the keystore files and both database dumps for the length of
 the restore, and the restore needs about twice the archive's size in memory and its unpacked
 size on that disk: give a one-off container a `/tmp` that is not a small `tmpfs`. The
-pre-restore snapshot goes to `backups/`.
+pre-restore snapshot goes to `backups/`. It holds the databases the restore replaces, so it is
+about as large as a backup; it is staged in the temporary directory and encrypted in memory before
+it is written.
 
 #### As a one-off container
 
-The image's entrypoint runs `--restore` and `--backup-manifest` exactly as given and exits with
-their status: nothing is bootstrapped, no wizard starts and nothing is waited for, whatever the
+The image's entrypoint runs `--restore`, `--backup-manifest` and `--queue-restore-marker` exactly
+as given and exits with their status: nothing is bootstrapped, no wizard starts and nothing is waited for, whatever the
 volumes hold.
 
 The manifest, with the archive and the key as the only mounts:
@@ -1377,7 +1486,7 @@ writes all of them, and the signer's directory, because the keystore passphrases
 | `modularca-config` at `/opt/modularca/config` | read-write | `db.yaml` is read; the archive's `config/` is written |
 | `modularca-signer-config` at `/opt/modularca/signer` | read-write | `keystore.yaml` is read; the restore records itself in `audit-journal/` |
 | `modularca-keystores` at `/opt/modularca/keystores` | read-write | the keystores are replaced |
-| `modularca-data` at `/opt/modularca/backups` | read-write | the pre-restore snapshot |
+| `modularca-data` at `/opt/modularca/backups` | read-write | the pre-restore snapshot, about as large as a backup; it is encrypted under the `backup.key` in the config volume, or under the archive's key when there is none |
 
 For an image run as one process (compose), leave out `--role signer --signer-dir` and the
 signer's volume: `keystore.yaml` is in `config/`. Add `--restore-audit` only for a host whose
@@ -1470,10 +1579,10 @@ After a rollback: read the notice, look in the audit trail for `CertificateIssue
 notice. The audit trail helps only where the audit database did not go back. **Where both
 databases share a server or a volume**, as in a pod or a compose file with one PostgreSQL, the
 audit trail went back with the rest and holds nothing from the lost time. The signer's journal
-is then the only record of the certificates issued in it, and this version neither lists those
-certificates nor restores them. The revocations of the lost time still come back from the
-journal, as long as the journal itself did not go back (a snapshot of the whole machine takes
-it back too).
+is then the only record of the certificates issued in it. Both those certificates and the
+revocations of the lost time come back from the journal ("After a database went back: the
+merge", below), as long as the journal itself did not go back (a snapshot of the whole machine
+takes it back too).
 
 ### Renewing a CA certificate
 
@@ -1571,10 +1680,11 @@ of revocations, released holds, spent tokens, restores and things disabled. It i
 directory. A database that goes back in time no longer takes the knowledge of what was issued
 and revoked with it: the journal still has it.
 
-**This version writes the journal and reads its head. It does not read it back into a
-database.** After a restore the CA still does not know the certificates issued since the
-archive; the journal is where they are. `docs/architecture/signer-journal.md` has the format and
-what is and is not built.
+**The journal is read back into a database that went back in time.** After a restore the
+instance writes back the certificates and makes again the revocations the journal holds and the
+database has lost ("After a database went back: the merge", below). A journal that was lost or
+went back with the database gives nothing back. `docs/architecture/signer-journal.md` has the
+format and what is and is not built.
 
 ### The home
 
@@ -1622,8 +1732,11 @@ flush to disk. When the directory is missing, unwritable or full:
 
 - issuance and CRL signing are refused, with the reason in the answer and in the signer's log;
 - OCSP, timestamps, SCEP and CMP protection, sign-in and the console go on;
-- revocation goes on: the revocation is made, and its record waits in a queue in the database
-  until the journal takes it. The CRL that would publish it waits for the journal.
+- from 0.4.7, a revocation, hold or release someone asks for is refused (503, code
+  `MCA-SGN-001`) and nothing changes: it takes effect only once the journal has recorded it. Ask
+  again once the journal is writable. A revocation the product makes by itself (a certificate
+  superseded by its renewal) is made, and its record waits in a queue in the database until the
+  journal takes it. A signer that keeps no journal refuses nothing.
 
 It is seen coming. `/health/ready` reports the journal under `checks.journal`: its size, the free
 space on its volume and the age of its last checkpoint. The dashboard shows an entry under
@@ -1634,13 +1747,15 @@ space on its volume and the age of its last checkpoint. The dashboard shows an e
 | `low_space` | less free space than `Signer.Journal.LowSpaceMiB`: 1024 (1 GiB) by default | stays ready |
 | `critical_space` | less than `Signer.Journal.CriticalSpaceMiB`: 128 by default | stays ready |
 | `unavailable` | a record could not be written | degraded: `/health/ready` answers 503 |
+| `revocations_waiting` | a revocation or a release has waited more than 5 minutes in the queue for the journal (0.4.7) | degraded: `/health/ready` answers 503 |
 
 - **The two levels warn and do nothing else.** At `critical_space` the signer goes on issuing
   until a write to the journal actually fails. 0 turns a warning off. They are settings of the
   process that holds the keys, read at its start.
-- The two warnings leave `--check-ready` at 0. With `unavailable` it exits 7, the code for a
-  degraded node, not 1: OCSP and CRL distribution go on, and whoever runs the check decides
-  whether a degraded node stays behind a load balancer or passes an upgrade's wait for ready.
+- The two warnings leave `--check-ready` at 0. With `unavailable` or `revocations_waiting` it
+  exits 7, the code for a degraded node, not 1: OCSP and CRL distribution go on, and whoever
+  runs the check decides whether a degraded node stays behind a load balancer or passes an
+  upgrade's wait for ready.
 - Give the volume space; the signer goes on by itself with the next request.
 
 ### What the signer now refuses

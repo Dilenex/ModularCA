@@ -6,12 +6,13 @@ import { consumeReturnUrl, homeFor, type PortalUser } from '../portal';
 import { useNavigate } from 'react-router-dom';
 
 /**
- * Callback page for mTLS MFA verification. The server redirects here with
- * a one-time authorization code in the query string. This page exchanges
- * the code for JWT tokens via a POST request carrying a DPoP proof (which
- * binds the session to this device's key), stores them in localStorage,
- * and shows a disclaimer recommending TOTP/WebAuthn setup if mTLS is the
- * user's only MFA method.
+ * Callback page for the certificate sign-in redirects. The server redirects here with a one-time
+ * authorization code in the query string, bound to a cookie set in this browser when the sign-in
+ * started. This page exchanges the code via a POST request carrying a DPoP proof (which binds the
+ * session to this device's key). A certificate-first sign-in continues on the verify page; a
+ * password-and-certificate sign-in stores its tokens, goes to MFA setup when the session is
+ * confined to enrollment, and otherwise recommends an authenticator app or security key, since a
+ * certificate never satisfies step-up.
  */
 const MfaCallback: React.FC = () => {
     const navigate = useNavigate();
@@ -48,12 +49,16 @@ const MfaCallback: React.FC = () => {
                 localStorage.setItem('authToken', data.token);
                 localStorage.setItem('expiresAt', data.expiresAt);
                 localStorage.setItem('refreshToken', data.refreshToken);
-                localStorage.removeItem('mfaSetupRequired');
-
                 // Clear the code from the URL
                 window.history.replaceState(null, '', '/mfa-callback');
 
-                // Show the mTLS-only disclaimer (user logged in with cert only)
+                // A session confined to enrollment goes straight to MFA setup.
+                if (data.mfaSetupRequired) {
+                    localStorage.setItem('mfaSetupRequired', 'true');
+                    navigate('/mfa-setup', { replace: true });
+                    return;
+                }
+                localStorage.removeItem('mfaSetupRequired');
                 setShowDisclaimer(true);
             })
             .catch(() => navigate('/login?error=exchange_failed', { replace: true }));
@@ -69,20 +74,15 @@ const MfaCallback: React.FC = () => {
             <div className="flex justify-center items-center min-h-screen bg-ground px-4">
                 <div className="bg-raised p-5 sm:p-8 rounded-lg shadow-lg w-full max-w-md border border-line space-y-5">
                     <div className="text-center">
-                        <div className="text-ok text-lg font-semibold">Authenticated with Client Certificate</div>
+                        <div className="text-ok text-lg font-semibold">Signed in with password and client certificate</div>
                     </div>
 
                     <div className="bg-warn-soft border border-warn/40 rounded-lg p-4 space-y-2">
                         <p className="text-warn text-sm font-semibold">Recommendation: Set up TOTP or a Security Key</p>
                         <p className="text-warn text-xs leading-relaxed">
-                            Your account currently uses only a client certificate for MFA.
-                            Destructive operations (revoking certificates or CAs, changing security settings)
-                            require active step-up verification via TOTP or a security key —
-                            client certificates alone cannot be used for step-up.
-                        </p>
-                        <p className="text-warn text-xs leading-relaxed">
-                            Without TOTP or WebAuthn configured, you will be unable to perform
-                            sensitive operations.
+                            A client certificate never satisfies step-up verification. Sensitive
+                            operations, and enrolling another certificate, need an authenticator app
+                            or a security key. Without one you cannot perform them.
                         </p>
                     </div>
 

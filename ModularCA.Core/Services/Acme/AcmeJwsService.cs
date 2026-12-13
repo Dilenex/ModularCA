@@ -148,7 +148,7 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
                 ?? throw new InvalidOperationException("Account JWK not found.");
             var acctJwk = JsonSerializer.Deserialize<JsonElement>(acctJwkJson);
             VerifySignature(alg, acctJwk, signingInput, signature);
-            thumbprint = ComputeThumbprint(acctJwkJson);
+            thumbprint = ComputeStoredThumbprint(acctJwkJson);
         }
 
         return new AcmeJwsPayload
@@ -256,11 +256,11 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
     /// Computes the RFC 7638 JWK thumbprint: SHA-256 over the required members in lexicographic
     /// order, with no whitespace. Those members are <c>e</c>, <c>kty</c>, <c>n</c> for RSA;
     /// <c>crv</c>, <c>kty</c>, <c>x</c>, <c>y</c> for EC; and <c>alg</c>, <c>kty</c>, <c>pub</c>
-    /// for an RFC 9964 <c>AKP</c> key (RFC 9964 §6). The member values are hashed exactly as they arrived on the
-    /// wire — deliberately <em>not</em> normalised the way
-    /// <see cref="ImportValidatedRsaKey"/> trims the modulus it imports, because RFC 7638 defines
-    /// the thumbprint over the JWK's octet representation and re-encoding it would produce a
-    /// thumbprint no client could reproduce.
+    /// for an RFC 9964 <c>AKP</c> key (RFC 9964 §6). The member values are hashed exactly as they
+    /// arrived on the wire, so a key whose members are not in their one canonical form is refused
+    /// first (<see cref="RequireCanonicalMembers"/>): otherwise one RSA key sent with a leading
+    /// zero octet in <c>n</c>, or with base64url whose unused trailing bits are set, has a second
+    /// thumbprint and registers as a second account.
     /// <para>
     /// This routine only reads and hashes strings — it never imports a key — so it is not a
     /// second, unvalidated entry point for a hostile JWK. It is nonetheless reached with
@@ -272,9 +272,27 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
     /// </summary>
     /// <param name="jwkJson">The raw JWK JSON object text.</param>
     /// <returns>The base64url-encoded SHA-256 thumbprint.</returns>
-    public string ComputeThumbprint(string jwkJson)
+    public string ComputeThumbprint(string jwkJson) => Thumbprint(jwkJson, requireCanonical: true);
+
+    /// <inheritdoc />
+    public string ComputeStoredThumbprint(string jwkJson) => Thumbprint(jwkJson, requireCanonical: false);
+
+    /// <summary>
+    /// The thumbprint <see cref="ComputeThumbprint"/> describes; with
+    /// <paramref name="requireCanonical"/> false the members are hashed as they are without the
+    /// canonical-form check, for a key already stored.
+    /// </summary>
+    private static string Thumbprint(string jwkJson, bool requireCanonical)
     {
-        var jwk = JsonSerializer.Deserialize<JsonElement>(jwkJson);
+        JsonElement jwk;
+        try
+        {
+            jwk = JsonSerializer.Deserialize<JsonElement>(jwkJson);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException("badPublicKey: JWK is not valid JSON.");
+        }
         if (jwk.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException("badPublicKey: JWK must be a JSON object.");
 
@@ -306,8 +324,76 @@ public class AcmeJwsService(IAcmeAccountService accountService, IAcmeNonceServic
             throw new InvalidOperationException($"badPublicKey: Unsupported key type: {kty}");
         }
 
+        if (requireCanonical)
+            RequireCanonicalMembers(jwk, kty);
+
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
         return Base64UrlEncode(hash);
+    }
+
+    /// <summary>
+    /// Refuses, with <c>badPublicKey</c>, a JWK whose thumbprinted octet members are not in their
+    /// one canonical form: every one must be base64url without padding that re-encodes to the
+    /// same text (no set trailing bits); an RSA <c>n</c> and <c>e</c> must use the minimum number
+    /// of octets, so no leading zero octet (RFC 7518 §6.3.1); an EC <c>x</c> and <c>y</c> must be
+    /// the full field width of a P-256 or P-384 key (RFC 7518 §6.2.1.2); an AKP <c>pub</c> is
+    /// held to the base64url rule, its length being fixed by its parameter set.
+    /// </summary>
+    /// <param name="jwk">The JWK, whose members <see cref="RequiredMember"/> has read.</param>
+    /// <param name="kty">Its key type.</param>
+    private static void RequireCanonicalMembers(JsonElement jwk, string kty)
+    {
+        if (kty == "RSA")
+        {
+            foreach (var name in new[] { "n", "e" })
+            {
+                var octets = CanonicalOctets(jwk, name);
+                if (octets.Length > 1 && octets[0] == 0)
+                    throw new InvalidOperationException(
+                        $"badPublicKey: RSA JWK member '{name}' has a leading zero octet; it must use the minimum number of octets (RFC 7518 §6.3.1).");
+            }
+        }
+        else if (kty == "EC")
+        {
+            var width = RequiredMember(jwk, "crv") switch
+            {
+                "P-256" => 32,
+                "P-384" => 48,
+                _ => 0,
+            };
+            foreach (var name in new[] { "x", "y" })
+            {
+                var octets = CanonicalOctets(jwk, name);
+                if (width != 0 && octets.Length != width)
+                    throw new InvalidOperationException(
+                        $"badPublicKey: EC JWK member '{name}' is {octets.Length} octets; this curve's coordinates are {width}.");
+            }
+        }
+        else if (kty == AkpKeyType)
+        {
+            CanonicalOctets(jwk, "pub");
+        }
+    }
+
+    /// <summary>
+    /// Decodes JWK member <paramref name="name"/> as base64url and refuses, with
+    /// <c>badPublicKey</c>, a value that does not decode or does not re-encode to the same text.
+    /// </summary>
+    private static byte[] CanonicalOctets(JsonElement jwk, string name)
+    {
+        var text = RequiredMember(jwk, name);
+        byte[] octets;
+        try
+        {
+            octets = Base64UrlDecode(text);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException($"badPublicKey: JWK member '{name}' is not valid base64url.");
+        }
+        if (!string.Equals(Base64UrlEncode(octets), text, StringComparison.Ordinal))
+            throw new InvalidOperationException($"badPublicKey: JWK member '{name}' is not canonical base64url.");
+        return octets;
     }
 
     /// <summary>

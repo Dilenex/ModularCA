@@ -641,6 +641,9 @@ public class AdminKeyCeremonyController : ControllerBase
     /// to the caller who executes it; it is not stored, audited or shown again.
     /// An approved ceremony past its execution deadline (<see cref="KeyCeremonyEntity.ExpiresAt"/>)
     /// is expired, audited and refused with 409 (<c>ceremonyExpired: true</c>).
+    /// A <c>RevokeCa</c> ceremony whose revocation the signer's journal does not record changes
+    /// nothing, is audited with <c>success=false</c>, answers 503 with
+    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.RevocationNotJournaled"/> and stays approved.
     /// Requires step-up MFA verification.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -1081,6 +1084,24 @@ public class AdminKeyCeremonyController : ControllerBase
             // The ceremony stays Approved: the same execution succeeds once the signer can hold the key.
             return ModularCA.API.Filters.RequireUnlockedSignerAttribute.Unavailable(HttpContext, ex.Message, ex.RetryMayHelp);
         }
+        catch (ModularCA.Shared.Errors.RevocationNotJournaledException ex)
+        {
+            // A RevokeCa ceremony whose revocation the signer's journal did not record: nothing
+            // changed, and the ceremony stays Approved, to be executed again once it records.
+            try
+            {
+                await _audit.LogAsync(AuditActionType.KeyCeremonyExecuted, _currentUser.User.Id, _currentUser.User.Username,
+                    "KeyCeremony", id.ToString(), new { CeremonyId = id, ceremony.OperationType, ex.Code, ex.MayReappear },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message);
+            }
+            catch (Exception auditEx) when (auditEx is not OutOfMemoryException)
+            {
+                Log.Warning(auditEx, "Could not audit the refused execution of ceremony {CeremonyId}", id);
+            }
+            HttpContext.Response.Headers.RetryAfter = "30";
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { error = ex.Message, code = ex.Code, remediation = ex.Remediation, mayReappear = ex.MayReappear });
+        }
         catch (ModularCA.Shared.Errors.CertificatePolicyViolationException ex)
             when (ModularCA.Core.Services.PqcOnly.PqcOnlyGuard.IsPqcOnlyRefusal(ex))
         {
@@ -1240,8 +1261,10 @@ public class AdminKeyCeremonyController : ControllerBase
     /// Executes an approved <c>RetireCaKey</c> ceremony: the CA key generation its parameters name
     /// is retired (<see cref="ModularCA.Core.Services.CaRekeyService.RetireKeyAsync"/>), the signer
     /// checking itself that the ceremony is for exactly that generation, key and head certificate,
-    /// and the ceremony is marked executed. A refusal leaves the ceremony approved, so a
-    /// retirement that stopped part way is completed by the next execution.
+    /// and the ceremony is marked executed. The acknowledgment of old chains and the count the
+    /// ceremony carries go with it; the count is taken again, and the acknowledgment covers it. A
+    /// refusal leaves the ceremony approved, so a retirement that stopped part way is completed by
+    /// the next execution.
     /// </summary>
     private async Task<IActionResult> ExecuteRetireKeyAsync(ModularCA.Shared.Entities.KeyCeremonyEntity ceremony)
     {
@@ -1258,12 +1281,13 @@ public class AdminKeyCeremonyController : ControllerBase
             if (generation == null || !string.Equals(generation.KeyId, parameters.KeyId, StringComparison.OrdinalIgnoreCase) || generation.HeadCertificateId != parameters.HeadCertificateId)
                 throw new ModularCA.Shared.Errors.ConfigurationValidationException(
                     $"Key generation {parameters.Generation} of CA '{parameters.CaName}' is no longer the key this ceremony was approved to retire.");
-            result = await rekey.RetireKeyAsync(parameters.CaId, parameters.Generation, ceremony.Id, user.Username, HttpContext.RequestAborted);
+            result = await rekey.RetireKeyAsync(parameters.CaId, parameters.Generation, ceremony.Id, user.Username, HttpContext.RequestAborted,
+                parameters.AcknowledgeOldChains, parameters.ValidBelow);
         }
         catch (Exception ex) when (ex is ModularCA.Shared.Signing.SigningRefusedException or ModularCA.Shared.Errors.RequestValidationException)
         {
             await _audit.LogAsync(AuditActionType.CaKeyRetired, user.Id, user.Username, "CertificateAuthority", parameters.CaId.ToString(),
-                new { CeremonyId = ceremony.Id, parameters.CaName, parameters.Generation, parameters.KeyId },
+                new { CeremonyId = ceremony.Id, parameters.CaName, parameters.Generation, parameters.KeyId, parameters.ValidBelow, parameters.AcknowledgeOldChains },
                 HttpContext.Connection.RemoteIpAddress?.ToString(), success: false, errorMessage: ex.Message,
                 certificateAuthorityId: parameters.CaId, spaceId: parameters.SpaceId);
             if (ex is ModularCA.Shared.Signing.SigningRefusedException { Reason: ModularCA.Shared.Signing.SigningRefusalReason.SignerLocked or ModularCA.Shared.Signing.SigningRefusalReason.SignerUnavailable })
@@ -1275,7 +1299,8 @@ public class AdminKeyCeremonyController : ControllerBase
 
         await _ceremonySvc.MarkExecutedAsync(ceremony.Id);
         await _audit.LogAsync(AuditActionType.CaKeyRetired, user.Id, user.Username, "CertificateAuthority", parameters.CaId.ToString(),
-            new { CeremonyId = ceremony.Id, parameters.CaName, parameters.Generation, parameters.KeyId, result.Revoked, result.FinalCrlNumber, result.FinalCrlNextUpdate, result.Resumed, result.Incomplete },
+            new { CeremonyId = ceremony.Id, parameters.CaName, parameters.Generation, parameters.KeyId, result.Revoked, result.FinalCrlNumber, result.FinalCrlNextUpdate, result.Resumed, result.Incomplete,
+                ApprovedValidBelow = parameters.ValidBelow, result.ValidBelow, parameters.AcknowledgeOldChains },
             HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: parameters.CaId, spaceId: parameters.SpaceId);
         await _audit.LogAsync(AuditActionType.KeyCeremonyExecuted, user.Id, user.Username, "KeyCeremony", ceremony.Id.ToString(),
             new { CeremonyId = ceremony.Id, ceremony.OperationType, parameters.CaId, parameters.Generation, result.FinalCrlNumber });
@@ -1290,6 +1315,7 @@ public class AdminKeyCeremonyController : ControllerBase
             finalCrlNumber = result.FinalCrlNumber,
             finalCrlNextUpdate = result.FinalCrlNextUpdate,
             incomplete = result.Incomplete,
+            validBelow = result.ValidBelow,
             message = $"Key generation {result.Generation.Generation} of CA '{parameters.CaName}' is retired: it signs nothing ever again. Its last CRL (number {result.FinalCrlNumber}) stays served until {result.FinalCrlNextUpdate:yyyy-MM-dd}.",
         });
     }

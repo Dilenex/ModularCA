@@ -1017,7 +1017,6 @@ public sealed class SshLoginNameEndpointTests
         Assert.Equal(Capabilities.CaManage, PolicyDefinitions.All["CaAdmin"].Capability);
         Assert.False(PolicyDefinitions.All["CaAdmin"].SystemOnly);
         Assert.Contains(StepUpOps.ManageSshLoginNames, StepUpOps.All);
-        Assert.DoesNotContain(StepUpOps.ManageSshLoginNames, StepUpOps.AllowedViaMtls);
 
         var onClass = ApiAssembly.TypeNamed(Names).GetCustomAttributes(inherit: true).OfType<IAuthorizeData>().ToList();
         Assert.All(onClass, a => Assert.Null(a.Policy));

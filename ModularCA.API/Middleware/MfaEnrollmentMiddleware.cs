@@ -2,8 +2,11 @@ namespace ModularCA.API.Middleware;
 
 /// <summary>
 /// Blocks all API access for users who haven't completed MFA enrollment.
-/// Only allows MFA setup endpoints (TOTP, WebAuthn, mTLS enrollment), step-up verification,
-/// logout, and token refresh. When the JWT contains an <c>mfa_setup_required</c> claim, all
+/// Only allows the MFA endpoints (TOTP, WebAuthn, mTLS), step-up verification,
+/// logout, and token refresh. Enrolling a first authenticator app or security key from such a
+/// session also needs the session to have been opened with a password, which the enrollment
+/// endpoints check (<c>EnrollmentGate</c>); enrolling a client certificate always needs step-up
+/// with one of those, which a session confined here cannot have. When the JWT contains an <c>mfa_setup_required</c> claim, all
 /// other API endpoints return 403. Both the legacy <c>/api/v1/auth/*</c> and the short-URL
 /// <c>/auth/*</c> variants are allowed so the frontend's migrated call sites don't deadlock
 /// users in setup mode.

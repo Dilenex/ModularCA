@@ -1743,6 +1743,191 @@ public class PostgresUpgradeHarnessTests
                 await DropDatabaseAsync(server, appName);
             }
         }
+
+        private const string CompletedRows = StepRows + " AND \"CompletedAt\" IS NOT NULL";
+        private const string StepAttempts =
+            "SELECT coalesce(sum(\"Attempts\"), 0) FROM \"PostMigrationSteps\" WHERE \"Name\" = 'CompactCertificatesAfterCaKeyCopyRemoval'";
+
+        /// <summary>
+        /// A run that fails, here on a lock it cannot get within the lock timeout, is recorded with
+        /// its reason and the start goes on; the next start leaves the table alone and says the
+        /// step is outstanding. <c>--run-maintenance</c> refuses while a node holds its lock on the
+        /// database, then runs the step and records it completed, and a second run has nothing to do.
+        /// </summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task A_failed_run_is_recorded_not_retried_by_a_start_and_run_by_the_flag()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                var connection = WithDatabase(server, appName);
+                var unpooled = new NpgsqlConnectionStringBuilder(connection) { Pooling = false }.ConnectionString;
+                (string Name, DatabaseKind Kind, DbInstance Instance) application = ("application", DatabaseKind.Application, Instance(connection));
+                (string, DatabaseKind, DbInstance)[] targets = [application];
+                await SeedCaKeyCopyAsync(connection);
+                NpgsqlConnection.ClearAllPools();
+                var before = new StringWriter();
+                await SchemaStartupApi.UpgradeCheckAsync(targets, new SchemaConfig { WaitSeconds = 1 }, before, readOnly: true);
+                Assert.Contains($"{PostMigrationSteps.CompactCertificates} is pending", before.ToString(), StringComparison.Ordinal);
+                Assert.Contains("exclusive lock on Certificates", before.ToString(), StringComparison.Ordinal);
+                await using (var migrator = CreateApp(connection))
+                    await MigrateToLatestAsync(migrator, "application");
+                NpgsqlConnection.ClearAllPools();
+                long file;
+                await using (var app = CreateApp(connection))
+                {
+                    Assert.Equal(0, await ScalarAsync(app, StepRows));
+                    file = await ScalarAsync(app, TableFile);
+                }
+
+                await using (var holder = new NpgsqlConnection(unpooled))
+                {
+                    await holder.OpenAsync();
+                    await using var transaction = await holder.BeginTransactionAsync();
+                    await using (var hold = new NpgsqlCommand("LOCK TABLE \"Certificates\" IN ACCESS SHARE MODE", holder, transaction))
+                        await hold.ExecuteNonQueryAsync();
+                    using var log = new CapturedSerilog();
+                    Assert.Null(await SchemaStartupApi.EnforceAllAsync(targets, true, new SchemaConfig { WaitSeconds = 1, MigrationLockTimeoutSeconds = 1 }));
+                    Assert.True(log.Events.Any(e => e.Text.Contains("did not complete", StringComparison.Ordinal) && e.Text.Contains("55P03", StringComparison.Ordinal)),
+                        string.Join(Environment.NewLine, log.Events.Select(e => $"{e.Level}: {e.Text}")));
+                    await transaction.RollbackAsync();
+                }
+                await using (var app = CreateApp(connection))
+                {
+                    Assert.Equal(1, await ScalarAsync(app, StepRows));
+                    Assert.Equal(0, await ScalarAsync(app, CompletedRows));
+                    Assert.Equal(1, await ScalarAsync(app, StepAttempts));
+                    Assert.Equal(file, await ScalarAsync(app, TableFile));
+                }
+
+                using (var log = new CapturedSerilog())
+                {
+                    Assert.Null(await SchemaStartupApi.EnforceAllAsync(targets, true, new SchemaConfig { WaitSeconds = 1 }));
+                    Assert.True(log.Events.Any(e => e.Text.Contains("is outstanding", StringComparison.Ordinal)
+                            && e.Text.Contains("--run-maintenance", StringComparison.Ordinal)),
+                        string.Join(Environment.NewLine, log.Events.Select(e => $"{e.Level}: {e.Text}")));
+                    Assert.DoesNotContain(log.Events, e => e.Text.Contains("Rewriting the Certificates table", StringComparison.Ordinal));
+                }
+                await using (var app = CreateApp(connection))
+                {
+                    Assert.Equal(1, await ScalarAsync(app, StepAttempts));
+                    Assert.Equal(file, await ScalarAsync(app, TableFile));
+                }
+                var outstanding = new StringWriter();
+                await SchemaStartupApi.UpgradeCheckAsync(targets, new SchemaConfig { WaitSeconds = 1 }, outstanding, readOnly: true);
+                Assert.Contains($"{PostMigrationSteps.CompactCertificates} is outstanding", outstanding.ToString(), StringComparison.Ordinal);
+
+                await using (var node = new NpgsqlConnection(unpooled))
+                {
+                    await node.OpenAsync();
+                    Assert.True(await RestoreLock.TryAsync(node, RestoreLock.NodeKey, shared: true));
+                    var refused = new StringWriter();
+                    Assert.Equal(SchemaStartupApi.ExitCode, await SchemaStartupApi.RunMaintenanceAsync(application, new SchemaConfig { WaitSeconds = 1 }, refused));
+                    Assert.StartsWith($"{SchemaStartupApi.MaintenanceMarker} REFUSED", LastLine(refused), StringComparison.Ordinal);
+                }
+                await using (var app = CreateApp(connection))
+                    Assert.Equal(1, await ScalarAsync(app, StepAttempts));
+
+                var report = new StringWriter();
+                Assert.Equal(0, await SchemaStartupApi.RunMaintenanceAsync(application, new SchemaConfig { WaitSeconds = 1 }, report));
+                Assert.StartsWith($"{SchemaStartupApi.MaintenanceMarker} DONE", LastLine(report), StringComparison.Ordinal);
+                Assert.Contains("Certificates is ", report.ToString(), StringComparison.Ordinal);
+                await using (var app = CreateApp(connection))
+                {
+                    Assert.Equal(1, await ScalarAsync(app, CompletedRows));
+                    Assert.Equal(2, await ScalarAsync(app, StepAttempts));
+                    Assert.NotEqual(file, await ScalarAsync(app, TableFile));
+                }
+
+                var again = new StringWriter();
+                Assert.Equal(0, await SchemaStartupApi.RunMaintenanceAsync(application, new SchemaConfig { WaitSeconds = 1 }, again));
+                Assert.StartsWith($"{SchemaStartupApi.MaintenanceMarker} NOTHING TO DO", LastLine(again), StringComparison.Ordinal);
+                await AssertNoLockHeldAsync(connection);
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+
+        /// <summary>
+        /// A session whose snapshot is older than the transaction that cleared the key copies would
+        /// make the rewrite keep the old row versions: the start that applies the migration defers
+        /// the step, without rewriting or recording it, and names the kind of holder. Once the
+        /// snapshot has ended, the next start rewrites the table and records it.
+        /// </summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task A_snapshot_older_than_the_migration_defers_the_rewrite_unrecorded()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                var connection = WithDatabase(server, appName);
+                var unpooled = new NpgsqlConnectionStringBuilder(connection) { Pooling = false }.ConnectionString;
+                (string, DatabaseKind, DbInstance)[] targets = [("application", DatabaseKind.Application, Instance(connection))];
+                await SeedCaKeyCopyAsync(connection);
+                NpgsqlConnection.ClearAllPools();
+
+                await using (var holder = new NpgsqlConnection(unpooled))
+                {
+                    await holder.OpenAsync();
+                    await using var transaction = await holder.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+                    await using (var snapshot = new NpgsqlCommand("SELECT 1", holder, transaction))
+                        await snapshot.ExecuteScalarAsync();
+                    using var log = new CapturedSerilog();
+                    Assert.Null(await SchemaStartupApi.EnforceAllAsync(targets, true, new SchemaConfig { WaitSeconds = 1 }));
+                    var events = string.Join(Environment.NewLine, log.Events.Select(e => $"{e.Level}: {e.Text}"));
+                    Assert.True(log.Events.Any(e => e.Text.Contains("is deferred", StringComparison.Ordinal)
+                        && e.Text.Contains("a database session (1)", StringComparison.Ordinal)), events);
+                    Assert.DoesNotContain(log.Events, e => e.Text.Contains("Rewriting the Certificates table", StringComparison.Ordinal));
+                    await transaction.RollbackAsync();
+                }
+                long file;
+                await using (var app = CreateApp(connection))
+                {
+                    Assert.Equal(0, await ScalarAsync(app, StepRows));
+                    file = await ScalarAsync(app, TableFile);
+                }
+
+                Assert.Null(await SchemaStartupApi.EnforceAllAsync(targets, true, new SchemaConfig { WaitSeconds = 1 }));
+                await using (var app = CreateApp(connection))
+                {
+                    Assert.Equal(1, await ScalarAsync(app, CompletedRows));
+                    Assert.NotEqual(file, await ScalarAsync(app, TableFile));
+                }
+                await AssertNoLockHeldAsync(connection);
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+
+        /// <summary>A database at the migration before this one, with a CA row that still holds the key copy.</summary>
+        private static async Task SeedCaKeyCopyAsync(string connection)
+        {
+            await using var migrator = CreateApp(connection);
+            await using var app = CreateAppBeforeStoredKeyWrap(connection);
+            await MigrateThroughAsync(migrator, Before);
+            app.SuppressSignerFacts = true;
+            app.Certificates.Add(new CertificateEntity
+            {
+                SubjectDN = "CN=root", Issuer = "CN=root", SerialNumber = Convert.ToHexString(Guid.NewGuid().ToByteArray()),
+                Pem = "", IsCA = true, NotBefore = DateTime.UtcNow, NotAfter = DateTime.UtcNow.AddYears(1),
+                EncryptedPrivateKey = [1, 2, 3], AesKeyEncryptionIv = [4, 5, 6], EncryptedAesForPrivateKey = [7, 8, 9],
+            });
+            await app.SaveChangesAsync();
+        }
+
+        /// <summary>The last non-empty line written to <paramref name="output"/>.</summary>
+        private static string LastLine(StringWriter output) =>
+            output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? "";
     }
 
     /// <summary>

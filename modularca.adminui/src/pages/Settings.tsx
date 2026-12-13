@@ -26,7 +26,7 @@ import {
 } from './settingsLists';
 import {
     DEFAULT_KEY_FAMILY_OPTIONS, POLICY_PRESETS, POLICY_PRESET_HINT, type PolicyPresetId, type PolicyPresetText, type PresetPreviewCounts,
-    applyPolicyPreset, findServerPreset, presetBlockedReason, presetPreviewCounts, presetWarning,
+    applyPolicyPreset, findServerPreset, otherServerPresets, presetBlockedReason, presetPreviewCounts, presetRemovalNote, presetRemovals, presetWarning,
 } from './policyPresets';
 import { DEFAULT_KEY_FAMILY_HINT, POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf } from '@shared/keyFamily';
 import { LdapMappingsEditor, SunsetRulesEditor } from './SettingsTables';
@@ -316,7 +316,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     // Certificate Policy presets: the date for the dated one, which preset filled the lists, and what it would stop.
     const [presetDate, setPresetDate] = useState('');
     const [presetFilling, setPresetFilling] = useState<PolicyPresetId | null>(null);
-    const [presetFilled, setPresetFilled] = useState<{ id: PolicyPresetId; date: string } | null>(null);
+    const [presetFilled, setPresetFilled] = useState<{ id: PolicyPresetId; date: string; removed: number } | null>(null);
     const [presetCounts, setPresetCounts] = useState<PresetPreviewCounts | null>(null);
     const [confirmPolicySave, setConfirmPolicySave] = useState(false);
 
@@ -563,15 +563,18 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
         document.getElementById(KEY_CEREMONIES_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, [loading, tab]);
 
-    const saveSection = async (endpoint: string, data: any, sectionKey: string) => {
+    /** Saves one section; true when the server accepted it, false when it failed or the step-up was cancelled. */
+    const saveSection = async (endpoint: string, data: any, sectionKey: string): Promise<boolean> => {
         setSaving(sectionKey);
         setSuccessMsg(null);
         try {
             const result = await apiPutWithMfa(`/api/v1/admin/config/${endpoint}`, data, requireStepUp, `update-config`);
             setSuccessMsg(result.message || 'Saved');
             load();
+            return true;
         } catch (err: any) {
             if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to save');
+            return false;
         } finally {
             setSaving(null);
         }
@@ -590,15 +593,18 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     const fillPolicyPreset = async (preset: PolicyPresetText) => {
         setPresetFilling(preset.id);
         try {
-            const served = findServerPreset(await apiGet<any>('/api/v1/admin/config/certificate-policy/presets'), preset.id);
+            const answer = await apiGet<any>('/api/v1/admin/config/certificate-policy/presets');
+            const served = findServerPreset(answer, preset.id);
             if (!served) throw new Error('The server did not return this preset.');
-            setConfig((current: any) => ({ ...current, certPolicy: { ...current.certPolicy, ...applyPolicyPreset(current.certPolicy, served, presetDate) } }));
+            const others = otherServerPresets(answer, preset.id);
+            const removed = presetRemovals(config.certPolicy, served, others);
+            setConfig((current: any) => ({ ...current, certPolicy: { ...current.certPolicy, ...applyPolicyPreset(current.certPolicy, served, presetDate, others) } }));
             const [readiness, profiles] = await Promise.all([
                 apiGet<any>('/api/v1/admin/post-quantum/readiness').catch(() => null),
                 apiGet<any>('/api/v1/admin/cert-profiles').catch(() => null),
             ]);
             setPresetCounts(presetPreviewCounts(readiness, profiles));
-            setPresetFilled({ id: preset.id, date: presetDate });
+            setPresetFilled({ id: preset.id, date: presetDate, removed });
         } catch (err: any) {
             showToast('error', err.message || 'Could not fill in the preset');
         } finally {
@@ -1603,6 +1609,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                             );
                                         })}
                                         {presetFilled && <FieldHint tone="warn">{presetWarning(presetFilled.id, presetCounts, presetFilled.date)}</FieldHint>}
+                                        {presetFilled && presetRemovalNote(presetFilled.removed) && <FieldHint tone="warn">{presetRemovalNote(presetFilled.removed)}</FieldHint>}
                                     </fieldset>
                                 </div>
                                 <SaveButton saving={saving === 'certPolicy'}
@@ -1612,14 +1619,19 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                 <ConfirmModal
                                     isOpen={confirmPolicySave}
                                     title="Save the certificate policy"
-                                    message={presetFilled ? presetWarning(presetFilled.id, presetCounts, presetFilled.date) : ''}
-                                    confirmLabel="Save policy"
                                     tone="warn"
+                                    message={presetFilled ? (
+                                        <div className="space-y-2">
+                                            <p>{presetWarning(presetFilled.id, presetCounts, presetFilled.date)}</p>
+                                            {presetRemovalNote(presetFilled.removed) && <p>{presetRemovalNote(presetFilled.removed)}</p>}
+                                        </div>
+                                    ) : ''}
+                                    confirmLabel="Save policy"
                                     loading={saving === 'certPolicy'}
                                     onConfirm={async () => {
-                                        await saveSection('certificate-policy', config.certPolicy, 'certPolicy');
+                                        const saved = await saveSection('certificate-policy', config.certPolicy, 'certPolicy');
                                         setConfirmPolicySave(false);
-                                        setPresetFilled(null);
+                                        if (saved) setPresetFilled(null);
                                     }}
                                     onCancel={() => setConfirmPolicySave(false)}
                                 />

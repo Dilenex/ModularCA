@@ -33,6 +33,20 @@ public class RetireCaKeyCeremonyParameters
     /// <summary>How many certificates the key issued were still valid and unrevoked when retirement was planned: each is revoked by it.</summary>
     public int StillValid { get; set; }
 
+    /// <summary>
+    /// How many unexpired certificates not revoked for good sat below the child CA certificates
+    /// the retirement revokes when it was planned: what servers that still send a child's earlier
+    /// certificate in their chain hold. Counted again at execution.
+    /// </summary>
+    public int ValidBelow { get; set; }
+
+    /// <summary>
+    /// Whether the initiator acknowledged that the chains through those child CA certificates stop
+    /// validating once they are revoked. A retirement that finds any such certificate at execution
+    /// proceeds only with it.
+    /// </summary>
+    public bool AcknowledgeOldChains { get; set; }
+
     /// <summary>Space that owns the CA, or null for an instance CA. <see cref="Guid.Empty"/> reads as null.</summary>
     public Guid? SpaceId { get => _spaceId; set => _spaceId = value == Guid.Empty ? null : value; }
     private Guid? _spaceId;

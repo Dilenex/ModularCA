@@ -174,7 +174,11 @@ public static class JournalCommands
                 json.WriteString("explainedBy", change.Explains.Kind == ExplanationKind.Restore ? "restore" : "changedIncarnation");
                 if (change.Explains.Archive != null) json.WriteString("archive", change.Explains.Archive);
                 if (change.Explains.ArchiveInstanceId != null) json.WriteString("archiveInstanceId", change.Explains.ArchiveInstanceId);
-                if (change.Explains.ArchiveCreatedAt is long created) json.WriteString("archiveCreatedAtUtc", JournalFormat.FromMicros(created).UtcDateTime);
+                if (change.Explains.ArchiveCreatedAt is long created)
+                {
+                    if (JournalFormat.TryFromMicros(created, out var createdAt)) json.WriteString("archiveCreatedAtUtc", createdAt.UtcDateTime);
+                    else json.WriteNumber("archiveCreatedAtMicros", created);
+                }
                 if (change.Explains.OldIncarnation != null) json.WriteString("oldIncarnation", JournalHead.Hex(change.Explains.OldIncarnation));
                 if (change.Explains.NewIncarnation != null) json.WriteString("newIncarnation", JournalHead.Hex(change.Explains.NewIncarnation));
                 json.WriteEndObject();

@@ -152,21 +152,6 @@ export type StepUpOp = (typeof StepUpOps)[keyof typeof StepUpOps];
 export const STEP_UP_OPS_ALL: readonly StepUpOp[] = Object.values(StepUpOps);
 
 /**
- * The subset a client certificate may authorize. Mirrors `StepUpOps.AllowedViaMtls` /
- * `MfaStepUpController.AllowedMtlsStepUpOperations`: MFA enrollment only. Destructive
- * operations require TOTP or WebAuthn even when the caller holds a valid client certificate.
- */
-export const STEP_UP_OPS_VIA_MTLS: readonly StepUpOp[] = [
-    StepUpOps.TotpSetup,
-    StepUpOps.TotpVerifySetup,
-    StepUpOps.TotpRemove,
-    StepUpOps.WebAuthnRegister,
-    StepUpOps.WebAuthnDelete,
-    StepUpOps.MtlsEnroll,
-    StepUpOps.MtlsDelete,
-];
-
-/**
  * Declared in C# but absent from `StepUpOps.All`, so the server refuses to issue a token for
  * them. Present here only so the drift is visible: an entry in this list is a backend bug, and
  * any UI sending one of these strings shows the user an MFA prompt that can never succeed.

@@ -741,6 +741,77 @@ public class PostgresCaRekeyTests
         });
 
     /// <summary>
+    /// A retirement racing a key-compromise revocation of one of the certificates it revokes:
+    /// another writer holds the leaf's row and revokes it for key compromise while the retirement
+    /// runs. The retirement waits for that row, judges it again once the writer commits, and
+    /// leaves it as the writer wrote it (reason and date), revoking the others as superseded; the
+    /// last CRL lists it as a key compromise. Before the row lock it overwrote the compromise
+    /// with superseded.
+    /// </summary>
+    [RequiresEnvironmentFact(PostgresCaFixture.ServerVariable)]
+    public Task A_retirement_racing_a_key_compromise_revocation_keeps_the_compromise_reason_and_date()
+        => PostgresCaFixture.WithDatabaseAsync("modularca_caretire_race", async connection =>
+        {
+            await using var h = await SeedAsync(connection, "retire-race-ca");
+            var oldHead = h.ChildCertificateId;
+            var raced = h.Child.Issue(BigInteger.ValueOf(4001), "CN=old-raced");
+            var other = h.Child.Issue(BigInteger.ValueOf(4002), "CN=old-other");
+            var racedId = await StoreLeafAsync(connection, raced, oldHead);
+            var otherId = await StoreLeafAsync(connection, other, oldHead);
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                var plan = await h.Rekey(db).PlanAsync(h.ChildCaId, "ECDSA", 384, 3, DateTime.UtcNow);
+                await h.Rekey(db).StageAsync(h.ChildCaId, plan.ToParameters(false, null), null, "tester");
+            }
+            await using (var db = PostgresCaFixture.Open(connection))
+                await h.Rekey(db).ActivateAsync(h.ChildCaId, "tester");
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                var plan = await h.Rekey(db).PlanRetirementAsync(h.ChildCaId, 1, DateTime.UtcNow);
+                Assert.Contains(plan.StillValid, c => c.CertificateId == racedId);
+                Assert.Empty(plan.Blocking);
+            }
+
+            // The writer holds the row and revokes it for key compromise, not yet committed.
+            var compromisedAt = DateTime.UtcNow.AddMinutes(-3);
+            await using var writer = PostgresCaFixture.Open(connection);
+            await using var transaction = await writer.Database.BeginTransactionAsync();
+            var row = await writer.Certificates
+                .FromSqlRaw("""SELECT * FROM "Certificates" WHERE "CertificateId" = {0} FOR UPDATE""", racedId)
+                .SingleAsync();
+            row.Revoked = true;
+            row.RevocationReason = "KeyCompromise";
+            row.RevocationDate = compromisedAt;
+            await writer.SaveChangesAsync();
+
+            var retiring = Task.Run(async () =>
+            {
+                await using var db = PostgresCaFixture.Open(connection);
+                return await h.Rekey(db).RetireKeyAsync(h.ChildCaId, 1, null, "tester");
+            });
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            Assert.False(retiring.IsCompleted, "The retirement revoked the leaf without waiting for the row the other writer holds.");
+            await transaction.CommitAsync();
+
+            var retired = await retiring;
+            Assert.Equal(CaKeyGenerationEntity.StateRetired, retired.Generation.State);
+            // The other leaf and the CA's own earlier certificate; the raced leaf was not revoked again.
+            Assert.Equal(2, retired.Revoked);
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                var stored = await db.Certificates.AsNoTracking().SingleAsync(c => c.CertificateId == racedId);
+                Assert.Equal((true, "KeyCompromise"), (stored.Revoked, stored.RevocationReason));
+                Assert.Equal(compromisedAt, stored.RevocationDate!.Value, TimeSpan.FromMilliseconds(1));
+                Assert.Equal("Superseded", (await db.Certificates.AsNoTracking().SingleAsync(c => c.CertificateId == otherId)).RevocationReason);
+                var crl = new X509CrlParser().ReadCrl((await h.Crls(db).GetLatestCrlRawAsync(oldHead))!.Der);
+                var entry = crl.GetRevokedCertificate(raced.SerialNumber);
+                Assert.NotNull(entry);
+                Assert.Equal(1, Org.BouncyCastle.Asn1.DerEnumerated.GetInstance(
+                    Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(entry!.GetExtensionValue(X509Extensions.ReasonCode).GetOctets())).IntValueExact);
+            }
+        });
+
+    /// <summary>
     /// The database holds a CA to one active key and one re-key in progress: a second pending or
     /// staged generation, and a second active one, are refused by the filtered unique indexes; and
     /// of two re-keys begun at once, one is staged and the other is refused with nothing left behind.

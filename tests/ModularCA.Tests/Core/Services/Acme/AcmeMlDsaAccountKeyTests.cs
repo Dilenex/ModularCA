@@ -190,6 +190,7 @@ public sealed class AcmeMlDsaAccountKeyTests : IDisposable
         public Task<bool> TryRecordNewOrderAsync(Guid accountId) => Task.FromResult(true);
         public Task<bool> TryRecordFinalizeAsync(Guid accountId) => Task.FromResult(true);
         public Task<bool> TryRecordFailedValidationAsync(Guid accountId) => Task.FromResult(true);
+        public Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
     }
 
     private static SystemConfig Config()

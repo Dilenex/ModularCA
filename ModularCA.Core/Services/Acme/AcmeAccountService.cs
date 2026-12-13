@@ -129,6 +129,13 @@ public class AcmeAccountService(ModularCADbContext db) : IAcmeAccountService
         return MapToDto(entity);
     }
 
+    /// <summary>
+    /// Replaces the key of account <paramref name="accountId"/> (RFC 8555 §7.3.5). A key that
+    /// already belongs to another account is refused with
+    /// <see cref="AcmeAccountKeyConflictException"/> naming that account, whether the check finds
+    /// it or the unique index on the thumbprint refuses the write because another request took
+    /// the key in between; the account then keeps its key.
+    /// </summary>
     public async Task KeyChangeAsync(Guid accountId, string newJwkJson, string newThumbprint)
     {
         var entity = await _db.AcmeAccounts.FindAsync(accountId)
@@ -137,18 +144,32 @@ public class AcmeAccountService(ModularCADbContext db) : IAcmeAccountService
         if (entity.Status != nameof(AcmeAccountStatus.Valid))
             throw new InvalidOperationException("Account is not active.");
 
-        // Ensure the new thumbprint isn't already in use
-        var existing = await _db.AcmeAccounts
-            .Where(a => a.JwkThumbprint == newThumbprint)
-            .FirstOrDefaultAsync();
-
-        if (existing != null)
-            throw new InvalidOperationException("New key is already associated with another account.");
+        if (await HolderOfKeyAsync(newThumbprint, accountId) is Guid holder)
+            throw new AcmeAccountKeyConflictException(holder);
 
         entity.JwkJson = newJwkJson;
         entity.JwkThumbprint = newThumbprint;
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            var entry = _db.Entry(entity);
+            entry.CurrentValues.SetValues(entry.OriginalValues);
+            entry.State = EntityState.Unchanged;
+            if (await HolderOfKeyAsync(newThumbprint, accountId) is Guid racer)
+                throw new AcmeAccountKeyConflictException(racer);
+            throw;
+        }
     }
+
+    /// <summary>The account other than <paramref name="exceptAccountId"/> whose key has <paramref name="thumbprint"/>, read from the database.</summary>
+    private Task<Guid?> HolderOfKeyAsync(string thumbprint, Guid exceptAccountId) =>
+        _db.AcmeAccounts.AsNoTracking()
+            .Where(a => a.JwkThumbprint == thumbprint && a.Id != exceptAccountId)
+            .Select(a => (Guid?)a.Id)
+            .FirstOrDefaultAsync();
 
     private static AcmeAccountDto MapToDto(AcmeAccountEntity entity) => new()
     {
@@ -158,4 +179,16 @@ public class AcmeAccountService(ModularCADbContext db) : IAcmeAccountService
         TermsOfServiceAgreed = entity.TermsOfServiceAgreed,
         CreatedAt = entity.CreatedAt
     };
+}
+
+/// <summary>
+/// A key rollover refused because the new key already belongs to another account. RFC 8555 §7.3.5
+/// answers it 409 (Conflict) with the URL of that account in the <c>Location</c> header.
+/// </summary>
+/// <param name="existingAccountId">The account the key belongs to.</param>
+public sealed class AcmeAccountKeyConflictException(Guid existingAccountId)
+    : InvalidOperationException("New key is already associated with another account.")
+{
+    /// <summary>The account the key belongs to.</summary>
+    public Guid ExistingAccountId { get; } = existingAccountId;
 }

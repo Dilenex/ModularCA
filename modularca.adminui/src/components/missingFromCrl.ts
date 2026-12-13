@@ -119,6 +119,43 @@ export function revokeAllBody(answer: MissingFromCrl, note: string): RevokeAllMi
     };
 }
 
+/** What the panel says after recording serials: the sentence of what was done, and the signer journal's refusal when there was one. */
+export interface RecordedOutcome {
+    done: string;
+    /** The server's sentence when the signer's journal did not record a set: those serials and the ones after them were not recorded. */
+    refusal: string | null;
+}
+
+/**
+ * The outcome of `revoked-serials/bulk` (`all` false) or of `missing-from-crl/revoke-all`
+ * (`all` true). Other refusals are told by the first one's reason; a refusal of the signer's
+ * journal (`journalRefusal`) is told apart, since it stopped the request and a retry later can
+ * record the rest.
+ */
+export function recordedOutcome(res: unknown, all: boolean): RecordedOutcome {
+    const answer = (res && typeof res === 'object' ? res : {}) as {
+        recorded?: unknown; refused?: unknown; refusedCount?: unknown; crlNumber?: unknown; journalRefusal?: unknown;
+    };
+    const recorded = all
+        ? (typeof answer.recorded === 'number' ? answer.recorded : 0)
+        : (Array.isArray(answer.recorded) ? answer.recorded.length : 0);
+    const refusedList = Array.isArray(answer.refused) ? answer.refused as { reason?: unknown; journalRefused?: unknown }[] : [];
+    const refused = all ? (typeof answer.refusedCount === 'number' ? answer.refusedCount : refusedList.length) : refusedList.length;
+    const refusal = typeof answer.journalRefusal === 'string' && answer.journalRefusal.trim() !== '' ? answer.journalRefusal.trim() : null;
+    const others = refusedList.filter((r) => r?.journalRefused !== true);
+    // Without a journal refusal every refusal is another one; with one, only the listed others are counted (revoke-all lists 200 at most).
+    const otherRefused = refusal ? others.length : refused;
+    const firstOther = others[0]?.reason;
+    const plural = recorded === 1 ? '' : 's';
+    const crl = answer.crlNumber ? ` and listed on CRL ${answer.crlNumber}` : '; the next CRL lists them';
+    const done = `${all && !refusal ? 'All ' : ''}${recorded} serial${plural} recorded as revoked${recorded > 0 ? crl : ''}.`
+        + (otherRefused > 0 ? ` ${otherRefused} could not be recorded: ${typeof firstOther === 'string' ? firstOther : ''}` : '');
+    return {
+        done: done.trimEnd(),
+        refusal: refusal ? `The rest were not recorded. ${refusal}` : null,
+    };
+}
+
 /** The sentence above the list. */
 export function missingSummary(rows: MissingSerialRow[]): string {
     const held = rows.length - recordable(rows).length;

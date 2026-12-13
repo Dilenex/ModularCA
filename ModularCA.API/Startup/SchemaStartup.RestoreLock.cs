@@ -133,11 +133,7 @@ public static partial class SchemaStartup
     public static void ExitWhenRestoreFoundBeside(ServingDatabaseLock servingLock, string holder, Action<int>? exit = null)
     {
         ArgumentNullException.ThrowIfNull(servingLock);
-        exit ??= static code =>
-        {
-            Log.CloseAndFlush();
-            Environment.Exit(code);
-        };
+        exit ??= ExitProcess;
         servingLock.RestoreFoundBeside = () =>
         {
             LockError($"A restore is running on the application database while this {holder} is running. What this process holds in memory "
@@ -145,6 +141,20 @@ public static partial class SchemaStartup
                 + "it starts once the restore has finished.");
             exit(TempFailExitCode);
         };
+    }
+
+    /// <summary>
+    /// Ends a serving process whose memory predates a restore: flushes the log and exits with
+    /// <paramref name="code"/> at once, without the host's graceful stop, so no hosted service
+    /// writes what it holds into the restored database on its way out. Called from a thread of
+    /// its own, never from a request's: by the lock's keeper when a restore is found beside the
+    /// process, and by the restore gate once the console's restore has answered.
+    /// </summary>
+    /// <param name="code"><see cref="TempFailExitCode"/>, or <see cref="AppliedThenFailedExitCode"/> after a restore that failed part way.</param>
+    public static void ExitProcess(int code)
+    {
+        Log.CloseAndFlush();
+        Environment.Exit(code);
     }
 
     /// <summary>The shorter of two waits, never negative.</summary>

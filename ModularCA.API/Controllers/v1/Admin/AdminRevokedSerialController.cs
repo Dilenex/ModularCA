@@ -93,7 +93,9 @@ public class AdminRevokedSerialController(
     /// recorded, and one that is not a serial are answered in <c>refused</c> with the reason and
     /// do not stop the others; 400 for a missing note. The audit record of a refused serial names
     /// it in its stored form (<see cref="CertificateUtil.SerialForAudit"/>), or as typed when it
-    /// is not a serial.
+    /// is not a serial. A serial the signer's journal does not record stops the request: it and
+    /// the serials after it are refused with <c>journalRefused</c> true, <c>journalRefusal</c>
+    /// gives the refusal and <c>journalRefusalCode</c> its code; what was recorded before it stays.
     /// </summary>
     [HttpPost("revoked-serials/bulk")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
@@ -155,12 +157,15 @@ public class AdminRevokedSerialController(
                 $"{recorded.Count} serial(s) recorded as revoked without a certificate by {currentUser.User.Username}",
                 new { CertificateAuthorityId = caId, Count = recorded.Count });
 
+        var journalRefusal = outcomes.FirstOrDefault(o => o.JournalRefused)?.Refusal;
         return Ok(new
         {
             message = $"{recorded.Count} serial(s) recorded as revoked.",
             recorded = recorded.Select(o => new { serialNumber = o.Tombstone!.SerialNumber, reason = o.Tombstone.RevocationReason, listedUntil = o.Tombstone.ListedUntil }),
-            refused = outcomes.Where(o => o.Tombstone == null).Select(o => new { serialNumber = o.SerialNumber, reason = o.Refusal }),
+            refused = outcomes.Where(o => o.Tombstone == null).Select(o => new { serialNumber = o.SerialNumber, reason = o.Refusal, journalRefused = o.JournalRefused }),
             crlNumber,
+            journalRefusal,
+            journalRefusalCode = journalRefusal == null ? null : ModularCA.Shared.Errors.ErrorCodes.RevocationNotJournaled,
         });
     }
 
@@ -191,7 +196,9 @@ public class AdminRevokedSerialController(
     /// Refusals: 409 when no refusal stands or every missing serial has a certificate here;
     /// 409 when the count or the CRL number confirmed is not the current one (the answer says
     /// both); 400 for a missing note. A list of any length is recorded by the server,
-    /// <see cref="RevokedSerialService.SetSize"/> at a time.
+    /// <see cref="RevokedSerialService.SetSize"/> at a time. A set the signer's journal does not
+    /// record is not saved, and it and the sets after it are refused with <c>journalRefused</c>
+    /// true and the refusal in <c>journalRefusal</c>; the sets before it stay recorded.
     /// </para>
     /// <para>
     /// Audited as one act (<see cref="AuditActionType.AllMissingSerialsRevoked"/>), and each
@@ -295,14 +302,17 @@ public class AdminRevokedSerialController(
                 $"All {recorded} serial(s) missing from the CRL recorded as revoked without a certificate by {currentUser.User.Username}",
                 new { CertificateAuthorityId = caId, Count = recorded, All = true });
 
+        var journalRefusal = refused.FirstOrDefault(o => o.JournalRefused)?.Refusal;
         return Ok(new
         {
             message = $"{recorded} serial(s) recorded as revoked.",
             recorded,
-            refused = refused.Take(200).Select(o => new { serialNumber = o.SerialNumber, reason = o.Refusal }),
+            refused = refused.Take(200).Select(o => new { serialNumber = o.SerialNumber, reason = o.Refusal, journalRefused = o.JournalRefused }),
             refusedCount = refused.Count,
             crlNumber,
             auditForm = batched ? "batch" : "individual",
+            journalRefusal,
+            journalRefusalCode = journalRefusal == null ? null : ModularCA.Shared.Errors.ErrorCodes.RevocationNotJournaled,
         });
     }
 

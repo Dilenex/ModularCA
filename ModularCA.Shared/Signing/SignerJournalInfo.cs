@@ -179,7 +179,8 @@ public sealed record SignerJournaledCertificate(
 
 /// <summary>
 /// A CA for which the signer refused the last full CRL it was offered, because the CRL left out
-/// serials that the newest CRL in the journal lists as revoked and nothing excuses. It stands
+/// serials that the newest CRL in the journal lists as revoked, or that a revocation the node
+/// recorded with the signer after that CRL revokes, and nothing excuses. It stands
 /// until the signer signs a full CRL for that CA key, and is forgotten when the signer restarts
 /// (the next CRL the node offers brings it back if it still holds).
 /// </summary>
@@ -187,24 +188,25 @@ public sealed record SignerJournaledCertificate(
 /// <param name="CaKey">SHA-256 of the CA key's SubjectPublicKeyInfo, lower-case hex.</param>
 /// <param name="MissingSerials">How many serials the refused CRL left out.</param>
 /// <param name="RefusedAtUtc">When the signer last refused.</param>
-/// <param name="JournaledCrlNumber">The number of the journaled CRL that lists them.</param>
+/// <param name="JournaledCrlNumber">The number of the newest journaled full CRL of the key; -1 when there is none.</param>
 public sealed record SignerJournalRefusedCrl(Guid? CaId, string CaKey, int MissingSerials, DateTime RefusedAtUtc, long JournaledCrlNumber);
 
 /// <summary>
 /// Every serial a refused CRL left out, for one CA: what the newest full CRL in the signer's
-/// journal lists as revoked, that the CRL the node last offered did not list, and that is not
-/// excused (it was not on hold, and it is not shown to be expired).
+/// journal lists as revoked, or a revocation the node recorded with the signer after that CRL
+/// revokes, that the CRL the node last offered did not list, and that is not excused (it was not
+/// on hold, it is not shown to be expired, and the database does not hold it as revoked).
 /// </summary>
 /// <param name="CaId">The CA.</param>
 /// <param name="RefusedAtUtc">When the signer last refused a CRL for it.</param>
-/// <param name="JournaledCrlNumber">The number of the journaled CRL that lists the serials.</param>
+/// <param name="JournaledCrlNumber">The number of the newest journaled full CRL of the key; -1 when there is none.</param>
 /// <param name="Serials">The serials, in ascending order.</param>
 public sealed record SignerJournalMissingRevocations(Guid CaId, DateTime RefusedAtUtc, long JournaledCrlNumber, IReadOnlyList<SignerJournalMissingSerial> Serials);
 
-/// <summary>One serial a refused CRL left out, as the journaled CRL lists it.</summary>
+/// <summary>One serial a refused CRL left out, as the journaled CRL lists it, or as the last revocation recorded for it after that CRL gives it.</summary>
 /// <param name="Serial">The serial: upper-case hex in whole octets, the form the node stores. On the wire to a remote signer it stays in the minimal form (no leading zero), as in 0.4.5, and is brought to this form where it is read.</param>
-/// <param name="Reason">The RFC 5280 reason code the journaled CRL gives; 0 when it gives none.</param>
-/// <param name="RevokedAtUtc">The revocation date the journaled CRL gives.</param>
+/// <param name="Reason">The RFC 5280 reason code the journaled CRL or the recorded revocation gives (6 for a hold); 0 when it gives none.</param>
+/// <param name="RevokedAtUtc">The revocation date the journaled CRL or the recorded revocation gives.</param>
 public sealed record SignerJournalMissingSerial(string Serial, int Reason, DateTime RevokedAtUtc);
 
 /// <summary>

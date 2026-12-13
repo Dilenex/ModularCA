@@ -42,17 +42,23 @@ public static class HubLocalConnection
     /// <param name="modes">The mode's state file.</param>
     /// <param name="config">The configuration in memory.</param>
     /// <param name="persistence">Saves the configuration in memory to the settings store.</param>
+    /// <param name="restoreGate">
+    /// The node's restore gate: while a restore started from the console runs, or after it changed
+    /// the instance, every operation but <c>health.read</c> and <c>mode.read</c> is refused, and a
+    /// restore that begins waits for the operations already running.
+    /// </param>
     public static async Task<WebApplication> StartAsync(
-        WebApplication node, string socketPath, InstanceModeStore modes, SystemConfig config, SettingsPersistence persistence)
+        WebApplication node, string socketPath, InstanceModeStore modes, SystemConfig config, SettingsPersistence persistence,
+        ModularCA.Core.Services.NodeRestoreGate restoreGate)
     {
         var options = new HubLocalHostOptions(
             Path.GetFullPath(socketPath.Trim()),
             HubLocalHostOptions.ParseSocketMode(Environment.GetEnvironmentVariable(HubLocalHostOptions.SocketModeVariable)),
             Path.Combine(Path.GetDirectoryName(Path.GetFullPath(socketPath.Trim())) ?? AppContext.BaseDirectory, HubRequestLedger.FileName));
 
-        var operations = new NodeHubOperations(
+        var nodeOperations = new NodeHubOperations(
             modes, config, node.Services.GetRequiredService<IServiceScopeFactory>(),
-            cancellationToken => ReadHealthAsync(node.Services, cancellationToken),
+            cancellationToken => ReadHealthAsync(node.Services, restoreGate, cancellationToken),
             cancellationToken => CreateBackupAsync(node.Services, config),
             (store, actor, reason, cancellationToken) => persistence.SaveAsync(store, actor, reason, cancellationToken),
             InstanceVersion())
@@ -63,6 +69,7 @@ public static class HubLocalConnection
             // The system key's hash, as the keystore pin holds it: the anchor of the signer's journal.
             SystemKey = cancellationToken => ReadSystemKeyAsync(node.Services, cancellationToken),
         };
+        var operations = new RestoreGatedOperations(nodeOperations, restoreGate);
 
         var host = HubLocalHost.Build(options, operations, builder => builder.Host.UseSerilog());
         await HubLocalHost.StartAsync(host, options);
@@ -91,10 +98,14 @@ public static class HubLocalConnection
         return host;
     }
 
-    /// <summary>The node's readiness as <c>/health/ready</c> reports it: the status and every check's data.</summary>
-    private static async Task<HubHealthReport> ReadHealthAsync(IServiceProvider services, CancellationToken cancellationToken)
+    /// <summary>
+    /// The node's readiness as <c>/health/ready</c> reports it: the status and every check's data,
+    /// the restore lock's alone while a restore started here runs or has changed the instance.
+    /// </summary>
+    private static async Task<HubHealthReport> ReadHealthAsync(IServiceProvider services, ModularCA.Core.Services.NodeRestoreGate restoreGate, CancellationToken cancellationToken)
     {
-        var report = await services.GetRequiredService<HealthCheckService>().CheckHealthAsync(cancellationToken);
+        var report = await services.GetRequiredService<HealthCheckService>().CheckHealthAsync(
+            ModularCA.API.HealthChecks.RestoreLockHealthCheck.ChecksToRun(restoreGate), cancellationToken);
         var checks = new Dictionary<string, object>(StringComparer.Ordinal);
         foreach (var entry in report.Entries)
             foreach (var (key, value) in entry.Value.Data)
@@ -170,5 +181,69 @@ public static class HubLocalConnection
         var informational = typeof(HubLocalConnection).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
         var plus = informational.IndexOf('+');
         return plus < 0 ? informational : informational[..plus];
+    }
+
+    /// <summary>
+    /// The node's operations for the hub behind its restore gate. <c>health.read</c> and
+    /// <c>mode.read</c> pass; every other operation, and the audit record of each request, holds a
+    /// ticket of the gate while it runs, so a restore that begins waits for it, and is refused
+    /// with an error while a restore started from the console runs or has changed the instance.
+    /// The hub sees the refusal as the operation's failure (500) and reads why in
+    /// <c>health.read</c>: <c>checks.restoreLock.status</c> is <c>restoring</c> or <c>restart_needed</c>.
+    /// </summary>
+    private sealed class RestoreGatedOperations(IHubLocalOperations inner, ModularCA.Core.Services.NodeRestoreGate gate) : IHubLocalOperations
+    {
+        /// <inheritdoc />
+        public byte[]? AffiliationTokenHash => inner.AffiliationTokenHash;
+
+        /// <inheritdoc />
+        public string InstanceVersion => inner.InstanceVersion;
+
+        /// <inheritdoc />
+        public Task<string?> ReadInstanceIdAsync(CancellationToken cancellationToken) => GatedAsync(() => inner.ReadInstanceIdAsync(cancellationToken));
+
+        /// <inheritdoc />
+        public Task<string?> ReadSystemKeyAsync(CancellationToken cancellationToken) => GatedAsync(() => inner.ReadSystemKeyAsync(cancellationToken));
+
+        /// <inheritdoc />
+        public Task<HubHealthReport> ReadHealthAsync(CancellationToken cancellationToken) => inner.ReadHealthAsync(cancellationToken);
+
+        /// <inheritdoc />
+        public Task<HubMode> ReadModeAsync(CancellationToken cancellationToken) => inner.ReadModeAsync(cancellationToken);
+
+        /// <inheritdoc />
+        public Task<HubMode> SetModeAsync(string mode, string? reason, string? operatorName, CancellationToken cancellationToken)
+            => GatedAsync(() => inner.SetModeAsync(mode, reason, operatorName, cancellationToken));
+
+        /// <inheritdoc />
+        public Task<HubBackupResult> CreateBackupAsync(string? operatorName, CancellationToken cancellationToken)
+            => GatedAsync(() => inner.CreateBackupAsync(operatorName, cancellationToken));
+
+        /// <inheritdoc />
+        public Task ReplaceAffiliationTokenAsync(byte[] newTokenSha256, string? operatorName, CancellationToken cancellationToken)
+            => GatedAsync(async () => { await inner.ReplaceAffiliationTokenAsync(newTokenSha256, operatorName, cancellationToken); return true; });
+
+        /// <inheritdoc />
+        public Task<HubInventory> ReadInventoryAsync(CancellationToken cancellationToken) => GatedAsync(() => inner.ReadInventoryAsync(cancellationToken));
+
+        /// <inheritdoc />
+        public Task<HubPruneBackupsResult> PruneBackupsAsync(int? keep, int? maxAgeDays, string? operatorName, CancellationToken cancellationToken)
+            => GatedAsync(() => inner.PruneBackupsAsync(keep, maxAgeDays, operatorName, cancellationToken));
+
+        /// <inheritdoc />
+        /// <remarks>
+        /// Not written while the gate is closed: the record goes to a database the restore holds,
+        /// and the answer would wait for the restore. The host logs the record it could not write.
+        /// </remarks>
+        public Task AuditAsync(HubRequestRecord record, CancellationToken cancellationToken)
+            => GatedAsync(async () => { await inner.AuditAsync(record, cancellationToken); return true; });
+
+        /// <summary>Runs <paramref name="operation"/> holding a ticket of the gate; throws when the gate is closed.</summary>
+        private async Task<T> GatedAsync<T>(Func<Task<T>> operation)
+        {
+            using var ticket = gate.TryEnterWork() ?? throw new InvalidOperationException(
+                "A restore started from this node's console is running, or has changed this instance and the node is restarting. Try again once the node answers.");
+            return await operation();
+        }
     }
 }

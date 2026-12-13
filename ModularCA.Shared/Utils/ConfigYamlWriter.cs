@@ -18,10 +18,12 @@ namespace ModularCA.Shared.Utils;
 /// on purpose. <c>db.yaml</c> is their only home.
 /// </para>
 /// <para>
-/// An existing file is rewritten in place, so it keeps its owner, group and mode. On a split
-/// install <c>config.yaml</c> is <c>0640</c> with the signer's group; a temporary file renamed
-/// over it would come out owned by the node's own group, and the node cannot give it the
-/// signer's group back, so the signer could no longer read its settings.
+/// The file is written through <see cref="DurableFile.WriteKeepingAccess"/>: a temporary file
+/// with the existing file's owner, group and mode is flushed to the disk and renamed over it, so
+/// a crash leaves the old settings or the new ones, never a truncated file. On a split install
+/// from before 0.4.0 <c>config.yaml</c> is <c>0640</c> with the signer's group, which the node
+/// cannot give a new file; there the file is rewritten in place and flushed, as before, so the
+/// signer can still read its settings.
 /// </para>
 /// </remarks>
 public static class ConfigYamlWriter
@@ -155,28 +157,18 @@ public static class ConfigYamlWriter
         WriteKeepingAccess(path, Serialize(config, withoutPaths));
 
     /// <summary>
-    /// Writes <paramref name="contents"/> to <paramref name="path"/>. An existing file is
-    /// truncated and rewritten in place, keeping its owner, group, mode and (on Windows) ACL; a
-    /// file that does not exist yet is created owner-only.
+    /// Writes <paramref name="contents"/> to <paramref name="path"/>, UTF-8 without a byte order
+    /// mark, through <see cref="DurableFile.WriteKeepingAccess"/>: an existing file is replaced by
+    /// a flushed temporary file renamed over it, keeping its owner, group, mode and (on Windows)
+    /// ACL, or rewritten in place where that access cannot be kept; a file that does not exist
+    /// yet is created owner-only.
     /// </summary>
     /// <param name="path">The file to write.</param>
     /// <param name="contents">The new contents.</param>
     public static void WriteKeepingAccess(string path, string contents)
     {
         ArgumentNullException.ThrowIfNull(contents);
-        if (File.Exists(path))
-        {
-            File.WriteAllText(path, contents);
-            return;
-        }
-
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-        if (!OperatingSystem.IsWindows())
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        using (var stream = new FileStream(path, options))
-        using (var writer = new StreamWriter(stream))
-            writer.Write(contents);
-        FileSecurityUtil.SetOwnerOnly(path);
+        DurableFile.WriteKeepingAccess(path, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(contents));
     }
 
     /// <summary>

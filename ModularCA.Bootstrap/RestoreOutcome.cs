@@ -6,19 +6,26 @@ namespace ModularCA.Bootstrap;
 /// <c>--upgrade-check</c> use, with the same meanings (<c>SchemaStartup.ExitCode</c>,
 /// <c>AppliedThenFailedExitCode</c> and <c>TempFailExitCode</c> in ModularCA.API), so an
 /// orchestrator reads one convention: 3 promises that nothing was changed, 4 says something was,
-/// 75 asks for the same command again.
+/// 75 asks for the same command again. 6 is the restore's own: everything was applied but the
+/// restore marker, which one more command queues before the node starts.
 /// </summary>
 /// <remarks>
 /// "Changed" means the application database, the audit database, the keystores or the config
 /// directory. Two things a refused restore may leave behind are not counted, because neither is
 /// state the instance runs from: the pre-restore snapshot in the backup directory
-/// (<c>pre-restore-&lt;timestamp&gt;.zip</c>), and the records of the attempt (the signer's audit
+/// (<c>pre-restore-&lt;timestamp&gt;.enc</c>), and the records of the attempt (the signer's audit
 /// rows for the export of the live keystores, the signer's journal entry, the log).
 /// </remarks>
 public static class RestoreExit
 {
     /// <summary>The restore completed, or the manifest was printed.</summary>
     public const int Done = 0;
+
+    /// <summary>
+    /// Every step of the restore was applied, but the restore marker for the signer's journal
+    /// could not be queued. The node must not start until it is: <c>--queue-restore-marker</c>.
+    /// </summary>
+    public const int AppliedMarkerNotQueued = 6;
 
     /// <summary>
     /// Refused, and nothing was changed: bad arguments, an archive that cannot be read or opened
@@ -49,6 +56,13 @@ public static class RestoreExit
 
     /// <summary>What the last line starts with on <see cref="Unreachable"/>.</summary>
     public const string UnreachableMarker = "RESTORE: UNREACHABLE";
+
+    /// <summary>
+    /// What the last line starts with on <see cref="AppliedMarkerNotQueued"/>. It does not start
+    /// with <see cref="DoneMarker"/>, so a runner that matches that prefix does not take it for a
+    /// clean restore.
+    /// </summary>
+    public const string AppliedMarkerNotQueuedMarker = "RESTORE: APPLIED, MARKER NOT QUEUED";
 }
 
 /// <summary>How a restore ended: its exit status and the one line that says which it was.</summary>
@@ -65,6 +79,31 @@ public sealed record RestoreResult(int ExitCode, string Verdict)
     /// status is <see cref="RestoreExit.Refused"/> and nothing was changed.
     /// </summary>
     public bool DatabaseInUse { get; init; }
+
+    /// <summary>
+    /// The pre-restore snapshot the restore wrote, or null when it wrote none (it was refused
+    /// before the snapshot, or the snapshot failed).
+    /// </summary>
+    public string? SnapshotPath { get; init; }
+
+    /// <summary>
+    /// The keys and keystores this host holds and the archive does not, each in a sentence, when
+    /// the restore was refused because it would set them aside and that was not accepted
+    /// (<see cref="RestoreOptions.AcceptKeysSetAside"/>); null otherwise.
+    /// </summary>
+    public IReadOnlyList<string>? KeysSetAside { get; init; }
+
+    /// <summary>
+    /// Every step was applied, and the restore marker for the signer's journal could not be
+    /// queued (<see cref="RestoreExit.AppliedMarkerNotQueued"/>).
+    /// </summary>
+    /// <param name="auditKept">Whether this host's audit database was kept.</param>
+    /// <param name="reason">Why the marker could not be queued.</param>
+    /// <param name="requeue">The command line that queues it.</param>
+    public static RestoreResult AppliedMarkerNotQueued(bool auditKept, string reason, string requeue) => new(RestoreExit.AppliedMarkerNotQueued,
+        $"{RestoreExit.AppliedMarkerNotQueuedMarker} (the audit database was {(auditKept ? "kept" : "replaced with the archive's")}; "
+        + $"the restore marker for the signer's journal could not be queued: {OneLine(reason)}). "
+        + $"Everything else was restored. Before starting the node, run: {requeue}");
 
     /// <summary>The restore completed.</summary>
     /// <param name="auditKept">Whether this host's audit database was kept.</param>
@@ -100,7 +139,7 @@ public sealed record RestoreResult(int ExitCode, string Verdict)
         $"{RestoreExit.FailedAfterChangesMarker} ({OneLine(reason)}). This instance is part restored: put back the copy taken before the restore, or fix the cause and restore again, before starting the node.");
 
     /// <summary>A reason as it goes into a verdict: on one line, without the brackets that close it, held to a length.</summary>
-    private static string OneLine(string reason)
+    internal static string OneLine(string reason)
     {
         var flat = string.Join(' ', (reason ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).TrimEnd('.');
         return flat.Length <= 300 ? flat : flat[..300] + "...";
@@ -134,4 +173,23 @@ public sealed record RestoreOptions
     /// another node, or another restore, uses the database.
     /// </summary>
     public ModularCA.Database.IRestoreExclusion? Exclusion { get; init; }
+
+    /// <summary>
+    /// Whether a plain, unencrypted ZIP is restored (<c>--allow-unencrypted-archive</c>, command
+    /// line only). False, the default, refuses one before anything is read from it.
+    /// </summary>
+    public bool AllowUnencryptedArchive { get; init; }
+
+    /// <summary>
+    /// Whether the restore may set aside keys this host holds that the archive does not
+    /// (<c>--accept-keys-set-aside</c>). Without it a restore that would set any aside is refused
+    /// unless <see cref="Interactive"/> lets the operator see them and confirm.
+    /// </summary>
+    public bool AcceptKeysSetAside { get; init; }
+
+    /// <summary>
+    /// Whether the pre-restore snapshot leaves out the databases (<c>--snapshot-without-database</c>,
+    /// command line only). The snapshot then cannot be restored to go back, and the last line says so.
+    /// </summary>
+    public bool SnapshotWithoutDatabase { get; init; }
 }

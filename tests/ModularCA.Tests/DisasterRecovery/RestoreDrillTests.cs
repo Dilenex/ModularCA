@@ -177,8 +177,20 @@ public abstract class RestoreDrillTests(ITestOutputHelper output)
             File.Copy(Path.Combine(kit, "keystore.yaml"), Path.Combine(restored.ConfigDirectory, "keystore.yaml"), overwrite: true);
 
             // The new host's audit database is empty, so it takes the archive's audit trail. Nobody
-            // is at the terminal: --unattended, standard input closed, and nothing is asked.
-            var restore = await restored.RunAsync("restore", ["--restore", archiveOnNewHost, "--restore-audit", "--unattended"]);
+            // is at the terminal: --unattended, standard input closed, and nothing is asked. A
+            // fresh install made CAs of its own, which the restore sets aside: unattended, that is
+            // refused with nothing changed until --accept-keys-set-aside says it is meant.
+            if (newHost == NewHost.FreshInstall)
+            {
+                var setAside = await restored.ExecuteAsync("restore that would set the new host's keys aside",
+                    ["--restore", archiveOnNewHost, "--restore-audit", "--unattended"]);
+                Assert.True(setAside.ExitCode == RestoreExit.Refused, setAside.Text);
+                Assert.Contains(BackupRestore.AcceptKeysSetAsideFlag, setAside.LastLine);
+                Assert.EndsWith("Nothing was changed.", setAside.LastLine);
+                Assert.Contains(setAside.Stdout, l => l.Contains("SETS ASIDE"));
+                Assert.Empty(Directory.GetFiles(Path.Combine(restored.Directory, "backups"), "pre-restore-*"));
+            }
+            var restore = await restored.RunAsync("restore", ["--restore", archiveOnNewHost, "--restore-audit", "--unattended", BackupRestore.AcceptKeysSetAsideFlag]);
 
             var newDbYaml = restored.Databases();
             Assert.Equal(certificates, await CountAsync(newDbYaml.App, "SELECT count(*) FROM \"Certificates\""));
@@ -327,7 +339,7 @@ public abstract class RestoreDrillTests(ITestOutputHelper output)
         long certificates;
         var db = host.Databases();
         var backups = Path.Combine(host.Directory, "backups");
-        var snapshots = Directory.GetFiles(backups, "pre-restore-*.zip").Length;
+        var snapshots = Directory.GetFiles(backups, "pre-restore-*").Length;
         // What a restore replaces on the host: the settings files and the keystores.
         var config = Directory.GetFiles(host.ConfigDirectory, "*.yaml")
             .Concat(Directory.GetFiles(Path.Combine(host.Directory, "keystores"), "*.keystore"))
@@ -346,7 +358,7 @@ public abstract class RestoreDrillTests(ITestOutputHelper output)
         Assert.EndsWith("Nothing was changed.", refused.LastLine);
         // Nothing was changed, and nothing was even staged: no snapshot, the database and the
         // files as they were, the node serving, and its lock never disturbed.
-        Assert.Equal(snapshots, Directory.GetFiles(backups, "pre-restore-*.zip").Length);
+        Assert.Equal(snapshots, Directory.GetFiles(backups, "pre-restore-*").Length);
         Assert.Equal(1, await CountAsync(db.App, $"SELECT count(*) FROM \"FeatureFlags\" WHERE \"Description\" = '{marker}'"));
         Assert.Equal(certificates, await CountAsync(db.App, "SELECT count(*) FROM \"Certificates\""));
         Assert.All(config, f => Assert.Equal(f.Value, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f.Key)))));

@@ -81,6 +81,16 @@ public class AcmeEndpointScopeTests
         public Task<bool> TryRecordNewOrderAsync(Guid accountId) => Task.FromResult(true);
         public Task<bool> TryRecordFinalizeAsync(Guid accountId) => Task.FromResult(true);
         public Task<bool> TryRecordFailedValidationAsync(Guid accountId) => Task.FromResult(true);
+        public Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
+    }
+
+    /// <summary>A rate limiter whose failed-validation budget is spent for the next 30 minutes.</summary>
+    private sealed class FailedValidationsSpent : IAcmeAccountRateLimiter
+    {
+        public Task<bool> TryRecordNewOrderAsync(Guid accountId) => Task.FromResult(true);
+        public Task<bool> TryRecordFinalizeAsync(Guid accountId) => Task.FromResult(true);
+        public Task<bool> TryRecordFailedValidationAsync(Guid accountId) => Task.FromResult(false);
+        public Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(TimeSpan.FromMinutes(30));
     }
 
     /// <summary>An order service whose finalize succeeds without issuing, for the finalize audit rows.</summary>
@@ -121,6 +131,8 @@ public class AcmeEndpointScopeTests
         public required CertificateAuthorityEntity Open { get; init; }
         public required CertificateAuthorityEntity Strict { get; init; }
         public Recorder Audit { get; } = new();
+        /// <summary>The request the last <see cref="InvokeAsync"/> ran, for its response headers.</summary>
+        public HttpContext? LastHttp { get; set; }
     }
 
     /// <summary>
@@ -196,6 +208,7 @@ public class AcmeEndpointScopeTests
         var type = ApiAssembly.TypeNamed($"ModularCA.API.Controllers.v1.Acme.{controller}");
         var instance = ActivatorUtilities.CreateInstance(services, type);
         var http = new DefaultHttpContext { RequestServices = services };
+        w.LastHttp = http;
         http.Items["AcmeJws"] = jws;
         http.Items[(string)ApiAssembly.TypeNamed("ModularCA.API.Filters.AcmeJwsActionFilter").GetField("AddressedCaItem")!.GetValue(null)!] = ca;
         type.GetProperty("ControllerContext")!.SetValue(instance, new ControllerContext { HttpContext = http });
@@ -645,5 +658,184 @@ public class AcmeEndpointScopeTests
 
         var row = Assert.Single(w.Audit.Rows);
         Assert.Equal(("strict", w.Strict.Id, w.Strict.SpaceId), (row.CaLabel, row.CaId, row.SpaceId));
+    }
+
+    private static AcmeJwsPayload OrderJws(Guid accountId, IEnumerable<string> names) => new()
+    {
+        AccountId = accountId,
+        Payload = JsonSerializer.Serialize(new { identifiers = names.Select(n => new { type = "dns", value = n }).ToArray() }),
+    };
+
+    private static async Task<AcmeAccountEntity> AccountAtAsync(World w, CertificateAuthorityEntity ca)
+    {
+        var (jwk, thumb) = NewKey();
+        var account = new AcmeAccountEntity { JwkJson = jwk, JwkThumbprint = thumb, CertificateAuthorityId = ca.Id };
+        w.Db.AcmeAccounts.Add(account);
+        await w.Db.SaveChangesAsync();
+        return account;
+    }
+
+    /// <summary>
+    /// The finding: an order took any number of identifiers, each one an authorization with its
+    /// challenges and, at validation, outbound fetches. More than 100 distinct ones are refused
+    /// with malformed, a fault of the request as a whole, and nothing is written.
+    /// </summary>
+    [Fact]
+    public async Task New_order_of_more_than_the_identifier_cap_is_refused_malformed()
+    {
+        var w = Seed();
+        var account = await AccountAtAsync(w, w.Open);
+
+        var result = await InvokeAsync(w, "AcmeOrderController", "NewOrder",
+            OrderJws(account.Id, Enumerable.Range(0, AcmeOrderService.MaxIdentifiersPerOrder + 1).Select(i => $"host-{i}.example.com")), w.Open);
+
+        Assert.Equal(400, StatusOf(result));
+        var problem = Assert.IsType<AcmeErrorResponse>(Assert.IsType<ObjectResult>(result).Value);
+        Assert.Equal("urn:ietf:params:acme:error:malformed", problem.Type);
+        Assert.Contains("at most 100", problem.Detail);
+        Assert.Empty(await w.Db.AcmeOrders.ToListAsync());
+        Assert.Empty(await w.Db.AcmeAuthorizations.ToListAsync());
+    }
+
+    /// <summary>The cap counts distinct names: 100 of them with repeats in another case or with the root dot is an order of 100.</summary>
+    [Fact]
+    public async Task New_order_at_the_identifier_cap_with_repeats_is_accepted()
+    {
+        var w = Seed();
+        var account = await AccountAtAsync(w, w.Open);
+        var names = Enumerable.Range(0, AcmeOrderService.MaxIdentifiersPerOrder).Select(i => $"host-{i}.example.com").ToList();
+        names.AddRange(["HOST-0.example.com", "host-1.example.com.", "host-2.example.com"]);
+
+        var result = await InvokeAsync(w, "AcmeOrderController", "NewOrder", OrderJws(account.Id, names), w.Open);
+
+        Assert.Equal(201, StatusOf(result));
+        Assert.Equal(AcmeOrderService.MaxIdentifiersPerOrder, await w.Db.AcmeAuthorizations.CountAsync());
+    }
+
+    /// <summary>The service refuses an oversized order too, for a caller that is not the controller.</summary>
+    [Fact]
+    public async Task The_order_service_refuses_an_order_over_the_identifier_cap()
+    {
+        var w = Seed();
+        var service = new AcmeOrderService(w.Db, w.Audit, null!, null!);
+        var request = new CreateAcmeOrderRequest
+        {
+            Identifiers = Enumerable.Range(0, AcmeOrderService.MaxIdentifiersPerOrder + 1)
+                .Select(i => new AcmeIdentifier { Type = "dns", Value = $"host-{i}.example.com" }).ToList(),
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateAsync(Guid.NewGuid(), request, "https://ca.example", w.Open));
+        Assert.Empty(await w.Db.AcmeOrders.ToListAsync());
+    }
+
+    /// <summary>
+    /// The finding: failed validations were counted and the count read by nothing, so an account
+    /// could have the server fetch from any address as often as it liked. A challenge response
+    /// from an account past its failed-validation budget is answered 429 rateLimited with
+    /// Retry-After, nothing is fetched, and the challenge stays pending.
+    /// </summary>
+    [Fact]
+    public async Task A_challenge_response_past_the_failed_validation_budget_is_rate_limited()
+    {
+        var w = Seed();
+        var account = await AccountAtAsync(w, w.Open);
+        var order = new AcmeOrderEntity { AccountId = account.Id, CaLabel = "open", ExpiresAt = DateTime.UtcNow.AddHours(1) };
+        var authz = new AcmeAuthorizationEntity
+        {
+            OrderId = order.Id, IdentifierType = "dns", IdentifierValue = "device.example.com",
+            Status = "Pending", ExpiresAt = DateTime.UtcNow.AddHours(1),
+        };
+        var challenge = new AcmeChallengeEntity { AuthorizationId = authz.Id, Type = "http-01", Token = "tok", Status = "Pending" };
+        w.Db.AcmeOrders.Add(order);
+        w.Db.AcmeAuthorizations.Add(authz);
+        w.Db.AcmeChallenges.Add(challenge);
+        await w.Db.SaveChangesAsync();
+
+        var limiter = new FailedValidationsSpent();
+        var challenges = new AcmeChallengeService(w.Db, null!, null!, limiter, w.Audit, new SystemConfig());
+        var result = await InvokeAsync(w, "AcmeChallengeController", "RespondToChallenge",
+            new AcmeJwsPayload { AccountId = account.Id, JwkThumbprint = account.JwkThumbprint, Payload = "{}" }, w.Open,
+            services => services.Add(typeof(IAcmeChallengeService), challenges), challenge.Id);
+
+        Assert.Equal(429, StatusOf(result));
+        Assert.Equal("urn:ietf:params:acme:error:rateLimited",
+            Assert.IsType<AcmeErrorResponse>(Assert.IsType<ObjectResult>(result).Value).Type);
+        Assert.Equal("1800", w.LastHttp!.Response.Headers.RetryAfter.ToString());
+        w.Db.ChangeTracker.Clear();
+        var stored = await w.Db.AcmeChallenges.SingleAsync();
+        Assert.Equal("Pending", stored.Status);
+        Assert.Equal(0, stored.AttemptCount);
+    }
+
+    /// <summary>
+    /// An inner key-change JWS signed by <paramref name="newKey"/> whose header carries
+    /// <paramref name="newJwk"/>, rolling <paramref name="account"/> off <paramref name="oldJwk"/>.
+    /// </summary>
+    private static string KeyChangeInner(ECDsa newKey, string newJwk, string oldJwk, Guid account)
+    {
+        var config = new SystemConfig();
+        config.Https.PublicDomain = Domain;
+        var basePublic = config.Https.GetPublicHttpsBaseUrl();
+        var protectedB64 = B64(Encoding.UTF8.GetBytes($$"""{"alg":"ES256","jwk":{{newJwk}},"url":"{{basePublic}}"}"""));
+        var body = B64(Encoding.UTF8.GetBytes($$"""{"account":"{{basePublic}}/api/v1/acme/account/{{account}}","oldKey":{{oldJwk}}}"""));
+        var sig = B64(newKey.SignData(Encoding.ASCII.GetBytes($"{protectedB64}.{body}"), HashAlgorithmName.SHA256));
+        return $$"""{"protected":"{{protectedB64}}","payload":"{{body}}","signature":"{{sig}}"}""";
+    }
+
+    /// <summary>
+    /// The finding: rolling an account onto a key another account holds threw out of the service
+    /// unmapped. RFC 8555 §7.3.5 answers it 409 with the holder's URL in Location, here under the
+    /// holder's own CA; the account keeps its key and the refusal is audited.
+    /// </summary>
+    [Fact]
+    public async Task A_key_change_to_a_key_another_account_holds_is_409_with_that_accounts_url()
+    {
+        var w = Seed();
+        var account = await AccountAtAsync(w, w.Strict);
+        using var takenKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p = takenKey.ExportParameters(false);
+        var takenJwk = $$"""{"crv":"P-256","kty":"EC","x":"{{B64(p.Q.X!)}}","y":"{{B64(p.Q.Y!)}}"}""";
+        var holder = new AcmeAccountEntity
+        {
+            JwkJson = takenJwk, JwkThumbprint = new AcmeJwsService(null!, null!).ComputeThumbprint(takenJwk), CertificateAuthorityId = w.Open.Id,
+        };
+        w.Db.AcmeAccounts.Add(holder);
+        await w.Db.SaveChangesAsync();
+
+        var result = await InvokeAsync(w, "AcmeAccountController", "KeyChange",
+            new AcmeJwsPayload { AccountId = account.Id, Payload = KeyChangeInner(takenKey, takenJwk, account.JwkJson, account.Id) }, w.Strict);
+
+        Assert.Equal(409, StatusOf(result));
+        Assert.Equal("urn:ietf:params:acme:error:malformed",
+            Assert.IsType<AcmeErrorResponse>(Assert.IsType<ObjectResult>(result).Value).Type);
+        var config = new SystemConfig();
+        config.Https.PublicDomain = Domain;
+        Assert.Equal($"{config.Https.GetPublicHttpsBaseUrl()}/acme/open/account/{holder.Id}", w.LastHttp!.Response.Headers.Location.ToString());
+        w.Db.ChangeTracker.Clear();
+        Assert.Equal(account.JwkThumbprint, (await w.Db.AcmeAccounts.SingleAsync(a => a.Id == account.Id)).JwkThumbprint);
+        Assert.Single(w.Audit.Rows, r => r.Operation == "KeyChangeRefused");
+    }
+
+    /// <summary>
+    /// A new key whose coordinate is not canonical base64url (a set trailing bit, decoding to the
+    /// same point) would be a second thumbprint for one key; the rollover is refused badPublicKey.
+    /// </summary>
+    [Fact]
+    public async Task A_key_change_to_a_non_canonical_key_is_refused_bad_public_key()
+    {
+        var w = Seed();
+        var account = await AccountAtAsync(w, w.Strict);
+        using var newKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p = newKey.ExportParameters(false);
+        var jwk = $$"""{"crv":"P-256","kty":"EC","x":"{{AcmeJwsCanonicalFormTests.WithTrailingBitSet(B64(p.Q.X!))}}","y":"{{B64(p.Q.Y!)}}"}""";
+
+        var result = await InvokeAsync(w, "AcmeAccountController", "KeyChange",
+            new AcmeJwsPayload { AccountId = account.Id, Payload = KeyChangeInner(newKey, jwk, account.JwkJson, account.Id) }, w.Strict);
+
+        Assert.Equal(400, StatusOf(result));
+        Assert.Equal("urn:ietf:params:acme:error:badPublicKey",
+            Assert.IsType<AcmeErrorResponse>(Assert.IsType<ObjectResult>(result).Value).Type);
+        w.Db.ChangeTracker.Clear();
+        Assert.Equal(account.JwkThumbprint, (await w.Db.AcmeAccounts.SingleAsync(a => a.Id == account.Id)).JwkThumbprint);
     }
 }

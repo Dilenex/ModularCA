@@ -161,6 +161,9 @@ public sealed class AccountLockedNotificationTests
             return db.Users.AsNoTracking().Single(u => u.Id == UserId);
         }
 
+        /// <summary>The <c>Cookie</c> header the next controller call carries, when set.</summary>
+        public string? Cookies { get; set; }
+
         private async Task<IActionResult> InvokeAsync(string controllerName, string action, params object?[] args)
         {
             using var db = Db();
@@ -181,6 +184,7 @@ public sealed class AccountLockedNotificationTests
             };
             http.Connection.ClientCertificate = Leaf;
             http.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.0.2.7");
+            if (Cookies != null) http.Request.Headers.Cookie = Cookies;
             type.GetProperty("ControllerContext", BindingFlags.Instance | BindingFlags.Public)!
                 .SetValue(controller, new ControllerContext { HttpContext = http });
             var method = type.GetMethods().Single(m => m.Name == action && m.GetParameters().Length == args.Length);
@@ -194,6 +198,26 @@ public sealed class AccountLockedNotificationTests
             });
 
         public Task<IActionResult> CertLoginAsync() => InvokeAsync(AuthControllerName, "CertLogin");
+
+        public Task<IActionResult> LoginRedirectAsync() => InvokeAsync(MtlsControllerName, "LoginRedirect");
+
+        /// <summary>The certificate host's half of a password-then-certificate redirect, with the cookies the prepare step sets.</summary>
+        public async Task<IActionResult> VerifyRedirectAsync()
+        {
+            var token = Guid.NewGuid().ToString("N");
+            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+            Cookies = $"MfaMtlsHandoff={token}; MtlsFlowBinding={Guid.NewGuid():N}";
+            try { return await InvokeAsync(MtlsControllerName, "VerifyRedirect"); }
+            finally { Cookies = null; }
+        }
+
+        /// <summary>Gives the account a verified authenticator app, so a right password leads to the second factor.</summary>
+        public void AddVerifiedTotp()
+        {
+            using var db = Db();
+            db.TotpSecrets.Add(new TotpSecretEntity { UserId = UserId, EncryptedSecretKey = "x", IsVerified = true });
+            db.SaveChanges();
+        }
 
         public Task<IActionResult> LoginAsync(string password) =>
             InvokeAsync(AuthControllerName, "Login", new ModularCA.Auth.Models.LoginRequest { Username = "rita", Password = password });
@@ -227,6 +251,8 @@ public sealed class AccountLockedNotificationTests
                 case "signed-in-change": Assert.False(await SignedInChangeAsync("not-the-password")); break;
                 case "certificate-sign-in": Assert.IsType<UnauthorizedObjectResult>(await CertLoginAsync()); break;
                 case "certificate-second-factor": Assert.IsType<UnauthorizedObjectResult>(await MtlsVerifyAsync()); break;
+                case "certificate-login-redirect": Assert.Contains("error=cert_chain_invalid", Assert.IsType<RedirectResult>(await LoginRedirectAsync()).Url); break;
+                case "certificate-verify-redirect": Assert.Contains("error=cert_chain_invalid", Assert.IsType<RedirectResult>(await VerifyRedirectAsync()).Url); break;
                 case "basic": Assert.Null(await BasicAsync("not-the-password")); break;
                 default: throw new ArgumentOutOfRangeException(nameof(path), path, null);
             }
@@ -309,6 +335,40 @@ public sealed class AccountLockedNotificationTests
             Assert.Single(w.Notifications.Locked).Reason);
     }
 
+    [Theory]
+    [InlineData("certificate-login-redirect")]
+    [InlineData("certificate-verify-redirect")]
+    public async Task A_lockout_at_a_certificate_redirect_notifies(string path)
+    {
+        using var w = new World(lockoutMinutes: 15);
+
+        await w.FailAsync(path);
+        Assert.Equal(1, w.User().FailedLoginAttempts);
+        Assert.Empty(w.Notifications.Locked);
+
+        await w.FailAsync(path);
+        Assert.NotNull(w.User().LockoutEndUtc);
+        Assert.Equal("Temporarily locked for 15 minutes after 2 failed attempts (client certificate) from 192.0.2.7",
+            Assert.Single(w.Notifications.Locked).Reason);
+    }
+
+    /// <summary>
+    /// A right password with a second factor to follow leaves the failed count as it is: clearing
+    /// it there gave every right password a fresh run of second-factor guesses before the lock.
+    /// </summary>
+    [Fact]
+    public async Task A_right_password_with_a_second_factor_to_follow_keeps_the_failed_count()
+    {
+        using var w = new World(lockoutMinutes: 15);
+        w.AddVerifiedTotp();
+        Assert.IsType<UnauthorizedObjectResult>(await w.LoginAsync("not-the-password"));
+
+        var pending = Assert.IsType<OkObjectResult>(await w.LoginAsync(Password));
+
+        Assert.Contains("requiresMfa", System.Text.Json.JsonSerializer.Serialize(pending.Value));
+        Assert.Equal(1, w.User().FailedLoginAttempts);
+    }
+
     [Fact]
     public async Task A_lockout_at_password_sign_in_notifies()
     {
@@ -384,7 +444,8 @@ public sealed class AccountLockedNotificationTests
     public static TheoryData<string, int> PathsAndLockouts()
     {
         var data = new TheoryData<string, int>();
-        foreach (var path in new[] { "sign-in", "change-before-sign-in", "signed-in-change", "certificate-sign-in", "certificate-second-factor", "basic" })
+        foreach (var path in new[] { "sign-in", "change-before-sign-in", "signed-in-change", "certificate-sign-in", "certificate-second-factor",
+                     "certificate-login-redirect", "certificate-verify-redirect", "basic" })
         {
             data.Add(path, 15);
             data.Add(path, 0);

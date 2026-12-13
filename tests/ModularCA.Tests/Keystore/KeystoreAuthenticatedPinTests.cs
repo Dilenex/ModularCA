@@ -199,4 +199,49 @@ public sealed class KeystoreAuthenticatedPinTests
         Assert.Contains(KeyRef.TrustKeystore, missing, StringComparison.Ordinal);
         Assert.DoesNotContain(SignerKeystoreFiles.CertsSecondary, missing, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// A row changed to ask for more scrypt memory than the 1 GiB ceiling (here 2 GiB) fails its
+    /// MAC, and neither the load nor the probe that tells a wrong secondary from an altered row
+    /// runs scrypt with it: the load stops with the loader's refusal at once.
+    /// </summary>
+    [Fact]
+    public void A_row_whose_scrypt_cost_was_raised_past_the_ceiling_is_refused_before_scrypt_runs()
+    {
+        var world = SignerTestWorld.CreateWithKeystoreFiles();
+        AlterRow(world, KeyRef.TrustKeystore, row => { row.ScryptN = 1 << 20; row.ScryptR = 16; });
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var refused = Assert.Throws<InvalidDataException>(() => world.Restart());
+
+        Assert.Contains("scrypt was not run", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("2048 MiB", refused.Message, StringComparison.Ordinal);
+        using (var db = world.OpenDb())
+            Assert.Throws<InvalidDataException>(() => ModularCA.Keystore.Utils.KeystoreDbPassphraseLoader.RetrieveFromDatabase(db, KeyRef.TrustKeystore, SignerKeystoreFiles.TrustSecondary));
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(30), $"took {started.Elapsed}");
+    }
+
+    /// <summary>
+    /// What lets a row's cost above the ceiling through: a version 2 or later MAC that verifies,
+    /// since it covers N, r and p, as on a row made under a cost saved before the ceiling.
+    /// </summary>
+    [Fact]
+    public void Only_a_row_whose_mac_covers_and_verifies_its_cost_is_trusted_with_a_cost_above_the_ceiling()
+    {
+        var world = SignerTestWorld.CreateWithKeystoreFiles();
+        using var db = world.OpenDb();
+        var row = db.Keystores.Single(k => k.Name == KeyRef.TrustKeystore);
+        Assert.True(KeystoreService.RowCostIsAuthenticated(row, SignerKeystoreFiles.TrustSecondary));
+        Assert.False(KeystoreService.RowCostIsAuthenticated(row, "another secondary"));
+
+        row.ScryptN = 1 << 20;
+        row.ScryptR = 32;
+        Assert.False(KeystoreService.RowCostIsAuthenticated(row, SignerKeystoreFiles.TrustSecondary));
+        row.SigningCaSpkiSha256Mac = KeystoreService.ComputeKeystoreRowMac(row, SignerKeystoreFiles.TrustSecondary);
+        Assert.True(KeystoreService.RowCostIsAuthenticated(row, SignerKeystoreFiles.TrustSecondary));
+
+        // A version 1 MAC covers the pin alone.
+        row.SigningCaSpkiSha256Mac = KeystoreService.ComputeLegacySpkiPinMac(row.SigningCaSpkiSha256!, SignerKeystoreFiles.TrustSecondary);
+        Assert.False(KeystoreService.RowCostIsAuthenticated(row, SignerKeystoreFiles.TrustSecondary));
+    }
 }

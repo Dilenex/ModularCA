@@ -7,7 +7,7 @@
       no other ModularCA project, so a verifier or the head command can use it alone on a bare
       copy of a journal directory. docs/architecture/signer-journal.md states the format.
 
-      System.Formats.Cbor is the package ModularCA.Bootstrap already pins (10.0.15), for the
+      System.Formats.Cbor is the package ModularCA.Bootstrap already pins (10.0.16), for the
       payloads' deterministic CBOR. BouncyCastle is the solution's own version, for verifying a
       checkpoint or key block signature under whichever algorithm the instance's keys use.
     -->
@@ -19,7 +19,7 @@
 
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
-    <PackageReference Include="System.Formats.Cbor" Version="10.0.15" />
+    <PackageReference Include="System.Formats.Cbor" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>

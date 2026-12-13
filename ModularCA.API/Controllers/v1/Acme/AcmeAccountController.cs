@@ -321,7 +321,9 @@ public class AcmeAccountController(
     /// <c>AccountKeyChanged</c> row on the ACME tab; a refused one is an unsuccessful
     /// <c>KeyChangeRefused</c> row on the ACME tab carrying the reason the client was given.
     /// The new key is the one in the inner JWS header; the inner payload carries <c>account</c>
-    /// and <c>oldKey</c>, and a <c>newKey</c> member is optional and must match the header.
+    /// and <c>oldKey</c>, and a <c>newKey</c> member is optional and must match the header. A new
+    /// key that already belongs to another account is answered 409 with that account's URL in
+    /// <c>Location</c> (RFC 8555 §7.3.5), the concurrent case included.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("key-change")]
@@ -493,21 +495,33 @@ public class AcmeAccountController(
         // "account" and "oldKey". A "newKey" member was required here, which no standard client
         // sends, so every real key rollover was refused. One that is sent is still held to the
         // header's key, so a client written against the old behaviour keeps working.
+        // The new key is held to the canonical form a new account's key is; a key that is not in
+        // it is refused as badPublicKey rather than escaping as a server error.
         var newJwkJson = innerHeaderJwkProp.GetRawText();
-        var payloadNewKeyThumbprint = _jwsService.ComputeThumbprint(newJwkJson);
+        string payloadNewKeyThumbprint;
+        try
+        {
+            payloadNewKeyThumbprint = _jwsService.ComputeThumbprint(newJwkJson);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return AcmeError(400, "urn:ietf:params:acme:error:badPublicKey",
+                ex.Message.StartsWith("badPublicKey: ", StringComparison.Ordinal) ? ex.Message["badPublicKey: ".Length..] : "The new key is not a valid JWK.");
+        }
         if (innerPayload.TryGetProperty("newKey", out var newKeyProp))
         {
             if (newKeyProp.ValueKind != JsonValueKind.Object ||
-                !string.Equals(_jwsService.ComputeThumbprint(newKeyProp.GetRawText()), payloadNewKeyThumbprint, StringComparison.Ordinal))
+                !string.Equals(ThumbprintOrNull(newKeyProp.GetRawText(), stored: false), payloadNewKeyThumbprint, StringComparison.Ordinal))
                 return AcmeError(400, "urn:ietf:params:acme:error:malformed",
                     "Inner JWS protected header jwk does not match payload newKey.");
         }
 
-        // Fetch current account JWK to compare thumbprints.
+        // Fetch current account JWK to compare thumbprints. Both are read as stored, so an account
+        // registered before keys were held to their canonical form can still roll over.
         var currentJwkJson = await _accountService.GetJwkByIdAsync(jws.AccountId.Value)
             ?? throw new InvalidOperationException("Account JWK not found.");
-        var currentThumbprint = _jwsService.ComputeThumbprint(currentJwkJson);
-        var claimedOldThumbprint = _jwsService.ComputeThumbprint(oldKeyProp.GetRawText());
+        var currentThumbprint = _jwsService.ComputeStoredThumbprint(currentJwkJson);
+        var claimedOldThumbprint = ThumbprintOrNull(oldKeyProp.GetRawText(), stored: true);
         if (!string.Equals(currentThumbprint, claimedOldThumbprint, StringComparison.Ordinal))
             return AcmeError(403, "urn:ietf:params:acme:error:unauthorized",
                 "oldKey in inner JWS payload does not match the account's current key.");
@@ -527,10 +541,39 @@ public class AcmeAccountController(
             return AcmeError(403, "urn:ietf:params:acme:error:unauthorized", "Inner JWS signature verification failed.");
         }
 
-        await _accountService.KeyChangeAsync(jws.AccountId.Value, newJwkJson, payloadNewKeyThumbprint);
+        try
+        {
+            await _accountService.KeyChangeAsync(jws.AccountId.Value, newJwkJson, payloadNewKeyThumbprint);
+        }
+        catch (AcmeAccountKeyConflictException conflict)
+        {
+            // RFC 8555 §7.3.5: 409 with the URL of the account the key belongs to.
+            var holderCa = await _accountService.GetBoundCaAsync(conflict.ExistingAccountId);
+            Response.Headers["Location"] = $"{basePublic}{AcmeCaPolicy.PathPrefix(holderCa?.Label)}/account/{conflict.ExistingAccountId}";
+            return AcmeError(409, "urn:ietf:params:acme:error:malformed",
+                "The new key is already in use by another account.");
+        }
         trace.OldThumbprint = currentThumbprint;
         trace.NewThumbprint = payloadNewKeyThumbprint;
         return Ok();
+    }
+
+    /// <summary>
+    /// The thumbprint of a JWK a key-change payload carries, or null when it is not a key the
+    /// thumbprint can be taken of, so a malformed member reads as a mismatch rather than an
+    /// error. <paramref name="stored"/> reads it as an account key already stored
+    /// (<see cref="IAcmeJwsService.ComputeStoredThumbprint"/>).
+    /// </summary>
+    private string? ThumbprintOrNull(string jwkJson, bool stored)
+    {
+        try
+        {
+            return stored ? _jwsService.ComputeStoredThumbprint(jwkJson) : _jwsService.ComputeThumbprint(jwkJson);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

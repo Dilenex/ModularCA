@@ -39,12 +39,14 @@ public class OcspResponderTests
     /// Seeds the rows the responder needs: a CertificateAuthorities row whose Certificate's
     /// SubjectDN matches the signer, plus one Certificates row per certificate under test.
     /// <paramref name="seedFirst"/> stores rows before the CA's, so they come first in a scan.
+    /// <paramref name="keystore"/> is the CA alone as signer when null.
     /// </summary>
     private static (ModularCA.Database.ModularCADbContext Db, OcspResponderService Service) Build(
         TestCaMaterial ca,
         Action<ModularCA.Database.ModularCADbContext, Guid> seedCertificates,
         SecurityPolicyEntity? policy = null,
-        Action<ModularCA.Database.ModularCADbContext>? seedFirst = null)
+        Action<ModularCA.Database.ModularCADbContext>? seedFirst = null,
+        TestKeystore? keystore = null)
     {
         var databaseName = $"ocsp-{Guid.NewGuid():N}";
         var db = InMemoryDbContextFactory.Create(databaseName);
@@ -80,7 +82,7 @@ public class OcspResponderTests
         seedCertificates(db, caCertId);
         db.SaveChanges();
 
-        var keystore = new TestKeystore(ca.AsSigner());
+        keystore ??= new TestKeystore(ca.AsSigner());
         var service = new OcspResponderService(
             db,
             keystore,
@@ -542,6 +544,55 @@ public class OcspResponderTests
                 Assert.Equal(revokedAt, Assert.IsType<RevokedStatus>(status).RevocationTime.ToUniversalTime());
             else
                 Assert.Null(status);
+        }
+    }
+
+    /// <summary>A certificate of <paramref name="ca"/> over its own key and name whose validity ended a year ago: the earlier certificate a renewal leaves behind.</summary>
+    private static Org.BouncyCastle.X509.X509Certificate ExpiredSameKeyCertificate(TestCaMaterial ca)
+    {
+        var name = new Org.BouncyCastle.Asn1.X509.X509Name(ca.SubjectDn);
+        var gen = new Org.BouncyCastle.X509.X509V3CertificateGenerator();
+        gen.SetSerialNumber(BigInteger.ValueOf(77));
+        gen.SetIssuerDN(name);
+        gen.SetSubjectDN(name);
+        gen.SetNotBefore(DateTime.UtcNow.AddYears(-3));
+        gen.SetNotAfter(DateTime.UtcNow.AddYears(-1));
+        gen.SetSubjectPublicKeyInfo(ModularCA.Shared.Signing.KeyCodec.SubjectPublicKeyInfoOf(ca.KeyPair.Public));
+        gen.AddExtension(Org.BouncyCastle.Asn1.X509.X509Extensions.BasicConstraints, true, new Org.BouncyCastle.Asn1.X509.BasicConstraints(true));
+        return gen.Generate(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256WITHRSA", ca.KeyPair.Private));
+    }
+
+    /// <summary>
+    /// After a renewal the signer list holds the CA's earlier certificate, expired, ahead of the
+    /// current one over the same key. The expired one matches the request's hashes too; it used
+    /// to end the search with tryLater. It is passed over, and the current one answers.
+    /// </summary>
+    [Fact]
+    public async Task An_expired_signer_over_the_same_key_listed_first_is_passed_over()
+    {
+        var ca = TestCaMaterial.CreateCa();
+        var signer = ca.AsSigner();
+        var keystore = new TestKeystore((ExpiredSameKeyCertificate(ca), signer.Handle), signer);
+        var (db, service) = Build(ca, (d, caId) =>
+            d.Certificates.Add(Row(ca, caId, LeafSerial, "CN=leaf.example.test", isCa: false)), keystore: keystore);
+
+        using (db)
+            Assert.Null(await StatusForAsync(service, ca, LeafSerial));
+    }
+
+    /// <summary>When the only signer that matches is outside its validity window, the answer is still tryLater.</summary>
+    [Fact]
+    public async Task Only_an_expired_matching_signer_answers_try_later()
+    {
+        var ca = TestCaMaterial.CreateCa();
+        var keystore = new TestKeystore((ExpiredSameKeyCertificate(ca), ca.AsSigner().Handle));
+        var (db, service) = Build(ca, (d, caId) =>
+            d.Certificates.Add(Row(ca, caId, LeafSerial, "CN=leaf.example.test", isCa: false)), keystore: keystore);
+
+        using (db)
+        {
+            var response = new OcspResp(await service.ProcessOcspRequestAsync(ca.BuildOcspRequest(LeafSerial), "test-ca", new OcspProcessingResult()));
+            Assert.Equal(OcspRespStatus.TryLater, response.Status);
         }
     }
 

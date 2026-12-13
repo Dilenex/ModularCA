@@ -68,6 +68,9 @@
 # packaging/install.sh, which runs on the deployment target, and to scripts/build-linux-dist.sh.
 *.sh text eol=lf
 
+# The outside validators are copied into Linux containers and run there as they are.
+tests/interop-validators/* text eol=lf
+
 # Same reasoning for the systemd unit and the nginx/nftables templates: they are parsed on Linux.
 *.service text eol=lf
 deploy/*.conf text eol=lf

@@ -39,8 +39,10 @@ namespace ModularCA.Auth.Services
         /// Group names are embedded as <c>groups</c> claims. The token expires after the configured
         /// access-token lifetime, or at <paramref name="notAfter"/> (the session's horizon,
         /// <see cref="ModularCA.Shared.Utils.SessionLifetime.Horizon"/>) when that comes first.
+        /// <paramref name="factors"/>, the factors that opened the session, is recorded in the
+        /// <see cref="ModularCA.Auth.Utils.SignInFactors.ClaimType"/> claim when given.
         /// </summary>
-        public (string Token, DateTime ExpiresAt) GenerateToken(UserEntity user, List<CaGroupEntity> groups, string? sourceIp = null, bool mfaSetupRequired = false, AccessBadgeClaim? badge = null, DateTime? notAfter = null)
+        public (string Token, DateTime ExpiresAt) GenerateToken(UserEntity user, List<CaGroupEntity> groups, string? sourceIp = null, bool mfaSetupRequired = false, AccessBadgeClaim? badge = null, DateTime? notAfter = null, string? factors = null)
         {
             // The backstop behind every sign-in path: a service identity never becomes a session.
             if (user.IsServiceIdentity)
@@ -85,6 +87,9 @@ namespace ModularCA.Auth.Services
             {
                 claims.Add(new Claim("mfa_setup_required", "true"));
             }
+
+            if (!string.IsNullOrEmpty(factors))
+                claims.Add(new Claim(ModularCA.Auth.Utils.SignInFactors.ClaimType, factors));
 
             // The worn access badge. The authorization resolver keeps only the grant sources
             // the badge names while this token is presented; the name is for audit rows.
@@ -144,12 +149,18 @@ namespace ModularCA.Auth.Services
         /// which is the sign-in time of the session being continued, or now for a new sign-in.
         /// The returned entity starts a new family; a rotation overwrites the family id.
         /// </para>
+        /// <para>
+        /// The plaintext carries <paramref name="factors"/>, the factors that opened the session, as
+        /// a suffix (<see cref="ModularCA.Auth.Utils.SignInFactors.TagRefreshToken"/>); the stored
+        /// hash covers it, so a client cannot change it.
+        /// </para>
         /// </summary>
-        public RefreshTokenEntity GenerateRefreshToken(Guid userId, string? ip, int maxSessionLifetimeHours, string? userAgentHash = null, string? cnfJkt = null, DateTime? sessionStartedAt = null)
+        public RefreshTokenEntity GenerateRefreshToken(Guid userId, string? ip, int maxSessionLifetimeHours, string? userAgentHash = null, string? cnfJkt = null, DateTime? sessionStartedAt = null, string? factors = null)
         {
             var now = DateTime.UtcNow;
             var started = sessionStartedAt ?? now;
-            var plaintext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
+            var plaintext = ModularCA.Auth.Utils.SignInFactors.TagRefreshToken(
+                Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)), factors);
             var entity = new RefreshTokenEntity
             {
                 UserId = userId,

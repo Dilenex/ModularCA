@@ -580,8 +580,10 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         }
 
         /// <summary>
-        /// Removes all MFA methods (TOTP secrets and WebAuthn credentials) for a user,
-        /// forcing them to re-enroll on next login. Requires step-up MFA verification
+        /// Removes a user's authenticator apps and security keys (TOTP secrets and WebAuthn
+        /// credentials), forcing them to re-enroll on next login. Client certificates are kept and
+        /// counted in <c>mtlsCredentialsKept</c>; a certificate never signs in on its own, and is
+        /// revoked separately when it is not to be trusted. Requires step-up MFA verification
         /// via X-MFA-Token header. Requires user.manage at system scope (the
         /// <c>SystemUserAdministrator</c> policy, checked again in the action): with a password reset
         /// this is a complete takeover of the account, so an administrator of a CA or a space does
@@ -622,7 +624,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
 
             await _audit.LogAsync(AuditActionType.UserUpdated, _currentUser.User.Id, _currentUser.User.Username,
                 "User", id.ToString(),
-                new { Action = "MfaReset", removed.TotpSecretsRemoved, removed.WebAuthnCredentialsRemoved },
+                new { Action = "MfaReset", removed.TotpSecretsRemoved, removed.WebAuthnCredentialsRemoved, removed.MtlsCredentialsKept },
                 HttpContext.Connection.RemoteIpAddress?.ToString());
 
             _ = _alertService.RaiseAlertAsync("UserMfaReset", AlertSeverity.Critical, $"MFA reset for user {id} by {_currentUser.User?.Username}", new { TargetUserId = id, removed.TotpSecretsRemoved, removed.WebAuthnCredentialsRemoved });
@@ -630,7 +632,8 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             {
                 message = $"MFA reset for user {id}",
                 totpSecretsRemoved = removed.TotpSecretsRemoved,
-                webAuthnCredentialsRemoved = removed.WebAuthnCredentialsRemoved
+                webAuthnCredentialsRemoved = removed.WebAuthnCredentialsRemoved,
+                mtlsCredentialsKept = removed.MtlsCredentialsKept
             });
         }
 

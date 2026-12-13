@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { consoleRoute, journalAttention } from '@adminui/components/journalAttention';
 import {
-    bulkBody, missingRows, missingSummary, recordable, revokeAllBody, revokeAllConfirmation, selectionIsWholeList,
+    bulkBody, missingRows, missingSummary, recordable, recordedOutcome, revokeAllBody, revokeAllConfirmation, selectionIsWholeList,
     type MissingFromCrl, type MissingSerialRow,
 } from '@adminui/components/missingFromCrl';
 import { auditPathForSerial } from '@adminui/components/revokedSerials';
@@ -33,6 +33,12 @@ describe('the signer journal under Needs attention', () => {
     it('is loud when issuance has stopped or is about to', () => {
         expect(journalAttention(health({ status: 'unavailable', message: 'm' }))?.tone).toBe('crit');
         expect(journalAttention(health({ status: 'critical_space', message: 'm' }))?.tone).toBe('crit');
+    });
+
+    it('is loud when a revocation has waited too long for the journal', () => {
+        expect(journalAttention(health({ status: 'revocations_waiting', message: 'm' }))).toEqual({
+            status: 'revocations_waiting', tone: 'crit', title: 'Revocations wait for the signer’s journal', message: 'm',
+        });
     });
 
     it('shows a refused CRL loudly, with each CA, its missing serials and when its CRL runs out', () => {
@@ -182,5 +188,35 @@ describe('the serials missing from a refused CRL, on the CA\'s page', () => {
         expect(missingSummary([row('A1'), row('B2')])).toContain('holds no certificate for any of them');
         expect(missingSummary([row('A1', true)])).toContain('revoke each on its own page');
         expect(missingSummary([row('A1', true), row('B2'), row('C3')])).toContain('holds the certificate of 1 of them');
+    });
+
+    describe('after recording serials', () => {
+        const refusal = 'Nothing was changed: the signer\'s journal could not record the revocation of the serial. The signer could not be reached.';
+
+        it('says what was recorded and the first other refusal, as before', () => {
+            expect(recordedOutcome({ recorded: [{}, {}], refused: [{ reason: 'Serial A1 is already recorded as revoked for this CA.' }], crlNumber: 12 }, false)).toEqual({
+                done: '2 serials recorded as revoked and listed on CRL 12. 1 could not be recorded: Serial A1 is already recorded as revoked for this CA.',
+                refusal: null,
+            });
+            expect(recordedOutcome({ recorded: 3, refusedCount: 0, refused: [] }, true)).toEqual({
+                done: 'All 3 serials recorded as revoked; the next CRL lists them.', refusal: null,
+            });
+        });
+
+        it('tells a refusal of the signer\'s journal apart from the other refusals', () => {
+            const bulk = recordedOutcome({
+                recorded: [{}], crlNumber: 4, journalRefusal: refusal,
+                refused: [
+                    { reason: 'Serial B2 is already recorded as revoked for this CA.', journalRefused: false },
+                    { reason: refusal, journalRefused: true },
+                    { reason: 'Not tried', journalRefused: true },
+                ],
+            }, false);
+            expect(bulk.done).toBe('1 serial recorded as revoked and listed on CRL 4. 1 could not be recorded: Serial B2 is already recorded as revoked for this CA.');
+            expect(bulk.refusal).toBe(`The rest were not recorded. ${refusal}`);
+
+            const all = recordedOutcome({ recorded: 0, refusedCount: 900, refused: [{ reason: refusal, journalRefused: true }], journalRefusal: refusal }, true);
+            expect(all).toEqual({ done: '0 serials recorded as revoked.', refusal: `The rest were not recorded. ${refusal}` });
+        });
     });
 });

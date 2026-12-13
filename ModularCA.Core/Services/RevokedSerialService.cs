@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModularCA.Core.Helpers;
+using ModularCA.Core.Services.Journal;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
@@ -40,8 +41,14 @@ public sealed record AdoptionResult(CertificateEntity Certificate, bool Revoked,
 /// an earlier key generation goes on that key's CRL. Authorization, step-up and auditing belong
 /// to the caller, as with <see cref="CertificateRevocationService"/>.
 /// </para>
+/// <para>
+/// A tombstone, and an adoption written revoked, takes effect only once the signer's journal has
+/// recorded it (<see cref="JournaledRevocation"/>), when a <c>signer</c> is given: otherwise
+/// nothing is changed and <see cref="RevocationNotJournaledException"/> (503) is thrown. Without
+/// a signer (tests and tools) the facts stay on the queue.
+/// </para>
 /// </summary>
-public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlService crls, ILogger<RevokedSerialService> logger)
+public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlService crls, ILogger<RevokedSerialService> logger, ISigningService? signer = null)
 {
     /// <summary>The longest serial accepted, in hex digits: RFC 5280 §4.1.2.2 allows twenty octets.</summary>
     public const int MaxSerialHexLength = 40;
@@ -70,7 +77,8 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// <exception cref="ResourceConflictException">
     /// A certificate with that serial exists under the CA (revoke the certificate instead), also
     /// under an earlier key of the CA, or the serial already has a tombstone (409). One issued by
-    /// a retired key of the CA is refused with <see cref="ErrorCodes.CaKeyRetired"/>.
+    /// a retired key of the CA, or by one whose retirement has issued its last CRL, is refused
+    /// with <see cref="ErrorCodes.CaKeyRetired"/>.
     /// </exception>
     public async Task<TombstoneResult> RecordTombstoneAsync(Guid caId, string? serialNumber, RevocationReason reason,
         DateTime? invalidityDate, string? note, Guid? actorUserId, string? actorUsername, CancellationToken cancellationToken = default)
@@ -82,15 +90,22 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// <summary>What <see cref="RecordTombstonesAsync"/> did with one serial.</summary>
     /// <param name="SerialNumber">The serial as it was given.</param>
     /// <param name="Tombstone">The entry recorded; null when it was not.</param>
-    /// <param name="Refusal">Why it was not recorded: the CA holds a certificate with that serial, it is already recorded, or it is not a serial.</param>
-    public sealed record TombstoneOutcome(string SerialNumber, RevokedSerialTombstoneEntity? Tombstone, string? Refusal);
+    /// <param name="Refusal">Why it was not recorded: the CA holds a certificate with that serial, it is already recorded, it is not a serial, or the signer's journal did not record it.</param>
+    /// <param name="JournalRefused">Whether it was not recorded because the signer's journal did not record it, or did not record one before it, so it was not tried.</param>
+    public sealed record TombstoneOutcome(string SerialNumber, RevokedSerialTombstoneEntity? Tombstone, string? Refusal, bool JournalRefused = false);
+
+    /// <summary>The refusal of a serial not tried because the signer's journal refused one before it.</summary>
+    private static string NotTried(RevocationNotJournaledException refusal)
+        => "Not tried: the signer's journal refused an earlier serial of this request. " + refusal.Message;
 
     /// <summary>
     /// Records several serials as revoked under CA <paramref name="caId"/> with no certificate
     /// row, each as <see cref="RecordTombstoneAsync"/> records one, and regenerates the CA's CRL
     /// once, after the last. A serial that cannot be recorded (the CA holds its certificate under
     /// any of its keys, it is already recorded, it is not a serial, or its reason is a hold) is reported with the
-    /// reason and does not stop the others.
+    /// reason and does not stop the others. One the signer's journal does not record does: it and
+    /// every serial after it are reported <see cref="TombstoneOutcome.JournalRefused"/>, and what
+    /// was recorded before it stays recorded.
     /// </summary>
     /// <param name="caId">The certificate authority.</param>
     /// <param name="serials">The serials with their reasons.</param>
@@ -109,8 +124,14 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         RequireNote(note, "Say why the serials are revoked without their certificates.");
         var ca = await LoadCaAsync(caId, cancellationToken);
         var outcomes = new List<TombstoneOutcome>(serials.Count);
+        RevocationNotJournaledException? journalRefusal = null;
         foreach (var (serialNumber, reason) in serials)
         {
+            if (journalRefusal != null)
+            {
+                outcomes.Add(new TombstoneOutcome(serialNumber, null, NotTried(journalRefusal), JournalRefused: true));
+                continue;
+            }
             try
             {
                 var (tombstone, _) = await AddTombstoneAsync(caId, serialNumber, reason, null, note, actorUserId, actorUsername, cancellationToken);
@@ -119,6 +140,11 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             catch (Exception ex) when (ex is InvalidRequestException or ResourceConflictException)
             {
                 outcomes.Add(new TombstoneOutcome(serialNumber, null, ex.Message));
+            }
+            catch (RevocationNotJournaledException ex)
+            {
+                journalRefusal = ex;
+                outcomes.Add(new TombstoneOutcome(serialNumber, null, ex.Message, JournalRefused: true));
             }
         }
         var crlNumber = outcomes.Any(o => o.Tombstone != null) ? await TryRegenerateCrlAsync(ca.CertificateId) : null;
@@ -135,6 +161,9 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// a retired key's refused as such) and the serials already recorded, and saved in
     /// one transaction, and the CA's CRL is regenerated once, after the last. What
     /// <see cref="RecordTombstonesAsync"/> does one serial at a time, for a list of any length.
+    /// A set commits only once the signer's journal has recorded it; a set the journal does not
+    /// record is not saved, and it and every set after it are refused
+    /// (<see cref="TombstoneOutcome.JournalRefused"/>). The sets before it stay recorded.
     /// </summary>
     /// <param name="caId">The certificate authority.</param>
     /// <param name="serials">The serials with their reasons.</param>
@@ -158,9 +187,15 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var recorded = 0;
         DateTime? listedUntil = null;
+        RevocationNotJournaledException? journalRefusal = null;
 
         foreach (var set in serials.Chunk(SetSize))
         {
+            if (journalRefusal != null)
+            {
+                refused.AddRange(set.Select(s => new TombstoneOutcome(s.SerialNumber, null, NotTried(journalRefusal), JournalRefused: true)));
+                continue;
+            }
             cancellationToken.ThrowIfCancellationRequested();
             var wanted = new List<(string Serial, RevocationReason Reason)>(set.Length);
             foreach (var (given, reason) in set)
@@ -234,19 +269,29 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             if (added.Count == 0)
                 continue;
 
-            db.RevokedSerialTombstones.AddRange(added);
-            try
+            await using (var transaction = await JournaledRevocation.BeginAsync(db, cancellationToken))
             {
-                await db.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateException ex) when (PostgresErrorUtil.IsUniqueViolation(ex))
-            {
-                // Someone recorded one of these serials at the same moment: nothing of this set was saved.
-                foreach (var tombstone in added)
-                    db.Entry(tombstone).State = EntityState.Detached;
-                refused.AddRange(added.Select(t => new TombstoneOutcome(t.SerialNumber, null,
-                    "Not recorded: another request recorded one of the same serials at the same moment. Run the action again.")));
-                continue;
+                db.RevokedSerialTombstones.AddRange(added);
+                try
+                {
+                    await JournaledRevocation.SaveAndCommitAsync(db, transaction, signer, SerialRevocation, logger, cancellationToken);
+                }
+                catch (DbUpdateException ex) when (PostgresErrorUtil.IsUniqueViolation(ex))
+                {
+                    // Someone recorded one of these serials at the same moment: nothing of this set was saved.
+                    foreach (var tombstone in added)
+                        db.Entry(tombstone).State = EntityState.Detached;
+                    refused.AddRange(added.Select(t => new TombstoneOutcome(t.SerialNumber, null,
+                        "Not recorded: another request recorded one of the same serials at the same moment. Run the action again.")));
+                    continue;
+                }
+                catch (RevocationNotJournaledException ex)
+                {
+                    // Nothing of this set was saved; the sets after it are not tried.
+                    journalRefusal = ex;
+                    refused.AddRange(added.Select(t => new TombstoneOutcome(t.SerialNumber, null, ex.Message, JournalRefused: true)));
+                    continue;
+                }
             }
             foreach (var tombstone in added)
             {
@@ -262,7 +307,13 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
         return (recorded, refused, crlNumber);
     }
 
-    /// <summary>Checks and saves one tombstone, without regenerating the CRL. Returns it with the CA's certificate id.</summary>
+    /// <summary>The change named in a refusal when the signer's journal does not record a tombstone.</summary>
+    private const string SerialRevocation = "revocation of the serial";
+
+    /// <summary>
+    /// Checks and saves one tombstone, without regenerating the CRL, once the signer's journal has
+    /// recorded it (<see cref="JournaledRevocation"/>). Returns it with the CA's certificate id.
+    /// </summary>
     private async Task<(RevokedSerialTombstoneEntity Tombstone, Guid CaCertificateId)> AddTombstoneAsync(Guid caId, string? serialNumber, RevocationReason reason,
         DateTime? invalidityDate, string? note, Guid? actorUserId, string? actorUsername, CancellationToken cancellationToken)
     {
@@ -300,10 +351,11 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             CreatedByUsername = actorUsername ?? string.Empty,
             CreatedAt = now,
         };
+        await using var transaction = await JournaledRevocation.BeginAsync(db, cancellationToken);
         db.RevokedSerialTombstones.Add(tombstone);
         try
         {
-            await db.SaveChangesAsync(cancellationToken);
+            await JournaledRevocation.SaveAndCommitAsync(db, transaction, signer, SerialRevocation, logger, cancellationToken);
         }
         catch (DbUpdateException ex) when (PostgresErrorUtil.IsUniqueViolation(ex))
         {
@@ -355,8 +407,11 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// renewal; <see cref="CaKeyRing.VerifyingIssuer"/>). The row names that certificate as its
     /// issuer, so the CRL and OCSP of the key that signed it answer for it. The row is marked as
     /// adopted, with no profile and no known requester. A tombstone recorded earlier for its serial
-    /// under any key of the CA becomes the row's revocation and is removed; otherwise the row is
-    /// written revoked only when <paramref name="revokeReason"/> is given.
+    /// under any key of the CA becomes the row's revocation and is removed, unless the key that
+    /// signed the certificate has issued its last CRL, when nothing is adopted; otherwise the row is
+    /// written revoked only when <paramref name="revokeReason"/> is given. A row written revoked
+    /// is committed only once the signer's journal has recorded its revocation
+    /// (<see cref="RevocationNotJournaledException"/> otherwise, with nothing adopted).
     /// </summary>
     /// <param name="caId">The certificate authority.</param>
     /// <param name="certificate">The certificate, as PEM or as base64 of its DER.</param>
@@ -371,9 +426,10 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// </exception>
     /// <exception cref="ResourceNotFoundException">The CA does not exist or has no certificate (404).</exception>
     /// <exception cref="ResourceConflictException">
-    /// The CA already holds a certificate with that serial (409); or it is to be revoked and the key
-    /// that signed it is retired (<see cref="ErrorCodes.CaKeyRetired"/>), since no CRL of that key
-    /// can list it any more.
+    /// The CA already holds a certificate with that serial (409); or it is to be revoked, or its
+    /// serial is recorded as revoked with no certificate, and the key that signed it is retired or
+    /// has issued its last CRL in a retirement (<see cref="ErrorCodes.CaKeyRetired"/>), since no
+    /// CRL of that key can list it any more.
     /// </exception>
     public async Task<AdoptionResult> AdoptCertificateAsync(Guid caId, string? certificate, string? note,
         RevocationReason? revokeReason, DateTime? invalidityDate, string? actorUsername, CancellationToken cancellationToken = default)
@@ -399,11 +455,11 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             throw new InvalidRequestException(
                 "The certificate is a CA certificate. A subordinate CA is not adopted this way; record its serial as revoked instead.");
         var generation = issuer.Current ? null : await CaKeyRing.GenerationOfCertificateAsync(db, issuer.Id, cancellationToken);
-        if (revokeReason != null && generation is { State: CaKeyGenerationEntity.StateRetired })
+        if (revokeReason != null && LastCrlIssued(generation))
             throw new ResourceConflictException(
-                $"The certificate was signed by key generation {generation.Generation} of this CA, which was retired. That key signs no CRL ever again, so the revocation could not be published.",
+                $"The certificate was signed by key generation {generation!.Generation} of this CA, {KeyWithoutCrls(generation)}. That key signs no CRL ever again, so the revocation could not be published.",
                 ErrorCodes.CaKeyRetired,
-                remediation: "Adopt it without a revocation; its status under the retired key no longer changes.");
+                remediation: "Adopt it without a revocation; its status under that key no longer changes.");
 
         var serial = CertificateUtil.FormatSerialNumber(supplied.SerialNumber);
         var scope = await AllKeysScopeAsync(ca, cancellationToken);
@@ -415,6 +471,13 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
 
         var tombstone = await db.RevokedSerialTombstones
             .FirstOrDefaultAsync(t => t.SerialNumber == serial && scope.Contains(t.CaCertificateId), cancellationToken);
+        // The serial's revocation would move from the CRL that lists it to a key that signs no CRL again.
+        if (tombstone != null && LastCrlIssued(generation))
+            throw new ResourceConflictException(
+                $"Serial {serial} is recorded as revoked with no certificate, and the certificate was signed by key generation {generation!.Generation} of this CA, {KeyWithoutCrls(generation)}. "
+                + "Adopting it would move the revocation to that key, which signs no CRL ever again, so no CRL would list the serial any more.",
+                ErrorCodes.CaKeyRetired,
+                remediation: "Leave the serial recorded as revoked without its certificate; the CRL that lists it now goes on listing it.");
 
         var now = DateTime.UtcNow;
         var info = CertificateUtil.ParseCertificate(supplied);
@@ -459,10 +522,12 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             row.InvalidityDate = invalidityDate?.ToUniversalTime();
         }
 
+        // Adopted revoked, the row's revocation is the request's own and waits for the journal; adopted good, there is nothing to record.
+        await using var transaction = row.Revoked ? await JournaledRevocation.BeginAsync(db, cancellationToken) : null;
         db.Certificates.Add(row);
         try
         {
-            await db.SaveChangesAsync(cancellationToken);
+            await JournaledRevocation.SaveAndCommitAsync(db, transaction, row.Revoked ? signer : null, "revocation of the adopted certificate", logger, cancellationToken);
         }
         catch (DbUpdateException ex) when (PostgresErrorUtil.IsUniqueViolation(ex))
         {
@@ -642,8 +707,9 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// holds under one of its keys other than the current one (issued under a CA certificate of
     /// the CA outside <paramref name="scope"/>; <c>docs/plans/ca-rekey-design.md</c>), each with
     /// why no tombstone is recorded for it: the current key's CRL is not where a relying party
-    /// looks for it. Under a retired key, with <see cref="ErrorCodes.CaKeyRetired"/>: that key
-    /// signs no CRL ever again, so the serial can no longer be listed. Under a key that still
+    /// looks for it. Under a retired key, or one whose retirement has issued its last CRL, with
+    /// <see cref="ErrorCodes.CaKeyRetired"/>: that key signs no CRL ever again, so the serial can
+    /// no longer be listed. Under a key that still
     /// signs CRLs, with no code: the certificate is revoked instead.
     /// </summary>
     private async Task<Dictionary<string, (string Message, string? Code)>> EarlierKeyHoldersAsync(CaContext ca, List<Guid> scope,
@@ -666,14 +732,29 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             if (result.ContainsKey(serial))
                 continue;
             var generation = await CaKeyRing.GenerationOfCertificateAsync(db, row.Issuer, cancellationToken);
-            result[serial] = generation is { State: CaKeyGenerationEntity.StateRetired }
-                ? ($"Serial {serial} belongs to a certificate ({row.SubjectDN}) issued by key generation {generation.Generation} of this CA, which was retired. "
-                   + "That key signs nothing ever again, so no CRL can list the serial and its revocation status can no longer change.", ErrorCodes.CaKeyRetired)
+            result[serial] = LastCrlIssued(generation)
+                ? ($"Serial {serial} belongs to a certificate ({row.SubjectDN}) issued by key generation {generation!.Generation} of this CA, {KeyWithoutCrls(generation)}. "
+                   + "That key signs no CRL ever again, so no CRL can list the serial and its revocation status can no longer change.", ErrorCodes.CaKeyRetired)
                 : ($"Serial {serial} belongs to a certificate ({row.SubjectDN}) issued by an earlier key of this CA. "
                    + $"Revoke the certificate instead (certificate {row.CertificateId}), so the CRL of the key that issued it lists it.", null);
         }
         return result;
     }
+
+    /// <summary>
+    /// Whether <paramref name="generation"/> has signed its last CRL: it was retired, or its
+    /// retirement has recorded the number of its last CRL
+    /// (<see cref="CaKeyGenerationEntity.FinalCrlNumber"/>). No CRL of that key carries a change
+    /// made after it.
+    /// </summary>
+    private static bool LastCrlIssued(CaKeyGenerationEntity? generation)
+        => generation is { State: CaKeyGenerationEntity.StateRetired } || generation?.FinalCrlNumber != null;
+
+    /// <summary>How a refusal names a key that has signed its last CRL: retired, or being retired after its last CRL.</summary>
+    private static string KeyWithoutCrls(CaKeyGenerationEntity generation)
+        => generation.State == CaKeyGenerationEntity.StateRetired
+            ? "which was retired"
+            : $"which is being retired and has issued its last CRL (number {generation.FinalCrlNumber})";
 
     /// <summary>
     /// Regenerates the CA's full CRL, and its delta when one is configured, as a revocation does.

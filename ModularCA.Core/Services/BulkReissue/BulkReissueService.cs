@@ -1002,7 +1002,7 @@ public sealed class BulkReissueService
             try
             {
                 await _revocation.RevokeQuietlyAsync(certificate.CertificateId, RevocationReason.Superseded,
-                    new RevocationActor(run.StartedByUserId, run.StartedBy ?? SystemActor));
+                    new RevocationActor(run.StartedByUserId, run.StartedBy ?? SystemActor), RevocationJournaling.Queued);
                 revoked = true;
             }
             catch (Exception ex)

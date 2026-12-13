@@ -109,6 +109,12 @@ public sealed record MigrationFailure(
     public bool HistoryReadBack { get; init; } = true;
 
     /// <summary>
+    /// False when the history could not be read before <see cref="Migration"/> started, after
+    /// earlier ones had committed: it never ran.
+    /// </summary>
+    public bool Started { get; init; } = true;
+
+    /// <summary>
     /// Whether this call may have left the database changed: it committed a migration, the failed
     /// one runs statements a failure does not roll back, or the history could not be read back
     /// to tell. False is a promise that the database is as it was before the call.
@@ -385,6 +391,11 @@ public static class SchemaVersionGate
     /// failure the history is read back to name the first migration of the attempted batch that
     /// is not applied, and the ones this call committed. The connection is opened here, not by
     /// EF, so a failure to open it throws or reports <see cref="SchemaConnectException"/>.
+    /// <para>
+    /// A throw means this call committed nothing: only the history read before the first
+    /// migration throws. A history read that fails after a migration committed is returned as a
+    /// failure with <see cref="MigrationFailure.Started"/> false and the committed migrations listed.
+    /// </para>
     /// </remarks>
     public static async Task<MigrationFailure?> ApplyPendingAsync(
         DbContext db, SchemaState state, CancellationToken ct = default)
@@ -397,7 +408,15 @@ public static class SchemaVersionGate
         var committed = new List<string>();
         foreach (var migration in state.Pending)
         {
-            var applied = (await ReadAppliedAsync(db, ct)).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> applied;
+            try
+            {
+                applied = (await ReadAppliedAsync(db, ct)).ToHashSet(StringComparer.Ordinal);
+            }
+            catch (Exception ex) when (committed.Count > 0 && !ct.IsCancellationRequested)
+            {
+                return new MigrationFailure(migration, ex, committed, false) { Started = false };
+            }
             if (applied.Contains(migration))
                 continue;
             var newestApplied = applied.Where(order.ContainsKey).Select(id => order[id]).DefaultIfEmpty(-1).Max();
@@ -730,7 +749,9 @@ public static class SchemaVersionGate
             db.GetService<IRelationalCommandDiagnosticsLogger>(), transactionSuppressed);
 
     /// <summary>
-    /// The operator-facing message for a migration that failed while the control role applied it.
+    /// The operator-facing message for a migration that failed while the control role applied it,
+    /// or for a history read that failed before the next one started
+    /// (<see cref="MigrationFailure.Started"/> false).
     /// </summary>
     /// <param name="contextName">Which database, for the message.</param>
     /// <param name="failure">The failure from <see cref="ApplyPendingAsync"/>.</param>
@@ -738,6 +759,12 @@ public static class SchemaVersionGate
     public static string MigrationFailedMessage(string contextName, MigrationFailure failure, int? commandTimeoutSeconds = null)
     {
         ArgumentNullException.ThrowIfNull(failure);
+        if (!failure.Started)
+            return $"The {contextName} migration history could not be read before migration {failure.Migration}, which did not run: "
+                + $"{SchemaFailure.Describe(failure.Error, commandTimeoutSeconds)}. "
+                + $"Committed in this run: {(failure.CommittedInThisRun.Count > 0 ? string.Join(", ", failure.CommittedInThisRun) : "none")}. "
+                + "The service will not start on a schema this build does not match. Fix the cause and start "
+                + "again, or restore the pre-upgrade dump and run the previous release.";
         return MigrationFailedMessage(contextName, failure.Migration, failure.Error,
             failure.CommittedInThisRun, failure.LeavesNonTransactionalStatements, commandTimeoutSeconds);
     }

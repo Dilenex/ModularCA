@@ -84,7 +84,7 @@ internal sealed class SignerKeystoreFiles
     public SignerKeystoreFiles Reopen(SignerTestWorld world) => new(Directory, Unlock(world, Directory));
 
     private static SignerBootstrap Unlock(SignerTestWorld world, string directory)
-        => SignerBootstrap.Unlock(System.IO.Path.Combine(directory, "keystore.yaml"), directory, Options(world));
+        => SignerBootstrap.Unlock(System.IO.Path.Combine(directory, "keystore.yaml"), directory, Options(world), completeSystemKeyMove: true);
 
     /// <summary>The options of a context over the world's in-memory database.</summary>
     private static DbContextOptions<ModularCADbContext> Options(SignerTestWorld world) => new DbContextOptionsBuilder<ModularCADbContext>()

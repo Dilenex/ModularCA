@@ -106,7 +106,7 @@ public sealed class BackupRestorePathsTests : IDisposable
     {
         var path = BackupRestore.PreRestoreSnapshotPath(_base, _config, new DateTime(2026, 10, 5, 1, 2, 3, DateTimeKind.Utc));
 
-        Assert.Equal(Path.Combine(_base, "backups", "pre-restore-20261005-010203.zip"), path);
+        Assert.Equal(Path.Combine(_base, "backups", "pre-restore-20261005-010203.enc"), path);
     }
 
     [Fact]
@@ -217,12 +217,12 @@ public sealed class BackupRestorePathsTests : IDisposable
         {
             signerAsked = true;
             throw new InvalidOperationException("the signer must not be built");
-        }, skipSchemaCheck: true, interactive: false);
+        }, skipSchemaCheck: true, interactive: false, allowUnencryptedArchive: true);
 
         Assert.Equal(RestoreExit.Refused, exit);
         Assert.False(signerAsked);
         Assert.Equal(before, File.Exists(liveConfig) ? File.ReadAllBytes(liveConfig) : null);
-        Assert.Empty(Directory.GetFiles(AppContext.BaseDirectory, "pre-restore-*.zip"));
+        Assert.Empty(Directory.GetFiles(AppContext.BaseDirectory, "pre-restore-*"));
     }
 
     /// <summary>
@@ -253,7 +253,7 @@ public sealed class BackupRestorePathsTests : IDisposable
             {
                 signerAsked = true;
                 throw new InvalidOperationException("the signer must not be built");
-            }, skipSchemaCheck: true, interactive: false);
+            }, skipSchemaCheck: true, interactive: false, allowUnencryptedArchive: true);
         }
         finally
         {
@@ -264,6 +264,47 @@ public sealed class BackupRestorePathsTests : IDisposable
         Assert.False(signerAsked);
         Assert.Contains("holds no application database", output.ToString());
         // The last line says which status it was, in the fixed phrase a runner matches on.
+        var last = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Last().TrimEnd('\r');
+        Assert.StartsWith(RestoreExit.RefusedMarker, last);
+        Assert.EndsWith("Nothing was changed.", last);
+    }
+
+    /// <summary>
+    /// A restore read a plain ZIP as readily as an encrypted archive, so anyone who could put a
+    /// file where the restore looks chose the keys and database it put back.
+    /// </summary>
+    [Fact]
+    public async Task A_plain_zip_is_refused_without_the_command_line_flag_before_anything_is_touched()
+    {
+        var staging = Path.Combine(_root, "archive");
+        Directory.CreateDirectory(Path.Combine(staging, "config"));
+        File.WriteAllText(Path.Combine(staging, "manifest.json"), """{"Version":"1.0","AppDatabase":"old-app"}""");
+        File.WriteAllText(Path.Combine(staging, "db-app.dump"), "PGDMP");
+        File.WriteAllText(Path.Combine(staging, "config", "config.yaml"), "JWT:\n  Issuer: ModularCA\n");
+        var archive = Path.Combine(_root, "modularca-backup-test.zip");
+        ZipFile.CreateFromDirectory(staging, archive);
+        var signerAsked = false;
+        var output = new StringWriter();
+        var console = Console.Out;
+        Console.SetOut(output);
+        int exit;
+        try
+        {
+            exit = await BackupRestore.Restore(archive, _ =>
+            {
+                signerAsked = true;
+                throw new InvalidOperationException("the signer must not be built");
+            }, skipSchemaCheck: true, interactive: false);
+        }
+        finally
+        {
+            Console.SetOut(console);
+        }
+
+        Assert.Equal(RestoreExit.Refused, exit);
+        Assert.False(signerAsked);
+        Assert.Contains("not encrypted", output.ToString());
+        Assert.Contains(BackupArchiveFile.AllowUnencryptedFlag, output.ToString());
         var last = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Last().TrimEnd('\r');
         Assert.StartsWith(RestoreExit.RefusedMarker, last);
         Assert.EndsWith("Nothing was changed.", last);
@@ -319,5 +360,20 @@ public sealed class BackupRestorePathsTests : IDisposable
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, File.GetUnixFileMode(existing));
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(created));
         }
+    }
+
+    [Fact]
+    public void The_encrypted_archive_changes_only_the_file_names_extension_and_never_takes_the_archives_own_path()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "mca-paths-" + Guid.NewGuid().ToString("N"));
+        Assert.Equal(Path.Combine(root, "b.zip.d", "modularca-backup-1.enc"),
+            BackupRestore.EncryptedArchivePath(Path.Combine(root, "b.zip.d", "modularca-backup-1.zip")));
+        // A directory whose name holds ".zip" is not rewritten, and a name with no extension gets one.
+        Assert.Equal(Path.Combine(root, "x.zip", "backup.enc"), BackupRestore.EncryptedArchivePath(Path.Combine(root, "x.zip", "backup")));
+        Assert.Equal(Path.Combine(root, "a.zip.enc"), BackupRestore.EncryptedArchivePath(Path.Combine(root, "a.zip.tar")));
+        // An output path that already ends in .enc would have the encrypted file written over the archive and deleted with it.
+        Assert.Throws<InvalidOperationException>(() => BackupRestore.EncryptedArchivePath(Path.Combine(root, "backup.enc")));
+        if (OperatingSystem.IsWindows())
+            Assert.Throws<InvalidOperationException>(() => BackupRestore.EncryptedArchivePath(Path.Combine(root, "backup.ENC")));
     }
 }

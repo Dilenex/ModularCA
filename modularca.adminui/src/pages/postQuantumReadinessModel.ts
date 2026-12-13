@@ -86,6 +86,8 @@ export interface TlsSession {
 
 export interface PolicyRule {
     kind: 'forbidden' | 'sunset';
+    /** The certificates the rule applies to: `all`, `ca` or `endEntity`. */
+    scope?: 'all' | 'ca' | 'endEntity';
     algorithm: string;
     family: Family;
     date: string | null;

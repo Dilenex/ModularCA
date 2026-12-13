@@ -179,7 +179,9 @@ public class InfraController(
     /// the response carries <c>previousReason</c> = <c>CertificateHold</c>. Asking for
     /// <c>certificateHold</c> on a certificate already on hold returns success and changes nothing,
     /// in keeping with the endpoint's idempotence. A revocation state that changed under the request
-    /// answers 409 with <see cref="ErrorCodes.CertificateRevocationState"/>.
+    /// answers 409 with <see cref="ErrorCodes.CertificateRevocationState"/>. A revocation the
+    /// signer's journal does not record changes nothing and answers 503 with
+    /// <see cref="ErrorCodes.RevocationNotJournaled"/> and a Retry-After.
     /// </para>
     /// A certificate outside the key's space scope is answered 404, exactly as one that does not
     /// exist, before anything about its state is said (<see cref="CertificateInScopeBySerialAsync"/>).
@@ -265,6 +267,14 @@ public class InfraController(
             // Gone between the lookup and the revoke. The same answer as a missing or out-of-scope
             // certificate, so nothing here tells them apart.
             return NotFound(new { error = "Certificate not found." });
+        }
+        catch (RevocationNotJournaledException ex)
+        {
+            // Nothing changed: the same request succeeds once the signer's journal records again.
+            Log.Warning("Infrastructure certificate revocation of serial {Serial} refused: {Message}", serial, ex.Message);
+            Response.Headers.RetryAfter = "30";
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { error = ex.Message, code = ex.Code, remediation = ex.Remediation, mayReappear = ex.MayReappear });
         }
         catch (Exception ex)
         {

@@ -8,6 +8,7 @@ using ModularCA.Shared.Errors;
 using ModularCA.Shared.Utils;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Core.Helpers;
+using ModularCA.Core.Services.Journal;
 using ModularCA.Shared.Signing;
 
 namespace ModularCA.Core.Services
@@ -34,6 +35,14 @@ namespace ModularCA.Core.Services
     /// (404) and an ambiguous serial with <see cref="ResourceConflictException"/> (409,
     /// <see cref="ErrorCodes.CertificateSerialAmbiguous"/>); see <see cref="ResolveCertificateEntityAsync"/>.
     /// </para>
+    /// <para>
+    /// A revocation, hold or release takes effect only once the signer's journal has recorded it:
+    /// its facts are offered to the signer inside the transaction, after the save and before the
+    /// commit (<see cref="JournaledRevocation"/>). When the journal cannot record them the
+    /// transaction is rolled back and <see cref="RevocationNotJournaledException"/> (503) is
+    /// thrown; no notification, CRL or audit row follows. A revocation the product makes by
+    /// itself asks for <see cref="RevocationJournaling.Queued"/> and leaves its fact on the queue.
+    /// </para>
     /// </summary>
     public class CertificateRevocationService : ICertificateRevocationService
     {
@@ -45,12 +54,15 @@ namespace ModularCA.Core.Services
         private readonly ILogger<CertificateRevocationService> _logger;
         private readonly IDistributedCache? _cache;
         private readonly IAuditService? _audit;
+        private readonly ISigningService? _signer;
 
         /// <summary>
         /// Creates the service. <paramref name="cache"/> drops the cached security stamp of an
         /// account whose sessions a revocation ends, and <paramref name="audit"/> records the ending;
         /// without them the stamp check catches up when its cache entry lapses and the ending is
-        /// only logged.
+        /// only logged. <paramref name="signer"/> is the signer whose journal records a requested
+        /// change before it commits; without one (tests and tools) every change leaves its facts
+        /// on the queue, as a product-made one does.
         /// </summary>
         public CertificateRevocationService(
             ModularCADbContext db,
@@ -60,7 +72,8 @@ namespace ModularCA.Core.Services
             ICrlService crlService,
             ILogger<CertificateRevocationService> logger,
             IDistributedCache? cache = null,
-            IAuditService? audit = null)
+            IAuditService? audit = null,
+            ISigningService? signer = null)
         {
             _db = db;
             _keystore = keystore;
@@ -70,7 +83,12 @@ namespace ModularCA.Core.Services
             _logger = logger;
             _cache = cache;
             _audit = audit;
+            _signer = signer;
         }
+
+        /// <summary>The signer to record a change with before its commit; null for <see cref="RevocationJournaling.Queued"/>.</summary>
+        private ISigningService? SignerFor(RevocationJournaling journaling)
+            => journaling == RevocationJournaling.Queued ? null : _signer;
 
         /// <summary>
         /// Permanently revokes a certificate by ID or serial number with the specified reason.
@@ -110,11 +128,25 @@ namespace ModularCA.Core.Services
             RevocationReason reason,
             DateTime? invalidityDate,
             RevocationActor actor)
-            => RevokeAsync(certificateId, certificateSerialNumber, reason, invalidityDate, actor, quiet: false);
+            => RevokeAsync(certificateId, certificateSerialNumber, reason, invalidityDate, actor, quiet: false, RevocationJournaling.BeforeCommit);
+
+        /// <inheritdoc />
+        public Task<RevocationResult> RevokeCertificateAsync(
+            Guid? certificateId,
+            string? certificateSerialNumber,
+            RevocationReason reason,
+            DateTime? invalidityDate,
+            RevocationActor actor,
+            RevocationJournaling journaling)
+            => RevokeAsync(certificateId, certificateSerialNumber, reason, invalidityDate, actor, quiet: false, journaling);
 
         /// <inheritdoc />
         public Task<RevocationResult> RevokeQuietlyAsync(Guid certificateId, RevocationReason reason, RevocationActor actor)
-            => RevokeAsync(certificateId, null, reason, null, actor, quiet: true);
+            => RevokeAsync(certificateId, null, reason, null, actor, quiet: true, RevocationJournaling.BeforeCommit);
+
+        /// <inheritdoc />
+        public Task<RevocationResult> RevokeQuietlyAsync(Guid certificateId, RevocationReason reason, RevocationActor actor, RevocationJournaling journaling)
+            => RevokeAsync(certificateId, null, reason, null, actor, quiet: true, journaling);
 
         /// <inheritdoc />
         public async Task<int> RegenerateCrlsOfCaAsync(Guid caId)
@@ -133,7 +165,12 @@ namespace ModularCA.Core.Services
         /// <summary>
         /// The revocation behind <see cref="RevokeCertificateAsync(Guid?, string?, RevocationReason, DateTime?, RevocationActor)"/>
         /// and <see cref="RevokeQuietlyAsync"/>. When <paramref name="quiet"/>, the notification
-        /// and the CRL regeneration are left out; everything else is the same.
+        /// and the CRL regeneration are left out; everything else is the same. The certificate and
+        /// the same-key rows the cascade writes are locked (<see cref="CertificateRowLock"/>) and
+        /// their state is judged as it stands under the lock, so a concurrent hold or release
+        /// cannot overwrite or clear the revocation. <paramref name="journaling"/> says whether the
+        /// signer's journal records the revocation, the cascade's included, before the commit
+        /// (<see cref="JournaledRevocation"/>) or after it from the queue.
         /// </summary>
         private async Task<RevocationResult> RevokeAsync(
             Guid? certificateId,
@@ -141,10 +178,15 @@ namespace ModularCA.Core.Services
             RevocationReason reason,
             DateTime? invalidityDate,
             RevocationActor actor,
-            bool quiet)
+            bool quiet,
+            RevocationJournaling journaling)
         {
             var certEntity = await ResolveCertificateEntityAsync(certificateId, certificateSerialNumber);
             await EnsureIssuerKeyNotRetiredAsync(certEntity);
+
+            await using var transaction = await JournaledRevocation.BeginAsync(_db);
+            var siblings = await SameKeyCaSiblingsAsync(certEntity, reason);
+            await CertificateRowLock.LockAsync(_db, siblings.Prepend(certEntity));
 
             var wasOnHold = RevocationStatus.IsOnHold(certEntity.Revoked, certEntity.RevocationReason);
             if (certEntity.Revoked && !wasOnHold)
@@ -167,7 +209,6 @@ namespace ModularCA.Core.Services
             // A CA's certificates over one key stand or fall together: what revokes one revokes
             // each of the others that is not already permanently revoked, with the same reason
             // and date, in this same save.
-            var siblings = await SameKeyCaSiblingsAsync(certEntity, reason);
             var alsoRevoked = new List<CertificateEntity>();
             foreach (var sibling in siblings)
             {
@@ -192,7 +233,8 @@ namespace ModularCA.Core.Services
             var holders = await MtlsCredentialStatus.HoldersOfCertificateAsync(_db, certEntity.CertificateId);
             var ended = await UserSessionTermination.EndAllSessionsAsync(_db, holders, now);
             var mtlsRevoked = await MtlsCredentialStatus.MarkRevokedForCertificateAsync(_db, certEntity.CertificateId, now);
-            await _db.SaveChangesAsync();
+            await JournaledRevocation.SaveAndCommitAsync(_db, transaction, SignerFor(journaling),
+                reason == RevocationReason.CertificateHold ? "hold" : "revocation", _logger);
             if (mtlsRevoked > 0)
                 _logger.LogInformation("Revoking certificate {CertId} also revoked {Count} mTLS sign-in credential(s) issued as it.",
                     certEntity.CertificateId, mtlsRevoked);
@@ -234,7 +276,8 @@ namespace ModularCA.Core.Services
         /// signed by K (it certifies another root) is withdrawn, and revoked unless it already is
         /// for good or is among <paramref name="siblings"/>: as cessation of operation, or for a
         /// compromise with <paramref name="reason"/> for one over K and <c>cACompromise</c> for one K
-        /// signed. A link certificate changes nothing here.
+        /// signed. A link certificate changes nothing here. The certificate rows of those
+        /// cross-certificates are locked (<see cref="CertificateRowLock"/>) before their state is judged.
         /// </summary>
         /// <returns>The certificates this revoked, and the CA certificates under which the other roots' CRLs that list a cross-certificate over K are kept.</returns>
         private async Task<(List<CertificateEntity> Revoked, List<Guid> OtherCrls)> WithdrawCrossCertificatesAsync(
@@ -265,6 +308,9 @@ namespace ModularCA.Core.Services
             var compromise = reason is RevocationReason.KeyCompromise or RevocationReason.CACompromise;
             var revoked = new List<CertificateEntity>();
             var otherCrls = new List<Guid>();
+            var crossIds = crosses.Select(c => c.CertificateId).ToList();
+            var crossRows = await _db.Certificates.Where(c => crossIds.Contains(c.CertificateId)).ToListAsync();
+            await CertificateRowLock.LockAsync(_db, crossRows.Where(r => !siblings.Contains(r)));
             foreach (var cross in crosses)
             {
                 cross.WithdrawnAt = now;
@@ -272,7 +318,7 @@ namespace ModularCA.Core.Services
                 cross.InChains = false;
                 var overKey = cross.CertificateAuthorityId == owner.CaId && cross.KeyId == keyId;
                 var row = siblings.FirstOrDefault(s => s.CertificateId == cross.CertificateId)
-                          ?? await _db.Certificates.FirstOrDefaultAsync(c => c.CertificateId == cross.CertificateId);
+                          ?? crossRows.FirstOrDefault(c => c.CertificateId == cross.CertificateId);
                 if (row != null && !siblings.Contains(row) && !RevocationStatus.IsPermanentlyRevoked(row.Revoked, row.RevocationReason))
                 {
                     if (RevocationStatus.IsOnHold(row.Revoked, row.RevocationReason) && row.InvalidityDate == null)
@@ -308,20 +354,27 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// Refuses a change of status of a certificate whose issuing key was retired
-        /// (<c>docs/plans/ca-rekey-design.md</c>, section 6): that key signs nothing ever again, so
-        /// its last CRL is final and no later CRL or OCSP answer could carry the change. Raises
+        /// (<c>docs/plans/ca-rekey-design.md</c>, section 6), or is being retired and has signed its
+        /// last CRL (<see cref="CaKeyGenerationEntity.FinalCrlNumber"/> set, the retirement's step
+        /// 4): that key signs no CRL ever again, so no later CRL could carry the change. Raises
         /// <see cref="ResourceConflictException"/> with <see cref="ErrorCodes.CaKeyRetired"/>.
         /// </summary>
         private async Task EnsureIssuerKeyNotRetiredAsync(CertificateEntity certificate)
         {
             if (certificate.IssuerCertificateId is not Guid issuer
-                || await CaKeyRing.GenerationOfCertificateAsync(_db, issuer) is not { State: CaKeyGenerationEntity.StateRetired } generation)
+                || await CaKeyRing.GenerationOfCertificateAsync(_db, issuer) is not { } generation)
                 return;
-            throw new ResourceConflictException(
-                $"Certificate {certificate.SerialNumber} was issued by key generation {generation.Generation} of its CA, which was retired"
-                + (generation.RetiredAt is DateTime at ? $" at {at:O}" : string.Empty)
-                + ". That key signs nothing ever again, so its last CRL is final and this certificate's revocation status can no longer change.",
-                ErrorCodes.CaKeyRetired);
+            if (generation.State == CaKeyGenerationEntity.StateRetired)
+                throw new ResourceConflictException(
+                    $"Certificate {certificate.SerialNumber} was issued by key generation {generation.Generation} of its CA, which was retired"
+                    + (generation.RetiredAt is DateTime at ? $" at {at:O}" : string.Empty)
+                    + ". That key signs nothing ever again, so its last CRL is final and this certificate's revocation status can no longer change.",
+                    ErrorCodes.CaKeyRetired);
+            if (generation.FinalCrlNumber is long final)
+                throw new ResourceConflictException(
+                    $"Certificate {certificate.SerialNumber} was issued by key generation {generation.Generation} of its CA, which is being retired and has issued its last CRL (number {final}). "
+                    + "That key signs no CRL ever again, so no CRL could carry a change, and this certificate's revocation status can no longer change.",
+                    ErrorCodes.CaKeyRetired);
         }
 
         /// <summary>
@@ -331,7 +384,10 @@ namespace ModularCA.Core.Services
         /// whose certificate was renewed has more than one, and a compromised key compromises each.
         /// A link certificate of a root re-key (<c>docs/plans/ca-rekey-design.md</c>, section 5.3)
         /// stands alone unless <paramref name="reason"/> is a compromise; for a compromise the
-        /// CA's link certificates over the same key are among the siblings too.
+        /// CA's link certificates over the same key are among the siblings too. A cross-certificate
+        /// stands alone too, and for a compromise its siblings are only the other cross-certificates
+        /// the same issuing CA signed over the same key: never the certified CA's own certificates,
+        /// which the caller was not authorized for when it was authorized on the issuer.
         /// </summary>
         private async Task<List<CertificateEntity>> SameKeyCaSiblingsAsync(CertificateEntity certificate, RevocationReason? reason = null)
         {
@@ -343,6 +399,17 @@ namespace ModularCA.Core.Services
                 : null;
             if (history != null && history.Kind != CaCertificateEntity.KindPrimary && !compromise)
                 return [];
+            if (history?.Kind == CaCertificateEntity.KindCross)
+            {
+                if (history.IssuerCertificateAuthorityId is not Guid issuerCa)
+                    return [];
+                var sameIssuer = await _db.CaCertificates.AsNoTracking()
+                    .Where(h => h.Kind == CaCertificateEntity.KindCross && h.CertificateAuthorityId == history.CertificateAuthorityId
+                        && h.KeyId == history.KeyId && h.IssuerCertificateAuthorityId == issuerCa && h.CertificateId != certificate.CertificateId)
+                    .Select(h => h.CertificateId)
+                    .ToListAsync();
+                return sameIssuer.Count == 0 ? [] : await _db.Certificates.Where(c => sameIssuer.Contains(c.CertificateId)).ToListAsync();
+            }
             var scope = await IssuerChainResolver.SameKeyScopeAsync(_db, certificate.CertificateId);
             if (compromise && history != null)
                 scope.AddRange(await _db.CaCertificates.AsNoTracking()
@@ -392,6 +459,9 @@ namespace ModularCA.Core.Services
         /// revoked certificate throws <see cref="CertificateRevocationStateException"/> (409).
         /// An mTLS sign-in credential issued as the certificate stays unrevoked, so a release
         /// restores it, but every session of the accounts holding one is ended in the same save.
+        /// The rows are judged under a row lock (<see cref="CertificateRowLock"/>), so a hold never
+        /// overwrites a permanent revocation committed at the same moment. The hold takes effect
+        /// only once the signer's journal has recorded it (<see cref="JournaledRevocation"/>).
         /// </summary>
         public Task<RevocationResult> HoldCertificateAsync(Guid? certificateId, string? certificateSerialNumber)
             => HoldCertificateAsync(certificateId, certificateSerialNumber, NoActor);
@@ -401,6 +471,10 @@ namespace ModularCA.Core.Services
         {
             var certEntity = await ResolveCertificateEntityAsync(certificateId, certificateSerialNumber);
             await EnsureIssuerKeyNotRetiredAsync(certEntity);
+
+            await using var transaction = await JournaledRevocation.BeginAsync(_db);
+            var siblings = await SameKeyCaSiblingsAsync(certEntity);
+            await CertificateRowLock.LockAsync(_db, siblings.Prepend(certEntity));
 
             // Idempotent — already-held is a no-op.
             if (RevocationStatus.IsOnHold(certEntity.Revoked, certEntity.RevocationReason))
@@ -423,7 +497,7 @@ namespace ModularCA.Core.Services
             certEntity.RevocationReason = nameof(RevocationReason.CertificateHold);
             certEntity.RevocationDate = now;
             // A hold on a CA certificate holds every certificate of that CA over the same key.
-            var alsoHeld = (await SameKeyCaSiblingsAsync(certEntity)).Where(s => !s.Revoked).ToList();
+            var alsoHeld = siblings.Where(s => !s.Revoked).ToList();
             foreach (var sibling in alsoHeld)
             {
                 sibling.Revoked = true;
@@ -432,7 +506,7 @@ namespace ModularCA.Core.Services
             }
             var holders = await MtlsCredentialStatus.HoldersOfCertificateAsync(_db, certEntity.CertificateId);
             var ended = await UserSessionTermination.EndAllSessionsAsync(_db, holders, now);
-            await _db.SaveChangesAsync();
+            await JournaledRevocation.SaveAndCommitAsync(_db, transaction, _signer, "hold", _logger);
             await RecordEndedSessionsAsync(certEntity, ended, "mtls_certificate_on_hold");
 
             var crlNumber = await TryRegenerateCrlAsync(certEntity);
@@ -450,6 +524,9 @@ namespace ModularCA.Core.Services
         /// <summary>
         /// Releases a certificate from hold, so it is good again. A certificate that is not
         /// revoked, or is revoked permanently, throws <see cref="CertificateRevocationStateException"/> (409).
+        /// The rows are judged under a row lock (<see cref="CertificateRowLock"/>), so a release never
+        /// clears a permanent revocation committed at the same moment. The release takes effect
+        /// only once the signer's journal has recorded it (<see cref="JournaledRevocation"/>).
         /// </summary>
         public Task<RevocationResult> UnholdCertificateAsync(Guid? certificateId, string? certificateSerialNumber)
             => UnholdCertificateAsync(certificateId, certificateSerialNumber, NoActor);
@@ -459,6 +536,10 @@ namespace ModularCA.Core.Services
         {
             var certEntity = await ResolveCertificateEntityAsync(certificateId, certificateSerialNumber);
             await EnsureIssuerKeyNotRetiredAsync(certEntity);
+
+            await using var transaction = await JournaledRevocation.BeginAsync(_db);
+            var siblings = await SameKeyCaSiblingsAsync(certEntity);
+            await CertificateRowLock.LockAsync(_db, siblings.Prepend(certEntity));
 
             if (!certEntity.Revoked)
                 throw new CertificateRevocationStateException("Certificate is not revoked or on hold.", null);
@@ -474,7 +555,7 @@ namespace ModularCA.Core.Services
             certEntity.InvalidityDate = null;
             // Releasing a CA certificate releases every certificate of that CA over the same key
             // that is on hold. One that is permanently revoked stays revoked.
-            var alsoReleased = (await SameKeyCaSiblingsAsync(certEntity)).Where(s => RevocationStatus.IsOnHold(s.Revoked, s.RevocationReason)).ToList();
+            var alsoReleased = siblings.Where(s => RevocationStatus.IsOnHold(s.Revoked, s.RevocationReason)).ToList();
             foreach (var sibling in alsoReleased)
             {
                 sibling.Revoked = false;
@@ -482,7 +563,7 @@ namespace ModularCA.Core.Services
                 sibling.RevocationDate = null;
                 sibling.InvalidityDate = null;
             }
-            await _db.SaveChangesAsync();
+            await JournaledRevocation.SaveAndCommitAsync(_db, transaction, _signer, "release of the hold", _logger);
 
             var crlNumber = await TryRegenerateCrlAsync(certEntity);
             await AuditSiblingsAsync(AuditActionType.CertificateUnheld, certEntity, alsoReleased, null, actor);

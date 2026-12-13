@@ -13,8 +13,8 @@ import { useStepUp } from './StepUpMfaContext';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { ceremonyLink, ceremonyPath } from '../pages/ceremonyLinks';
 import {
-    PQC_ONLY_N1, PQC_ONLY_N10, PQC_ONLY_N11, allAcknowledged, pqcOnlyC4, pqcOnlyDate, pqcOnlyN3, pqcOnlyPath, pqcOnlyPreviewPath,
-    pqcOnlyReasonLabel, pqcOnlyW2,
+    PQC_ONLY_N1, PQC_ONLY_N10, PQC_ONLY_N11, PQC_ONLY_PREVIEW_CHANGED, acknowledgedAfterStale, allAcknowledged, pqcOnlyC4, pqcOnlyDate, pqcOnlyN3,
+    pqcOnlyPath, pqcOnlyPreviewPath, pqcOnlyReasonLabel, pqcOnlyW2, stalePreviewOf,
 } from '../pages/pqcOnly';
 
 const date = (iso: string | null | undefined) => pqcOnlyDate(iso);
@@ -92,7 +92,8 @@ export const PqcOnlyImpactView: React.FC<{ impact: PqcOnlyImpact }> = ({ impact 
  * page. Anyone who may read the state sees it and its notices; only a system administrator
  * (`canChange`) previews and switches it. Turning on asks for every reason code of the preview to
  * be ticked, then a step-up bound to the scope; turning off asks for a step-up and answers with a
- * ceremony unless the caller is a system-super.
+ * ceremony unless the caller is a system-super. When the preview went stale before turning on,
+ * the server's current one replaces it and its new reason codes are left to tick.
  */
 export const PqcOnlyCard: React.FC<{ spaceId: string | null; onChanged?: (state: PqcOnlyState) => void }> = ({ spaceId, onChanged }) => {
     const { state, reload } = usePqcOnlyState();
@@ -103,6 +104,7 @@ export const PqcOnlyCard: React.FC<{ spaceId: string | null; onChanged?: (state:
     const [turningOff, setTurningOff] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<NoticeInput | null>(null);
+    const [stale, setStale] = useState<string[] | null>(null);
 
     if (!state) return null;
     const instance = spaceId === null;
@@ -115,24 +117,30 @@ export const PqcOnlyCard: React.FC<{ spaceId: string | null; onChanged?: (state:
     const turnOffCeremony = instance ? state.instanceTurnOffCeremonyId : space!.turnOffCeremonyId;
 
     const preview = async () => {
-        setBusy(true); setError(null); setAcknowledged([]);
+        setBusy(true); setError(null); setStale(null); setAcknowledged([]);
         try { setImpact(await apiPost<PqcOnlyImpact>(pqcOnlyPreviewPath(spaceId), {}, { toast: false })); }
         catch (err) { setError(errorNotice(err, 'The preview could not be read.')); }
         finally { setBusy(false); }
     };
 
     const change = async (on: boolean) => {
-        setBusy(true); setError(null);
+        setBusy(true); setError(null); setStale(null);
         try {
+            // Errors and the stale-preview answer are shown in the card, so the client does not toast them as well.
             const result = await apiPutWithMfa<any>(pqcOnlyPath(spaceId), { on, acknowledge: on ? acknowledged : [] },
-                requireStepUp, StepUpOps.ChangePqcOnly, spaceId ?? undefined);
+                requireStepUp, StepUpOps.ChangePqcOnly, spaceId ?? undefined, { toast: false });
             if (result?.ceremonyId) showToast('info', `A ceremony to turn PQC Only off was started. Approve it at ${ceremonyLink(result.ceremonyId)}`);
             else showToast('success', on ? 'PQC Only is on' : 'PQC Only is off');
-            setImpact(null); setTurningOff(false); setAcknowledged([]);
+            setImpact(null); setTurningOff(false); setAcknowledged([]); setStale(null);
             if (result && !result.ceremonyId && onChanged) onChanged(result as PqcOnlyState);
             reload();
         } catch (err: any) {
-            if (err?.message !== 'Step-up MFA cancelled') setError(errorNotice(err, on ? 'PQC Only was not turned on.' : 'PQC Only was not turned off.'));
+            const fresh = on ? stalePreviewOf(err) : null;
+            if (fresh) {
+                setImpact(fresh.impact);
+                setAcknowledged((prev) => acknowledgedAfterStale(fresh.impact, fresh.missing, prev));
+                setStale(fresh.missing);
+            } else if (err?.message !== 'Step-up MFA cancelled') setError(errorNotice(err, on ? 'PQC Only was not turned on.' : 'PQC Only was not turned off.'));
         } finally {
             setBusy(false);
         }
@@ -184,6 +192,7 @@ export const PqcOnlyCard: React.FC<{ spaceId: string | null; onChanged?: (state:
                     {impact.alreadyInMode
                         ? <p className="text-xs text-ink-muted">This space is already in PQC Only through the instance. Turning on its own flag keeps it in the mode if the instance leaves it, and changes nothing now.</p>
                         : <InlineNotice notice={pqcOnlyW2(impact, instance)} severity="warning" />}
+                    {stale && <InlineNotice notice={{ detail: PQC_ONLY_PREVIEW_CHANGED, items: stale.map(pqcOnlyReasonLabel) }} severity="warning" />}
                     <PqcOnlyImpactView impact={impact} />
                     {impact.reasons.length > 0 && (
                         <fieldset className="space-y-1">
@@ -201,7 +210,7 @@ export const PqcOnlyCard: React.FC<{ spaceId: string | null; onChanged?: (state:
                         <button type="button" onClick={() => change(true)} disabled={busy || !allAcknowledged(impact, acknowledged)} className={actionButtonPrimary}>
                             {busy ? 'Turning on...' : 'Turn PQC Only on'}
                         </button>
-                        <button type="button" onClick={() => { setImpact(null); setAcknowledged([]); }} disabled={busy} className={actionButton}>Cancel</button>
+                        <button type="button" onClick={() => { setImpact(null); setAcknowledged([]); setStale(null); }} disabled={busy} className={actionButton}>Cancel</button>
                     </div>
                 </div>
             )}

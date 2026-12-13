@@ -97,7 +97,11 @@ public sealed class Pkcs11SessionManager : IPkcs11Token, IDisposable
     /// <summary>
     /// Opens a new read/write session and logs in with the user PIN if no
     /// active session exists. The PIN is passed to the module as UTF-8 bytes in a buffer that
-    /// is zeroed as soon as the login returns, so no immutable string copy of it is made.
+    /// is zeroed as soon as the login returns, so no immutable string copy of it is made. The
+    /// session is kept only once it is logged in (a token that reports the user logged in
+    /// already counts, since a PKCS#11 login holds for every session of the application); a
+    /// failed login closes it and throws, so the next call opens and logs in again rather than
+    /// using a session that is not logged in.
     /// </summary>
     private void EnsureSession()
     {
@@ -106,16 +110,26 @@ public sealed class Pkcs11SessionManager : IPkcs11Token, IDisposable
         if (_pin is null)
             throw new ObjectDisposedException(nameof(Pkcs11SessionManager), "PIN has been cleared.");
 
-        _session = _slot.OpenSession(SessionType.ReadWrite);
+        var session = _slot.OpenSession(SessionType.ReadWrite);
         var pinBytes = PinBytes(_pin);
         try
         {
-            _session.Login(CKU.CKU_USER, pinBytes);
+            session.Login(CKU.CKU_USER, pinBytes);
+        }
+        catch (Pkcs11Exception ex) when (ex.RV == CKR.CKR_USER_ALREADY_LOGGED_IN)
+        {
+            // Logged in through another session of this application: this one is too.
+        }
+        catch
+        {
+            try { session.CloseSession(); } catch { /* best-effort cleanup */ }
+            throw;
         }
         finally
         {
             CryptographicOperations.ZeroMemory(pinBytes);
         }
+        _session = session;
     }
 
     /// <summary>

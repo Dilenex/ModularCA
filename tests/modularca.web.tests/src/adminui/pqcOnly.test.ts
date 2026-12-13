@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { PqcOnlyState } from '@shared/generated';
+import type { PqcOnlyImpact, PqcOnlyState } from '@shared/generated';
 import {
     PQC_ONLY_CANNOT_ADD, PQC_ONLY_N1, PQC_ONLY_N10, PQC_ONLY_N11, PQC_ONLY_N15, PQC_ONLY_N8, PQC_ONLY_NEW_PROFILE_NEEDS_KEYS,
-    PQC_ONLY_Q1, PQC_ONLY_R1, PQC_ONLY_REASON_LABELS, PQC_ONLY_SCEP_DISABLED, PQC_ONLY_W12,
-    allAcknowledged, certProfileOwner, certProfilePqcView, combineCeilings, isInPqcOnly, missingAcknowledgments, pqcChainVerdict,
+    PQC_ONLY_PREVIEW_CHANGED, PQC_ONLY_Q1, PQC_ONLY_R1, PQC_ONLY_REASON_LABELS, PQC_ONLY_SCEP_DISABLED, PQC_ONLY_W12,
+    acknowledgedAfterStale, allAcknowledged, certProfileOwner, certProfilePqcView, combineCeilings, isInPqcOnly, missingAcknowledgments, pqcChainVerdict,
     pqcOnlyC4, pqcOnlyCeiling, pqcOnlyColumnText, pqcOnlyN3, pqcOnlyN5, pqcOnlyN9, pqcOnlyPath, pqcOnlyPreviewPath, pqcOnlySince,
-    pqcOnlyW2, pqcOnlyW6, pqcOnlyW7, pqcOptionState, requestProfileInPqcOnly, signingProfilePqcView, spacesInPqcOnly,
+    pqcOnlyW2, pqcOnlyW6, pqcOnlyW7, pqcOptionState, requestProfileInPqcOnly, signingProfilePqcView, spacesInPqcOnly, stalePreviewOf,
 } from '@adminui/pages/pqcOnly';
 import { parentAllows, PRESETS } from '@adminui/pages/profiles/keyPolicy';
 import { presetsForPqcOnly } from '@adminui/pages/policyPresets';
@@ -233,5 +233,27 @@ describe('the MSAE advisory under PQC Only', () => {
     it('is a note, not a reason the protocol cannot run', () => {
         expect(isBlockingAdvisory({ reason: PQC_ONLY_MSAE_ADVISORY, message: 'm' } as any)).toBe(false);
         expect(isBlockingAdvisory({ reason: 'PqcOnlyCaStopped', message: 'm' } as any)).toBe(true);
+    });
+});
+
+describe('turning PQC Only on after the preview went stale', () => {
+    const impact = { reasons: ['ClassicalCas', 'Profiles', 'PendingRequests'] } as unknown as PqcOnlyImpact;
+    const conflict = (raw: unknown) => ({ status: 409, problem: { raw } });
+
+    it('takes the current preview and the codes left to acknowledge from the 409', () => {
+        expect(stalePreviewOf(conflict({ error: 'x', code: 'MCA-CFG-027', missing: ['PendingRequests'], impact }))).toEqual({ impact, missing: ['PendingRequests'] });
+        for (const other of [conflict({ error: 'x' }), conflict({ missing: ['A'] }), conflict({ impact }), { status: 400, problem: { raw: { missing: [], impact } } }, null, new Error('x')])
+            expect(stalePreviewOf(other)).toBeNull();
+    });
+
+    it('keeps ticked only the codes the new preview lists and the server did not name as missing', () => {
+        expect(acknowledgedAfterStale(impact, ['PendingRequests'], ['ClassicalCas', 'Profiles', 'Gone'])).toEqual(['ClassicalCas', 'Profiles']);
+        expect(acknowledgedAfterStale(impact, ['Profiles'], ['ClassicalCas', 'profiles'])).toEqual(['ClassicalCas']);
+    });
+
+    it('says so in the length a console notice may have', () => {
+        const n = PQC_ONLY_PREVIEW_CHANGED.trim().split(/\s+/).length;
+        expect(n).toBeGreaterThanOrEqual(20);
+        expect(n).toBeLessThanOrEqual(40);
     });
 });

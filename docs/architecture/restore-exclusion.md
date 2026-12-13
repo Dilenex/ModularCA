@@ -43,8 +43,11 @@ own, which the command-line restore asks for and the console's restore does not.
 ## A restore
 
 `BackupRestore.RestoreCoreAsync` takes the lock once the archive has passed its checks and the
-databases have answered, and before the confirmation is asked, the pre-restore snapshot is
-taken, or anything is changed. It keeps it until the restore ends, however it ends.
+databases have answered, and before the keys it would set aside are worked out, the confirmation
+is asked, the encrypted pre-restore snapshot (`pre-restore-<timestamp>.enc`, the databases
+included) is written, or anything is changed. It keeps it until the restore ends, however it ends.
+`--queue-restore-marker`, which queues a restore marker a restore could not, takes it the same way
+on a connection of its own.
 
 - **Command line** (`--restore`): a connection of its own; the node key, then the signer key,
   both exclusive, without waiting. A key that is not granted is asked for again for two seconds,
@@ -59,8 +62,8 @@ taken, or anything is changed. It keeps it until the restore ends, however it en
   never conflicts with itself, so PostgreSQL grants it exactly when no other session holds the
   key: the node does not block itself, and the restore is refused, with HTTP 409 and the reason,
   while another node serves from the same database or another restore runs. When the restore
-  ends the exclusive lock is released and the shared one stays. While it runs the node's
-  scheduled jobs are held.
+  ends the exclusive lock is released and the shared one stays. The lock keeps other processes
+  out; what the node itself does around the restore is in "A restore from the console" below.
 
 - **Two restores at once**: the second cannot have the node key and is refused with 3.
 
@@ -72,6 +75,71 @@ taken, or anything is changed. It keeps it until the restore ends, however it en
 
 A database that does not answer when the lock is asked for is `RESTORE: UNREACHABLE`, 75, as it
 is everywhere else in the restore.
+
+## A restore from the console
+
+The restore runs inside the node that serves the console, so the lock alone would leave that
+node answering requests, running jobs and taking backups from a database being replaced under
+it, and serving on afterwards from memory that predates the restore. The node's restore gate
+(`ModularCA.Core/Services/NodeRestoreGate.cs`) closes that gap.
+
+**Before anything changes.** The restore takes the lock through the gate
+(`NodeRestoreGate.Around`). Once the lock is granted the gate closes: every new request outside
+the exempt set below is refused. The restore then waits for the work already running to end:
+requests, operations from the hub, a scheduler cycle, a backup or a manual job run, each of which
+holds a ticket of the gate while it runs. Work still running after 30 s refuses the restore, with
+HTTP 409 and nothing changed; the lock is given back and the node serves on. A refusal does not
+wait longer or go ahead regardless: a write that lands in a database while it is replaced is the
+failure this document exists to prevent. A second console restore on the same node is refused at
+once (the lock alone would grant it, on the same session).
+
+**While it runs**, a refused request gets:
+
+| Request | Answer |
+|---|---|
+| OCSP (`/ocsp`, `/api/v1/public/ocsp`) | HTTP 200, the unsigned OCSP response `tryLater`, as in DR mode |
+| everything else: the API, the console's API, CRL and CA certificate downloads, ACME, EST, SCEP, CMP, `/metrics` | HTTP 503, `Retry-After: 60`, a problem body with `code` = `restore_running` |
+
+CRLs and CA certificates are refused too: both are read from the database the restore replaces,
+and a client that retries a 503 is better served than one given a half-restored answer. The
+exempt set, answered as usual:
+
+- `/health`, the liveness probe of the packaged units and of the pod (`--check-ready --live`). It
+  runs no check, so it answers during a restore of any length and the probe does not kill the
+  restore. It adds `"restore": "running"`, which the console follows.
+- `/health/live` and `/health/ready`, which run only the restore lock's check while the gate is
+  closed (the others read tables the restore holds) and answer 503 with `restoring`.
+- `GET` and `HEAD` under `/admin` and `/user`: the console's files, read from disk, so a console
+  reloaded meanwhile can show what is happening.
+
+The restore request itself is past the gate when it closes. Signing out is not exempt: it writes
+to the database, and the console clears its tokens anyway. The hub's `health.read` and
+`mode.read` are answered; its other operations fail, and `health.read` says why. The scheduler
+holds every job (`scheduledJobsHeld`), and a scheduled or manual backup does not start.
+
+**When it ends.** A restore that changed nothing (refused, exit 3, or the database unreachable,
+75) opens the gate and the node serves as before. One that changed anything:
+
+- The node is `restart_needed` for the rest of its life: `/health` too now answers 503, with
+  `code` = `restore_restarting` and `Retry-After: 15`, so the console can tell this process from
+  the one that replaces it. Only `/health/live`, `/health/ready` and the console's files are
+  answered.
+- The restore's answer says `restarting: true` (and `signerRestartRequired: true` on a split
+  install, whose signer service runs on keystores the restore replaced and must be restarted by
+  the operator). Once that answer has been sent, or 30 s have passed, and one second more, the
+  node exits the way a node that finds a restore beside it does: the log flushed, the process
+  ended at once, no hosted service writing what it holds into the restored database on its way
+  out.
+- A restore that completed exits with **75**, and the service manager starts the node on the
+  restored state. One that failed after it changed something (exit 4 of the restore, the
+  instance part restored) exits with **4**, which the packaged units do not restart on: the
+  restore's verdict says to put back the copy taken before it or restore again, and the node must
+  not start in between. A pod restarts it all the same; its start then finds the state the
+  verdict describes.
+
+`/health/live` and `--check-ready` answer 503 and exit 1 from the moment the gate closes until the
+process ends. `--check-ready --live` stays 0 while the restore runs, so a liveness probe never
+kills it, and fails once the restore changed the instance, which is when the process ends anyway.
 
 ## A start
 
@@ -122,7 +190,10 @@ on, and what it costs when the connection is lost.
 
 `status` is one of `held`, `not_taken` (setup mode, or the database has not answered since the
 start), `reconnecting`, `restoring` (a restore started from this node's console is running),
-`restore_running` and `restart_needed`. Only the last two are unhealthy.
+`restore_running` and `restart_needed` (also after this node's own console restore changed the
+instance). The last three are unhealthy: `/health/live` and `/health/ready` answer 503, the hub's
+`health.read` says `unhealthy`, and `--check-ready` exits 1. `restoring` was healthy before
+0.4.7: the node answers nothing else while it restores, so it is not ready.
 
 The signer-only process logs the same events and exits the same way. It has no scheduler and its
 health answer does not carry the lock.
@@ -144,8 +215,13 @@ health answer does not carry the lock.
 - **A connection pooler in transaction mode** between the product and PostgreSQL gives every
   statement another server session, and a session-level lock means nothing there. The lock's
   connection must reach PostgreSQL directly or through a pooler in session mode.
-- **Work already in flight.** The scheduler's hold stops jobs from starting; a job or a request
-  that is running when a restore is found is not interrupted.
+- **Work already in flight beside a restore from elsewhere.** The scheduler's hold stops jobs
+  from starting; a job or a request that is running when a restore is found is not interrupted.
+  A restore from a node's own console waits for that node's running work first (above).
+- **Background services of the restoring node.** The gate stops requests, hub operations,
+  scheduler cycles and backups. The node's other hosted services (the journal merge, the bulk
+  reissue worker, the audit drains, the key rewrap and reseal services) are not stopped while its
+  console restore runs; they end with the process when the restore changed anything.
 - **Anything that is not ModularCA.** `pg_restore`, `psql` or a volume snapshot run by hand
   against the database take no lock. The incarnation comparison at the next start is what
   notices those (`rollback-continuity.md`).
@@ -166,7 +242,10 @@ all the same, exit status 0, and its last line says so:
 `OwnConnectionRestoreExclusion`), `ModularCA.API/Startup/SchemaStartup.RestoreLock.cs` (the
 start), `ModularCA.API/Startup/SignerRole.cs`, `ModularCA.Bootstrap/BackupRestore.cs`
 (`TakeExclusionAsync`), `ModularCA.API/HealthChecks/RestoreLockHealthCheck.cs`,
-`ModularCA.Core/Services/SchedulerService.cs` (the hold). Tests:
+`ModularCA.Core/Services/SchedulerService.cs` (the hold), `ModularCA.Core/Services/NodeRestoreGate.cs`
+and `ModularCA.API/Middleware/RestoreGateMiddleware.cs` (a restore from the console), and
+`modularca.adminui/src/pages/restoreFollow.ts` (the console following it). Tests:
 `tests/ModularCA.Tests/Database/PostgresRestoreLockTests.cs` on real connections,
-`tests/ModularCA.Tests/Bootstrap/RestoreExclusionTests.cs`, and the restore drills under
+`tests/ModularCA.Tests/Bootstrap/RestoreExclusionTests.cs`,
+`tests/ModularCA.Tests/Bootstrap/NodeRestoreGateTests.cs`, and the restore drills under
 `tests/ModularCA.Tests/DisasterRecovery` with the real program.

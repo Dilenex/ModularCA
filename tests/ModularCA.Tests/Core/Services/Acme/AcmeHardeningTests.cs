@@ -52,9 +52,64 @@ public class AcmeHardeningTests
     [InlineData("93.184.216.34")]            // example.com
     [InlineData("2606:2800:220:1:248:1893:25c8:1946")]
     [InlineData("::ffff:93.184.216.34")]     // a mapped PUBLIC address must stay reachable
+    [InlineData("64:ff9b::5db8:d822")]       // NAT64 of 93.184.216.34
+    [InlineData("::ffff:0:5db8:d822")]       // IPv4-translated 93.184.216.34
+    [InlineData("2002:5db8:d822::1")]        // 6to4 of 93.184.216.34
+    [InlineData("198.20.0.1")]               // just past 198.18.0.0/15
+    [InlineData("192.0.1.1")]                // just past 192.0.0.0/24
+    [InlineData("223.255.255.254")]          // just below 224.0.0.0/4
+    [InlineData("2001:db9::1")]              // just past 2001:db8::/32
+    [InlineData("64:ff9b:2::1")]             // just past 64:ff9b:1::/48
     public void Public_addresses_remain_reachable(string address)
     {
         Assert.False(IsPrivate(address), $"{address} is public and http-01 must be able to reach it");
+    }
+
+    /// <summary>
+    /// The prefixes that carry an IPv4 address, and the reserved IPv4 and IPv6 ranges, which the
+    /// filter missed: each address here reached the IPv6 branch and matched nothing, or was an
+    /// IPv4 range no rule named.
+    /// </summary>
+    [Theory]
+    // NAT64 64:ff9b::/96 carrying a private IPv4 address
+    [InlineData("64:ff9b::a00:1")]           // 10.0.0.1
+    [InlineData("64:ff9b::a9fe:a9fe")]       // 169.254.169.254
+    [InlineData("64:ff9b::7f00:1")]          // 127.0.0.1
+    // local-use NAT64 64:ff9b:1::/48, whatever it carries
+    [InlineData("64:ff9b:1::5db8:d822")]
+    [InlineData("64:ff9b:1:ffff::1")]
+    // 6to4 2002::/16 with the IPv4 address in octets 2 to 5
+    [InlineData("2002:a00:1::1")]            // 10.0.0.1
+    [InlineData("2002:c0a8:101::1")]         // 192.168.1.1
+    [InlineData("2002:7f00:1::")]            // 127.0.0.1
+    // IPv4-translated ::ffff:0:0:0/96
+    [InlineData("::ffff:0:a00:1")]           // 10.0.0.1
+    [InlineData("::ffff:0:a9fe:a9fe")]       // 169.254.169.254
+    // IPv4-compatible ::/96 (deprecated)
+    [InlineData("::a00:1")]                  // 10.0.0.1
+    [InlineData("::")]
+    // reserved and special-purpose IPv4
+    [InlineData("198.18.0.1")]               // 198.18.0.0/15 benchmarking
+    [InlineData("198.19.255.254")]
+    [InlineData("192.0.0.8")]                // 192.0.0.0/24 IETF protocol assignments
+    [InlineData("192.0.2.1")]                // documentation
+    [InlineData("198.51.100.7")]
+    [InlineData("203.0.113.9")]
+    [InlineData("240.0.0.1")]                // 240.0.0.0/4 reserved
+    [InlineData("255.255.255.255")]          // limited broadcast
+    [InlineData("224.0.0.1")]                // multicast
+    [InlineData("0.1.2.3")]                  // 0.0.0.0/8
+    // the same IPv4 ranges reached through a mapped address
+    [InlineData("::ffff:198.18.0.1")]
+    [InlineData("::ffff:240.0.0.1")]
+    // reserved IPv6
+    [InlineData("100::1")]                   // 100::/64 discard-only
+    [InlineData("2001:db8::1")]              // documentation
+    [InlineData("ff02::1")]                  // multicast
+    [InlineData("fd00::1")]                  // ULA
+    public void Reserved_and_ipv4_carrying_addresses_are_recognised_as_private(string address)
+    {
+        Assert.True(IsPrivate(address), $"{address} must not be reachable from http-01 validation");
     }
 
     // ---- finalize must not be able to switch CAs ----

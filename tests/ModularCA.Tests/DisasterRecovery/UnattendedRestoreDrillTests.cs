@@ -207,7 +207,10 @@ public sealed class UnattendedRestoreDrillTests(ITestOutputHelper output)
             Assert.True(await MarkedAsync(db.App), "a rolled-back restore changed the application database");
             Assert.Equal(1, await CountAsync(db.App, "SELECT count(*) FROM pg_views WHERE viewname = 'drill_blocker'"));
             Assert.Equal(stateBefore, HostState(host));
-            Assert.Single(Directory.GetFiles(backups, "pre-restore-*.zip"));
+            Assert.Single(Directory.GetFiles(backups, "pre-restore-*.enc"));
+            Assert.Empty(Directory.GetFiles(backups, "pre-restore-*.zip"));
+            // What it would replace was said before anything was done.
+            Assert.Contains(rolledBack.Stdout, l => l.Contains("This restore replaces, on this host"));
             Assert.Empty(Staged(host));
 
             // ---- failed after something was changed ----------------------------------------------
@@ -222,9 +225,19 @@ public sealed class UnattendedRestoreDrillTests(ITestOutputHelper output)
             Assert.True(await MarkedAsync(db.App), "the application database was rolled back, and must be as it was");
             await ExecuteAsync(db.App, "DROP VIEW drill_blocker");
 
+            // A plain ZIP is refused unless the command line allows it.
+            var plainBefore = HostState(host);
+            var plainRefused = await host.ExecuteAsync("restore of a plain ZIP", ["--restore", tampered, "--unattended"]);
+            Assert.True(plainRefused.ExitCode == RestoreExit.Refused, plainRefused.Text);
+            Assert.StartsWith(RestoreExit.RefusedMarker, plainRefused.LastLine);
+            Assert.Contains("not encrypted", plainRefused.LastLine);
+            Assert.EndsWith("Nothing was changed.", plainRefused.LastLine);
+            Assert.True(await MarkedAsync(db.App));
+            Assert.Equal(plainBefore, HostState(host));
+
             // The database is restored, then the signer refuses a keystore from the archive: the
             // application database now holds the archive's contents.
-            var keystoreRefused = await host.ExecuteAsync("restore whose keystore the signer refuses", ["--restore", tampered, "--unattended"]);
+            var keystoreRefused = await host.ExecuteAsync("restore whose keystore the signer refuses", ["--restore", tampered, "--unattended", "--allow-unencrypted-archive"]);
             Assert.True(keystoreRefused.ExitCode == RestoreExit.FailedAfterChanges, keystoreRefused.Text);
             Assert.StartsWith(RestoreExit.FailedAfterChangesMarker, keystoreRefused.LastLine);
             Assert.DoesNotContain("Nothing was changed", keystoreRefused.LastLine);
@@ -256,6 +269,23 @@ public sealed class UnattendedRestoreDrillTests(ITestOutputHelper output)
             Assert.Contains(done.Stdout, l => l.Contains("Restore lock taken"));
             Assert.Contains(done.Stdout, l => l.Contains("Incarnation stored (source: injected)"));
             Assert.Equal("RESTORE: DONE (the audit database was kept). Start the node to apply the restored state.", done.LastLine);
+            Assert.Contains(done.Stdout, l => l.Contains("Every session ended"));
+            Assert.Contains(done.Stdout, l => l.Contains("come back enabled"));
+
+            // ---- the way back: --restore of the pre-restore snapshot -----------------------------
+            // The snapshot that restore wrote holds the database it replaced, marked, and is
+            // encrypted under this host's backup key.
+            var snapshot = Directory.GetFiles(backups, "pre-restore-*.enc").OrderBy(File.GetLastWriteTimeUtc).Last();
+            var snapshotManifest = await host.ExecuteAsync("manifest of the pre-restore snapshot", ["--backup-manifest", snapshot]);
+            Assert.True(snapshotManifest.ExitCode == 0, snapshotManifest.Text);
+            Assert.Equal("RandomKey", JsonDocument.Parse(Assert.Single(snapshotManifest.Stdout)).RootElement.GetProperty("encryption").GetString());
+            var back = await host.ExecuteAsync("restore of the pre-restore snapshot", ["--restore", snapshot, "--unattended"]);
+            Assert.True(back.ExitCode == RestoreExit.Done, back.Text);
+            Assert.True(await MarkedAsync(db.App), "the pre-restore snapshot did not put back the database the restore replaced");
+            Assert.Equal(1, await CountAsync(db.Audit, "SELECT count(*) FROM \"AuditLogs\" WHERE \"ActionType\" = 'UnattendedDrillKept'"));
+            Assert.Empty(Staged(host));
+            // The mark came back with the snapshot; the next archive is taken without it.
+            await ExecuteAsync(db.App, "UPDATE \"FeatureFlags\" SET \"Description\" = NULL WHERE \"Name\" = 'CRL.Enabled'");
 
             // ---- done, and the incarnation could not be stored ------------------------------------
             // An archive whose application database refuses that one write: it carries a trigger

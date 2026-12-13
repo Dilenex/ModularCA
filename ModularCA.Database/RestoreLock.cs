@@ -26,7 +26,8 @@ namespace ModularCA.Database;
 /// <c>pg_restore</c>, which runs on connections of its own, is not affected by them. Nothing
 /// else in the product takes these keys: every one-off command (<c>--upgrade-check</c>,
 /// <c>--backup</c>, <c>--settings</c>, <c>--db-ownership</c> and the rest) runs beside either
-/// kind of holder.
+/// kind of holder; <c>--run-maintenance</c> only reads whether a node holds its key
+/// (<see cref="HeldAsync"/>), and refuses when one does.
 /// </para>
 /// </remarks>
 public static class RestoreLock
@@ -83,6 +84,27 @@ public static class RestoreLock
             shared ? "SELECT pg_try_advisory_lock_shared(@c, @k)" : "SELECT pg_try_advisory_lock(@c, @k)", connection);
         command.Parameters.AddWithValue("c", LockClass);
         command.Parameters.AddWithValue("k", key);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>
+    /// True when a session holds <paramref name="key"/> in <paramref name="connection"/>'s
+    /// database, shared or exclusive, read from <c>pg_locks</c> without asking for the key, so a
+    /// process that asks for it meanwhile is not held up. For <c>--run-maintenance</c>, which
+    /// refuses while a node serves.
+    /// </summary>
+    /// <param name="connection">An open connection to the application database.</param>
+    /// <param name="key"><see cref="NodeKey"/> or <see cref="SignerKey"/>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public static async Task<bool> HeldAsync(NpgsqlConnection connection, int key, CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                            WHERE l.locktype = 'advisory' AND d.datname = current_database() AND l.granted
+                              AND l.classid::int8 = @c AND l.objid::int8 = @k AND l.objsubid = 2)
+            """, connection);
+        command.Parameters.AddWithValue("c", (long)LockClass);
+        command.Parameters.AddWithValue("k", (long)key);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -277,7 +299,9 @@ public sealed record ServingLockAttempt(ServingLockAttemptKind Kind, Exception? 
 /// <b>The console's restore</b> runs inside the node that holds this lock. It asks for the same
 /// key exclusively on this same connection (<see cref="IRestoreExclusion"/>): a session never
 /// conflicts with itself, so the request is granted exactly when no other session, another node
-/// or another restore, holds the key.
+/// or another restore, holds the key. The node wraps it in its restore gate, which keeps the
+/// node's own requests and jobs away from the restore; a restore that changed the database
+/// marks <see cref="ServingLockState.RestartNeeded"/> (<see cref="MarkRestartNeeded"/>).
 /// </para>
 /// </remarks>
 public sealed class ServingDatabaseLock : IRestoreExclusion, IAsyncDisposable
@@ -328,6 +352,20 @@ public sealed class ServingDatabaseLock : IRestoreExclusion, IAsyncDisposable
 
     /// <summary>True while a restore started from this process's console holds the key exclusively.</summary>
     public bool RestoringHere => _restoringHere;
+
+    /// <summary>
+    /// Records that a restore started from this process's console changed the application
+    /// database: what the process holds in memory is from before it.
+    /// <see cref="ServingLockState.RestartNeeded"/> from now until the process ends, which the
+    /// scheduler and the health check read; the node then ends itself.
+    /// </summary>
+    public void MarkRestartNeeded()
+    {
+        if (_restartNeeded)
+            return;
+        _restartNeeded = true;
+        _since = DateTimeOffset.UtcNow;
+    }
 
     /// <summary>
     /// Called once, from the keeper, when this process first finds that a restore took the

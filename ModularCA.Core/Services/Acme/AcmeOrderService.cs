@@ -1,4 +1,6 @@
-﻿using System.Globalization;
+﻿using System.Formats.Asn1;
+using System.Globalization;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -67,24 +69,40 @@ public class AcmeOrderService(
     private readonly ICaaCheckService _caaCheckService = caaCheckService;
 
     /// <summary>
-    /// Creates a new ACME order at <paramref name="ca"/>, the CA the account is bound to. The
-    /// CA's label is persisted on the order row, so finalize issues from the same CA, and the
-    /// order's challenges follow that CA's challenge-type policy.
+    /// The most distinct identifiers one order may carry, as Let's Encrypt allows. Each one is an
+    /// authorization with its challenges and, at validation, outbound fetches; the controller
+    /// refuses a larger order with <c>malformed</c> before anything is written.
     /// </summary>
-    public async Task<AcmeOrderDto> CreateAsync(Guid accountId, CreateAcmeOrderRequest request, string baseUrl, CertificateAuthorityEntity ca)
-    {
-        // Deduplicate identifiers before creating authorizations. ACME clients may repeat
-        // a name in the order (e.g. the same domain passed twice, or a CN that is also a
-        // SAN). One authorization was previously created per entry, so the duplicate's
-        // authorization stayed Pending forever — the client validates each unique name
-        // only once — and the order never reached Ready (finalize then 403'd with
-        // orderNotReady). Match on type + case/trailing-dot-insensitive value, keeping the
-        // first occurrence's original form. Wildcard (*.x) and apex (x) stay distinct.
-        var identifiers = request.Identifiers
+    public const int MaxIdentifiersPerOrder = 100;
+
+    /// <summary>
+    /// The identifiers of an order with repeats removed. ACME clients may repeat a name (the same
+    /// domain passed twice, or a CN that is also a SAN), and one authorization per entry left the
+    /// duplicate's authorization pending forever, so the order never reached ready. Matches on
+    /// type and case- and trailing-dot-insensitive value, keeping the first occurrence's form;
+    /// a wildcard (<c>*.x</c>) and its apex (<c>x</c>) stay distinct.
+    /// </summary>
+    /// <param name="identifiers">The identifiers as the client sent them.</param>
+    public static List<AcmeIdentifier> DistinctIdentifiers(IEnumerable<AcmeIdentifier> identifiers) =>
+        identifiers
             .GroupBy(i => (Type: (i.Type ?? string.Empty).ToLowerInvariant(),
                            Value: (i.Value ?? string.Empty).Trim().TrimEnd('.').ToLowerInvariant()))
             .Select(g => g.First())
             .ToList();
+
+    /// <summary>
+    /// Creates a new ACME order at <paramref name="ca"/>, the CA the account is bound to. The
+    /// CA's label is persisted on the order row, so finalize issues from the same CA, and the
+    /// order's challenges follow that CA's challenge-type policy. Repeated identifiers are
+    /// merged (<see cref="DistinctIdentifiers"/>); more than <see cref="MaxIdentifiersPerOrder"/>
+    /// distinct ones are refused with <see cref="InvalidOperationException"/>.
+    /// </summary>
+    public async Task<AcmeOrderDto> CreateAsync(Guid accountId, CreateAcmeOrderRequest request, string baseUrl, CertificateAuthorityEntity ca)
+    {
+        var identifiers = DistinctIdentifiers(request.Identifiers);
+        if (identifiers.Count > MaxIdentifiersPerOrder)
+            throw new InvalidOperationException(
+                $"An order may carry at most {MaxIdentifiersPerOrder} identifiers; this one carries {identifiers.Count}.");
 
         var order = new AcmeOrderEntity
         {
@@ -145,10 +163,12 @@ public class AcmeOrderService(
 
     /// <summary>
     /// Finalizes an ACME order: refuses an order that, or whose authorizations, have expired,
-    /// decodes the CSR, holds it to the identifiers the order authorized and its key to the system
-    /// key policy, checks CAA, runs the shared enrollment middle, and moves the order to valid or
-    /// invalid on what came back. Every refusal leaves one <c>FinalizeRefused</c> row on the ACME
-    /// audit tab.
+    /// moves it from ready to processing in one conditional write
+    /// (<see cref="TryBeginProcessingAsync"/>) so concurrent finalizes issue once, decodes the
+    /// CSR, holds its subject to at most one common name (<see cref="AcmeSubjectCommonName"/>),
+    /// its names to the identifiers the order authorized and its key to the system key policy,
+    /// checks CAA, runs the shared enrollment middle, and moves the order to valid or invalid on
+    /// what came back. Every refusal leaves one <c>FinalizeRefused</c> row on the ACME audit tab.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -198,15 +218,14 @@ public class AcmeOrderService(
             throw new InvalidOperationException(expiry);
         }
 
-        if (order.Status != nameof(AcmeOrderStatus.Ready))
+        // Ready to processing is one conditional write, so of several finalizes of one order only
+        // one goes on to issue; the rest find it no longer ready.
+        if (order.Status != nameof(AcmeOrderStatus.Ready) || !await TryBeginProcessingAsync(_db, order))
         {
             var notReady = $"Order is not ready for finalization. Current status: {order.Status}";
             await AuditFinalizeRefusalAsync(order, addressedCa, notReady);
             throw new InvalidOperationException(notReady);
         }
-
-        order.Status = nameof(AcmeOrderStatus.Processing);
-        await _db.SaveChangesAsync();
 
         // Set once the pipeline has written its own row, so a refusal is audited exactly once.
         var pipelineAudited = false;
@@ -230,9 +249,10 @@ public class AcmeOrderService(
 
             var effectiveCaLabel = addressedCa.Label;
 
-            // Validate that the CSR identifiers match the order identifiers
+            // The subject carries at most one common name, and the names must be the order's.
+            var commonName = AcmeSubjectCommonName(Base64UrlDecode(csrBase64Url));
             var orderIdentifiers = JsonSerializer.Deserialize<List<AcmeIdentifier>>(order.IdentifiersJson) ?? [];
-            ValidateCsrAgainstOrder(parsedCsr, orderIdentifiers);
+            ValidateCsrAgainstOrder(parsedCsr, commonName, orderIdentifiers);
 
             // The system key policy, before CAA and the pipeline; issuance checks it again.
             KeyAlgorithmPolicy.EnsureSubjectKeyAllowed(
@@ -339,6 +359,50 @@ public class AcmeOrderService(
         }
 
         return await BuildOrderDto(order, baseUrl);
+    }
+
+    /// <summary>
+    /// Moves <paramref name="order"/> from ready to processing if, and only if, it is still ready
+    /// in the database, and returns whether this call moved it. On a relational database that is
+    /// one conditional UPDATE, so of concurrent finalizes of one order exactly one wins; the
+    /// tracked entity is then set to processing without being marked modified. When the call
+    /// loses, the tracked entity is reloaded so its status is the one stored. The in-memory
+    /// provider, which cannot execute ExecuteUpdate, gets a tracked check-and-set with no such
+    /// guarantee; it serves the unit tests only.
+    /// </summary>
+    /// <param name="db">The main database, which tracks <paramref name="order"/>.</param>
+    /// <param name="order">The order being finalized, read as ready.</param>
+    internal static async Task<bool> TryBeginProcessingAsync(ModularCADbContext db, AcmeOrderEntity order)
+    {
+        var ready = nameof(AcmeOrderStatus.Ready);
+        var processing = nameof(AcmeOrderStatus.Processing);
+        var entry = db.Entry(order);
+
+        if (!db.Database.IsRelational())
+        {
+            await entry.ReloadAsync();
+            if (order.Status != ready)
+                return false;
+            order.Status = processing;
+            await db.SaveChangesAsync();
+            return true;
+        }
+
+        var orderId = order.Id;
+        var claimed = await db.AcmeOrders
+            .Where(o => o.Id == orderId && o.Status == ready)
+            .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, processing)) == 1;
+        if (!claimed)
+        {
+            await entry.ReloadAsync();
+            return false;
+        }
+
+        var status = entry.Property(o => o.Status);
+        status.CurrentValue = processing;
+        status.OriginalValue = processing;
+        status.IsModified = false;
+        return true;
     }
 
     /// <summary>
@@ -594,6 +658,61 @@ public class AcmeOrderService(
     }
 
     /// <summary>
+    /// The rule name a refusal of the CSR's subject carries, as the first element of its
+    /// <see cref="ModularCA.Shared.Errors.CertificatePolicyViolationException.Violations"/>; the
+    /// controller answers it <c>badCSR</c>.
+    /// </summary>
+    public const string CsrSubjectRuleName = "AcmeCsrSubject";
+
+    /// <summary>
+    /// The common name of an ACME finalize CSR's subject, or null when the subject is empty. An
+    /// ACME order authorizes DNS names and nothing else, and the subject of the CSR becomes the
+    /// subject of the certificate unless a request profile filters it, so the subject may be
+    /// empty or a single RDN holding a single common name; anything else (a second common name,
+    /// an organization, a multi-valued RDN, an e-mail address) is refused with a
+    /// <see cref="ModularCA.Shared.Errors.CertificatePolicyViolationException"/> naming
+    /// <see cref="CsrSubjectRuleName"/>. The name is read from the DER, not from a rendered
+    /// string, so a comma or plus sign inside a value cannot pass for a separator.
+    /// </summary>
+    /// <param name="csrDer">The PKCS#10 request, already read by <see cref="ReadFinalizeCsr"/>.</param>
+    internal static string? AcmeSubjectCommonName(byte[] csrDer)
+    {
+        X500DistinguishedName subject;
+        try
+        {
+            var request = new AsnReader(csrDer, AsnEncodingRules.BER).ReadSequence();
+            var info = request.ReadSequence();
+            info.ReadInteger();
+            subject = new X500DistinguishedName(info.ReadEncodedValue().Span);
+        }
+        catch (Exception ex) when (ex is AsnContentException or System.Security.Cryptography.CryptographicException)
+        {
+            throw new ModularCA.Shared.Errors.InvalidRequestException(
+                "The CSR's subject could not be read.", ModularCA.Shared.Errors.ErrorCodes.CsrUnreadable);
+        }
+
+        var rdns = subject.EnumerateRelativeDistinguishedNames().ToList();
+        if (rdns.Count == 0)
+            return null;
+
+        static ModularCA.Shared.Errors.CertificatePolicyViolationException Refuse(string why) =>
+            new([$"[{CsrSubjectRuleName}] {why} An ACME CSR's subject is empty or a single common name."]);
+
+        if (rdns.Count > 1)
+            throw Refuse($"The CSR's subject has {rdns.Count} components.");
+        if (rdns[0].HasMultipleElements)
+            throw Refuse("The CSR's subject is a multi-valued component.");
+        var type = rdns[0].GetSingleElementType();
+        if (type.Value != CommonNameOid)
+            throw Refuse($"The CSR's subject is {type.FriendlyName ?? type.Value}, not a common name.");
+        return rdns[0].GetSingleElementValue()
+            ?? throw Refuse("The CSR's common name is not a string.");
+    }
+
+    /// <summary>The X.520 common name attribute type, id-at-commonName.</summary>
+    private const string CommonNameOid = "2.5.4.3";
+
+    /// <summary>
     /// Exact wildcard-aware CSR identifier comparison. The
     /// previous implementation called <c>TrimStart('*', '.')</c> on both sides,
     /// which collapsed <c>*.example.com</c> to <c>example.com</c> and let a
@@ -601,24 +720,13 @@ public class AcmeOrderService(
     /// (and vice versa). We now normalize by lower-casing + IDN-to-ASCII and
     /// compare verbatim so <c>*.example.com</c> must appear in the order
     /// exactly, and a bare <c>example.com</c> in the CSR requires <c>example.com</c>
-    /// in the order. Also enforces that the CSR CN (if present) equals one of
-    /// the SAN values per BR 7.1.4.
+    /// in the order. Also enforces that <paramref name="commonName"/>, the subject's one common
+    /// name (<see cref="AcmeSubjectCommonName"/>), if present, equals one of the SAN values per
+    /// BR 7.1.4 and is in the order.
     /// </summary>
-    private static void ValidateCsrAgainstOrder(CertificateUtil.ParsedCsrInfo parsedCsr, List<AcmeIdentifier> orderIdentifiers)
+    private static void ValidateCsrAgainstOrder(CertificateUtil.ParsedCsrInfo parsedCsr, string? commonName, List<AcmeIdentifier> orderIdentifiers)
     {
         var idn = new IdnMapping();
-
-        static string? ExtractCommonName(string? subjectDn)
-        {
-            if (string.IsNullOrEmpty(subjectDn)) return null;
-            foreach (var part in subjectDn.Split(','))
-            {
-                var trimmed = part.Trim();
-                if (trimmed.StartsWith("CN=", StringComparison.OrdinalIgnoreCase))
-                    return trimmed[3..];
-            }
-            return null;
-        }
 
         string NormalizeDomain(string raw)
         {
@@ -661,7 +769,7 @@ public class AcmeOrderService(
 
         // BR 7.1.4.2: if a CN is present, it must equal one of the SANs exactly
         // (after the same normalization).
-        var cn = ExtractCommonName(parsedCsr.SubjectName);
+        var cn = commonName;
         if (!string.IsNullOrEmpty(cn))
         {
             var cnNormalized = NormalizeDomain(cn);

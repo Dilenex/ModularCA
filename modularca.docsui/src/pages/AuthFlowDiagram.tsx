@@ -173,8 +173,15 @@ export default function AuthFlowDiagram() {
                     Client certificate authentication via the dedicated <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /auth/cert-login</code> endpoint.
                     The client presents a certificate during the TLS handshake. The server validates the
                     certificate thumbprint against enrolled mTLS credentials, then performs full chain
-                    validation against the credential's signing CA (not just thumbprint equality). On success,
-                    a JWT access token and refresh token are issued without requiring password or MFA.
+                    validation against the credential's signing CA (not just thumbprint equality).
+                    A certificate is one factor and never opens a session on its own. When the account has an
+                    authenticator app or security key, the answer is an MFA challenge for it; otherwise the
+                    request is refused with 403 and the user is told to sign in with their password and set
+                    one up. After a password, a certificate can be the second factor, except for a member of a
+                    group <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">WebAuthn.EnforceForGroups</code> names
+                    and for a system-group member who has an authenticator app or security key. A system-group
+                    member with neither gets a session confined to enrolling one. A certificate never satisfies
+                    step-up.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
                     POST /auth/cert-login&nbsp;&nbsp;(no request body; client cert in TLS handshake)
@@ -186,7 +193,7 @@ export default function AuthFlowDiagram() {
                         ensure the certificate chains to the exact CA it was enrolled under. OCSP revocation
                         checks can be enforced
                         via the DB-backed <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.RequireMtlsOcspCheck</code>.
-                        Independently of that setting, every mTLS sign-in and step-up reads the certificate&apos;s own
+                        Independently of that setting, every mTLS sign-in reads the certificate&apos;s own
                         status: a certificate revoked by any path, or on hold, is refused and the attempt audited
                         (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">mtls_certificate_revoked</code>), and a
                         credential whose certificate record no longer exists is refused too.
@@ -202,15 +209,15 @@ export default function AuthFlowDiagram() {
                     endpoint keeps the stored value and the bootstrap keeps the default.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>What counts:</strong> a wrong local password, a bind the directory refused, a Directory account the directory no longer has, a wrong old password on the password change before sign-in, a client certificate whose chain does not validate (at certificate sign-in and as a second factor), a wrong recovery code, and a wrong password over HTTP Basic on EST or Windows autoenrollment</li>
-                    <li><strong>What does not count:</strong> an unknown username, an unreachable directory, LDAP turned off for a Directory account, a revoked or unknown client certificate, and wrong TOTP codes, security-key attempts and step-up attempts, which have limits of their own</li>
+                    <li><strong>What counts:</strong> a wrong local password, a bind the directory refused, a Directory account the directory no longer has, a wrong old password on the password change before sign-in, a client certificate whose chain does not validate (at certificate sign-in and as a second factor), a wrong or replayed authenticator app code and a failed or unknown security key at sign-in, a wrong recovery code, and a wrong password over HTTP Basic on EST or Windows autoenrollment</li>
+                    <li><strong>What does not count:</strong> an unknown username, an unreachable directory, LDAP turned off for a Directory account, a revoked or unknown client certificate, and step-up attempts, which have a limit of their own. Sign-in codes and security keys also have a per-account limit of their own (5 codes per 5 minutes; the step-up failure threshold of security-key attempts per 15 minutes) that a new sign-in does not reset</li>
                     <li><strong>Temporary lockout:</strong> with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.LockoutMinutes</code> above 0 (15
                         by default) the account is locked for that many minutes. The lock ends by itself, and the count starts again at the next attempt after it</li>
                     <li><strong>Hard lock:</strong> with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LockoutMinutes = 0</code> the
                         account stays locked until an administrator unlocks it on the user&apos;s page, or someone on the host runs <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--unlock-user &lt;username&gt;</code>, which also ends the account&apos;s sessions</li>
-                    <li>A correct password sets the count back to zero. An administrator&apos;s unlock also clears a temporary lock</li>
+                    <li>A completed sign-in sets the count back to zero: a correct password when the account has no second factor, otherwise the second factor. A correct password alone leaves the count as it is. An administrator&apos;s unlock also clears a temporary lock</li>
                     <li>Whether an account is disabled or locked is told only to someone who gave the right password</li>
-                    <li>Every lockout sends the account-locked notification, whichever of these set it: a wrong password at sign-in, a wrong old password on the password change before sign-in or when a signed-in user changes their password, a client certificate whose chain does not validate (at certificate sign-in and as a second factor), a wrong recovery code, or a wrong password over HTTP Basic on EST or Windows autoenrollment</li>
+                    <li>Every lockout sends the account-locked notification, whichever of these set it: a wrong password at sign-in, a wrong old password on the password change before sign-in or when a signed-in user changes their password, a client certificate whose chain does not validate (at certificate sign-in and as a second factor), a wrong authenticator app code or security key at sign-in, a wrong recovery code, or a wrong password over HTTP Basic on EST or Windows autoenrollment</li>
                     <li>The notification is sent once per lockout, by the attempt that locks the account. Further failed attempts against an account that is already locked send none, so a device that keeps retrying a wrong password is reported once. A new lockout after the previous one has ended sends it again</li>
                     <li><strong>Concurrent session limit:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.MaxConcurrentSessions</code> (3
                         by default); a new sign-in keeps the newest sessions and ends the older ones</li>
@@ -507,9 +514,9 @@ MFA enroll:   totp-setup, totp-verify-setup, totp-remove,
                             <td className="py-2">Hardware key or platform authenticator assertion</td>
                         </tr>
                         <tr>
-                            <td className="py-2 pr-4">mTLS</td>
+                            <td className="py-2 pr-4">Client certificate</td>
                             <td className="py-2 pr-4"><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /auth/mfa/verify-stepup/mtls</code></td>
-                            <td className="py-2">Restricted to MFA enrollment operations only (StepUpOps.AllowedViaMtls)</td>
+                            <td className="py-2">Not accepted: refuses every operation with 403 <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MTLS_STEP_UP_NOT_ACCEPTED</code></td>
                         </tr>
                     </tbody>
                 </table>

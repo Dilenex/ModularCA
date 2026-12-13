@@ -24,6 +24,7 @@ import { createDpopProof } from './dpop';
 import { rateLimitMessage } from './rateLimit';
 import { problemNotice } from './notices';
 import { ApiError, parseProblem, type ApiProblem } from './problem';
+import { restoreGateToasts } from './restoreGate';
 import type { NoticeInput, NoticeSeverity } from '@shared/notifications/notice';
 import { noteReported } from '@shared/notifications/reported';
 import { readCsrfCookie as readSharedCsrfCookie } from '@shared/csrf';
@@ -368,6 +369,17 @@ export function createAuthClient(config: AuthClientConfig) {
       return headers;
     }
 
+    /**
+     * The toast for a failed request. A request refused because a restore runs on the node, or
+     * because the node restarts after one, gets one calm notice per tab in a while (and none in
+     * the tab following the restore) rather than an error toast per request: see restoreGate.ts.
+     */
+    function toastFailure(problem: ApiProblem): void {
+      const decision = restoreGateToasts.decide(problem, Date.now());
+      if (decision.kind === 'other') globalToast('error', problemNotice(problem));
+      else if (decision.kind === 'notice') globalToast('info', decision.notice);
+    }
+
     async function api<T = any>(path: string, options: ApiRequestOptions = {}): Promise<T> {
       return send<T>(path, options, await refreshIfNeeded());
     }
@@ -443,7 +455,7 @@ export function createAuthClient(config: AuthClientConfig) {
           // here only to have the toast render that string was the last place the structure was
           // being thrown away. `err.message` is unaffected: ApiError still carries the composed line
           // for the call sites that catch and toast it.
-          globalToast('error', problemNotice(problem));
+          toastFailure(problem);
           // ...and having toasted it, record the composed line so that the call site catching this
           // error and toasting `err.message` — which about a hundred of them do — does not put the
           // same failure on screen a second time in a strictly worse form.
@@ -545,7 +557,7 @@ export function createAuthClient(config: AuthClientConfig) {
           throw err;
         }
         if (options.toast !== false) {
-          globalToast('error', problemNotice(problem));
+          toastFailure(problem);
           noteReported(problem.message);
         }
         throw err;
@@ -735,7 +747,7 @@ export function createAuthClient(config: AuthClientConfig) {
     /// X-MFA-Token header.
     async function apiWithMfa<T = any>(
       path: string,
-      options: RequestInit,
+      options: ApiRequestOptions,
       stepUpFn: (operation: string, targetId?: string) => Promise<string>,
       operation: string,
       targetId?: string,
@@ -755,48 +767,51 @@ export function createAuthClient(config: AuthClientConfig) {
       }
     }
 
-    /// Step-up-aware POST helper.
+    /// Step-up-aware POST helper. `options` takes the same `toast: false` as apiPost.
     function apiPostWithMfa<T = any>(
       path: string,
       body: object | undefined,
       stepUpFn: (operation: string, targetId?: string) => Promise<string>,
       operation: string,
       targetId?: string,
+      options: ApiRequestOptions = {},
     ): Promise<T> {
       return apiWithMfa<T>(
         path,
-        { method: 'POST', body: body ? JSON.stringify(body) : undefined },
+        { ...options, method: 'POST', body: body ? JSON.stringify(body) : undefined },
         stepUpFn,
         operation,
         targetId,
       );
     }
 
-    /// Step-up-aware PUT helper.
+    /// Step-up-aware PUT helper. `options` takes the same `toast: false` as apiPut.
     function apiPutWithMfa<T = any>(
       path: string,
       body: object | undefined,
       stepUpFn: (operation: string, targetId?: string) => Promise<string>,
       operation: string,
       targetId?: string,
+      options: ApiRequestOptions = {},
     ): Promise<T> {
       return apiWithMfa<T>(
         path,
-        { method: 'PUT', body: body ? JSON.stringify(body) : undefined },
+        { ...options, method: 'PUT', body: body ? JSON.stringify(body) : undefined },
         stepUpFn,
         operation,
         targetId,
       );
     }
 
-    /// Step-up-aware DELETE helper.
+    /// Step-up-aware DELETE helper. `options` takes the same `toast: false` as apiDelete.
     function apiDeleteWithMfa(
       path: string,
       stepUpFn: (operation: string, targetId?: string) => Promise<string>,
       operation: string,
       targetId?: string,
+      options: ApiRequestOptions = {},
     ): Promise<void> {
-      return apiWithMfa<void>(path, { method: 'DELETE' }, stepUpFn, operation, targetId);
+      return apiWithMfa<void>(path, { ...options, method: 'DELETE' }, stepUpFn, operation, targetId);
     }
 
     return {

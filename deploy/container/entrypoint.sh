@@ -19,7 +19,7 @@
 # identity init containers run the binary directly and pass their own role.
 #
 # One-off commands, run beside a stopped node by an orchestrator (podman run --rm ... <image>
-# --restore ..., or --backup-manifest ...): the binary is run with exactly the arguments given and
+# --restore ..., --backup-manifest ... or --queue-restore-marker ...): the binary is run with exactly the arguments given and
 # its exit status is the container's. Nothing is bootstrapped, no wizard starts and nothing is
 # waited for, whatever the volumes hold: a restore onto empty databases has a db.yaml and no
 # config.yaml, which below would otherwise read as "not configured".
@@ -28,7 +28,7 @@ cd /opt/modularca
 
 for arg in "$@"; do
   case "$arg" in
-    --restore|--backup-manifest) exec ./ModularCA.API "$@" ;;
+    --restore|--backup-manifest|--queue-restore-marker) exec ./ModularCA.API "$@" ;;
   esac
 done
 

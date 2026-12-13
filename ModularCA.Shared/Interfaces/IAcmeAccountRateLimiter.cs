@@ -16,8 +16,15 @@ public interface IAcmeAccountRateLimiter
 
     /// <summary>
     /// Counter incremented on every failed challenge validation for this
-    /// account. Default 5/hour/account; further new-order calls from the same
-    /// account are rejected with <c>rateLimited</c> once the budget is spent.
+    /// account. Default 5/hour/account; once the budget is spent, challenge responses from the
+    /// account are refused with <c>rateLimited</c> (see <see cref="FailedValidationRetryAfterAsync"/>).
     /// </summary>
     Task<bool> TryRecordFailedValidationAsync(Guid accountId);
+
+    /// <summary>
+    /// Reads the failed-validation budget without recording anything: null while the account
+    /// may still start a validation, otherwise how long until the oldest failure in the window
+    /// leaves it.
+    /// </summary>
+    Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId);
 }

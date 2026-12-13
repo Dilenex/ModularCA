@@ -10,14 +10,25 @@ namespace ModularCA.Keystore.Signing;
 
 /// <summary>
 /// Step B2 of the system key move (<c>docs/plans/ca-rekey-design.md</c>, section 9.1), run by
-/// <see cref="SignerBootstrap.Unlock(string, string, DbContextOptions{ModularCADbContext})"/>
-/// after the keystores have loaded and before the signer serves: when the system keystore's row
+/// <see cref="SignerBootstrap.Unlock(string, string, DbContextOptions{ModularCADbContext}, bool)"/>
+/// at the start of the signer only (never by a backup or another maintenance unlock), after
+/// the keystores have loaded and before the signer serves: when the system keystore's row
 /// carries an authenticated next pin, every keystore file is signed by the new key and the pin
 /// is promoted. Each write is one atomic file replace or one database save, and each is
 /// skipped when already done, so a start that stops anywhere is finished by the next one.
 /// </summary>
 internal static class SystemKeyMoveAtStart
 {
+    /// <summary>
+    /// Whether a system key move is designated and not yet completed: the system keystore's row
+    /// carries an authenticated next pin.
+    /// </summary>
+    /// <param name="yamlPath">The keystore configuration file.</param>
+    /// <param name="db">The application database.</param>
+    public static bool IsPending(string yamlPath, ModularCADbContext db)
+        => db.Keystores.AsNoTracking().Any(k => k.Name == KeyRef.DefaultKeystore)
+            && KeystoreService.LoadVerifiedNextPin(db, yamlPath, KeyRef.DefaultKeystore) != null;
+
     /// <summary>
     /// Completes a designated system key move, or does nothing when none is designated. In
     /// order: the next pin is given to any row created since the designation (an SSH keystore

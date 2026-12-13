@@ -228,7 +228,7 @@ const PostQuantumReadiness: React.FC = () => {
                     <DataTable<PolicyRule>
                         tableId="pq-readiness-policy"
                         rows={report.algorithmPolicy.rules}
-                        rowKey={(r) => `${r.kind}-${r.algorithm}-${r.date ?? ''}`}
+                        rowKey={(r) => `${r.kind}-${r.scope ?? 'all'}-${r.algorithm}-${r.date ?? ''}`}
                         loading={loading}
                         empty={TEXT.policy.empty}
                         columns={[
