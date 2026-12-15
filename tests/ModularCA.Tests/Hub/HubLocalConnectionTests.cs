@@ -130,7 +130,8 @@ public sealed class HubLocalConnectionTests : IAsyncLifetime
         await socket.SendAsync(Encoding.ASCII.GetBytes(request));
         var buffer = new byte[8192];
         var answer = new StringBuilder();
-        using var quiet = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        // Long enough for a runner that is building something else: a complete answer ends the wait at once.
+        using var quiet = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
         {
             // The answers are chunked: the last chunk is the empty one.

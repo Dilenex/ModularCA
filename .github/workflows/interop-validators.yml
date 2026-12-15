@@ -32,9 +32,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The projects target net10.0: the 11 SDK builds them for the .NET 10 runtime and puts that
+      # runtime in the tarball, and the tests need a .NET 10 runtime on the machine, which the
+      # 10.0 SDK brings. GitHub always takes the newest of both. Elsewhere the runner's image may
+      # carry them, and then nothing is downloaded: the image decides the SDK.
+      - name: Look for a .NET 11 SDK
+        id: sdk
+        run: |
+          if command -v dotnet >/dev/null && dotnet --list-sdks | grep -q '^11\.' && dotnet --list-runtimes | grep -q '^Microsoft.AspNetCore.App 10\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; dotnet --list-sdks
+          fi
+
       - uses: actions/setup-dotnet@v4
+        if: github.server_url == 'https://github.com' || steps.sdk.outputs.present != 'true'
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Build the test project
         run: dotnet build tests/ModularCA.Tests/ModularCA.Tests.csproj -c Debug

@@ -45,6 +45,7 @@ public static class Pkcs12Files
             File.Delete(temporary);
         Write(temporary, certificate, chain, password);
         File.Move(temporary, path, overwrite: true);
+        DurableFile.FlushDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
     }
 
     /// <summary>

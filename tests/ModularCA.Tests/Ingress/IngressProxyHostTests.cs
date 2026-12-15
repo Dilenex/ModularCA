@@ -30,6 +30,7 @@ internal sealed class StubNode : IAsyncDisposable
     public string Name { get; }
     public Uri Address { get; }
     public List<string> Paths { get; } = new();
+    public List<long> BodyLengths { get; } = new();
 
     private StubNode(string name, WebApplication app, Uri address)
     {
@@ -58,6 +59,23 @@ internal sealed class StubNode : IAsyncDisposable
             context.Response.Headers.WWWAuthenticate = "Negotiate";
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
         });
+        // Reads a whole body and records its length: the update upload and a path standing for
+        // every other one.
+        foreach (var sink in new[] { "/api/v1/admin/update/upload", "/api/v1/admin/other/upload" })
+        {
+            app.MapPost(sink, async (HttpContext context) =>
+            {
+                context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()!.MaxRequestBodySize = null;
+                long length = 0;
+                var buffer = new byte[81920];
+                int read;
+                while ((read = await context.Request.Body.ReadAsync(buffer)) > 0)
+                    length += read;
+                lock (self!.BodyLengths)
+                    self.BodyLengths.Add(length);
+                return Results.Json(new { length });
+            });
+        }
         app.Map("/{**path}", (HttpContext context) =>
         {
             self!.Paths.Add(context.Request.Path);
@@ -126,6 +144,8 @@ internal sealed class IngressHost : IAsyncDisposable
         ListenOptions secure = null!;
         builder.WebHost.ConfigureKestrel(k =>
         {
+            // The product's listener cap.
+            k.Limits.MaxRequestBodySize = 10 * 1024 * 1024;
             k.Listen(IPAddress.Loopback, 0, listen => secure = listen);
             k.Listen(IPAddress.Loopback, plainPort);
         });
@@ -219,6 +239,40 @@ public sealed class IngressProxyHostTests : IAsyncLifetime
         Assert.Equal("one.test", body.GetProperty("forwardedHost").GetString());
         Assert.Equal("http", body.GetProperty("forwardedProto").GetString());
         Assert.Equal("127.0.0.1", body.GetProperty("forwardedFor").GetString());
+    }
+
+    /// <summary>Posts <paramref name="length"/> zero bytes; a refusal while sending counts as not delivered.</summary>
+    private async Task<HttpStatusCode?> PostAsync(int port, string path, int length)
+    {
+        using var request = Request(port, "one.test", path, HttpMethod.Post);
+        request.Content = new ByteArrayContent(new byte[length]);
+        try
+        {
+            using var response = await _client.SendAsync(request);
+            await response.Content.ReadAsStringAsync();
+            return response.StatusCode;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task The_update_upload_alone_passes_the_listener_cap_and_reaches_the_node_whole()
+    {
+        const int length = 12 * 1024 * 1024;
+
+        Assert.Equal(HttpStatusCode.OK, await PostAsync(_ingress.SecurePort, "/api/v1/admin/update/upload", length));
+        Assert.Contains((long)length, _secure.BodyLengths);
+
+        _secure.BodyLengths.Clear();
+        Assert.NotEqual(HttpStatusCode.OK, await PostAsync(_ingress.SecurePort, "/api/v1/admin/other/upload", length));
+        Assert.DoesNotContain((long)length, _secure.BodyLengths);
+
+        // Not on the plain-HTTP listener either.
+        Assert.NotEqual(HttpStatusCode.OK, await PostAsync(_ingress.PlainPort, "/api/v1/admin/update/upload", length));
+        Assert.DoesNotContain((long)length, _secure.BodyLengths);
     }
 
     [Fact]

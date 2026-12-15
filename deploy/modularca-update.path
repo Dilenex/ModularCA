@@ -1,0 +1,21 @@
+# ModularCA host update helper: waits for the console's request to install a staged update.
+#
+# install.sh installs this unit and turns it on, on a first install and on every upgrade, unless an
+# operator turned it off. To turn it off, so the console only stages updates:
+#   sudo systemctl disable --now modularca-update.path
+# and back on:
+#   sudo systemctl enable --now modularca-update.path
+#
+# The service account can write the request file; modularca-update.service treats it, and
+# everything else in /opt/modularca/updates, as untrusted. See modularca-apply-update.sh.
+
+[Unit]
+Description=ModularCA update helper (waits for a request from the console)
+Documentation=https://github.com/edphemeral/modularCA
+
+[Path]
+PathExists=/opt/modularca/updates/apply.request
+Unit=modularca-update.service
+
+[Install]
+WantedBy=paths.target

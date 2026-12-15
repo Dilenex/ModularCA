@@ -154,6 +154,17 @@ OUT=$(precheck "$WORK/archive"); RC=$?
 check "the pre-check refuses an archive without the signer's unit" '[ "$RC" = 1 ] && printf "%s" "$OUT" | grep -q "missing from archive: deploy/modularca-signer.service; nothing was changed"'
 : > "$WORK/archive/deploy/modularca-signer.service"
 OUT=$(precheck "$WORK/archive"); RC=$?
+check "the pre-check refuses an archive without VERSION" '[ "$RC" = 1 ] && printf "%s" "$OUT" | grep -q "missing from archive: VERSION; nothing was changed"'
+: > "$WORK/archive/VERSION"
+OUT=$(precheck "$WORK/archive"); RC=$?
+check "the pre-check refuses an archive without the update helper's path unit" '[ "$RC" = 1 ] && printf "%s" "$OUT" | grep -q "missing from archive: deploy/modularca-update.path; nothing was changed"'
+: > "$WORK/archive/deploy/modularca-update.path"
+: > "$WORK/archive/deploy/modularca-update.service"
+mkdir -p "$WORK/archive/share/update"
+OUT=$(precheck "$WORK/archive"); RC=$?
+check "the pre-check refuses an archive without the update helper" '[ "$RC" = 1 ] && printf "%s" "$OUT" | grep -q "missing from archive: share/update/modularca-apply-update.sh; nothing was changed"'
+: > "$WORK/archive/share/update/modularca-apply-update.sh"
+OUT=$(precheck "$WORK/archive"); RC=$?
 check "the pre-check passes a complete archive" '[ "$RC" = 0 ] && printf "%s" "$OUT" | grep -q PRECHECKED'
 check "no check for the unit is left after the units are stopped" '! sed -n "/^STOPPED=1/,\$p" "$SCRIPT" | grep -q "is missing from this distribution"'
 check "the closing heredoc does not reuse the name of the DONE variable" '! grep -qE "<<.?DONE" "$SCRIPT" && ! grep -qx "DONE" "$SCRIPT"'

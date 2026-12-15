@@ -13,8 +13,10 @@ Self-contained `linux-x64` build. No .NET runtime is required on the target.
 | `wwwroot/` | The five built SPAs: admin, user, public, setup, docs. |
 | `password-blocklist/bundled-blocklist.txt` | The password blocklist shipped with the product: a starter list of the most common passwords, checked when the password policy has "Check the bundled blocklist" on. A program file: installed root-owned into `/opt/modularca` and replaced by every upgrade. See "The password blocklist". |
 | `config/*.example` | Templates. `install.sh` copies them in only on a first install and never over a real config. |
-| `deploy/` | systemd units, per-role unit drop-ins (`dropins/`), plus nginx and nftables templates. `install.sh` installs both units in `/etc/systemd/system/` (`modularca-signer.service` is not enabled); the rest are examples to apply by hand from the extracted archive. |
+| `deploy/` | systemd units, per-role unit drop-ins (`dropins/`), plus nginx and nftables templates. `install.sh` installs the units in `/etc/systemd/system/` (`modularca-signer.service` is not enabled; `modularca-update.path` is, unless you turned it off); the rest are examples to apply by hand from the extracted archive. |
 | `share/sql/adopt-ownership.sql` | The one-time schema-ownership repair for installs made before 0.4.0, run as the PostgreSQL superuser. `install.sh` installs it root-owned to `/usr/share/modularca/sql/`, never into `/opt/modularca`. |
+| `VERSION` | The version of this build. `install.sh` installs it root-owned as `/opt/modularca/VERSION`; the update helper compares a new package's version with it. |
+| `share/update/modularca-apply-update.sh` | The host update helper, which installs a signed package: the one the console staged, or one you name. `install.sh` installs it root-owned to `/usr/local/sbin/`, with its units `deploy/modularca-update.path` and `deploy/modularca-update.service`; see "Upgrading from the console". |
 | `share/ssh-krl/` | The KRL fetcher for SSH servers: `modularca-krl-fetch.sh`, its systemd service and timer, and an example of its settings. Nothing here runs on the CA. `install.sh` installs it root-owned to `/usr/share/modularca/ssh-krl/`; see "SSH servers: fetching the revocation list". |
 
 ## Permissions are set by the installer, not the archive
@@ -27,13 +29,14 @@ flags. `install.sh` sets them explicitly (the `.deb`'s `postinst` sets the same)
   (`ModularCA.API`, `ModularCA.Keystore.Unlocker`, `modularca-migrate`) `0755`, everything else
   `0644`. No service account can replace a binary, which matters most on a split install, where the
   signer runs the same binaries as the node.
-- **The service account owns only the runtime directories**, the four the service writes:
+- **The service account owns only the runtime directories**, the five the service writes:
   `config/` (`0700`; configuration, credentials, the web TLS certificate, the data-protection keys
   in `config/dp-keys/`, backup keys), `keystores/` (`0700`; the CA private keys, and the SSH CA
   keys in `ssh-ca.keystore`),
-  `logs/` (`0750`) and `backups/` (`0700`; scheduled backups and the audit archive). The unit's
-  `ReadWritePaths=` names the same four, and everything else under `/opt/modularca` is read-only
-  to the service.
+  `logs/` (`0750`), `backups/` (`0700`; scheduled backups and the audit archive) and `updates/`
+  (`0700`; a software update package the console staged, and the request and result files it
+  shares with the host update helper). The unit's `ReadWritePaths=` names the same five, and
+  everything else under `/opt/modularca` is read-only to the service.
 - **A runtime directory is set up once.** The installer creates one that is missing, owned by
   `modularca` with the mode above, and hands over one still owned by root. After that it never
   changes its ownership, its mode or anything in it, on any run; the service writes its secrets
@@ -51,10 +54,15 @@ flags. `install.sh` sets them explicitly (the `.deb`'s `postinst` sets the same)
 - `/usr/share/modularca/ssh-krl/` → `root:root`, the script `0755` and the rest `0644`. It is
   copied from here to SSH servers and run there as root, so the service account must not be able
   to rewrite it either.
+- `/usr/local/sbin/modularca-apply-update.sh` → `root:root 0755`, and `/opt/modularca/VERSION` →
+  `root:root 0644`. The update helper runs as root, so neither lives where the service account can
+  write.
 
 If you point `Backup.OutputPath`, `AuditRetention.ArchivePath` or
-`Logging.FilePath` at a directory outside these four, create it owned by `modularca` and add it to
-`ReadWritePaths=` in a drop-in (`/etc/systemd/system/modularca.service.d/paths.conf`). `install.sh`
+`Logging.FilePath` at a directory outside these five, create it owned by `modularca` and add it to
+`ReadWritePaths=` in a drop-in (`/etc/systemd/system/modularca.service.d/paths.conf`). Where the
+unit in place does not list `updates/`, as on a host upgraded from a build before 0.4.7-dev.1.5,
+`install.sh` adds the drop-in `10-modularca-updates.conf` for it itself. `install.sh`
 warns about any top-level entry in `/opt/modularca` that `modularca` owns and the build does not
 ship, and leaves it as it is. The command-line `--backup` writes its archive to `Backup.OutputPath`
 (`backups/` by default), as the console and the scheduler do; a path given on the command line
@@ -98,6 +106,20 @@ If the release key is ever replaced, a binary from before knows only the old one
 `--verify-release ... --public-key <pem>` checks against a key file you name, and then you vouch
 for that file.
 
+From 0.4.7, the Linux archive is also a **signed package**: it carries its own
+signature at its end, in a second gzip member that `tar` and `gzip` ignore, so it still opens
+with `tar -xzf`. The signature is the release key's, over the archive's length, SHA-256, version
+and platform. An installed build checks it with:
+
+    /opt/modularca/ModularCA.API --verify-package modularca-<version>-linux-x64.tar.gz
+
+It prints `version=`, `platform=`, `sha256=` (of the whole file), `archive-sha256=`,
+`archive-length=` and `key=` lines, and exits 0 when the package is signed by the built-in key and
+unchanged, 2 when the file carries no signature, 3 when it is refused (another key, a bad
+signature, a changed archive, bytes added after the signature), and 1 on a usage error or a file it
+cannot read. `--public-key <pem>` checks against a key file you name, as for `--verify-release`.
+`SHA256SUMS` lists the signed file, so both checks hold for the same download.
+
 ## First install
 
 1. Create the PostgreSQL cluster (14 or later) and a superuser credential for setup. It must be a
@@ -118,14 +140,33 @@ The wizard prints a one-time setup token to the service log:
 
 ## Upgrading
 
-Re-run `install.sh`. It stops `modularca` and `modularca-signer` if they are running, then runs
+There are three ways to upgrade a tarball install, and the first two check the package's signature
+before anything is unpacked:
+
+- **From the console**: upload the signed package on the Software Update page and apply it (see
+  "Upgrading from the console" below).
+- **On the host, from the package file**, with the update helper that `install.sh` installs:
+
+      sudo modularca-apply-update.sh modularca-<version>-linux-x64.tar.gz
+
+  It verifies the package with the installed build's `--verify-package` in an isolated transient
+  unit (it needs `systemd-run`), refuses a version that is not newer than `/opt/modularca/VERSION`, unpacks it into a root-owned directory and runs the new
+  archive's `install.sh`, which does everything described below.
+- **From an unpacked archive**: `tar -xzf` it and run its `install.sh`. This checks **no
+  signature**: once the archive is unpacked there is no package left to check. Verify the file
+  first with `--verify-package` (or with `SHA256SUMS`, as in "Checking a download"), or use one of
+  the two ways above. A first install, and an upgrade from 0.4.6 or earlier, which has no helper
+  yet, are done this way.
+
+Whichever way, `install.sh` does the same: it stops `modularca` and `modularca-signer` if they are
+running, then runs It stops `modularca` and `modularca-signer` if they are running, then runs
 the **new** build's `--upgrade-check` (below) as the service account against the installed
 `config/`, before it replaces anything. If the check does not pass, it prints the check's report
 and "the upgrade would be refused; nothing was changed", starts again the units it stopped, on
 the build still installed, and exits with the check's status (3 refused, 75 a database could not
 be reached). If it passes, it replaces binaries and `wwwroot`, gives them to root, leaves the
-runtime directories (`config/`, `keystores/`, `logs/`, `backups/`) exactly as they are, ownership
-and modes included, and starts again the units that were running. Database migrations are applied by the
+runtime directories (`config/`, `keystores/`, `logs/`, `backups/`, `updates/`) exactly as they are,
+ownership and modes included, and starts again the units that were running. Database migrations are applied by the
 service when it starts. A fresh install (no `config/db.yaml`) has nothing to check.
 
 If `install.sh` fails partway, it says the install is INCOMPLETE. Before it began replacing files
@@ -141,6 +182,72 @@ then exits 3 on the new build, and going back means reinstalling the previous ta
 
 Take a backup first — the CA private keys are the part you cannot recreate. Dump both databases
 too (`pg_dump -Fc`); the dump is how you go back if a migration cannot be completed.
+
+### Upgrading from the console
+
+A system administrator can upload a release package on the console's **Software Update** page
+(Administration). The service checks it and keeps it in `updates/`; installing it is done by a
+helper on the host that runs as root. The service itself never replaces its program files and
+cannot: they belong to root.
+
+What the console can and cannot do:
+
+- It accepts only a package signed with the ModularCA release key **built into the running
+  build**, unchanged since it was signed, for `linux-x64`, of a version **newer** than the one
+  that runs. The version is the one in the signed trailer; the file name is not relied on. No
+  setting, upload or request names another key or switches the check off.
+- Uploading, discarding and applying each take step-up MFA and are in the audit log
+  (`UpdateStaged`, `UpdateStagingRefused` with its reason code, `UpdateDiscarded`,
+  `UpdateRequested`). The outcome is recorded at the next start, or when the page is next opened,
+  as `UpdateApplied` or `UpdateFailed`.
+- Applying writes `updates/apply.request`. `modularca-update.path` sees it and starts
+  `modularca-update.service`, which runs `modularca-apply-update.sh --from-request` as root. The
+  helper treats everything in `updates/` as untrusted: it reads the request and the package as the
+  service account, refuses links and anything but the expected file name, copies the package into
+  a fresh root-owned directory under `/opt` and uses only the copy. It verifies the copy with the
+  installed build's `--verify-package`, run with `systemd-run` in a transient unit under a dynamic
+  user with no network: never as root, and never as the service account, which could otherwise
+  tamper with the check through `/proc`. Without `systemd-run`, or when that unit cannot start, it
+  refuses. It refuses a version that is not newer than `/opt/modularca/VERSION`, lists the archive and refuses absolute
+  paths, `..` and links of any kind, unpacks it without its owners or modes, and runs the new
+  archive's `install.sh`. Its outcome goes to `updates/last-result.json`, which the page shows,
+  and to the journal (`journalctl -u modularca-update`).
+- The installer runs the new build's upgrade check first, so a migration that would fail changes
+  nothing and the current build keeps running. The service restarts, and sessions on the node
+  drop for about a minute.
+
+`install.sh` installs the helper and **turns `modularca-update.path` on**, on a first install and on
+every upgrade, unless you turned it off. To turn it off, so the console only stages and verifies
+packages and you install them from the host:
+
+    sudo systemctl disable --now modularca-update.path
+
+A later `install.sh` leaves it off (it notes the first time it turned the unit on in
+`/var/lib/modularca-update/`), and leaves a masked unit masked. Turn it back on with
+`sudo systemctl enable --now modularca-update.path`. The page says when the helper is off and shows
+the command to run instead.
+
+The console cannot install on an install from the `.deb` (upgrade with the release's `.deb`), in a
+container (replace the image), or where the service does not run from `/opt/modularca` under
+systemd as `install.sh` sets it up; there it still verifies and stages a package, and the page
+shows the host commands. On a split install the signer's host is upgraded on that host: the
+console updates only the node it runs on, and staging is that node's alone.
+
+The helper's own flags are for an operator at the host, never for the console: the console's run
+is `--from-request`, which takes no other flag, and nothing in the request file can set one.
+
+- `--no-verify-package` installs a package without checking its signature: a package you built
+  yourself, which has none. Every other check still runs, the helper prints a warning, and the
+  result says the signature was not verified; the audit log's `UpdateApplied` carries
+  `signatureVerified: false`.
+- `--allow-downgrade` installs a version that is not newer than the installed one. Going back
+  across a migration needs a restore; see the upgrade notes of the version you leave.
+
+The console takes packages of up to 512 MiB. Every other request body is capped at 10 MB, and so
+is everything a ModularCA ingress proxies except a POST to `/api/v1/admin/update/upload` over
+HTTPS, which it passes up to the node's own cap. Another reverse proxy in front of the service must
+allow a body that large on that path (nginx: `client_max_body_size 520m;` in that location). The
+volume holding `/opt/modularca` needs about three times the package's size free.
 
 ### Checking an upgrade before installing it
 

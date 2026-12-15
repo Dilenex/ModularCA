@@ -557,6 +557,7 @@ public static class WebTlsCertificateFile
                 // temporary file left by a start that crashed is replaced.
                 FileSecurityUtil.CreateOwnerOnly(tempPath, replacement.Pfx, replaceExisting: true);
                 File.Move(tempPath, pfxPath, overwrite: true);
+                DurableFile.FlushDirectory(Path.GetDirectoryName(pfxPath)!);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

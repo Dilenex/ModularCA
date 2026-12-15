@@ -183,6 +183,7 @@ public sealed class InstanceModeStore : IInstanceModeGate
             FileSecurityUtil.WriteOwnerOnly(temporary, json);
             File.Move(temporary, FilePath, overwrite: true);
             FileSecurityUtil.SetOwnerOnly(FilePath);
+            DurableFile.FlushDirectory(directory);
             _current = record;
             _stamp = Stamp();
             _checkedAt = _time.GetUtcNow();

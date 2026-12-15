@@ -139,6 +139,9 @@ public sealed class ModeGateEndpointTests : IDisposable
     [InlineData("Management.AdminUserManagerController", "UpdateUser", ModeOperation.Restriction)]
     [InlineData("AdminBackupController", "CreateBackup", ModeOperation.Manage)]
     [InlineData("AdminBackupController", "RestoreBackup", ModeOperation.Manage)]
+    [InlineData("AdminUpdateController", "Upload", ModeOperation.Manage)]
+    [InlineData("AdminUpdateController", "DiscardStaged", ModeOperation.Manage)]
+    [InlineData("AdminUpdateController", "Apply", ModeOperation.Manage)]
     [InlineData("AdminInstanceModeController", "Set", ModeOperation.Manage)]
     // Signing in to manage and repair.
     [InlineData("ModularCA.API.Controllers.v1.Auth.AuthController", "Login", ModeOperation.Manage)]

@@ -33,6 +33,9 @@ concurrency:
 jobs:
   build:
     name: Build and publish distribution
+    # GitHub only: the image, the provenance attestation and the release are GitHub's, and a
+    # runner elsewhere cannot even fetch their actions. Another host runs the job at the end.
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -51,7 +54,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # The backup and restore tests run pg_dump and pg_restore from the PATH. The runner's own
       # client is newer than this server, and a pg_restore of 17 or later issues
@@ -105,6 +110,27 @@ jobs:
 
       - name: Build linux-x64 distribution
         run: bash scripts/build-linux-dist.sh
+
+      # The Linux archive becomes a signed package: a trailer after it (a second gzip member, which
+      # tar ignores) carries the archive's SHA-256, the version and the platform, and the release
+      # key's signature over them. The console and the host update helper check it. Signed before
+      # anything else uses the archive, so SHA256SUMS covers the signed file.
+      - name: Sign package
+        env:
+          MODULARCA_RELEASE_KEY: ${{ secrets.MODULARCA_RELEASE_KEY }}
+        run: |
+          if [ -z "$MODULARCA_RELEASE_KEY" ]; then
+            if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+              echo "::error::MODULARCA_RELEASE_KEY is not set, so the release cannot be signed" >&2
+              exit 1
+            fi
+            echo "::warning::MODULARCA_RELEASE_KEY is not set: this manual run's Linux package is not signed"
+            exit 0
+          fi
+          api=ModularCA.API/bin/Debug/net10.0/ModularCA.API.dll
+          package="$(ls dist/modularca-*-linux-x64.tar.gz)"
+          dotnet "$api" --sign-package "$package" --version "$(tr -d ' \r\n' < VERSION)"
+          MODULARCA_RELEASE_KEY= dotnet "$api" --verify-package "$package"
 
       - name: Build win-x64 distribution
         run: bash scripts/build-windows-dist.sh
@@ -216,6 +242,158 @@ jobs:
       - name: Upload artifacts (manual runs)
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v4
+        with:
+          name: modularca-dist
+          path: |
+            dist/modularca-*-linux-x64.tar.gz
+            dist/modularca-*-win-x64.zip
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
+          retention-days: 14
+
+  # The same tests, artifacts, checksums and signature on a host that is not GitHub (Forgejo), by
+  # hand only: no image, no attestation and no release, and the artifacts stay on the run. Keep
+  # its build steps the same as the job above.
+  build-elsewhere:
+    name: Build distribution (not GitHub)
+    if: github.server_url != 'https://github.com' && github.event_name == 'workflow_dispatch'
+    runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        # A host port of its own, since the runner shares one host with the other workflows.
+        ports:
+          - 5426:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # The projects target net10.0: the 11 SDK builds them for the .NET 10 runtime and puts that
+      # runtime in the tarball, and the tests need a .NET 10 runtime on the machine, which the
+      # 10.0 SDK brings. GitHub always takes the newest of both. Elsewhere the runner's image may
+      # carry them, and then nothing is downloaded: the image decides the SDK.
+      - name: Look for a .NET 11 SDK
+        id: sdk
+        run: |
+          if command -v dotnet >/dev/null && dotnet --list-sdks | grep -q '^11\.' && dotnet --list-runtimes | grep -q '^Microsoft.AspNetCore.App 10\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; dotnet --list-sdks
+          fi
+
+      - uses: actions/setup-dotnet@v4
+        if: github.server_url == 'https://github.com' || steps.sdk.outputs.present != 'true'
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: PostgreSQL 16 client tools
+        run: |
+          sudo=; if command -v sudo >/dev/null; then sudo=sudo; fi
+          if [ -x /usr/lib/postgresql/16/bin/pg_restore ]; then
+            bin=/usr/lib/postgresql/16/bin
+          elif command -v apt-get >/dev/null; then
+            $sudo apt-get update
+            $sudo apt-get install -y postgresql-common
+            $sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            $sudo apt-get install -y postgresql-client-16
+            bin=/usr/lib/postgresql/16/bin
+          else
+            bin=/usr/pgsql-16/bin
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/pg_restore" --version
+
+      # The Windows script needs zip, which a runner image elsewhere may not carry.
+      - name: Archive tools
+        run: |
+          if ! command -v zip >/dev/null; then
+            sudo=; if command -v sudo >/dev/null; then sudo=sudo; fi
+            $sudo apt-get update
+            $sudo apt-get install -y zip
+          fi
+          zip --version | head -2
+
+      - name: Look for Node 24
+        id: node
+        run: |
+          if command -v node >/dev/null && node --version | grep -q '^v24\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; node --version
+          fi
+
+      - uses: actions/setup-node@v4
+        if: github.server_url == 'https://github.com' || steps.node.outputs.present != 'true'
+        with:
+          node-version: '24'
+
+      - name: Restore
+        run: |
+          dotnet restore tests/ModularCA.Tests/ModularCA.Tests.csproj
+          dotnet restore ModularCA.API/ModularCA.API.csproj
+
+      - name: Build for tests
+        run: |
+          dotnet build tests/ModularCA.Tests/ModularCA.Tests.csproj -c Debug --no-restore
+          dotnet build ModularCA.API/ModularCA.API.csproj -c Debug --no-restore
+
+      # Where the job itself runs in a container, the service is reached by its name.
+      - name: Database address
+        run: |
+          if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then addr="Host=postgres;Port=5432"; else addr="Host=localhost;Port=5426"; fi
+          echo "MODULARCA_TEST_PG=$addr;Username=postgres;Password=postgres;Database=postgres" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: dotnet test tests/ModularCA.Tests/ModularCA.Tests.csproj -c Debug --no-build --logger "console;verbosity=normal"
+
+      - name: Build linux-x64 distribution
+        run: bash scripts/build-linux-dist.sh
+
+      # The Linux archive becomes a signed package: a trailer after it (a second gzip member, which
+      # tar ignores) carries the archive's SHA-256, the version and the platform, and the release
+      # key's signature over them. The console and the host update helper check it. Signed before
+      # anything else uses the archive, so SHA256SUMS covers the signed file.
+      - name: Sign package
+        env:
+          MODULARCA_RELEASE_KEY: ${{ secrets.MODULARCA_RELEASE_KEY }}
+        run: |
+          if [ -z "$MODULARCA_RELEASE_KEY" ]; then
+            echo "::warning::MODULARCA_RELEASE_KEY is not set: this manual run's Linux package is not signed"
+            exit 0
+          fi
+          api=ModularCA.API/bin/Debug/net10.0/ModularCA.API.dll
+          package="$(ls dist/modularca-*-linux-x64.tar.gz)"
+          dotnet "$api" --sign-package "$package" --version "$(tr -d ' \r\n' < VERSION)"
+          MODULARCA_RELEASE_KEY= dotnet "$api" --verify-package "$package"
+
+      - name: Build win-x64 distribution
+        run: bash scripts/build-windows-dist.sh
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum modularca-*-linux-x64.tar.gz modularca-*-win-x64.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Sign checksums
+        env:
+          MODULARCA_RELEASE_KEY: ${{ secrets.MODULARCA_RELEASE_KEY }}
+        run: |
+          if [ -z "$MODULARCA_RELEASE_KEY" ]; then
+            echo "::warning::MODULARCA_RELEASE_KEY is not set: this manual run's SHA256SUMS is not signed"
+            exit 0
+          fi
+          api=ModularCA.API/bin/Debug/net10.0/ModularCA.API.dll
+          dotnet "$api" --sign-release dist/SHA256SUMS
+          MODULARCA_RELEASE_KEY= dotnet "$api" --verify-release dist/SHA256SUMS dist/modularca-*-linux-x64.tar.gz dist/modularca-*-win-x64.zip
+
+      - name: Upload artifacts
+        uses: forgejo/upload-artifact@v4
         with:
           name: modularca-dist
           path: |

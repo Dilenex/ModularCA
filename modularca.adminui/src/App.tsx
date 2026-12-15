@@ -67,6 +67,7 @@ const CertificateTemplates = React.lazy(() => import('./pages/CertificateTemplat
 const Settings = React.lazy(() => import('./pages/Settings'));
 const BackupRestore = React.lazy(() => import('./pages/BackupRestore'));
 const WebTlsManagement = React.lazy(() => import('./pages/WebTlsManagement'));
+const SoftwareUpdate = React.lazy(() => import('./pages/SoftwareUpdate'));
 const SystemHealth = React.lazy(() => import('./pages/SystemHealth'));
 const TrustAnchors = React.lazy(() => import('./pages/TrustAnchors'));
 // Shared with the other authenticated SPA. Named export, so the lazy import maps it onto
@@ -325,6 +326,7 @@ const App: React.FC = () => {
                                                             <Route path="/schedules" element={<ProtectedRoute {...SYSTEM_ADMIN}><Schedules /></ProtectedRoute>} />
                                                             <Route path="/schedules/jobs/:name" element={<ProtectedRoute {...SYSTEM_ADMIN}><SchedulerJobDetail /></ProtectedRoute>} />
                                                             <Route path="/webtls" element={<ProtectedRoute {...SYSTEM_ADMIN}><WebTlsManagement /></ProtectedRoute>} />
+                                                            <Route path="/update" element={<ProtectedRoute {...SYSTEM_ADMIN}><SoftwareUpdate /></ProtectedRoute>} />
 
                                                             {/* Catch-all 404 — must come last. Renders inside the authenticated
                                                                 Layout so the operator keeps the sidebar and scope context

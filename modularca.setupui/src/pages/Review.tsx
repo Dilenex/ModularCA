@@ -3,6 +3,7 @@ import type { OrganizationData } from './Organization';
 import type { RootCaData } from './RootCaConfig';
 import type { AdminAccountData } from './AdminAccount';
 import type { SecurityData } from './SecurityFeatures';
+import { CMP_AFTER_SETUP_NOTE, EST_AFTER_SETUP_NOTE } from './protocolNotes';
 import type { NetworkData } from './NetworkAdvanced';
 import type { WebTlsCertificateData } from './WebTlsCertificate';
 import { getCsrfToken } from '../utils/csrf';
@@ -303,6 +304,8 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
             {/* Security & Features */}
             <SummaryCard title="Security &amp; Features">
                 <SummaryRow label="Enabled Protocols" value={enabledFeatures.length > 0 ? enabledFeatures.join(', ') : 'None'} />
+                {security.enableEst && <p role="note" className="text-xs text-warn pt-1">{EST_AFTER_SETUP_NOTE}</p>}
+                {security.enableCmp && <p role="note" className="text-xs text-warn pt-1">{CMP_AFTER_SETUP_NOTE}</p>}
                 {security.enableAcme && (
                     <SummaryRow
                         label="ACME Clients"

@@ -175,6 +175,22 @@ for krl_file in "${SSH_KRL_FILES[@]}"; do
         exit 1
     fi
 done
+# The host update helper: a script install.sh installs root-owned to /usr/local/sbin, and its path
+# and service units. It runs as root, so a carriage return is refused here as for the KRL fetcher.
+mkdir -p "$STAGE/share/update" "$STAGE/deploy"
+cp deploy/update/modularca-apply-update.sh "$STAGE/share/update/modularca-apply-update.sh" \
+    || { echo "REFUSING: deploy/update/modularca-apply-update.sh is missing" >&2; exit 1; }
+cp deploy/modularca-update.path deploy/modularca-update.service "$STAGE/deploy/" \
+    || { echo "REFUSING: deploy/modularca-update.path or .service is missing" >&2; exit 1; }
+for helper_file in share/update/modularca-apply-update.sh deploy/modularca-update.path deploy/modularca-update.service; do
+    if LC_ALL=C grep -qU "$(printf '\r')" "$STAGE/$helper_file"; then
+        echo "REFUSING: $helper_file has CRLF line endings. Convert it to LF." >&2
+        exit 1
+    fi
+done
+# The version, which install.sh copies to /opt/modularca/VERSION (root-owned, like every program
+# file) and the update helper compares a new package's version with.
+printf '%s\n' "$VERSION" > "$STAGE/VERSION"
 # The two systemd units are required (the payload check below refuses an archive without them:
 # install.sh installs both). The nginx and nftables templates and the drop-ins are examples, so a
 # missing one is tolerated.
@@ -214,7 +230,8 @@ for required in ModularCA.API ModularCA.Keystore.Unlocker LICENSE THIRD-PARTY-NO
                 wwwroot/setup/index.html wwwroot/docs/index.html share/sql/adopt-ownership.sql \
                 password-blocklist/bundled-blocklist.txt \
                 "${SSH_KRL_FILES[@]/#/share/ssh-krl/}" \
-                deploy/modularca.service deploy/modularca-signer.service; do
+                deploy/modularca.service deploy/modularca-signer.service \
+                VERSION share/update/modularca-apply-update.sh deploy/modularca-update.path deploy/modularca-update.service; do
     [[ -e "$STAGE/$required" ]] || { echo "MISSING from payload: $required" >&2; exit 1; }
 done
 # The documentation is a shell anyone may load plus content files the server serves only to a

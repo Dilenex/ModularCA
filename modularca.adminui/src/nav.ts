@@ -87,6 +87,7 @@ export const adminNavSections: NavSection[] = [
             { name: 'Backup & Restore', path: '/backup', icon: '⬇', gate: SYSTEM_ADMIN, keywords: ['disaster recovery', 'export'] },
             { name: 'Schedules', path: '/schedules', icon: '⧖', gate: SYSTEM_ADMIN, keywords: ['jobs', 'scheduler', 'cron'] },
             { name: 'Web TLS Certificate', path: '/webtls', icon: '⛉', gate: SYSTEM_ADMIN, keywords: ['https', 'server certificate'] },
+            { name: 'Software Update', path: '/update', icon: '⇪', gate: SYSTEM_ADMIN, keywords: ['upgrade', 'release', 'version', 'install'] },
         ]
     }
 ];

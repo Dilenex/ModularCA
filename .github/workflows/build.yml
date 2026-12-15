@@ -4,7 +4,7 @@ name: Build and test
 # choice but because .github/ was gitignored, so no workflow could ever be committed — the tests
 # existed and simply nothing ran them.
 #
-# Two jobs rather than one `dotnet build ModularCA.sln`, because the solution includes the five
+# Separate jobs rather than one `dotnet build ModularCA.sln`, because the solution includes the five
 # SPA esproj entries and building those drives Vite. Keeping the C# and web halves apart means a
 # C# failure reports in a minute instead of waiting on five npm installs.
 
@@ -24,15 +24,68 @@ concurrency:
 # The runner label comes from the repository variable MODULARCA_RUNNER_LABEL, so a self-hosted
 # runner can name its own image; where the variable is not set the jobs run on ubuntu-latest.
 jobs:
+  # The whole suite, with the opt-in PostgreSQL tests (Category=PostgreSQL) running against the
+  # newest supported major. One job builds once and tests once; the oldest major has its own job
+  # below, which runs only the PostgreSQL tests.
   dotnet:
     name: .NET build and test
     runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        # A host port per major, so both can run at once on a runner that shares one host. The
+        # data directory lives in memory: the harness creates and drops many databases.
+        ports:
+          - 5416:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
+      # The projects target net10.0: the 11 SDK builds them for the .NET 10 runtime and puts that
+      # runtime in the tarball, and the tests need a .NET 10 runtime on the machine, which the
+      # 10.0 SDK brings. GitHub always takes the newest of both. Elsewhere the runner's image may
+      # carry them, and then nothing is downloaded: the image decides the SDK.
+      - name: Look for a .NET 11 SDK
+        id: sdk
+        run: |
+          if command -v dotnet >/dev/null && dotnet --list-sdks | grep -q '^11\.' && dotnet --list-runtimes | grep -q '^Microsoft.AspNetCore.App 10\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; dotnet --list-sdks
+          fi
+
       - uses: actions/setup-dotnet@v4
+        if: github.server_url == 'https://github.com' || steps.sdk.outputs.present != 'true'
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      # The backup and restore tests run pg_dump and pg_restore from the PATH. The runner's own
+      # client is newer than these servers, and a pg_restore of 17 or later issues
+      # SET transaction_timeout, which a 14 or 16 server refuses. Use the server's own major.
+      # An image without apt carries the PGDG clients under /usr/pgsql-<major>.
+      - name: PostgreSQL 16 client tools
+        run: |
+          sudo=; if command -v sudo >/dev/null; then sudo=sudo; fi
+          if [ -x /usr/lib/postgresql/16/bin/pg_restore ]; then
+            bin=/usr/lib/postgresql/16/bin
+          elif command -v apt-get >/dev/null; then
+            $sudo apt-get update
+            $sudo apt-get install -y postgresql-common
+            $sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            $sudo apt-get install -y postgresql-client-16
+            bin=/usr/lib/postgresql/16/bin
+          else
+            bin=/usr/pgsql-16/bin
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/pg_restore" --version
 
       # Every C# project in the solution, reached through these three roots: the test project
       # pulls Shared, Database, Keystore, Core, Auth and Bootstrap; the API pulls the same set
@@ -52,21 +105,31 @@ jobs:
           dotnet build ModularCA.API/ModularCA.API.csproj -c Debug --no-restore
           dotnet build ModularCA.KeystoreCli/ModularCA.KeystoreCli.csproj -c Debug --no-restore
 
+      # On a hosted runner the job is on the machine and the service on localhost; where the job
+      # itself runs in a container (Forgejo, act), the service is reached by its name.
+      - name: Database address
+        run: |
+          if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then addr="Host=postgres;Port=5432"; else addr="Host=localhost;Port=5416"; fi
+          echo "MODULARCA_TEST_PG=$addr;Username=postgres;Password=postgres;Database=postgres" >> "$GITHUB_ENV"
+
       - name: Test
         run: dotnet test tests/ModularCA.Tests/ModularCA.Tests.csproj -c Debug --no-build --logger "console;verbosity=normal"
 
       - name: Packaging shell tests
-        run: bash packaging/debian/tests/db-ownership-test.sh
+        run: |
+          bash packaging/debian/tests/db-ownership-test.sh
+          bash packaging/tests/apply-update-test.sh
+          bash packaging/tests/install-ownership-test.sh
+          bash packaging/tests/install-upgrade-check-test.sh
 
-  # The opt-in PostgreSQL tests (Category=PostgreSQL), against the oldest and newest supported
-  # majors. They skip in the job above, which has no MODULARCA_TEST_PG.
+  # The PostgreSQL tests again, against the oldest supported major.
   postgres:
     name: PostgreSQL ${{ matrix.pg }} harness
     runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        pg: ['14', '16']
+        pg: ['14']
     services:
       postgres:
         image: postgres:${{ matrix.pg }}
@@ -85,9 +148,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The projects target net10.0: the 11 SDK builds them for the .NET 10 runtime and puts that
+      # runtime in the tarball, and the tests need a .NET 10 runtime on the machine, which the
+      # 10.0 SDK brings. GitHub always takes the newest of both. Elsewhere the runner's image may
+      # carry them, and then nothing is downloaded: the image decides the SDK.
+      - name: Look for a .NET 11 SDK
+        id: sdk
+        run: |
+          if command -v dotnet >/dev/null && dotnet --list-sdks | grep -q '^11\.' && dotnet --list-runtimes | grep -q '^Microsoft.AspNetCore.App 10\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; dotnet --list-sdks
+          fi
+
       - uses: actions/setup-dotnet@v4
+        if: github.server_url == 'https://github.com' || steps.sdk.outputs.present != 'true'
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # The backup and restore tests run pg_dump and pg_restore from the PATH. The runner's own
       # client is newer than these servers, and a pg_restore of 17 or later issues
@@ -96,7 +173,9 @@ jobs:
       - name: PostgreSQL ${{ matrix.pg }} client tools
         run: |
           sudo=; if command -v sudo >/dev/null; then sudo=sudo; fi
-          if command -v apt-get >/dev/null; then
+          if [ -x /usr/lib/postgresql/${{ matrix.pg }}/bin/pg_restore ]; then
+            bin=/usr/lib/postgresql/${{ matrix.pg }}/bin
+          elif command -v apt-get >/dev/null; then
             $sudo apt-get update
             $sudo apt-get install -y postgresql-common
             $sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
@@ -125,22 +204,51 @@ jobs:
       - name: Test
         run: dotnet test tests/ModularCA.Tests/ModularCA.Tests.csproj -c Debug --no-build --filter "Category=PostgreSQL" --logger "console;verbosity=normal"
 
-  web-tests:
-    name: Web unit tests
+  # One job for the four SPAs and the web unit tests: five jobs each spent longer starting up
+  # than working.
+  web:
+    name: Web typecheck and unit tests
     runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Look for Node 24
+        id: node
+        run: |
+          if command -v node >/dev/null && node --version | grep -q '^v24\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; node --version
+          fi
+
       - uses: actions/setup-node@v4
+        if: github.server_url == 'https://github.com' || steps.node.outputs.present != 'true'
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: tests/modularca.web.tests/package-lock.json
+          cache-dependency-path: |
+            modularca.adminui/package-lock.json
+            modularca.publicui/package-lock.json
+            modularca.docsui/package-lock.json
+            modularca.setupui/package-lock.json
+            tests/modularca.web.tests/package-lock.json
 
-      - run: npm ci
-        working-directory: tests/modularca.web.tests
+      # shared/common and shared/authenticated live outside every SPA and are typechecked here,
+      # once per app, against that app's own React. That is deliberate and not redundant: a
+      # shared component must compile against the exact React each consumer bundles.
+      # Every app is checked even after one fails: when a change to shared/ breaks several SPAs,
+      # seeing which ones survived is the fastest route to understanding what broke.
+      - name: Typecheck the four apps
+        run: |
+          failed=
+          for app in modularca.adminui modularca.publicui modularca.docsui modularca.setupui; do
+            echo "::group::$app"
+            (cd "$app" && npm ci && npx tsc -b --force) || failed="$failed $app"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "::error::Typecheck failed:$failed"; exit 1; fi
 
-      - run: npm test
+      - name: Web unit tests
+        if: ${{ !cancelled() }}
+        run: npm ci && npm test
         working-directory: tests/modularca.web.tests
 
   dependency-policy:
@@ -149,7 +257,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Look for Node 24
+        id: node
+        run: |
+          if command -v node >/dev/null && node --version | grep -q '^v24\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; node --version
+          fi
+
       - uses: actions/setup-node@v4
+        if: github.server_url == 'https://github.com' || steps.node.outputs.present != 'true'
         with:
           node-version: '24'
 
@@ -169,43 +285,25 @@ jobs:
       # because it asserts something untrue. This fails when the committed file no longer matches
       # the resolved dependency graph — which is what happens the first time someone adds a
       # package and does not regenerate.
+      # The projects target net10.0: the 11 SDK builds them for the .NET 10 runtime and puts that
+      # runtime in the tarball, and the tests need a .NET 10 runtime on the machine, which the
+      # 10.0 SDK brings. GitHub always takes the newest of both. Elsewhere the runner's image may
+      # carry them, and then nothing is downloaded: the image decides the SDK.
+      - name: Look for a .NET 11 SDK
+        id: sdk
+        run: |
+          if command -v dotnet >/dev/null && dotnet --list-sdks | grep -q '^11\.' && dotnet --list-runtimes | grep -q '^Microsoft.AspNetCore.App 10\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; dotnet --list-sdks
+          fi
+
       - uses: actions/setup-dotnet@v4
+        if: github.server_url == 'https://github.com' || steps.sdk.outputs.present != 'true'
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Third-party notices are current
         run: |
           dotnet restore ModularCA.API/ModularCA.API.csproj
           node scripts/generate-third-party-notices.mjs --check
-
-  typecheck:
-    name: Typecheck ${{ matrix.app }}
-    runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
-    strategy:
-      # Do not stop at the first failure: when a change to shared/ breaks several SPAs, seeing
-      # which ones survived is the fastest route to understanding what broke.
-      fail-fast: false
-      matrix:
-        app:
-          - modularca.adminui
-          - modularca.publicui
-          - modularca.docsui
-          - modularca.setupui
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: ${{ matrix.app }}/package-lock.json
-
-      - run: npm ci
-        working-directory: ${{ matrix.app }}
-
-      # shared/common and shared/authenticated live outside every SPA and are typechecked here,
-      # once per app, against that app's own React. That is deliberate and not redundant: a
-      # shared component must compile against the exact React each consumer bundles.
-      - name: tsc -b
-        run: npx tsc -b --force
-        working-directory: ${{ matrix.app }}

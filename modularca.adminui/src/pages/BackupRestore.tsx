@@ -387,7 +387,7 @@ const BackupHistorySection: React.FC<{ backups: BackupEntry[]; loading: boolean;
                         sort={{ key: 'created', dir: 'desc' }}
                         columns={[
                             { key: 'fileName', header: 'Filename', defaultWidth: 320, sortable: true, exportValue: (b) => b.fileName, render: (b) => <span className="data-mono text-ink truncate">{b.fileName}</span> },
-                            { key: 'created', header: 'Created (UTC)', defaultWidth: 180, sortable: true, sortValue: (b) => b.createdUtc ? new Date(b.createdUtc) : null, exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted">{formatDate(b.createdUtc)}</span> },
+                            { key: 'created', header: 'Created', defaultWidth: 180, sortable: true, sortValue: (b) => b.createdUtc ? new Date(b.createdUtc) : null, exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted">{formatDate(b.createdUtc)}</span> },
                             { key: 'size', header: 'Size', defaultWidth: 110, align: 'right', sortable: true, sortValue: (b) => b.sizeBytes ?? null, exportValue: (b) => b.sizeBytes ?? '', render: (b) => <span className="text-xs text-ink-muted tabular-nums">{formatSize(b.sizeBytes)}</span> },
                         ] as DataTableColumn<any>[]}
                     />

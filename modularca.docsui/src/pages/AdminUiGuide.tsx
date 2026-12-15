@@ -1612,7 +1612,7 @@ sshd -t && systemctl reload ssh`}</pre>
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Create Backup:</strong> Create Backup Now makes an archive, with step-up MFA</li>
-                    <li><strong>Backup History:</strong> the archives, with Filename, Created (UTC) and Size</li>
+                    <li><strong>Backup History:</strong> the archives, with Filename, Created and Size</li>
                     <li><strong>Restore from Backup:</strong> choose an archive, give the Recovery password if the archive needs one, and decide whether to also replace the audit history with the backup&apos;s, which is off unless you tick it. The restore shows what the archive holds and asks for step-up MFA twice, once to read it and once to restore. While it runs the node answers nothing else; afterwards it restarts by itself, and everyone signs in again</li>
                     <li><strong>Backup Encryption:</strong> an archive is encrypted with a random key kept in a file on the host, or with a password you set, of at least 16 characters</li>
                     <li>When backups run is set under Schedules. Where they are written, how many are kept and whether they are verified are on the Backup card of the General tab of Settings</li>

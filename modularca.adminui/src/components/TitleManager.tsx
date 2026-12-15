@@ -99,6 +99,7 @@ const ADMIN_ROUTE_TITLES: Array<[string, string]> = [
 
     ['/trust-anchors', 'Trust Anchors'],
     ['/webtls', 'Web TLS Certificate'],
+    ['/update', 'Software Update'],
     ['/templates', 'Certificate Templates'],
     ['/crl', 'CRL'],
     ['/banner', 'Login Banner'],

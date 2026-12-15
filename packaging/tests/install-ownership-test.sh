@@ -176,6 +176,9 @@ make_src() {
     : > "$s/config/config.yaml.example"; : > "$s/config/db.yaml.example"
     : > "$s/deploy/modularca.service"; : > "$s/deploy/modularca-signer.service"
     : > "$s/share/sql/adopt-ownership.sql"; : > "$s/install.sh"; : > "$s/README-DEPLOY.md"
+    mkdir -p "$s/share/update"
+    : > "$s/share/update/modularca-apply-update.sh"; echo 9.9.9 > "$s/VERSION"
+    : > "$s/deploy/modularca-update.path"; : > "$s/deploy/modularca-update.service"
 }
 
 # run_install: sources install.sh and runs the payload and ownership steps of its main path, in
@@ -216,7 +219,8 @@ check "install: the application directory is root's, 0755" 'is "$A" "root root 0
 check "install: the executables are root's, 0755" 'is "$A/ModularCA.API" "root root 0755" && is "$A/ModularCA.Keystore.Unlocker" "root root 0755" && is "$A/modularca-migrate" "root root 0755"'
 check "install: other program files are root's, 0644" 'is "$A/ModularCA.API.dll" "root root 0644" && is "$A/runtimes/linux-x64/native/libx.so" "root root 0644" && is "$A/wwwroot/admin/index.html" "root root 0644"'
 check "install: program directories are root's, 0755" 'is "$A/runtimes" "root root 0755" && is "$A/runtimes/linux-x64/native" "root root 0755" && is "$A/wwwroot" "root root 0755"'
-check "install: the runtime directories are created for modularca" 'is "$A/config" "modularca modularca 0700" && is "$A/keystores" "modularca modularca 0700" && is "$A/logs" "modularca modularca 0750" && is "$A/backups" "modularca modularca 0700"'
+check "install: the runtime directories are created for modularca" 'is "$A/config" "modularca modularca 0700" && is "$A/keystores" "modularca modularca 0700" && is "$A/logs" "modularca modularca 0750" && is "$A/backups" "modularca modularca 0700" && is "$A/updates" "modularca modularca 0700"'
+check "install: VERSION is a program file, root's, 0644" 'is "$A/VERSION" "root root 0644" && [ "$(cat "$A/VERSION")" = 9.9.9 ]'
 check "install: the examples are seeded owner-only for modularca" 'is "$A/config/config.yaml.example" "modularca modularca 0600" && is "$A/config/db.yaml.example" "modularca modularca 0600"'
 check "install: deploy, share and the installer are not copied in" '[ ! -e "$A/deploy" ] && [ ! -e "$A/share" ] && [ ! -e "$A/install.sh" ] && [ ! -e "$A/README-DEPLOY.md" ]'
 check "install: a fresh install warns about nothing" '! printf "%s" "$OUT" | grep -q -e WARNING -e "split install"'
@@ -347,6 +351,8 @@ check "partial: a runtime directory still root's is handed to modularca" 'is "$A
 if [ -L "$A/logs" ]; then
     check "partial: a symlinked runtime directory is left alone" 'untouched "$A/logs" && untouched "$WORK/elsewhere"'
 else
+    # Git Bash on Windows copies instead of linking; on Linux the case must run.
+    check "partial: a symlink can be made on Linux, so the symlinked runtime directory is checked" '[ "$(uname -s)" != Linux ]'
     echo "skipped: this filesystem made no symlink, so the symlinked runtime directory is not checked"
 fi
 
@@ -422,15 +428,36 @@ OUT=$(
 )
 check "install: the signer's unit is installed where there is none" '[ "$(cat "$WORK/root/etc/modularca-signer.service")" = packaged ] && is "$WORK/root/etc/modularca-signer.service" "root root 0644"'
 check "install: a unit that differs is left in place" '[ "$(cat "$WORK/root/etc/modularca.service")" = local ] && printf "%s" "$OUT" | grep -q "leaving yours in place"'
-check "install: the main path installs the signer's unit and enables nothing" 'grep -q "^install_unit \"\$SRC/deploy/modularca-signer.service\" \"\$SIGNER_UNIT\"$" "$INSTALL_SH" && ! grep -qE "^[[:space:]]*systemctl enable" "$INSTALL_SH"'
+check "install: the main path installs the signer's unit and enables only the update helper's path unit" 'grep -q "^install_unit \"\$SRC/deploy/modularca-signer.service\" \"\$SIGNER_UNIT\"$" "$INSTALL_SH" && ! grep -qE "^[[:space:]]*systemctl enable" "$INSTALL_SH" && [ "$(grep -cE "^[[:space:]]*if systemctl enable" "$INSTALL_SH")" = 1 ] && grep -qE "^[[:space:]]*if systemctl enable --now \"\\\$unit\"; then$" "$INSTALL_SH"'
+
+# ── install.sh: the updates directory in a unit kept from an earlier install ───────────────────
+OUT=$(
+    (
+        . "$INSTALL_SH"
+        set +e
+        PATH="$WORK/bin:$PATH"
+        UNIT="$WORK/root/etc/modularca.service"
+        APP_DIR=/opt/modularca
+        printf '%s\n' '[Service]' 'ReadWritePaths=/opt/modularca/config /opt/modularca/logs' > "$UNIT"
+        ensure_updates_writable
+        cat "$UNIT.d/10-modularca-updates.conf"
+        printf '%s\n' '[Service]' 'ReadWritePaths=/opt/modularca/config -/opt/modularca/updates -/opt/modularca/signer/journal' > "$UNIT"
+        ensure_updates_writable
+        [ -e "$UNIT.d/10-modularca-updates.conf" ] && echo STILL-THERE
+    ) 2>&1
+)
+check "install: a unit that does not list the updates directory gets a drop-in for it" 'printf "%s\n" "$OUT" | grep -qx "ReadWritePaths=-/opt/modularca/updates" && printf "%s\n" "$OUT" | grep -qx "\[Service\]"'
+check "install: the drop-in goes once the unit lists the directory" '! printf "%s" "$OUT" | grep -q STILL-THERE'
 
 # ── One list ───────────────────────────────────────────────────────────────────────────────────
 INSTALL_LIST=$(sed -n 's/^RUNTIME_DIRS=(\(.*\))$/\1/p' "$INSTALL_SH")
 POSTINST_LIST=$(sed -n 's/^RUNTIME_DIRS="\(.*\)"$/\1/p' "$POSTINST")
-UNIT_LIST=$(sed -n 's/^ReadWritePaths=//p' "$UNIT_FILE" | tr ' ' '\n' | sed 's|^/opt/modularca/||' | tr '\n' ' ' | sed 's/ $//')
+# A leading "-" only lets the unit start without the directory. signer/journal is the journal's
+# home, made by prepare_journal_home rather than from the list.
+UNIT_LIST=$(sed -n 's/^ReadWritePaths=//p' "$UNIT_FILE" | tr ' ' '\n' | sed 's|^-||; s|^/opt/modularca/||' | grep -vx 'signer/journal' | tr '\n' ' ' | sed 's/ $//')
 check "install.sh, postinst and the unit's ReadWritePaths name the same runtime directories" '[ -n "$INSTALL_LIST" ] && [ "$INSTALL_LIST" = "$POSTINST_LIST" ] && [ "$INSTALL_LIST" = "$UNIT_LIST" ]'
 SIGNER_UNIT_FILE="$HERE/../../deploy/modularca-signer.service"
-check "the node's unit cannot write the signer's directory" '! grep "^ReadWritePaths=" "$UNIT_FILE" | grep -q signer'
+check "the node's unit cannot write the signer's directory, only the journal's home in it" '[ "$(grep "^ReadWritePaths=" "$UNIT_FILE" | tr " " "\n" | grep signer)" = "-/opt/modularca/signer/journal" ]'
 check "the signer's unit runs with --signer-dir /opt/modularca/signer and may write only there and keystores/" 'grep -qx "ExecStart=/opt/modularca/ModularCA.API --role signer --signer-dir /opt/modularca/signer" "$SIGNER_UNIT_FILE" && grep -qx "ReadWritePaths=/opt/modularca/keystores -/opt/modularca/signer" "$SIGNER_UNIT_FILE"'
 check "neither script names the signer's directory in a chown, chmod or install" '! grep -E "^[[:space:]]*(chown|chmod|install)\b.*SIGNER_DIR" "$INSTALL_SH" "$POSTINST" >/dev/null'
 check "neither script hands the whole tree to the service account" '! grep -qE "chown -R \"?\\\$SERVICE_USER" "$INSTALL_SH" "$POSTINST"'

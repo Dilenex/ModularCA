@@ -54,29 +54,20 @@ public static class ReleaseSignatureCommand
             ?? throw new InvalidOperationException("The built-in release public key is not an ML-DSA key.");
     }
 
-    /// <summary>The SHA-256 of a public key's DER SubjectPublicKeyInfo, in lowercase hex.</summary>
+    /// <summary>The SHA-256 of a public key's DER SubjectPublicKeyInfo, in lowercase hex (<see cref="ModularCA.Shared.Signing.ReleaseSignature.Fingerprint"/>).</summary>
     /// <param name="publicKey">The key.</param>
     public static string Fingerprint(AsymmetricKeyParameter publicKey)
-        => Convert.ToHexStringLower(SHA256.HashData(ModularCA.Shared.Signing.KeyCodec.SubjectPublicKeyInfoOf(publicKey).GetDerEncoded()));
+        => ModularCA.Shared.Signing.ReleaseSignature.Fingerprint(publicKey);
 
-    /// <summary>Whether <paramref name="signature"/> is the key's ML-DSA signature over <paramref name="message"/>; never throws for a bad one.</summary>
+    /// <summary>
+    /// Whether <paramref name="signature"/> is the key's ML-DSA signature over <paramref name="message"/>;
+    /// never throws for a bad one (<see cref="ModularCA.Shared.Signing.ReleaseSignature.Verify"/>).
+    /// </summary>
     /// <param name="publicKey">The verifying key.</param>
     /// <param name="message">The signed bytes.</param>
     /// <param name="signature">The signature.</param>
     public static bool Verify(MLDsaPublicKeyParameters publicKey, byte[] message, byte[] signature)
-    {
-        try
-        {
-            var verifier = new MLDsaSigner(publicKey.Parameters, deterministic: false);
-            verifier.Init(false, publicKey);
-            verifier.BlockUpdate(message, 0, message.Length);
-            return verifier.VerifySignature(signature);
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
+        => ModularCA.Shared.Signing.ReleaseSignature.Verify(publicKey, message, signature);
 
     /// <summary>Signs <paramref name="message"/> with the private key in <paramref name="pkcs8Pem"/>.</summary>
     /// <param name="pkcs8Pem">An unencrypted PKCS#8 PEM ML-DSA private key.</param>
@@ -184,11 +175,7 @@ public static class ReleaseSignatureCommand
                 ? $"verified: {sumsPath} is signed by the key given with {PublicKeyFlag}, {Fingerprint(publicKey)}. It is not checked against the built-in release key."
                 : $"verified: {sumsPath} is signed by the ModularCA release key {Fingerprint(publicKey)}.");
 
-            var listed = System.Text.Encoding.UTF8.GetString(sums)
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(line => line.Split(' ', 2, StringSplitOptions.TrimEntries))
-                .Where(parts => parts.Length == 2)
-                .ToDictionary(parts => parts[1].TrimStart('*'), parts => parts[0], StringComparer.Ordinal);
+            var listed = ModularCA.Shared.Signing.ReleaseSignature.ParseSums(sums);
             foreach (var file in rest.Skip(1))
             {
                 var name = Path.GetFileName(file);

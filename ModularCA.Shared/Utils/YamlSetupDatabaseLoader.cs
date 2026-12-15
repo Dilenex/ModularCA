@@ -42,8 +42,8 @@ public static class YamlSetupDatabaseLoader
         {
             throw new InvalidOperationException(
                 $"setup-database.yaml at '{path}' still contains the example placeholder " +
-                $"password ('{config.SqlRoot.Password}'). Replace SqlRoot.Password with the real " +
-                "superuser database credentials before running bootstrap.");
+                "password. Replace SqlRoot.Password with the real superuser database credentials " +
+                "before running bootstrap.");
         }
         return config;
     }

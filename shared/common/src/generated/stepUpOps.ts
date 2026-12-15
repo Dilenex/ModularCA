@@ -143,6 +143,8 @@ export const StepUpOps = {
     SignSshCert: 'sign-ssh-cert',
     RetireCert: 'retire-cert',
     UndoRetireCert: 'undo-retire-cert',
+    StageUpdate: 'stage-update',
+    ApplyUpdate: 'apply-update',
 } as const;
 
 /** Union of every valid step-up operation string. */

@@ -399,7 +399,8 @@ export function createAuthClient(config: AuthClientConfig) {
         headers['X-CSRF-Token'] = csrf;
       }
 
-      if (options.body && !headers['Content-Type']) {
+      // A FormData body sets its own multipart Content-Type, boundary included.
+      if (options.body && !headers['Content-Type'] && !(options.body instanceof FormData)) {
         headers['Content-Type'] = 'application/json';
       }
 
@@ -526,7 +527,8 @@ export function createAuthClient(config: AuthClientConfig) {
       await refreshIfNeeded();
 
       const headers = buildAuthHeaders(options.headers as Record<string, string> | undefined);
-      if (options.body && !headers['Content-Type']) {
+      // A FormData body sets its own multipart Content-Type, boundary included.
+      if (options.body && !headers['Content-Type'] && !(options.body instanceof FormData)) {
         headers['Content-Type'] = 'application/json';
       }
 

@@ -42,7 +42,9 @@ RUN chmod 0644 /usr/share/keyrings/pgdg.asc \
 
 # share/ holds the schema-ownership repair SQL, which is run as the PostgreSQL superuser, and the
 # KRL fetcher an administrator copies to each SSH server: both stay root-owned under
-# /usr/share/modularca, where a host install puts them. install.sh and deploy/ are for a host install.
+# /usr/share/modularca, where a host install puts them. install.sh, deploy/ and the update helper
+# (share/update, kept only as the archive ships it) are for a host install; an image is replaced, not
+# updated in place, so it has no updates/ directory.
 # /var/lib/modularca is kept only so that a mount an older manifest names still has a target.
 COPY ${DIST} /tmp/dist.tar.gz
 RUN mkdir -p /opt/modularca /var/lib/modularca /usr/share/modularca \
@@ -50,6 +52,7 @@ RUN mkdir -p /opt/modularca /var/lib/modularca /usr/share/modularca \
  && rm /tmp/dist.tar.gz \
  && mv /opt/modularca/share/sql /usr/share/modularca/sql \
  && mv /opt/modularca/share/ssh-krl /usr/share/modularca/ssh-krl \
+ && mv /opt/modularca/share/update /usr/share/modularca/update \
  && rmdir /opt/modularca/share \
  && rm -rf /opt/modularca/install.sh /opt/modularca/deploy \
  && chown -R root:root /opt/modularca /usr/share/modularca \

@@ -308,6 +308,11 @@ public static class StepUpOps
     /// <summary>Undoing a certificate's retirement, so it can be renewed again.</summary>
     public const string UndoRetireCert = "undo-retire-cert";
 
+    /// <summary>Uploading a signed software update package to stage it, or discarding the staged one.</summary>
+    public const string StageUpdate = "stage-update";
+    /// <summary>Asking the host helper to install the staged software update, which restarts the service.</summary>
+    public const string ApplyUpdate = "apply-update";
+
     /// <summary>
     /// The canonical allow-list consulted by <c>IssueStepUpTokenAsync</c>. Any operation
     /// string not present here is rejected at issuance time with
@@ -361,5 +366,6 @@ public static class StepUpOps
         CreateSpace, CreateCertProfile, CreateRequestProfile, CreateSigningProfile, ManageSshTemplate, ApproveRequest, RejectRequest,
         ManageSshLoginNames, SignSshCert,
         RetireCert, UndoRetireCert,
+        StageUpdate, ApplyUpdate,
     };
 }

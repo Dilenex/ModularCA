@@ -6,6 +6,7 @@ import { adminVulnerabilities } from './vulnerabilities';
 import { adminPostQuantum } from './postQuantum';
 import { adminBackup } from './backup';
 import { adminContinuity } from './continuity';
+import { adminSoftwareUpdate } from './update';
 
 export const adminAuditEndpoints: ApiEndpoint[] = [
     ...adminAudit,
@@ -15,4 +16,5 @@ export const adminAuditEndpoints: ApiEndpoint[] = [
     ...adminPostQuantum,
     ...adminBackup,
     ...adminContinuity,
+    ...adminSoftwareUpdate,
 ];

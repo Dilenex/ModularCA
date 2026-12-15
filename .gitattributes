@@ -73,6 +73,7 @@ tests/interop-validators/* text eol=lf
 
 # Same reasoning for the systemd unit and the nginx/nftables templates: they are parsed on Linux.
 *.service text eol=lf
+*.path text eol=lf
 deploy/*.conf text eol=lf
 
 # The KRL fetcher's files are copied to SSH servers as they are: a timer systemd parses, and an

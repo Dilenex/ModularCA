@@ -8,6 +8,7 @@ import { adminSettings, adminApiKeys } from '../data/endpoints/admin/config/api-
 import { monitoring } from '../data/endpoints/admin/config/monitoring';
 import { adminBackup } from '../data/endpoints/admin/audit/backup';
 import { adminContinuity } from '../data/endpoints/admin/audit/continuity';
+import { adminSoftwareUpdate } from '../data/endpoints/admin/audit/update';
 import { adminScheduler } from '../data/endpoints/admin/scheduler/scheduler';
 
 export const endpoints: ApiEndpoint[] = [
@@ -20,5 +21,6 @@ export const endpoints: ApiEndpoint[] = [
     ...monitoring,
     ...adminBackup,
     ...adminContinuity,
+    ...adminSoftwareUpdate,
     ...adminScheduler,
 ];

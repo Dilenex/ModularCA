@@ -59,6 +59,8 @@ const TEXT: Record<string, string> = {
     'change-email': 'Change your email address',
     'create-backup': 'Create a backup',
     'restore-backup': 'Restore from a backup',
+    'stage-update': 'Stage or discard a software update package',
+    'apply-update': 'Install the staged software update, which restarts the service',
     'set-backup-password': 'Set the backup encryption password',
     'change-backup-encryption-mode': 'Change how backups are encrypted',
     'create-ca': 'Create a certificate authority',

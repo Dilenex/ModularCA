@@ -1,5 +1,6 @@
 import React from 'react';
 import { PQC_ONLY_MSAE_NOTE, PQC_ONLY_SCEP_NOTE } from './pqcOnlySetup';
+import { afterSetupNote } from './protocolNotes';
 
 export interface SecurityData {
     enableCrl: boolean;
@@ -92,6 +93,7 @@ const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, pqcOnly = fal
                                 <span className="text-sm font-medium text-ink">{feature.acronym}</span>
                                 <p className="text-xs text-ink-muted mt-0.5">{feature.description}</p>
                                 {pqcOnlyNote(feature.key) && <p className="text-xs text-ink-muted mt-0.5">{pqcOnlyNote(feature.key)}</p>}
+                                {afterSetupNote(feature.key, data) && <p className="text-xs text-warn mt-0.5">{afterSetupNote(feature.key, data)}</p>}
                             </div>
                         </label>
                         {feature.key === 'enableAcme' && data.enableAcme && (

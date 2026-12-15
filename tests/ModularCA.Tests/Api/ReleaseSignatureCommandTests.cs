@@ -15,6 +15,7 @@ namespace ModularCA.Tests.Api;
 /// made it, a changed list or a changed file is refused, and the built-in key is the one the
 /// repository publishes.
 /// </summary>
+[Collection(ModularCA.Tests.TestUtils.EnvVarsCollection.Name)]
 public sealed class ReleaseSignatureCommandTests : IDisposable
 {
     private static Type Command => ApiAssembly.TypeNamed("ModularCA.API.Startup.ReleaseSignatureCommand");

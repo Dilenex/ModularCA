@@ -50,14 +50,18 @@ const MfaSetup: React.FC = () => {
             .catch(() => setMtlsCas([]));
     }, []);
 
+    // Enrollment clears the tokens while the result (and the recovery codes) is still on screen,
+    // so the two checks below must not send a finished enrollment away.
+    const enrolled = totpSuccess || webauthnSuccess;
+
     // Require authentication
-    if (!isAuthenticated()) {
+    if (!enrolled && !isAuthenticated()) {
         return <Navigate to="/login" replace />;
     }
 
     // If MFA is already set up (no mfaSetupRequired flag), redirect to the account page
     // (security is a tab there). MFA is managed from there, not from this page.
-    if (!isMfaSetupRequired()) {
+    if (!enrolled && !isMfaSetupRequired()) {
         return <Navigate to="/account" replace />;
     }
 

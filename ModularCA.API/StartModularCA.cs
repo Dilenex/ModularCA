@@ -79,6 +79,10 @@ catch (ArgumentException ex)
 if (ModularCA.API.Startup.ReleaseSignatureCommand.IsNamedIn(args))
     Environment.Exit(ModularCA.API.Startup.ReleaseSignatureCommand.Run(args, Console.Out, Console.Error));
 
+// --verify-package and --sign-package: the trailer of a signed release package, the same way.
+if (ModularCA.API.Startup.PackageSignatureCommand.IsNamedIn(args))
+    Environment.Exit(ModularCA.API.Startup.PackageSignatureCommand.Run(args, Console.Out, Console.Error));
+
 // --check-ready: the health command of a container (Quadlet HealthCmd=, an exec probe). It runs
 // before the startup logger exists because it is run every few seconds, and writes nothing. With
 // --role signer it checks the local signer (SignerReadinessCheck: a TLS handshake with the
@@ -716,7 +720,19 @@ else
     // setup-database.yaml is the only source of truth for the operator's TLS choice.
     isSetupMode = true;
     var setupDbPath = Path.Combine(AppContext.BaseDirectory, "config", "setup-database.yaml");
-    var setupDb = YamlSetupDatabaseLoader.Load(setupDbPath);
+    YamlSetupDatabaseLoader.SetupDatabaseConfig? setupDb;
+    try
+    {
+        setupDb = YamlSetupDatabaseLoader.Load(setupDbPath);
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or YamlDotNet.Core.YamlException or IOException or UnauthorizedAccessException)
+    {
+        // Only an operator can fix the file, so the unit must not restart on it (status 3).
+        Console.Error.WriteLine($"[FATAL] {setupDbPath} cannot be used: {ex.Message}");
+        Console.Error.WriteLine("        Correct the file, then start the service again.");
+        Environment.Exit(3);
+        return;
+    }
     if (setupDb != null)
     {
         var rootCfg = !string.IsNullOrWhiteSpace(setupDb.SqlRoot.Password) ? setupDb.SqlRoot : setupDb.SqlApp;
@@ -1447,6 +1463,16 @@ if (!isSetupMode && controlActive)
 // background after the start, never while the instance is in DR mode.
 if (!isSetupMode && controlActive)
     builder.Services.AddHostedService<ModularCA.Core.Services.CaRekeyReconcileService>();
+
+// The console's software update: stages a signed package in updates/ and asks the root host
+// helper to install it. Only the release key built into this binary verifies a package.
+builder.Services.AddSingleton(_ => new ModularCA.Core.Services.Updates.SoftwareUpdateService(
+    new ModularCA.Core.Services.Updates.SoftwareUpdateLayout(AppContext.BaseDirectory),
+    ModularCA.API.Startup.ReleaseSignatureCommand.BuiltInPublicKey(),
+    ModularCA.Core.Services.Updates.SoftwareUpdateService.AssemblyVersion(),
+    ModularCA.Core.Services.Updates.SoftwareUpdateHost.Production(SystemdHelpers.IsSystemdService())));
+if (!isSetupMode && controlActive)
+    builder.Services.AddHostedService<ModularCA.API.Services.SoftwareUpdateResultService>();
 
 // The scheduler runs where a role that owns jobs runs: the control plane, or an enrollment
 // process for its protocol sweeps. A validation-only process hosts none. The lease is the

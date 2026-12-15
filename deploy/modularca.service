@@ -114,7 +114,10 @@ SystemCallErrorNumber=EPERM
 # it. The leading "-" lets the unit start where it does not exist. Nothing else under signer/ is
 # writable here: on a split install signer/ is the signer's own directory, its journal is the
 # signer account's alone, and this unit cannot write either.
-ReadWritePaths=/opt/modularca/config /opt/modularca/keystores /opt/modularca/logs /opt/modularca/backups -/opt/modularca/signer/journal
+# updates/ is where the console stages a signed update package and writes the request the root
+# host helper (modularca-update.path) waits for; the helper treats everything in it as untrusted.
+# The "-" lets an install from before it start.
+ReadWritePaths=/opt/modularca/config /opt/modularca/keystores /opt/modularca/logs /opt/modularca/backups -/opt/modularca/updates -/opt/modularca/signer/journal
 
 # Every file and directory the service creates is its own alone, whatever the code path: keys,
 # configuration, backups and logs. A file it rewrites in place keeps the mode it had. Members of

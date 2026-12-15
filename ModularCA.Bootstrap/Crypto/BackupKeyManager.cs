@@ -217,6 +217,7 @@ public static class BackupKeyManager
             FileSecurityUtil.WriteOwnerOnly(tempPath, buffer);
             File.Move(tempPath, path, overwrite: true);
             FileSecurityUtil.SetOwnerOnly(path);
+            DurableFile.FlushDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         }
         finally
         {

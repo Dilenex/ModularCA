@@ -479,6 +479,80 @@ Acme:
                 </ul>
             </section>
 
+            {/* Software update from the console */}
+            <section className="mb-10" id="software-update">
+                <h2 className="text-2xl font-bold text-ink mb-3">Software Update from the Console</h2>
+                <p className="text-ink leading-relaxed mb-3">
+                    A system administrator can upgrade an instance installed with install.sh from the
+                    console&rsquo;s Software Update page (Administration). The page takes one file, the
+                    release&rsquo;s <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">modularca-&lt;version&gt;-linux-x64.tar.gz</code>, which carries its own
+                    signature at its end and still opens with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">tar -xzf</code>. The service checks the
+                    package and stages it in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">updates/</code>; a helper on the host, which runs as root,
+                    installs it. The service never replaces its own program files and cannot: they belong to
+                    root.
+                </p>
+                <h3 className="text-lg font-semibold text-ink mb-2">What is accepted</h3>
+                <ul className="list-disc pl-6 text-ink space-y-1 mb-3">
+                    <li>A package signed with the ModularCA release key built into the running build, and no
+                        other key. Nothing in the console names another key or switches the check off.</li>
+                    <li>Unchanged since it was signed: the signature covers the archive&rsquo;s length and
+                        SHA-256, the version and the platform, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">linux-x64</code>.</li>
+                    <li>A version newer than the one that runs. The version is the signed one; the file name
+                        is not relied on.</li>
+                    <li>At most 512 MiB, with three times its size free on the disk.</li>
+                </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    A refused package is removed, and the page says which check failed. Uploading,
+                    discarding and applying each take step-up MFA and are recorded in the audit log:
+                    UpdateStaged, UpdateStagingRefused with its reason code, UpdateDiscarded and
+                    UpdateRequested; the outcome is recorded at the next start as UpdateApplied or
+                    UpdateFailed.
+                </p>
+                <h3 className="text-lg font-semibold text-ink mb-2">Applying</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    Apply update writes a request to <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">updates/apply.request</code>. The path unit
+                    {' '}<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">modularca-update.path</code> sees it and starts the helper, which treats
+                    everything in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">updates/</code> as untrusted. It copies the package into a root-owned
+                    directory, verifies the copy again with the installed build&rsquo;s
+                    {' '}<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--verify-package</code>, run in a transient systemd unit under a dynamic
+                    user with no network, never as root or as the service account (it refuses when it cannot
+                    isolate the check), refuses a version that is not newer, refuses an archive with links, absolute paths or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">..</code>, and runs the new
+                    archive&rsquo;s install.sh. The installer rehearses the database migrations first: if
+                    they would fail, nothing changes and the current version keeps running. The service
+                    restarts, and sessions on the node drop for about a minute. The page follows the restart
+                    and shows the outcome. Take a backup first.
+                </p>
+                <h3 className="text-lg font-semibold text-ink mb-2">Turning it off</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    install.sh installs the helper and turns its path unit on, on every install and upgrade,
+                    unless an operator turned it off. To turn it off, so the console only verifies and
+                    stages packages:
+                </p>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    <pre className="text-ink">{`sudo systemctl disable --now modularca-update.path`}</pre>
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    Later upgrades leave it off. The page then shows the command to run on the host
+                    instead. The console cannot install on a Debian package install, in a container, or on
+                    an install that install.sh did not make; there it still verifies and stages, and the
+                    page shows what to run. A split install&rsquo;s signer host is upgraded on that host.
+                </p>
+                <h3 className="text-lg font-semibold text-ink mb-2">From the host</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    The same helper upgrades from a package file by hand, and checks the signature first:
+                </p>
+                <div className="bg-sunken rounded p-4 data-mono mb-3">
+                    <pre className="text-ink">{`sudo modularca-apply-update.sh modularca-<version>-linux-x64.tar.gz`}</pre>
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--no-verify-package</code> skips the signature check, for a package you built
+                    yourself; every other check still runs and the audit log records that the signature was
+                    not verified. <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--allow-downgrade</code> installs a version that is not newer. Neither
+                    can be reached from the console. Running install.sh from an unpacked archive checks no
+                    signature at all.
+                </p>
+            </section>
+
             {/* Resetting an instance */}
             <section className="mb-10" id="reset">
                 <h2 className="text-2xl font-bold text-ink mb-3">Resetting an Instance</h2>
@@ -1167,6 +1241,10 @@ PUT  /api/v1/admin/config/ldap-auth
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">--setup-loopback-only</td>
                             <td className="py-2">Serve the setup wizard to this machine only. Without it the wizard also answers private networks. --setup-local is still accepted and does nothing: it asked for what is now the default.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--verify-package {'{package.tar.gz}'} [--public-key {'{pem}'}]</td>
+                            <td className="py-2">Check a release package&rsquo;s signature against the release key built into this binary, and that the archive is unchanged. Prints the signed version, platform and SHA-256. Exits 0 when verified, 2 when the file carries no signature, 3 when it is refused, 1 on a usage error. It reads only the named file, so any user may run it. See Software Update from the Console, above.</td>
                         </tr>
                         <tr>
                             <td className="py-2 pr-4 data-mono">--backfill-keystore-pins [--write]</td>

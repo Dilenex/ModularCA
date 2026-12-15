@@ -94,6 +94,8 @@ public class KeyAndSignatureSeamGuardTests
         "JournalVerifier",                  // the journal's chain and checkpoints
         "JournalSignatures",                // a journal key's signature, never composite (see Allowed)
         "LicenseVerifier",                  // a license document under the vendor key
+        "ReleaseSignature",                 // SHA256SUMS under the ML-DSA-65 release key, never composite
+        "SignedPackage",                    // a release package's trailer under the same key
         "SshSignature",                     // an SSH signature blob
         "CompositeMlDsaSigner",             // the composite library itself
         "CompositeMlDsaComponent",

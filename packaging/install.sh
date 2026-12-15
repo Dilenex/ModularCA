@@ -19,6 +19,10 @@
 # finishes, it says the install is incomplete; it starts the units again only when nothing in
 # /opt/modularca was replaced yet, and otherwise leaves them stopped and says how to recover.
 #
+# It also installs the host update helper (modularca-apply-update.sh and its two units) and turns
+# its path unit on, unless an operator turned it off: see enable_update_helper. Run from an unpacked
+# archive, this script checks no signature; the helper checks the package's before it unpacks one.
+#
 #   sudo ./install.sh [--skip-upgrade-check]
 #
 set -euo pipefail
@@ -29,10 +33,19 @@ SERVICE_GROUP=modularca
 SIGNER_USER=modularca-signer
 UNIT=/etc/systemd/system/modularca.service
 SIGNER_UNIT=/etc/systemd/system/modularca-signer.service
+# The host update helper: a root script on root's PATH, outside $APP_DIR so nothing the service
+# account can write is ever run as root, and its path and service units.
+HELPER=/usr/local/sbin/modularca-apply-update.sh
+HELPER_PATH_UNIT=/etc/systemd/system/modularca-update.path
+HELPER_SERVICE_UNIT=/etc/systemd/system/modularca-update.service
+# Written the first time this script turns the path unit on. Once it exists, a path unit found off
+# was turned off by an operator and is left off.
+HELPER_STATE_DIR=/var/lib/modularca-update
+HELPER_ENABLED_MARKER=$HELPER_STATE_DIR/path-unit-enabled-by-install
 # The directories under $APP_DIR the service writes at run time. Everything else there is program
 # files, owned by root. packaging/debian/postinst keeps the same list, and ReadWritePaths= in
 # deploy/modularca.service names the same directories.
-RUNTIME_DIRS=(config keystores logs backups)
+RUNTIME_DIRS=(config keystores logs backups updates)
 # Parts of the archive that are not copied into $APP_DIR.
 NOT_INSTALLED=(deploy share install.sh README-DEPLOY.md)
 # The split signer's own directory (--signer-dir in modularca-signer.service). The operator creates
@@ -105,7 +118,8 @@ remove_stage() {
 precheck_archive() {
     local item
     for item in ModularCA.API ModularCA.Keystore.Unlocker modularca-migrate wwwroot share/sql/adopt-ownership.sql \
-                deploy/modularca.service deploy/modularca-signer.service; do
+                deploy/modularca.service deploy/modularca-signer.service VERSION \
+                deploy/modularca-update.path deploy/modularca-update.service share/update/modularca-apply-update.sh; do
         [[ -e "$SRC/$item" ]] || die "missing from archive: $item; nothing was changed"
     done
 }
@@ -268,6 +282,65 @@ install_unit() {
     fi
 }
 
+# Lets the service write $APP_DIR/updates where the unit in place does not list it: a unit kept
+# from an earlier install, or one an operator edited. A drop-in adds the path; it is removed once
+# the unit lists the path itself.
+ensure_updates_writable() {
+    local dropin="$UNIT.d/10-modularca-updates.conf"
+    if grep -Eq "^ReadWritePaths=.*$APP_DIR/updates( |\$)" "$UNIT" 2>/dev/null; then
+        rm -f "$dropin"
+        rmdir "$UNIT.d" 2>/dev/null || true
+        return 0
+    fi
+    note "the unit in place does not let the service write $APP_DIR/updates; adding $dropin"
+    install -d -o root -g root -m 0755 "$UNIT.d"
+    printf '%s\n' '# Installed by install.sh: the console stages update packages here.' '[Service]' \
+        "ReadWritePaths=-$APP_DIR/updates" > "$dropin"
+    chown root:root "$dropin"
+    chmod 0644 "$dropin"
+}
+
+# Installs the host update helper's script root-owned, 0755. A copy beside it is renamed over it,
+# so a helper running this installer keeps reading its own file and never a half-written one.
+install_helper() {
+    local tmp
+    install -d -o root -g root -m 0755 "${HELPER%/*}"
+    tmp=$(mktemp "${HELPER%/*}/.modularca-apply-update.XXXXXX")
+    install -o root -g root -m 0755 "$SRC/share/update/modularca-apply-update.sh" "$tmp"
+    mv -f "$tmp" "$HELPER"
+}
+
+# Turns the helper's path unit on, on a first install and on every upgrade, unless an operator
+# turned it off: a masked unit is left masked, and a disabled one is left off once this script has
+# turned it on before (the marker). An enabled one is started, in case it was stopped. A failure is
+# a warning: the install itself is done, and the console then only stages.
+enable_update_helper() {
+    local unit=${HELPER_PATH_UNIT##*/} state
+    state=$(systemctl is-enabled "$unit" 2>/dev/null) || true
+    case $state in
+        masked|masked-runtime)
+            note "the update helper ($unit) is masked; left as it is, so the console only stages updates"
+            return 0 ;;
+        enabled|enabled-runtime)
+            install -d -o root -g root -m 0755 "$HELPER_STATE_DIR" && : > "$HELPER_ENABLED_MARKER" || true
+            systemctl start "$unit" || warn "could not start $unit; start it with: systemctl start $unit"
+            return 0 ;;
+    esac
+    if [[ -e $HELPER_ENABLED_MARKER ]]; then
+        note "the update helper ($unit) was turned off on this host; left off, so the console only stages updates"
+        note "  turn it on with: systemctl enable --now $unit"
+        return 0
+    fi
+    note "turning on the update helper ($unit): the console can now install signed updates"
+    if systemctl enable --now "$unit"; then
+        install -d -o root -g root -m 0755 "$HELPER_STATE_DIR" && : > "$HELPER_ENABLED_MARKER" \
+            || warn "could not write $HELPER_ENABLED_MARKER; a later upgrade turns the helper on again even if you turn it off"
+        note "  turn it off with: systemctl disable --now $unit"
+    else
+        warn "could not turn on $unit; the console only stages updates until: systemctl enable --now $unit"
+    fi
+}
+
 # ERR trap: remembers where the script failed, for the EXIT trap's message.
 on_err() { FAILED_LINE=$1; }
 
@@ -329,7 +402,7 @@ stage_build() {
 # config directory named explicitly. Only the database settings an operator may export are passed on.
 run_upgrade_check() {
     local name env=(PATH=/usr/sbin:/usr/bin:/sbin:/bin "HOME=$APP_DIR" LANG=C.UTF-8 DOTNET_ENVIRONMENT=Production
-                    DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1)
+                    DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_EnableDiagnostics=0)
     for name in MODULARCA__DB__APP__PASSWORD MODULARCA__DB__AUDIT__PASSWORD MODULARCA__DB__APP__SSLMODE MODULARCA__DB__AUDIT__SSLMODE; do
         if [[ -n ${!name:-} ]]; then env+=("$name=${!name}"); fi
     done
@@ -447,6 +520,9 @@ if [[ -d "$SRC/share/ssh-krl" ]]; then
         "$SRC/share/ssh-krl/modularca-krl-fetch.env.example" /usr/share/modularca/ssh-krl/
 fi
 
+# The host update helper. It runs as root, so it goes root-owned outside $APP_DIR.
+install_helper
+
 # ── Ownership and modes ────────────────────────────────────────────────────────
 # The archive carries none of this; see the header.
 note "setting ownership and permissions"
@@ -461,7 +537,11 @@ ln -sf "$APP_DIR/modularca-migrate" /usr/local/bin/modularca-migrate
 # The signer's unit is installed for a split install and never enabled here.
 install_unit "$SRC/deploy/modularca.service" "$UNIT"
 install_unit "$SRC/deploy/modularca-signer.service" "$SIGNER_UNIT"
+install_unit "$SRC/deploy/modularca-update.path" "$HELPER_PATH_UNIT"
+install_unit "$SRC/deploy/modularca-update.service" "$HELPER_SERVICE_UNIT"
+ensure_updates_writable
 systemctl daemon-reload
+enable_update_helper
 
 # ── Ports below 1024 ───────────────────────────────────────────────────────────
 # The unit grants CAP_NET_BIND_SERVICE, which is the right mechanism. Nothing to do here, but
@@ -491,6 +571,10 @@ dry-runs every pending migration and then applies them itself on start. If it re
 (exit status 3), it has applied nothing, and the journal says why and prints the fix; for
 an install made by the setup wizard or --bootstrap before 0.4.0, that is a one-time
 ownership repair run as postgres.
+
+Later upgrades: upload the signed package on the console's Software Update page, or run
+  sudo modularca-apply-update.sh modularca-<version>-linux-x64.tar.gz
+Both check the package's signature first. Running install.sh from an unpacked archive checks none.
 
 Verify:
   systemctl status modularca

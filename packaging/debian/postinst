@@ -20,7 +20,7 @@ DB_OWNERSHIP=/usr/share/modularca/db-ownership.sh
 # The directories under $APP_DIR the service writes at run time. Everything else there is program
 # files, owned by root. packaging/install.sh keeps the same list, and ReadWritePaths= in
 # modularca.service names the same directories.
-RUNTIME_DIRS="config keystores logs backups"
+RUNTIME_DIRS="config keystores logs backups updates"
 # The split signer's own directory (--signer-dir in modularca-signer.service). The operator creates
 # it for modularca-signer; this script never chowns or chmods it, and on a split install never
 # creates it (prepare_journal_home makes the journal's home in it where one process holds the keys). The package ships nothing

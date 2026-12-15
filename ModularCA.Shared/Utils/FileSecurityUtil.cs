@@ -73,7 +73,8 @@ public static class FileSecurityUtil
     /// others' bits away, so a file its owner made read-only stays read-only and the write is
     /// refused, as it is on Windows, where the read-only attribute survives the DACL. Failures to
     /// restrict permissions are reported as warnings, as in <see cref="SetOwnerOnly"/>; failures
-    /// to write throw.
+    /// to write throw. The contents are flushed to the disk before the file is closed, so a power
+    /// loss after the call does not leave an empty file under the name.
     /// </summary>
     /// <param name="filePath">The file to create or replace.</param>
     /// <param name="contents">The bytes to write.</param>
@@ -87,7 +88,10 @@ public static class FileSecurityUtil
         if (!OperatingSystem.IsWindows())
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         using (var stream = new FileStream(filePath, options))
+        {
             stream.Write(contents);
+            stream.Flush(flushToDisk: true);
+        }
         SetOwnerOnly(filePath);
     }
 
@@ -150,8 +154,9 @@ public static class FileSecurityUtil
     /// file is closed and given the owner-only DACL on Windows. This replaces opening the file at
     /// default permissions, writing it and restricting it afterwards, which left it readable by
     /// whoever the directory and umask allowed until the chmod, and for as long as they kept the
-    /// descriptor they opened then. When <paramref name="write"/> throws, the partly written file
-    /// is deleted (best effort) and the exception propagates.
+    /// descriptor they opened then. The contents are flushed to the disk before the file is
+    /// closed. When <paramref name="write"/> throws, the partly written file is deleted (best
+    /// effort) and the exception propagates.
     /// </summary>
     /// <param name="filePath">The file to create.</param>
     /// <param name="write">Writes the contents. It may flush the stream to disk; it need not close it.</param>
@@ -170,7 +175,10 @@ public static class FileSecurityUtil
         try
         {
             using (stream)
+            {
                 write(stream);
+                stream.Flush(flushToDisk: true);
+            }
         }
         catch
         {

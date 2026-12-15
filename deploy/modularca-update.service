@@ -1,0 +1,43 @@
+# ModularCA host update helper: installs the signed update package the console staged.
+#
+# Started by modularca-update.path when the console writes /opt/modularca/updates/apply.request;
+# never enabled on its own. It runs as root because it replaces the root-owned program files, by
+# running the new release's install.sh. Before that, modularca-apply-update.sh checks the package
+# with the installed build's --verify-package (in a transient unit under a dynamic user, with no
+# network) against the release key built into that build, and refuses a version that is not newer.
+# It never passes --no-verify-package or --allow-downgrade: those are for an operator by hand.
+#
+# Logs:  journalctl -u modularca-update
+
+[Unit]
+Description=ModularCA update helper (installs a signed update the console staged)
+Documentation=https://github.com/edphemeral/modularCA
+# A request that keeps failing is not retried forever.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/sbin/modularca-apply-update.sh --from-request
+# The installer runs the new build's upgrade check, which may wait up to Schema.WaitSeconds
+# (900 s by default) for a database, before it replaces anything.
+TimeoutStartSec=3600
+RuntimeDirectory=modularca-update
+StateDirectory=modularca-update
+UMask=0022
+
+# Not sandboxed: this unit runs the install.sh of a later release, which it cannot foresee, and a
+# sandbox that stopped that installer half-way would leave the instance half-replaced. Its security
+# is that nothing runs before the package is verified; only settings no installer needs are kept.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+LockPersonality=true
+LimitCORE=0

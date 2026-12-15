@@ -402,6 +402,20 @@ public static class AuditActionType
     /// <summary>The hash of the hub's affiliation token was set or replaced, over the local connection or on the host.</summary>
     public const string HubAffiliationTokenReplaced = "HubAffiliationTokenReplaced";
 
+    // Software update from the console
+    /// <summary>A signed software update package was uploaded, verified and staged.</summary>
+    public const string UpdateStaged = "UpdateStaged";
+    /// <summary>An uploaded software update package was refused; the details carry the reason code.</summary>
+    public const string UpdateStagingRefused = "UpdateStagingRefused";
+    /// <summary>The staged software update package was discarded.</summary>
+    public const string UpdateDiscarded = "UpdateDiscarded";
+    /// <summary>The host helper was asked to install the staged software update.</summary>
+    public const string UpdateRequested = "UpdateRequested";
+    /// <summary>The host helper reported that it installed a software update; recorded once, at the next start or status read.</summary>
+    public const string UpdateApplied = "UpdateApplied";
+    /// <summary>The host helper reported that it refused or failed to install a software update; recorded once.</summary>
+    public const string UpdateFailed = "UpdateFailed";
+
     // Backup and restore
     public const string BackupCreated = "BackupCreated";
     public const string BackupRestored = "BackupRestored";
