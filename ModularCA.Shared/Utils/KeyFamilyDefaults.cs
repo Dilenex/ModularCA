@@ -36,6 +36,78 @@ public static class KeyFamilyDefaults
     public static (string Algorithm, string? KeySize) SetupRootKey(DefaultKeyFamily family)
         => family == DefaultKeyFamily.PostQuantum ? (PostQuantumAlgorithm, null) : ("ECDSA", "384");
 
+    /// <summary>
+    /// The key of the Issuing CA setup makes when its request or file names none: the root's own
+    /// key, with two exceptions. RSA stops at 4096 bits, and under an SLH-DSA root the key is
+    /// ML-DSA (ML-DSA-87 for a 256-bit set, ML-DSA-65 otherwise), so the certificates it issues do
+    /// not carry an SLH-DSA signature. It stays RSA under an RSA root because SCEP needs an RSA CA.
+    /// The setup wizard pre-selects the same key.
+    /// </summary>
+    /// <param name="rootAlgorithm">The root's algorithm in full, as <c>SetupKeySizeParser.ResolveAlgorithm</c> returns it.</param>
+    /// <param name="rootKeySize">The root's key size: bits for RSA, the curve size for ECDSA; not read otherwise.</param>
+    /// <returns>The algorithm, and its size: 0 for an algorithm that has none.</returns>
+    public static (string Algorithm, int KeySize) IssuingCaKey(string rootAlgorithm, int rootKeySize)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootAlgorithm);
+        if (rootAlgorithm.Equals("RSA", StringComparison.OrdinalIgnoreCase))
+            return ("RSA", Math.Min(rootKeySize, 4096));
+        if (rootAlgorithm.Equals("ECDSA", StringComparison.OrdinalIgnoreCase))
+            return ("ECDSA", rootKeySize);
+        if (rootAlgorithm.StartsWith("SLH-DSA-", StringComparison.OrdinalIgnoreCase))
+            return (rootAlgorithm.Contains("-256", StringComparison.Ordinal) ? "ML-DSA-87" : "ML-DSA-65", 0);
+        return (rootAlgorithm, 0);
+    }
+
+    /// <summary>The Issuing CA's name when the one made from the organization's name would be refused.</summary>
+    public const string FallbackIssuingCaName = "ModularCA Issuing CA 1";
+
+    /// <summary>The longest name setup gives a CA: a certificate's common name holds at most 64 characters (X.520 ub-common-name).</summary>
+    public const int CaNameLimit = 64;
+
+    /// <summary>
+    /// The Issuing CA's common name when setup is given none: "<c>{organization} Issuing CA 1</c>",
+    /// or <see cref="FallbackIssuingCaName"/> when that name would be refused
+    /// (<see cref="GeneratedCaNameRefusal"/>), so a request or file that never mentions the Issuing
+    /// CA is not stopped by it. Commas are left out of the organization's name and runs of spaces
+    /// closed up, since a CA's common name may not hold a comma: "Example, Inc." gives
+    /// "Example Inc. Issuing CA 1". The setup wizard fills in the same name.
+    /// </summary>
+    /// <param name="organization">The organization's name; "ModularCA" stands in for an empty one, or one of commas only.</param>
+    public static string IssuingCaName(string? organization) => IssuingCaNameFor(organization).Name;
+
+    /// <summary>
+    /// <see cref="IssuingCaName"/>, with the name made from the organization and why it was
+    /// refused when <see cref="FallbackIssuingCaName"/> stands in for it; both null otherwise.
+    /// </summary>
+    /// <param name="organization">The organization's name.</param>
+    public static (string Name, string? Refused, string? Why) IssuingCaNameFor(string? organization)
+    {
+        var name = System.Text.RegularExpressions.Regex.Replace((organization ?? string.Empty).Replace(",", string.Empty), @"\s{2,}", " ").Trim();
+        var own = $"{(name.Length == 0 ? "ModularCA" : name)} Issuing CA 1";
+        return GeneratedCaNameRefusal(own) is { } why ? (FallbackIssuingCaName, own, why) : (own, null, null);
+    }
+
+    /// <summary>
+    /// Why setup would refuse <paramref name="name"/> as a CA's name by its length or its label,
+    /// or null when it would not: more than <see cref="CaNameLimit"/> characters, or a label
+    /// (<see cref="CaLabelText.LabelFor"/>) that does not match <see cref="CaLabelText.Pattern"/>
+    /// (a letter outside a to z, more than 63 characters) or starts with a reserved prefix.
+    /// Clashes with another CA's name are not judged here.
+    /// </summary>
+    /// <param name="name">The CA name.</param>
+    public static string? GeneratedCaNameRefusal(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        if (name.Length > CaNameLimit)
+            return $"it is {name.Length} characters, and a CA name holds at most {CaNameLimit}";
+        var label = CaLabelText.LabelFor(name);
+        if (!CaLabelText.Pattern.IsMatch(label))
+            return $"its label '{label}' may hold only a to z, 0 to 9 and hyphens, at most 63";
+        if (CaLabelText.ReservedPrefixes.Any(p => label.StartsWith(p, StringComparison.Ordinal)))
+            return $"its label '{label}' starts with a reserved prefix (system-, space-, org-)";
+        return null;
+    }
+
     /// <summary>Whether an offered key is the post-quantum default.</summary>
     /// <param name="algorithm">The key algorithm, as a key option names it.</param>
     public static bool IsPostQuantumDefault(string? algorithm)

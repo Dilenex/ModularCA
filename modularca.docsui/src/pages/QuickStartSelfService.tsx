@@ -92,7 +92,9 @@ export default function QuickStartSelfService() {
                         <li>
                             <Ui>Step 1: CA and Profiles</Ui>. Choose the <Ui>Certificate Authority</Ui>, then a{' '}
                             <Ui>Request Profile</Ui>, a <Ui>Signing Profile</Ui> and a <Ui>Certificate Profile</Ui>.
-                            When there is only one CA you can request from, it is already filled in. The card{' '}
+                            When there is only one CA you can request from, it is already filled in. With several, the
+                            form starts on the default CA, marked &ldquo;(default)&rdquo;, when you can request from it;
+                            otherwise it starts empty. The card{' '}
                             <Ui>What These Profiles Allow</Ui> shows the rules your request is held to. A{' '}
                             <Ui>Requires Approval</Ui> badge means the request will wait for an administrator.
                         </li>
@@ -206,11 +208,14 @@ export default function QuickStartSelfService() {
                     </p>
                 </Step>
 
-                <Step number={5} title="Install the CA, after comparing its fingerprint" id="trust">
+                <Step number={5} title="Install the root CA, after comparing its fingerprint" id="trust">
                     <p>
-                        A machine trusts your certificate only if it trusts the CA that issued it. Open{' '}
+                        A machine trusts your certificate only if it trusts the root CA its chain leads to. Install
+                        and trust the root; an intermediate CA, such as the one that issued your certificate, is
+                        for building the chain and does not need to be installed on clients. A server that uses
+                        your certificate must send the intermediate with it. Open{' '}
                         <ConsoleLink to="/user/authorities">Trusted CAs</ConsoleLink>. The table lists each CA
-                        certificate with its <Ui>Type</Ui> (&ldquo;Root&rdquo; or &ldquo;Intermediate&rdquo;),{' '}
+                        certificate with its <Ui>Type</Ui> (&ldquo;Root&rdquo; or &ldquo;Intermediate&rdquo;, or &ldquo;Link&rdquo; for a re-keyed root&apos;s link certificate),{' '}
                         <Ui>Common Name</Ui>, <Ui>SHA-256 Fingerprint</Ui> and <Ui>Expires</Ui>.
                     </p>
                     <p>

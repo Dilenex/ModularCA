@@ -287,6 +287,21 @@ public sealed class CaKeyPolicyTests
         Assert.DoesNotContain(w.Db.CertificateAuthorities.Select(c => c.Name).ToList(), name => name.StartsWith("Small", StringComparison.Ordinal));
     }
 
+    /// <summary>A comma in the CA's own name is refused; one in the organization is carried.</summary>
+    [Fact]
+    public async Task The_creation_service_refuses_a_comma_in_the_name_and_carries_one_in_the_organization()
+    {
+        var w = new NameConstraintIssuanceTests.IssuanceWorld();
+
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => w.Creation.CreateRootAsync(
+            "Example, Inc. Root", "Example, Inc.", null, null, null, "US", "ECDSA", 384, 5, "example-root", w.SpaceId));
+        Assert.Contains("comma", refused.Message);
+        Assert.Empty(w.Db.CertificateAuthorities.Where(c => c.Label == "example-root"));
+
+        var root = await w.Creation.CreateRootAsync("Example Root", "Example, Inc.", null, null, null, "US", "ECDSA", 384, 5, null, w.SpaceId);
+        Assert.Contains("Example\\, Inc.", w.Db.Certificates.Single(c => c.CertificateId == root.CertificateId).SubjectDN);
+    }
+
     [Fact]
     public async Task The_creation_service_creates_rsa_3072_and_ecdsa_cas()
     {
@@ -403,12 +418,43 @@ public sealed class CaKeyPolicyTests
         Assert.True(made < 0 || asked < made, $"{relative} must check the root key before it creates the certificate");
     }
 
+    /// <summary>
+    /// Both bootstrap paths, and the wizard endpoint, check the Issuing CA's key (through
+    /// <see cref="BootstrapIssuingCa.EnsureUsable"/>) beside the root's, before any setup work.
+    /// </summary>
+    [Theory]
+    [InlineData("ModularCA.API/Controllers/v1/SetupController.cs", "BootstrapCertCreator.EnsureRootKeyAcceptable(", "BootstrapIssuingCa.EnsureUsable(issuingPlan,", "return BadRequest(new { error = \"Administrator password")]
+    [InlineData("ModularCA.Bootstrap/BootstrapModularCA.cs", "BootstrapCertCreator.EnsureRootKeyAcceptable(bootstrapConfig.CA.Algorithm, bootstrapConfig.CA.KeySize);", "BootstrapIssuingCa.EnsureUsable(issuingPlan,", "BootstrapDatabaseSetup.ProvisionAsync(")]
+    [InlineData("ModularCA.Bootstrap/BootstrapService.cs", "PqcOnlySetup.PrepareSetupRequest(request);", "BootstrapIssuingCa.EnsureUsable(issuingPlan,", "BootstrapDatabaseSetup.ProvisionAsync(")]
+    public void Each_bootstrap_path_checks_the_issuing_ca_key_before_any_setup_work(string relative, string after, string check, string work)
+    {
+        var text = File.ReadAllText(Path.Combine(RepoRoot(), relative.Replace('/', Path.DirectorySeparatorChar)));
+        var anchor = text.IndexOf(after, StringComparison.Ordinal);
+        var asked = text.IndexOf(check, StringComparison.Ordinal);
+        var done = text.IndexOf(work, StringComparison.Ordinal);
+
+        Assert.True(anchor > 0 && asked > anchor, $"{relative} must call {check} after {after}");
+        Assert.True(done > asked, $"{relative} must check the Issuing CA before {work}");
+    }
+
+    [Fact]
+    public void Bootstrap_refuses_an_rsa_2048_issuing_ca_naming_it()
+    {
+        var refused = Assert.Throws<ConfigurationValidationException>(() =>
+            BootstrapIssuingCa.EnsureUsable(new IssuingCaPlan("Example CA R1 S1", "RSA", 2048, 10), "Example CA R1", false, "issuingCa."));
+        Assert.StartsWith("The Issuing CA key:", refused.Message);
+        Assert.Contains("at least 3072 bits", refused.Message);
+    }
+
     [Fact]
     public void The_example_bootstrap_file_passes_the_rule()
     {
         var config = YamlBootstrapLoader.Load(Path.Combine(RepoRoot(), "config", "bootstrap.yaml.example"));
 
         BootstrapCertCreator.EnsureRootKeyAcceptable(config.CA.Algorithm, config.CA.KeySize);
+        BootstrapIssuingCa.EnsureUsable(BootstrapIssuingCa.PlanFrom(config), config.CA.Subject.CN!, config.CA.PqcOnly,
+            "bootstrap.yaml's IssuingCA.", config.CA.ValidityYears);
+        Assert.NotNull(BootstrapIssuingCa.PlanFrom(config));
     }
 
     private static string RepoRoot()

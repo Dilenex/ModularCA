@@ -98,7 +98,10 @@ public class AdminSchedulerController(
     /// <summary>
     /// Returns the unified list of system jobs from the registry, joined with the
     /// persistent <c>SchedulerJobStates</c> rows so each entry includes cron + enabled
-    /// + timeout + last-run telemetry + next-run projection.
+    /// + timeout + last-run telemetry + next-run projection. <c>lastRunUtc</c> is when the
+    /// last run started; <c>nextRunUtc</c> is when the scheduler will next run the job under
+    /// the current cron and missed-run policy (<see cref="SingletonCronJob.NextRun"/>), in the
+    /// past while an owed run waits for the next poll.
     /// </summary>
     [HttpGet("jobs")]
     public async Task<IActionResult> ListJobs()
@@ -124,10 +127,7 @@ public class AdminSchedulerController(
                 {
                     var sched = CrontabSchedule.TryParse(cron);
                     if (sched != null)
-                    {
-                        var anchor = state?.LastRunUtc ?? now;
-                        nextRun = sched.GetNextOccurrence(anchor);
-                    }
+                        nextRun = SingletonCronJob.NextRun(sched, state, now, _config);
                 }
                 catch
                 {

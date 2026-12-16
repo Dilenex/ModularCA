@@ -12,6 +12,7 @@ import {
     ROOT_KEY_VARIANTS as keySizeOptions, defaultRootKeyVariant, rootKeyVariantLabel, rootKeyVariantOptionLabel,
     showsConsoleCertificateWarning, withDefaultKeyFamily, type KeyAlgorithm,
 } from './rootKey';
+import { rootNameProblem } from './issuingCa';
 import { PQC_ONLY_SETUP_HINT, PQC_ONLY_SETUP_LABEL, rootKeyFamilyChoices, withPqcOnly } from './pqcOnlySetup';
 
 export type { KeyAlgorithm } from './rootKey';
@@ -85,6 +86,8 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
     if (data.country.trim()) dnParts.push(`C=${data.country.trim()}`);
     const subjectDn = dnParts.join(', ');
 
+    const nameProblem = rootNameProblem(data.commonName);
+
     return (
         <div className="space-y-6">
             <div>
@@ -107,8 +110,11 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                         value={data.commonName}
                         onChange={e => onChange({ ...data, commonName: e.target.value })}
                         placeholder="My Root CA"
-                        className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-ink placeholder-ink-faint focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent"
+                        aria-invalid={nameProblem ? true : undefined}
+                        aria-describedby={nameProblem ? 'cnError' : undefined}
+                        className={`w-full px-3 py-2 bg-raised border ${nameProblem ? 'border-crit' : 'border-line-strong'} rounded text-ink placeholder-ink-faint focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent`}
                     />
+                    {nameProblem && <p id="cnError" role="alert" className="text-sm text-crit mt-1">{nameProblem}</p>}
                 </div>
 
                 <div className="md:col-span-2">

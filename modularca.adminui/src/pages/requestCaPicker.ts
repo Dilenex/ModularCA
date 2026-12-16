@@ -4,7 +4,10 @@
  *
  * The issuing CA is the first decision of a request, and it used to be made by accident, inside
  * the signing profile: a requester of two CAs could pair one CA's request profile with the
- * other's signing profile and learn of it on submit. Everything here reads the lists the form
+ * other's signing profile and learn of it on submit. The picker therefore opened empty with
+ * several CAs. Since the profiles follow the chosen CA, that pairing cannot happen, and with
+ * several CAs the picker starts on the default CA when it is offered: the CA new certificates
+ * go to, shown as the first field. Everything here reads the lists the form
  * already loads; the rules are the server's submit check restated over the fields those lists
  * carry (`RequestProfileEnforcement.BindingAdmits` and `CertProfileScope.Admits`), and
  * `SelfServiceProfileListTests` holds the two sides equal for every CA of every kind of caller.
@@ -27,6 +30,8 @@ export interface SigningProfileRow {
     caId?: string | null;
     caName?: string | null;
     caSpaceId?: string | null;
+    /** Whether that CA is the default CA for new certificates (flagged default and enabled). */
+    caIsDefault?: boolean;
 }
 
 /** A request profile row, as far as the picker reads it. */
@@ -87,15 +92,24 @@ export function casInScope(cas: RequestCa[], scope: PickerScope): RequestCa[] {
     }
 }
 
+/** The default CA as the signing profile rows name it; '' when none says so (or the server predates the flag). */
+export function defaultRequestCaId(signingProfiles: SigningProfileRow[]): string {
+    return signingProfiles.find(p => p.caIsDefault && p.caId)?.caId ?? '';
+}
+
 /**
  * The CA the picker holds after the offered CAs changed (the lists arrived, or the scope
  * switcher moved): the only one when one is offered, which covers a caller with one CA, a
  * console scoped to a CA and a badge that leaves one; otherwise the current choice while it is
- * still offered; otherwise none, so the picker opens empty.
+ * still offered; otherwise `defaultCaId` when it is offered, so a CA the caller cannot request
+ * from or the scope leaves out is never the start; otherwise none. The form passes '' as
+ * `defaultCaId` once the requester has used the picker, so their choice, an empty one included,
+ * stands.
  */
-export function settleCa(current: string, offered: RequestCa[]): string {
+export function settleCa(current: string, offered: RequestCa[], defaultCaId = ''): string {
     if (offered.length === 1) return offered[0].id;
-    return offered.some(c => c.id === current) ? current : '';
+    if (offered.some(c => c.id === current)) return current;
+    return defaultCaId && offered.some(c => c.id === defaultCaId) ? defaultCaId : '';
 }
 
 /** The signing profiles of one CA; none while no CA is chosen. */

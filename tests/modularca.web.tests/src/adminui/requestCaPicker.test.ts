@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    caAdmitsCertProfile, casInScope, certProfilesOf, defaultSigningProfileId, requestCas, requestProfilesOf,
+    caAdmitsCertProfile, casInScope, certProfilesOf, defaultRequestCaId, defaultSigningProfileId, requestCas, requestProfilesOf,
     selectionsForCa, settleCa, signingProfilesOf,
     type PickerScope, type RequestCa, type ScopedCertProfile, type SigningProfileRow,
 } from '@adminui/pages/requestCaPicker';
@@ -48,8 +48,12 @@ const MINE: PickerScope = { kind: 'mine' };
 const ids = (rows: { id: string }[]) => rows.map(r => r.id);
 const ca = (id: string): RequestCa => requestCas(signing).find(c => c.id === id)!;
 
-/** The CA the picker opens on: what the lists and the scope settle from nothing chosen. */
-const opensOn = (rows: SigningProfileRow[], scope: PickerScope) => settleCa('', casInScope(requestCas(rows), scope));
+/** The CA the picker opens on: what the lists, the scope and the default CA settle from nothing chosen. */
+const opensOn = (rows: SigningProfileRow[], scope: PickerScope, canUse?: (caId: string) => boolean) =>
+    settleCa('', casInScope(requestCas(rows, canUse), scope), defaultRequestCaId(rows));
+
+/** The same rows with `caId`'s signing profiles saying their CA is the default. */
+const withDefault = (caId: string): SigningProfileRow[] => signing.map(p => (p.caId === caId ? { ...p, caIsDefault: true } : p));
 
 describe('the CAs a caller can request from', () => {
     it('are the CAs of the listed signing profiles, once each, by name', () => {
@@ -77,7 +81,7 @@ describe('the CAs a caller can request from', () => {
 });
 
 describe('the CA the picker opens on', () => {
-    it('is none when the caller can use several and the scope names no CA', () => {
+    it('is none when the caller can use several, none is the default and the scope names no CA', () => {
         expect(opensOn(signing, ALL)).toBe('');
         expect(opensOn(signing, MINE)).toBe('');
     });
@@ -101,7 +105,7 @@ describe('the CA the picker opens on', () => {
         expect(opensOn(signing, scope)).toBe('');
     });
 
-    it('is none under a space scope with several CAs, which lists that space\'s CAs only', () => {
+    it('is none under a space scope with several CAs and no default, which lists that space\'s CAs only', () => {
         const scope: PickerScope = { kind: 'space', spaceId: EAST };
         expect(ids(casInScope(requestCas(signing), scope))).toEqual(['ca-east1', 'ca-east2']);
         expect(opensOn(signing, scope)).toBe('');
@@ -111,6 +115,52 @@ describe('the CA the picker opens on', () => {
         const scope: PickerScope = { kind: 'space', spaceId: WEST };
         expect(ids(casInScope(requestCas(signing), scope))).toEqual(['ca-west']);
         expect(opensOn(signing, scope)).toBe('ca-west');
+    });
+});
+
+describe('the CA the picker starts on when one CA is the default', () => {
+    it('is the default CA when the caller can use several and the scope names none', () => {
+        expect(defaultRequestCaId(withDefault('ca-east2'))).toBe('ca-east2');
+        expect(opensOn(withDefault('ca-east2'), ALL)).toBe('ca-east2');
+        expect(opensOn(withDefault('ca-east2'), MINE)).toBe('ca-east2');
+        expect(opensOn(withDefault('ca-instance'), ALL)).toBe('ca-instance');
+    });
+
+    it('is the default CA under a space scope that offers it among several', () => {
+        expect(opensOn(withDefault('ca-east2'), { kind: 'space', spaceId: EAST })).toBe('ca-east2');
+    });
+
+    it('is none when the default CA is out of the space scope and the space offers several', () => {
+        expect(opensOn(withDefault('ca-west'), { kind: 'space', spaceId: EAST })).toBe('');
+        expect(opensOn(withDefault('ca-instance'), { kind: 'space', spaceId: EAST })).toBe('');
+    });
+
+    it('gives way to the console\'s CA scope, and to a space with one CA', () => {
+        expect(opensOn(withDefault('ca-east2'), { kind: 'ca', caId: 'ca-east1' })).toBe('ca-east1');
+        expect(opensOn(withDefault('ca-east2'), { kind: 'space', spaceId: WEST })).toBe('ca-west');
+    });
+
+    it('is none when the caller cannot request from the default CA', () => {
+        expect(opensOn(withDefault('ca-east2'), ALL, (id) => id !== 'ca-east2')).toBe('');
+        expect(opensOn(withDefault('ca-east2').filter(p => p.caId !== 'ca-east2'), ALL)).toBe('');
+    });
+
+    it('is none when no row says so, as for a disabled default, which the server does not flag', () => {
+        expect(defaultRequestCaId(signing)).toBe('');
+        expect(defaultRequestCaId([{ id: 'sp', caId: null, caIsDefault: true }])).toBe('');
+    });
+
+    it('keeps a choice the requester made over the default', () => {
+        const offered = casInScope(requestCas(signing), ALL);
+        expect(settleCa('ca-east1', offered, 'ca-east2')).toBe('ca-east1');
+        // Once the requester has used the picker the form passes no default, so an empty choice stays empty.
+        expect(settleCa('', offered, '')).toBe('');
+    });
+
+    it('moves to the default CA when the scope drops the CA held before the requester picked', () => {
+        const east = casInScope(requestCas(signing), { kind: 'space', spaceId: EAST });
+        expect(settleCa('ca-west', east, 'ca-east2')).toBe('ca-east2');
+        expect(settleCa('ca-west', east, '')).toBe('');
     });
 });
 

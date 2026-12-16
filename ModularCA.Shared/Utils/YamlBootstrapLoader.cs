@@ -26,6 +26,10 @@ namespace ModularCA.Shared.Utils
         public class BootstrapConfig
         {
             public CaConfig CA { get; set; } = new();
+
+            /// <summary>The Issuing CA made under the root. A file without the section gets one with the defaults.</summary>
+            public IssuingCaConfig IssuingCA { get; set; } = new();
+
             public SigningProfileConfig SigningProfile { get; set; } = new();
             public HttpsApiConfig HttpsApi { get; set; } = new();
             public FeaturesConfig Features { get; set; } = new();
@@ -253,6 +257,54 @@ namespace ModularCA.Shared.Utils
 
             public int ValidityYears { get; set; } = 10;
             public CaSubjectConfig Subject { get; set; } = new();
+        }
+
+        /// <summary>
+        /// The Issuing CA of an unattended bootstrap: an intermediate CA under the root, which signs
+        /// the Web TLS certificate and is the default CA for new certificates and the enrollment
+        /// protocols.
+        /// </summary>
+        public class IssuingCaConfig
+        {
+            /// <summary>
+            /// Whether the bootstrap makes the Issuing CA. True by default, also when the file has no
+            /// <c>IssuingCA</c> section. False leaves the root signing directly, and the other keys
+            /// are not read.
+            /// </summary>
+            public bool Create { get; set; } = true;
+
+            /// <summary>
+            /// Its common name. Absent, it is <see cref="KeyFamilyDefaults.IssuingCaName"/> of
+            /// <c>CA.Subject.O</c>.
+            /// </summary>
+            public string? CN { get; set; }
+
+            /// <summary>
+            /// Its key algorithm, spelled as <see cref="CaConfig.Algorithm"/>. Absent, the key follows
+            /// the root's (<see cref="KeyFamilyDefaults.IssuingCaKey"/>) and <see cref="KeySize"/> is
+            /// not read.
+            /// </summary>
+            public string? Algorithm { get; set; }
+
+            /// <summary>Its key size, read for RSA (4096 when absent) and ECDSA (384 when absent).</summary>
+            public int? KeySize { get; set; }
+
+            /// <summary>Its validity in years, shortened to end with the root. 10 when absent.</summary>
+            public int ValidityYears { get; set; } = 10;
+
+            /// <summary>The key to make: the one named, or the one that follows the root's.</summary>
+            /// <param name="rootAlgorithm">The root's algorithm.</param>
+            /// <param name="rootKeySize">The root's key size; 0 for an algorithm that has none.</param>
+            /// <returns>The algorithm, and its size: 0 for an algorithm that has none.</returns>
+            public (string Algorithm, int KeySize) ResolveKey(string rootAlgorithm, int rootKeySize)
+            {
+                if (string.IsNullOrWhiteSpace(Algorithm))
+                    return KeyFamilyDefaults.IssuingCaKey(rootAlgorithm, rootKeySize);
+                var named = Algorithm.Trim();
+                if (named.Equals("RSA", StringComparison.OrdinalIgnoreCase)) return ("RSA", KeySize ?? 4096);
+                if (named.Equals("ECDSA", StringComparison.OrdinalIgnoreCase)) return ("ECDSA", KeySize ?? 384);
+                return (named, 0);
+            }
         }
 
         public class CaSubjectConfig

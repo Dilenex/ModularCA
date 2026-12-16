@@ -30,7 +30,7 @@ Designed around the functionality the average administrator will appreciate — 
 - Quotas per CA. Each is a total, not a number per hour or day: the most certificates the CA may have active at one time, which issuance enforces, and a limit on the requests that wait for a decision at one time, which is stored and shown but not yet enforced. Neither resets with time; room under the certificate limit comes back when a certificate expires or is revoked.
 - An audit log in its own database, with hash chains that can be verified.
 - Encrypted backups and restore, from the console or the command line.
-- A setup wizard, or `--bootstrap` from a file, that creates the databases, the first space, the groups, roles and profiles, the first root CA, the system signing CA and the keystores.
+- A setup wizard, or `--bootstrap` from a file, that creates the databases, the first space, the groups, roles and profiles, the first root CA, an Issuing CA under it, the system signing CA and the keystores. The Issuing CA signs the console's certificate and is the default CA; setup can be told not to make it. Clients install and trust the root only: the server sends its certificate with the Issuing CA's.
 
 Known limits of 0.4.6:
 - On Windows the platform cannot check a certificate chain signed with Ed25519 or Ed448, so certificate sign-in, mTLS, EST re-enrollment and SCEP renewal refuse certificates of such a CA. The console says so where such a CA is chosen.
@@ -65,7 +65,9 @@ docker compose logs modularca | grep -i "setup token"
 
 Open `https://<host>:8443`, accept the temporary certificate, and finish the setup wizard with
 that token. On the database step enter host `db`, superuser `postgres` and the password from
-`.env`. `packaging/README-DEPLOY.md`, "Compose: one host, one process", has the details,
+`.env`. When it is done, install the root CA certificate the wizard names on the computers that
+will use the instance; the Issuing CA's certificate does not need to be installed.
+`packaging/README-DEPLOY.md`, "Compose: one host, one process", has the details,
 including backups. For a host install without containers, see the same file; its section
 "Upgrading to 0.4.6" has the steps for an instance that already runs.
 
@@ -121,10 +123,10 @@ Every flag below is read by the one binary, `ModularCA.API`. With none, it start
 
 | Flag | Value | Description |
 |------|-------|-------------|
-| `--bootstrap` | — | Installs from `bootstrap.yaml` and `setup-database.yaml` what the setup wizard would: the databases, the first space, the groups, roles and profiles, the first root CA, the system signing CA and the keystores. |
+| `--bootstrap` | — | Installs from `bootstrap.yaml` and `setup-database.yaml` what the setup wizard would: the databases, the first space, the groups, roles and profiles, the first root CA, the Issuing CA under it (unless `IssuingCA.Create` is `false`), the system signing CA and the keystores. |
 | `--wipe-audit` | — | With `--bootstrap`: drops and recreates the audit database. Without it the audit history of an earlier install is kept. |
 | `--new-claim-token` | — | Prints a one-time account claim token and the `bootstrap.yaml` line that holds its hash. It needs nothing installed. |
-| `--reset` | — | **Destructive.** Factory reset: drops the databases and deletes the keystores and configuration so the instance can be set up again. The audit database is kept, and `config/backup.key` is renamed to `backup.key.pre-reset-<time>`. |
+| `--reset` | — | **Destructive.** Factory reset: drops the databases and deletes the keystores and configuration so the instance can be set up again. The audit database is kept, and `config/backup.key` is renamed to `backup.key.pre-reset-<time>`. On Windows the old Issuing CA's certificate stays in the machine's intermediate CA store, where .NET put it; remove it there on a test machine that is set up again and again. |
 | `--force` | — | Required with `--reset`. |
 | `--confirm-db-name` | database name | Required with `--reset --force` unless `--ci-no-confirm` is given: the name of the database that is about to be destroyed. |
 | `--expected-db` | database name | An older name for `--confirm-db-name`. |

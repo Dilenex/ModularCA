@@ -30,7 +30,9 @@ public sealed class SubmittableProfiles
     /// <param name="CaId">The live CA it issues from, as submission reads it; null when it has no issuer.</param>
     /// <param name="CaSpaceId">That CA's space; null for an instance CA or when there is no CA.</param>
     /// <param name="CaName">That CA's name, for the request form's CA picker; null when there is no CA.</param>
-    public sealed record SigningProfile(Guid Id, Guid? CaId, Guid? CaSpaceId, string? CaName = null);
+    /// <param name="CaIsDefault">Whether that CA is the default CA for new certificates (flagged
+    /// default and enabled), which the request form starts on; false when there is no CA.</param>
+    public sealed record SigningProfile(Guid Id, Guid? CaId, Guid? CaSpaceId, string? CaName = null, bool CaIsDefault = false);
 
     private SubmittableProfiles(IReadOnlyList<SigningProfile> signingProfiles) => SigningProfiles = signingProfiles;
 
@@ -39,8 +41,9 @@ public sealed class SubmittableProfiles
 
     /// <summary>
     /// Resolves what <paramref name="userId"/> may submit against. A signing profile whose CA is
-    /// deleted is left out: nothing can be issued from it. Each one carries its CA's id, space
-    /// and name, which the lists hand to the request form so it can filter by the chosen CA.
+    /// deleted is left out: nothing can be issued from it. Each one carries its CA's id, space,
+    /// name and default flag, which the lists hand to the request form so it can filter by the
+    /// chosen CA and start on the default one.
     /// </summary>
     /// <param name="auth">The capability resolver.</param>
     /// <param name="db">The application database.</param>
@@ -60,7 +63,7 @@ public sealed class SubmittableProfiles
         var issuers = profiles.Where(p => p.IssuerId != null).Select(p => p.IssuerId!.Value).Distinct().ToList();
         var liveCas = (await db.CertificateAuthorities.AsNoTracking()
                 .Where(ca => ca.CertificateId != null && issuers.Contains(ca.CertificateId.Value))
-                .Select(ca => new { ca.Id, ca.SpaceId, ca.Name, CertificateId = ca.CertificateId!.Value })
+                .Select(ca => new { ca.Id, ca.SpaceId, ca.Name, IsDefault = ca.IsDefault && ca.IsEnabled, CertificateId = ca.CertificateId!.Value })
                 .ToListAsync())
             .GroupBy(ca => ca.CertificateId)
             .ToDictionary(g => g.Key, g => g.First());
@@ -71,7 +74,7 @@ public sealed class SubmittableProfiles
             if (profile.IssuerId is not Guid issuer)
                 submittable.Add(new SigningProfile(profile.Id, null, null));
             else if (liveCas.TryGetValue(issuer, out var ca) && fence.Allows(ca.SpaceId))
-                submittable.Add(new SigningProfile(profile.Id, ca.Id, ca.SpaceId, ca.Name));
+                submittable.Add(new SigningProfile(profile.Id, ca.Id, ca.SpaceId, ca.Name, ca.IsDefault));
         }
         return new(submittable);
     }

@@ -47,8 +47,13 @@ public class BootstrapService
     /// are not seeded, MSAE's row starts off, the encryption profiles are seeded
     /// (<see cref="BootstrapProfileSeeder.SeedEncryptionProfiles"/>), and the instance's
     /// <c>PqcOnlySince</c> is the time setup began (<see cref="PqcOnlySetup.ApplyMode"/>).
-    /// The audit records the steps queued (keystore writes, those two choices) are written into
-    /// the audit database once db.yaml is written (<see cref="BootstrapAuditDrain.RunAsync"/>).
+    /// Unless <c>issuingCa.create</c> is false, an Issuing CA is made under the root
+    /// (<see cref="BootstrapIssuingCa"/>): the default CA, linked to the leaf and Web TLS profiles,
+    /// with the root's enrollment protocol rows off and its OCSP row on; a root name with a comma or
+    /// an Issuing CA that could not be made is refused before anything is changed. The response names
+    /// the root, its label and the Issuing CA.
+    /// The audit records the steps queued (keystore writes, those choices, the Issuing CA's
+    /// creation) are written into the audit database once db.yaml is written (<see cref="BootstrapAuditDrain.RunAsync"/>).
     /// When <paramref name="serviceProvider"/> is supplied, the method resolves
     /// <see cref="IWhitelistService"/> after seeding and calls <c>ReloadAsync</c> so the live
     /// singleton snapshot picks up the freshly-seeded rows before the wizard returns.
@@ -61,7 +66,14 @@ public class BootstrapService
         {
             BootstrapInputSections.EnsureSetupSectionsPresent(request);
             BootstrapCertCreator.EnsureWebTlsSansSupported(request.WebTlsCertificate.Sans);
+            BootstrapInputSections.EnsureWebTlsSubjectUsable(request.WebTlsCertificate);
             PqcOnlySetup.PrepareSetupRequest(request);
+            // A root name with a comma and an Issuing CA setup could not make are refused here, before anything is changed.
+            var rootCommonName = request.RootCa.CommonName ?? "ModularCA";
+            BootstrapCertCreator.EnsureCommonNameUsable("root CA", rootCommonName, "rootCa.commonName");
+            var issuingPlan = BootstrapIssuingCa.PlanFrom(request);
+            BootstrapIssuingCa.EnsureUsable(issuingPlan, rootCommonName, request.PqcOnly, "issuingCa.", request.RootCa.ValidityYears);
+            BootstrapIssuingCa.ReportNameFallback(issuingPlan, "issuingCa.");
             // The start of PQC Only, when asked for: before any certificate exists, so every one setup makes is in the period.
             var setupStartedAt = DateTime.UtcNow;
             var lists = SetupAlgorithmLists.For(request.PqcOnly);
@@ -214,14 +226,28 @@ public class BootstrapService
             var CertExtendedOidsJson = BootstrapProfileSeeder.SetupAllowedExtendedOidsJson(allowedRootCaExtendedOids, dbContext);
             var caCn = request.RootCa.CommonName ?? "ModularCA";
             var signingProfileName = $"{caCn} Signing Profile";
+            // Under an Issuing CA the root signs CA and infrastructure certificates only, so its
+            // profile admits CA keys; the console exemption and ML-KEM go to the Issuing CA's.
             BootstrapProfileSeeder.CreateSigningProfile(dbContext, signingProfileName, $"Default signing profile for {caCn}",
-                null, JsonSerializer.Serialize(lists.RootSigningKeys), CertExtendedOidsJson);
+                null, JsonSerializer.Serialize(issuingPlan == null ? lists.RootSigningKeys : lists.CaKeys), CertExtendedOidsJson);
             var signingProfile = BootstrapProfileSeeder.GetSigningProfileFromDb(dbContext, signingProfileName);
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, caCertProfile, signingProfile);
 
             var theOUs = !string.IsNullOrWhiteSpace(request.RootCa.OrganizationalUnit)
                 ? request.RootCa.OrganizationalUnit
                 : string.Empty;
+
+            // Auto-generate service URLs — use explicit Network.PublicDomain if provided,
+            // otherwise derive from the cert's DNS SANs as a fallback. PublicDomain and ports
+            // are network-deployment concerns, owned by SetupNetwork.
+            // Shares its derivation with the CLI — see BootstrapServiceUrlBuilder. The SAN fallback
+            // here dropped the port (giving port 80 against a listener on 8080) and the
+            // no-domain fallback aimed plain HTTP at the HTTPS port; the builder does neither.
+            // Computed before the CAs are made: the Issuing CA's certificate carries the root's URLs.
+            var publicBaseUrl = BootstrapServiceUrlBuilder.Build(
+                publicDomain: request.Network.PublicDomain,
+                dnsSans: request.WebTlsCertificate.Sans,
+                httpPort: request.Network.HttpPublicPort ?? request.Network.HttpPort);
 
             // === Self-Signed CA Certificate ===
             // SetupRootCa.KeySize is operator-supplied as a string so Ed25519/PQC can
@@ -297,6 +323,10 @@ public class BootstrapService
             var ocspPrivateKeyDer = KeyCodec.PrivateKeyInfoOf(ocspKeyPair.Private).GetDerEncoded();
             var signedOcspCert = BootstrapCertCreator.SignOcspResponderCertificate(ocspKeyPair, signedCaCert, caPrivKey);
 
+            // === Issuing CA: certificate, TSA and OCSP responder, signed before anything is persisted ===
+            var issuing = issuingPlan == null ? null
+                : BootstrapIssuingCa.Create(issuingPlan, signedCaCert, caPrivKey, BootstrapIssuingCa.LabelOf(caCertPem), publicBaseUrl, request.PqcOnly);
+
             var keystoreEntries = new List<AddKeystoreEntry>
             {
                 new AddKeystoreEntry("ca-trust.keystore", signedCaCert.GetEncoded(), secondaryPasses["ca-trust.keystore"]),
@@ -308,6 +338,8 @@ public class BootstrapService
                 new AddKeystoreEntry("ca-certs.keystore", tsaPrivateKeyDer, secondaryPasses["ca-certs.keystore"]),
                 new AddKeystoreEntry("ca-certs.keystore", ocspPrivateKeyDer, secondaryPasses["ca-certs.keystore"])
             };
+            if (issuing != null)
+                keystoreEntries.AddRange(BootstrapIssuingCa.KeystoreEntries(issuing, secondaryPasses));
 
             // === Feature Flags ===
             var defaultFlags = new List<FeatureFlagEntity>
@@ -353,6 +385,15 @@ public class BootstrapService
             signingProfile.IssuerId = rootCaEntry.CertificateId;
             dbContext.SaveChanges();
 
+            // The Issuing CA's certificate row and signing profile. The leaf profiles are linked to
+            // the CA that issues them: the Issuing CA when there is one. The Web TLS link is what
+            // makes it sign the console certificate at the first start
+            // (WebTlsProvisioningService.ResolveSigningProfileAsync takes the profiles linked to it).
+            var issuingSigningProfile = issuing == null ? null
+                : BootstrapIssuingCa.PersistCertificate(dbContext, issuing, rootCaEntry, signingProfile, caCertProfile,
+                    RootCaStandardOidsJson, RootCaExtendedOidsJson, JsonSerializer.Serialize(lists.RootSigningKeys), CertExtendedOidsJson);
+            var leafSigningProfile = issuingSigningProfile ?? signingProfile;
+
             // === Non-CA Certificate Profile ===
             var allowedCertStandardOids = new[] { "Digital Signature", "Key Encipherment" };
             // End-entity keys: one SLH-DSA set. The signatures stay the full list, so a CA with any
@@ -361,7 +402,7 @@ public class BootstrapService
                 allowedCertStandardOids, allowedCertExtendedOids, false, false,
                 JsonSerializer.Serialize(lists.EndEntityKeys), JsonSerializer.Serialize(lists.EndEntityKeySizes), SignatureAlgorithmsJson, "P47D", "P397D");
             var nonCaCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "Main Certificate Profile");
-            BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, nonCaCertProfile, signingProfile);
+            BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, nonCaCertProfile, leafSigningProfile);
 
             // Seed infrastructure cert profiles (TSA, OCSP) and link to signing profile
             BootstrapProfileSeeder.SeedInfrastructureCertProfiles(dbContext, lists);
@@ -370,8 +411,13 @@ public class BootstrapService
             var webTlsCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "Web TLS Certificate Profile");
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, tsaCertProfile, signingProfile);
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, ocspCertProfile, signingProfile);
-            BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, webTlsCertProfile, signingProfile);
-            BootstrapProfileSeeder.SeedStandardCertProfiles(dbContext, signingProfile, lists);
+            if (issuingSigningProfile != null)
+            {
+                BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, tsaCertProfile, issuingSigningProfile);
+                BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, ocspCertProfile, issuingSigningProfile);
+            }
+            BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, webTlsCertProfile, leafSigningProfile);
+            BootstrapProfileSeeder.SeedStandardCertProfiles(dbContext, leafSigningProfile, lists);
 
             BootstrapProfileSeeder.AddFeatureFlagsToDb(dbContext, defaultFlags);
 
@@ -386,7 +432,8 @@ public class BootstrapService
 
             BootstrapKeystoreWriter.WriteKeystorePasswordsToFile(configDir, keystorePasswords, keystoreFilePasswords);
 
-            BootstrapCertCreator.CreateCertificateAuthority(dbContext, caCertEntity, type: "Root", isDefault: true, spaceId: orgSpace.Id);
+            // The root is the default CA only when setup makes no Issuing CA.
+            BootstrapCertCreator.CreateCertificateAuthority(dbContext, caCertEntity, type: "Root", isDefault: issuing == null, spaceId: orgSpace.Id);
             // The system signing CA is an instance CA: no space.
             BootstrapCertCreator.CreateCertificateAuthority(dbContext, sysCertEntity, type: "Root", isDefault: false, label: "system-signing-ca", spaceId: null);
 
@@ -396,6 +443,11 @@ public class BootstrapService
             // === CA-Scoped Groups ===
             BootstrapProfileSeeder.CreateCaGroups(dbContext, caCertCaEntity, orgSpace.Id);
             BootstrapProfileSeeder.CreateCaGroups(dbContext, sysCertCaEntity, null);
+
+            // The Issuing CA's CRL schedule, CA row (the default, under the root, in the organization's
+            // space) and groups, before the first administrator, who joins its administrator group.
+            var issuingCa = issuingSigningProfile == null ? null
+                : BootstrapIssuingCa.PersistAuthority(dbContext, issuingSigningProfile, caCertCaEntity, orgSpace.Id);
 
             // mTLS signing is only available on space groups AND must point at a
             // non-system, non-Root issuing/intermediate CA. Bootstrap clears any legacy
@@ -410,24 +462,18 @@ public class BootstrapService
             // === Seed request profiles and per-CA protocol configs ===
             var requestProfiles = BootstrapProfileSeeder.SeedDefaultRequestProfiles(dbContext, request.PqcOnly);
             if (request.PqcOnly)
-                BootstrapProfileSeeder.SeedEncryptionProfiles(dbContext, signingProfile);
+                BootstrapProfileSeeder.SeedEncryptionProfiles(dbContext, leafSigningProfile);
+            // Under an Issuing CA the root's enrollment rows exist but are off; its OCSP row stays on.
             BootstrapProfileSeeder.SeedProtocolConfigs(dbContext, caCertCaEntity, signingProfile, nonCaCertProfile, requestProfiles,
-                request.Features.Acme && request.Features.AcmeAllowPrivateAddressValidation, request.PqcOnly);
+                request.Features.Acme && request.Features.AcmeAllowPrivateAddressValidation, request.PqcOnly, enrollment: issuingCa == null);
+            if (issuingCa != null)
+                BootstrapIssuingCa.SeedProtocolsAndServiceUrls(dbContext, issuingCa, issuingSigningProfile!, nonCaCertProfile, requestProfiles,
+                    request.Features.Acme && request.Features.AcmeAllowPrivateAddressValidation, request.PqcOnly, publicBaseUrl);
             // System CA: every protocol hardcoded disabled. Belt-and-suspenders alongside
             // ReservedCaLabelGuardMiddleware; even if the guard is lifted, the DB row says "off".
             BootstrapProfileSeeder.SeedSystemCaProtocolConfigs(dbContext, sysCertCaEntity);
 
-            // Auto-generate service URLs — use explicit Network.PublicDomain if provided,
-            // otherwise derive from the cert's DNS SANs as a fallback. PublicDomain and ports
-            // are network-deployment concerns, owned by SetupNetwork.
-            // Shares its derivation with the CLI — see BootstrapServiceUrlBuilder. The SAN fallback
-            // here dropped the port (giving port 80 against a listener on 8080) and the
-            // no-domain fallback aimed plain HTTP at the HTTPS port; the builder does neither.
-            var publicBaseUrl = BootstrapServiceUrlBuilder.Build(
-                publicDomain: request.Network.PublicDomain,
-                dnsSans: request.WebTlsCertificate.Sans,
-                httpPort: request.Network.HttpPublicPort ?? request.Network.HttpPort);
-
+            // The service URLs of the root and the system signing CA (publicBaseUrl, computed above).
             if (publicBaseUrl == null)
             {
                 // The operator set the HTTP port to 0, which the wizard offers and Kestrel honours.
@@ -436,7 +482,8 @@ public class BootstrapService
                 warnings.Add(
                     "Plain HTTP is disabled (HTTP port 0), so no CRL, OCSP or AIA URL was published. " +
                     "Certificates will be issued without a distribution point. Set an HTTP port and " +
-                    "re-run setup, or add service URLs for this CA afterwards, to publish one.");
+                    "re-run setup, or add service URLs for this CA afterwards, to publish one." +
+                    (issuingCa == null ? "" : " If you add them afterwards, renew the Issuing CA as well: its certificate carries the root's URLs as they were at setup."));
             }
             else
             {
@@ -468,17 +515,20 @@ public class BootstrapService
             dbContext.SaveChanges();
 
             // ── Web TLS certificate profile resolution ──────────────────────────────
-            // The Web TLS cert is issued using:
+            // The Web TLS cert is issued at the first start (WebTlsProvisioningService) using:
             //   • Request profile: the seeded "Web TLS (Internal)" profile — purpose-built for
             //                      the management-UI cert. Permits O/OU/L/ST/C because the
-            //                      operator's own root CA is the validation authority, unlike
+            //                      operator's own CA is the validation authority, unlike
             //                      "Web Server (ACME)" which (correctly) forbids those fields
             //                      for public DV enrollment per CABF BR §7.1.4.2.2.
-            //   • Cert profile:    "Main Certificate Profile" (non-CA leaf profile)
-            //   • Signing profile: the signing profile bound to the non-system (user-created) CA
+            //   • Cert profile:    "Web TLS Certificate Profile"
+            //   • Signing profile: one linked to that cert profile, chosen by
+            //                      WebTlsProvisioningService.ResolveSigningProfileAsync. Setup links
+            //                      it to the Issuing CA's signing profile, or to the root's when it
+            //                      made no Issuing CA, so that CA signs it.
             // The operator's wizard input is validated against the request profile's SubjectDnRules
-            // and SanRules before issuance so they fail fast if they picked a CN/SAN that violates
-            // the enrollment policy.
+            // and SanRules here, before the configuration is written, so they fail fast if they
+            // picked a CN/SAN that violates the enrollment policy.
             var webTlsRequestProfile = dbContext.RequestProfiles
                 .FirstOrDefault(rp => rp.Name == "Web TLS (Internal)")
                 ?? throw new InvalidOperationException(
@@ -489,8 +539,9 @@ public class BootstrapService
                 ?? throw new InvalidOperationException(
                     "Seed profile 'Main Certificate Profile' not found — cannot issue Web TLS certificate.");
 
-            // Non-system CA = the user-created root CA (everything except the label "system-signing-ca").
-            // Prefer the one marked IsDefault when there are multiple candidates.
+            // Non-system CA = a CA setup made other than the system signing CA: the Issuing CA, which
+            // is the default when there is one, else the root. This only checks that it has a signing
+            // profile; it does not decide which CA signs the certificate.
             var nonSystemCa = dbContext.CertificateAuthorities
                 .Where(ca => ca.Label != "system-signing-ca")
                 .OrderByDescending(ca => ca.IsDefault)
@@ -522,20 +573,7 @@ public class BootstrapService
             // Build the subject DN and SAN list from the wizard input, then validate against
             // the ACME request profile's SubjectDnRules / SanRules before issuing.
             var webTlsRequest = request.WebTlsCertificate;
-            var subjectDnParts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(webTlsRequest.CommonName))
-                subjectDnParts.Add($"CN={webTlsRequest.CommonName}");
-            if (!string.IsNullOrWhiteSpace(webTlsRequest.OrganizationalUnit))
-                subjectDnParts.Add($"OU={webTlsRequest.OrganizationalUnit}");
-            if (!string.IsNullOrWhiteSpace(webTlsRequest.Organization))
-                subjectDnParts.Add($"O={webTlsRequest.Organization}");
-            if (!string.IsNullOrWhiteSpace(webTlsRequest.Locality))
-                subjectDnParts.Add($"L={webTlsRequest.Locality}");
-            if (!string.IsNullOrWhiteSpace(webTlsRequest.State))
-                subjectDnParts.Add($"ST={webTlsRequest.State}");
-            if (!string.IsNullOrWhiteSpace(webTlsRequest.Country))
-                subjectDnParts.Add($"C={webTlsRequest.Country}");
-            var subjectDn = string.Join(",", subjectDnParts);
+            var subjectDn = WebTlsSubjectDn(webTlsRequest);
 
             var sansJson = JsonSerializer.Serialize(webTlsRequest.Sans ?? new List<string>());
 
@@ -564,6 +602,13 @@ public class BootstrapService
 
             // === Store OCSP responder certificate in DB ===
             BootstrapCertCreator.StoreOcspResponderCertificate(signedOcspCert, ocspKeyPair, dbContext, signingProfile, nonCaCertProfile, caCertCaEntity);
+
+            // === The Issuing CA's TSA and OCSP responder rows, and the record of its creation ===
+            if (issuing != null)
+            {
+                BootstrapIssuingCa.StoreInfrastructureCertificates(dbContext, issuing, issuingCa!, issuingSigningProfile!, nonCaCertProfile);
+                BootstrapIssuingCa.RecordCreation(issuing, issuingCa!, caCertCaEntity);
+            }
 
             // === Build pending web TLS config for Stage 2 provisioning ===
             var pendingSubjectDn = effectiveSubjectDn;
@@ -660,6 +705,10 @@ public class BootstrapService
                 Message = "ModularCA setup completed successfully.",
                 AdminUsername = adminUsername,
                 AdminPassword = adminPassword,
+                RootCaName = caCertCaEntity.Name,
+                RootCaLabel = caCertCaEntity.Label,
+                RootCaSha256Fingerprint = CertificateUtil.Sha256Fingerprint(signedCaCert),
+                IssuingCaName = issuingCa?.Name,
                 Warnings = warnings
             };
         }
@@ -703,6 +752,17 @@ public class BootstrapService
             };
         }
     }
+
+    /// <summary>
+    /// The Web TLS certificate's subject as text, CN, OU, O, L, ST, C, for the request profile's
+    /// check and the pending configuration the first start issues from: each value given,
+    /// trimmed and escaped (<see cref="SubjectDnText"/>), so the request profile check and the
+    /// subject parser of the first start read back the values as typed (an organization such as
+    /// "Example, Inc.", "A+B Corp" or "#1 Cleaners").
+    /// </summary>
+    internal static string WebTlsSubjectDn(SetupWebTlsCertificate webTls)
+        => SubjectDnText.Write(BootstrapInputSections.WebTlsSubjectFields(webTls)
+            .Select(f => new KeyValuePair<string, string>(f.Type, f.Value)));
 
     /// <summary>
     /// Maps a <see cref="SetupRequest"/> to the <see cref="YamlBootstrapLoader.BootstrapConfig"/>

@@ -31,8 +31,8 @@ public sealed record WebTlsCertificateReplacement(byte[] Pfx, string Password, X
 {
     /// <summary>
     /// The context the HTTPS listener presents <see cref="Certificate"/> with, made for a
-    /// certificate of a post-quantum chain (<see cref="WebTlsCertificateFile.ServerContextFor"/>);
-    /// null for every other certificate.
+    /// certificate issued under an intermediate CA or of a post-quantum chain
+    /// (<see cref="WebTlsCertificateFile.ServerContextFor"/>); null for every other certificate.
     /// </summary>
     public SslStreamCertificateContext? ServerContext { get; init; }
 }
@@ -148,14 +148,15 @@ public static class WebTlsCertificateFile
 
     /// <summary>
     /// Builds the PKCS#12 file for <paramref name="certificate"/> and <paramref name="privateKey"/>
-    /// in memory (with the issuing CA's certificate, when there is one), loads it from those bytes
+    /// in memory (with every intermediate CA certificate above it, or, when a root issued it
+    /// directly, that root's certificate; see <see cref="FileEntries"/>), loads it from those bytes
     /// and checks that what loaded is usable: it is the certificate that was issued, it has its
     /// private key, an RSA or ECDSA key signs something the certificate's public key verifies, and
     /// the certificate chains to its issuing CA (the check the scheduled renewal always made;
     /// by the platform's chain engine, or by <see cref="ManagedChainValidator"/> when a
-    /// certificate of the chain is post-quantum), and, for a post-quantum chain, that this
-    /// server's TLS stack can present the certificate (<see cref="ServerContextFor"/>, which for a
-    /// post-quantum key of the certificate's own presents it in a test handshake over loopback).
+    /// certificate of the chain is post-quantum), and that this server's TLS stack can present the
+    /// certificate with the context <see cref="ServerContextFor"/> makes for it, which for a
+    /// post-quantum key of the certificate's own presents it in a test handshake over loopback.
     /// Nothing is written.
     /// </summary>
     /// <param name="certificate">The certificate that was issued.</param>
@@ -170,8 +171,7 @@ public static class WebTlsCertificateFile
         ArgumentNullException.ThrowIfNull(privateKey);
         ArgumentNullException.ThrowIfNull(issuers);
 
-        BcCertificate[] entries = issuers.Count > 0 ? [certificate, issuers[0]] : [certificate];
-        byte[] pfx = Pkcs12Codec.Write("api-tls", privateKey, entries, password);
+        byte[] pfx = Pkcs12Codec.Write("api-tls", privateKey, FileEntries(certificate, issuers), password);
 
         X509Certificate2 loaded;
         try
@@ -210,49 +210,83 @@ public static class WebTlsCertificateFile
     }
 
     /// <summary>
-    /// The context the HTTPS listener presents <paramref name="certificate"/> with when it or one
-    /// of <paramref name="issuers"/> is post-quantum (<see cref="PlatformChainBuild.IsPostQuantumChain"/>);
-    /// null, with no failure, for every other certificate, which the listener presents as before.
+    /// The context the HTTPS listener presents <paramref name="certificate"/> with, made once and
+    /// offline with the intermediate CA certificates among <paramref name="issuers"/> (each one
+    /// that is not self-issued), so that clients receive the certificate and its intermediates
+    /// and never the root. Null, with no failure, for a classical certificate with no
+    /// intermediate (a root issued it), which the listener presents as before.
+    /// <para>
+    /// How the platform sends what the context holds differs. Elsewhere than on Windows, the TLS
+    /// stack sends the context's intermediates as they are, and the platform leaves out a root it
+    /// finds at the top of the chain. On Windows, Schannel sends the chain it builds from the
+    /// certificate stores and leaves out the root, so .NET adds an intermediate it cannot find
+    /// there to the machine's intermediate CA store (the user's when that is not writable) when
+    /// the context is made. The context keeps none of the objects in <paramref name="issuers"/>.
+    /// </para>
     /// <para>
     /// Left with the certificate alone, <see cref="SslStream"/> asks the platform's chain engine
     /// about it on every connection, and lets the engine fetch the issuer the certificate names.
-    /// An engine that does not know an algorithm of the chain throws once it holds a certificate
-    /// signed with it, and the handshake fails. The context is therefore made once, offline, with
-    /// no other certificate offered: the engine sees the certificate alone, and the certificate
-    /// alone is sent.
+    /// An engine that does not know an algorithm of a post-quantum chain throws once it holds a
+    /// certificate signed with it. Where making the context with the intermediates throws, or the
+    /// test handshake below then fails, a classical certificate gets no context and is presented
+    /// as before, and a certificate of a post-quantum chain gets a context made with no other
+    /// certificate offered, so that it alone is sent and clients do not receive the chain. Where
+    /// even that throws, this server cannot present the certificate at all: the context is null
+    /// and <paramref name="failure"/> says so.
     /// </para>
     /// <para>
-    /// Where even that throws (the certificate itself is signed with an algorithm the engine does
-    /// not know, or the platform holds its issuer in a store), this server cannot present the
-    /// certificate at all: the context is null and <paramref name="failure"/> says so.
-    /// </para>
-    /// <para>
-    /// A certificate whose own key is post-quantum (an ML-DSA console certificate) is then
-    /// presented once in a test handshake over loopback (<see cref="LoopbackHandshakeFailure"/>):
-    /// making the context does not use the key, and a TLS stack that makes it may still be unable
-    /// to sign a handshake with it, as on Windows, where every client is then refused. Where the
-    /// test handshake fails, the context is null and <paramref name="failure"/> says so.
+    /// A certificate whose own key is post-quantum (an ML-DSA console certificate) is presented
+    /// once in a test handshake over loopback (<see cref="LoopbackHandshakeFailure"/>): making the
+    /// context does not use the key, and a TLS stack that makes it may still be unable to sign a
+    /// handshake with it, as on Windows, where every client is then refused. Where the test
+    /// handshake fails with the certificate alone too, the context is null and
+    /// <paramref name="failure"/> says so.
     /// </para>
     /// </summary>
     /// <param name="certificate">The certificate, with its private key.</param>
-    /// <param name="issuers">The certificates above it that are known; they are read and not kept.</param>
+    /// <param name="issuers">The certificates above it that are known, the root included or not; they are read and not kept.</param>
     /// <param name="failure">Why the certificate cannot be presented here, as a sentence; null when it can.</param>
     public static SslStreamCertificateContext? ServerContextFor(X509Certificate2 certificate, IReadOnlyCollection<X509Certificate2> issuers, out string? failure)
     {
         ArgumentNullException.ThrowIfNull(certificate);
         ArgumentNullException.ThrowIfNull(issuers);
         failure = null;
+        var intermediates = issuers.Where(i => !IsSelfIssued(i.SubjectName.RawData, i.IssuerName.RawData)).ToArray();
+        bool postQuantum;
+        try
+        {
+            postQuantum = PlatformChainBuild.IsPostQuantumChain(certificate, issuers);
+        }
+        catch (CryptographicException ex)
+        {
+            failure = CannotProcess(ex);
+            return null;
+        }
+        if (intermediates.Length == 0 && !postQuantum)
+            return null;
+
+        if (intermediates.Length > 0)
+        {
+            if (WithIntermediates(certificate, intermediates, out var withoutChain) is { } withChain)
+                return withChain;
+            if (!postQuantum)
+            {
+                Serilog.Log.Warning("Web TLS: the certificate {Subject} is presented without its intermediate CA certificates, so clients that do not hold them cannot build its chain ({Reason}).",
+                    certificate.Subject, withoutChain);
+                return null;
+            }
+            Serilog.Log.Warning("Web TLS: the certificate {Subject} of a post-quantum chain cannot be presented with its intermediate CA certificates ({Reason}); the certificate alone is tried instead, and clients then do not receive the chain.",
+                certificate.Subject, withoutChain);
+        }
+
         SslStreamCertificateContext context;
         try
         {
-            if (!PlatformChainBuild.IsPostQuantumChain(certificate, issuers))
-                return null;
             context = SslStreamCertificateContext.Create(certificate, additionalCertificates: null, offline: true);
         }
         catch (CryptographicException ex)
         {
-            failure = $"The Web TLS certificate has a post-quantum key or is issued under a post-quantum CA, and this server's TLS stack cannot present it ({ex.Message.Trim().TrimEnd('.')}): "
-                + "the operating system does not process an algorithm of its chain.";
+            failure = CannotProcess(ex);
             return null;
         }
 
@@ -263,6 +297,61 @@ public static class WebTlsCertificateFile
             return null;
         }
         return context;
+
+        static string CannotProcess(CryptographicException ex)
+            => $"The Web TLS certificate has a post-quantum key or is issued under a post-quantum CA, and this server's TLS stack cannot present it ({ex.Message.Trim().TrimEnd('.')}): "
+                + "the operating system does not process an algorithm of its chain.";
+    }
+
+    /// <summary>
+    /// The context of <see cref="ServerContextFor"/> made offline with <paramref name="intermediates"/>
+    /// as the certificates to send after <paramref name="certificate"/>; null, with the reason in
+    /// <paramref name="reason"/>, when the platform cannot make it, when a platform whose TLS stack
+    /// sends the context's intermediates as they are has put a root among them, or when a
+    /// post-quantum key of the certificate's own fails the test handshake with it.
+    /// </summary>
+    private static SslStreamCertificateContext? WithIntermediates(X509Certificate2 certificate, X509Certificate2[] intermediates, out string? reason)
+    {
+        SslStreamCertificateContext context;
+        try
+        {
+            context = SslStreamCertificateContext.Create(certificate, new X509Certificate2Collection(intermediates), offline: true);
+        }
+        catch (CryptographicException ex)
+        {
+            reason = ex.Message.Trim().TrimEnd('.');
+            return null;
+        }
+        // Schannel builds what it sends from the stores and leaves the root out, whatever this holds.
+        if (!OperatingSystem.IsWindows() && context.IntermediateCertificates.Any(c => IsSelfIssued(c.SubjectName.RawData, c.IssuerName.RawData)))
+        {
+            reason = "the platform put a root certificate among the certificates it would send";
+            return null;
+        }
+        if (HasPostQuantumKey(certificate) && LoopbackHandshakeFailure(context) is { } handshake)
+        {
+            reason = $"a test handshake over loopback failed: {handshake.Trim().TrimEnd('.')}";
+            return null;
+        }
+        reason = null;
+        return context;
+    }
+
+    /// <summary>Whether a certificate with these encoded subject and issuer names is self-issued (a root, by the names it carries).</summary>
+    private static bool IsSelfIssued(ReadOnlySpan<byte> subject, ReadOnlySpan<byte> issuer) => subject.SequenceEqual(issuer);
+
+    /// <summary>
+    /// The certificates the PKCS#12 file holds: <paramref name="certificate"/>, then each of
+    /// <paramref name="issuers"/> that is not self-issued (the intermediates the HTTPS listener
+    /// sends with it, which <see cref="ServerContextForFile"/> reads back at start); when there is
+    /// none, the issuing root's certificate, as the file always held.
+    /// </summary>
+    internal static BcCertificate[] FileEntries(BcCertificate certificate, IReadOnlyList<BcCertificate> issuers)
+    {
+        var intermediates = issuers.Where(i => !IsSelfIssued(i.SubjectDN.GetEncoded(), i.IssuerDN.GetEncoded())).ToList();
+        if (intermediates.Count > 0)
+            return [certificate, .. intermediates];
+        return issuers.Count > 0 ? [certificate, issuers[0]] : [certificate];
     }
 
     /// <summary>
@@ -393,8 +482,9 @@ public static class WebTlsCertificateFile
 
     /// <summary>
     /// <see cref="ServerContextFor"/> for a certificate loaded from a PKCS#12 file at start, with
-    /// the other certificates of that file as its known issuers. A file that cannot be read for
-    /// them gives the certificate alone.
+    /// the other certificates of that file as its known issuers: for a file <see cref="Prepare"/>
+    /// wrote, the same context the replacement was put in service with. A file that cannot be
+    /// read for them gives the certificate alone.
     /// </summary>
     /// <param name="certificate">The certificate loaded from the file, with its private key.</param>
     /// <param name="pfxPath">The file it was loaded from.</param>

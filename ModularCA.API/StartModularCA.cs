@@ -2877,8 +2877,9 @@ else
                             // Every name, and a client that sends no SNI, gets the instance's web
                             // TLS certificate, whichever mode supplied it.
                             ServerCertificate = ModularCA.Core.Services.Hostnames.TlsServerCertificateSelector.Select(sni, apiCertProvider),
-                            // Not null for a certificate of a post-quantum chain, and then what
-                            // is presented: SslStream would otherwise ask the platform's chain
+                            // Not null for a certificate issued under an intermediate CA or of a
+                            // post-quantum chain, and then what is presented, with the
+                            // intermediates: SslStream would otherwise ask the platform's chain
                             // engine about the certificate on every connection.
                             ServerCertificateContext = ModularCA.Core.Services.Hostnames.TlsServerCertificateSelector.SelectContext(sni, apiCertProvider),
                             EnabledSslProtocols = sslProtocols,

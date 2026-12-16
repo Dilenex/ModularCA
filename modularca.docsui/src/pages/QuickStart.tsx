@@ -144,17 +144,23 @@ export default function QuickStart() {
                     </p>
                 </Step>
 
-                <Step number={3} title="Find your CA, and add an intermediate CA under it" id="authorities">
+                <Step number={3} title="Find your CAs" id="authorities">
                     <p>
-                        Open <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink>. The <Ui>Certificate Authorities</Ui> table lists the root CA that
-                        setup made, with <Ui>Type</Ui> &ldquo;Root&rdquo; and <Ui>Status</Ui> &ldquo;Enabled&rdquo;.
-                        Select its row to see its <Ui>Label</Ui>: the short name that appears in the CA&rsquo;s ACME,
-                        CRL and CA certificate addresses.
+                        Open <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink>. The <Ui>Certificate Authorities</Ui> table lists the CAs that
+                        setup made: the root CA, with <Ui>Type</Ui> &ldquo;Root&rdquo;, and under it the Issuing CA, with{' '}
+                        <Ui>Type</Ui> &ldquo;Intermediate&rdquo;, both with <Ui>Status</Ui> &ldquo;Enabled&rdquo;. Select a row
+                        to see its <Ui>Label</Ui>: the short name that appears in the CA&rsquo;s ACME, CRL and CA
+                        certificate addresses.
                     </p>
                     <p>
-                        The root can issue certificates as it is, so this part is optional. Adding an intermediate CA
-                        lets you issue from the intermediate and keep the root for signing CAs. Client-certificate
-                        sign-in for a group also needs one: the instance refuses a root CA for that.
+                        The Issuing CA is the default CA. It signed the console&rsquo;s own certificate, and it issues
+                        what you request in the console and what clients ask for over ACME, EST and the other protocols.
+                        The root signs CAs and keeps its OCSP responder; its own enrollment protocols start off. Clients
+                        install and trust the root only. If setup was told not to make an Issuing CA, the table lists the
+                        root alone, and the root does all of this itself.
+                    </p>
+                    <p>
+                        Add another intermediate CA when you want one for a separate purpose, site or team:
                     </p>
                     <ol className="list-decimal pl-5 space-y-1">
                         <li>Select <Ui>+ New</Ui> above the table. The <Ui>New certificate authority</Ui> panel opens.</li>
@@ -174,7 +180,8 @@ export default function QuickStart() {
                         <Ui>It worked when</Ui> the panel says &ldquo;Intermediate CA created successfully&rdquo; and
                         the table has a new row of type &ldquo;Intermediate&rdquo;. If the button reads{' '}
                         <Ui>Start Intermediate CA Ceremony</Ui> instead, the space requires a key ceremony, and
-                        another administrator has to approve it first (step 9).
+                        another administrator has to approve it first (step 9). Client-certificate sign-in for a group
+                        needs an intermediate CA, such as the Issuing CA: the instance refuses a root CA for that.
                     </p>
                     <p>
                         More: <DocLink to="/architecture/ca-hierarchy">CA Hierarchy</DocLink>.
@@ -226,7 +233,8 @@ export default function QuickStart() {
                             Open <ConsoleLink to="/admin/certificates/request">Request Certificate</ConsoleLink>.
                         </li>
                         <li>
-                            Under <Ui>Step 1: CA and Profiles</Ui>, choose the <Ui>Certificate Authority</Ui>, the{' '}
+                            Under <Ui>Step 1: CA and Profiles</Ui>, check the <Ui>Certificate Authority</Ui>: the form
+                            starts on the default CA, marked &ldquo;(default)&rdquo;. Then choose the{' '}
                             <Ui>Request Profile</Ui> &ldquo;Web Server (ACME)&rdquo; and the{' '}
                             <Ui>Certificate Profile</Ui> &ldquo;TLS Server&rdquo;. The <Ui>Signing Profile</Ui> follows
                             the CA. The <Ui>(i)</Ui> beside each of the four fields says what it is for.
@@ -275,7 +283,8 @@ export default function QuickStart() {
                         <li>
                             <Ui>The protocol is on for the CA.</Ui> Open{' '}
                             <ConsoleLink to="/admin/authorities/protocols">Protocol Config</ConsoleLink>, choose the CA
-                            under <Ui>Select Certificate Authority</Ui>, and expand <Ui>ACME</Ui>. It should read{' '}
+                            under <Ui>Select Certificate Authority</Ui> (the Issuing CA on a new install; the root&rsquo;s
+                            ACME starts off), and expand <Ui>ACME</Ui>. It should read{' '}
                             &ldquo;Enabled&rdquo;. If it does not, turn on <Ui>Enabled</Ui> and select <Ui>Update</Ui>.
                             The instance-wide switch is the <Code>ACME.Enabled</Code> flag on the <Ui>Features</Ui> tab
                             of <ConsoleLink to="/admin/settings?tab=Features">Settings</ConsoleLink>.
@@ -290,7 +299,8 @@ export default function QuickStart() {
                         </li>
                         <li>
                             <Ui>The client trusts this instance.</Ui> On a default install the console&rsquo;s own
-                            certificate chains to your root CA, so give the client the root certificate:
+                            certificate chains to your root CA, and the server sends the Issuing CA&rsquo;s certificate
+                            with it, so give the client the root certificate alone:
                         </li>
                     </ol>
                     <CodeBlock label="Command that downloads the root CA certificate as PEM">{ROOT_DOWNLOAD_COMMAND}</CodeBlock>

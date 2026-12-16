@@ -19,12 +19,18 @@ public class SchedulerJobStateEntity
     [MaxLength(100)]
     public string JobName { get; set; } = string.Empty;
 
-    /// <summary>UTC timestamp of the most recent successful or failed run.</summary>
+    /// <summary>
+    /// UTC time the most recent successful, failed or timed-out run started. A run cancelled by
+    /// shutdown is not recorded. Rows written by earlier versions may hold the scheduled occurrence
+    /// that run covered instead.
+    /// </summary>
     public DateTime? LastRunUtc { get; set; }
 
     /// <summary>
-    /// UTC timestamp of the next scheduled occurrence computed from the job's cron expression.
-    /// Used by the missed-run policy on startup to determine whether catch-up is needed.
+    /// For a job with one cron schedule, the first occurrence it still owes, on the cron grid:
+    /// the next occurrence after its last run, or an older one while it catches up after
+    /// downtime under <c>RunAll</c> or waits under <c>SkipMissed</c>. Per-row jobs leave it null;
+    /// their next run lives on the row.
     /// </summary>
     public DateTime? NextRunUtc { get; set; }
 

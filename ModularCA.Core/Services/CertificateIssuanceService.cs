@@ -1039,7 +1039,8 @@ namespace ModularCA.Core.Services
                     throw new InvalidRequestException(
                         $"Reissue subject DN override could not be parsed: '{newSubjectDn}'. " +
                         "Expected comma-separated RDNs such as 'CN=api.example.com,O=Example,C=US'.", ErrorCodes.SubjectDnOverrideInvalid);
-                csrEntity.SubjectOverrides = JsonSerializer.Serialize(parsedRdns);
+                // Overrides hold values as the subject's value list does (SubjectDnText.AsConverterInput).
+                csrEntity.SubjectOverrides = JsonSerializer.Serialize(parsedRdns.ToDictionary(r => r.Key, r => SubjectDnText.AsConverterInput(r.Value)));
             }
 
             if (newSans != null)

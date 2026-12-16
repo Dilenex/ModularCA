@@ -853,9 +853,11 @@ internal sealed class DrillHost
     /// <paramref name="pqcOnly"/> writes <c>CA.PqcOnly: true</c>, and
     /// <paramref name="webTlsKeyAlgorithm"/> writes <c>HttpsApi.KeyAlgorithm</c>, the key the first
     /// start issues the console certificate with; left null, the file names none.
+    /// <paramref name="issuingCa"/> writes the <c>IssuingCA</c> section explicitly: false (the
+    /// default) keeps the root as the CA that signs the console certificate, as the drills assert.
     /// </summary>
     public void WriteInstallFiles(DrillLayout layout, int httpsPort, int httpPort, string rootAlgorithm = "ECDSA", int rootKeySize = 384,
-        bool pqcOnly = false, string? webTlsKeyAlgorithm = null)
+        bool pqcOnly = false, string? webTlsKeyAlgorithm = null, bool issuingCa = false)
     {
         var caExtra = pqcOnly ? "\n  PqcOnly: true" : "";
         var httpsApiExtra = webTlsKeyAlgorithm == null ? "" : $"\n  KeyAlgorithm: {webTlsKeyAlgorithm}";
@@ -868,6 +870,8 @@ internal sealed class DrillHost
               Algorithm: {rootAlgorithm}
               KeySize: {rootKeySize}
               ValidityYears: 10{caExtra}
+            IssuingCA:
+              Create: {(issuingCa ? "true" : "false")}
             SigningProfile:
               Name: "default"
               IsCa: true

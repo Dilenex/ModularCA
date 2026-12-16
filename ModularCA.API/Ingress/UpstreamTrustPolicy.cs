@@ -117,14 +117,15 @@ public sealed class UpstreamTrustPolicy
 
     /// <summary>
     /// <see cref="Accept(UpstreamTrustMode, X509Certificate2?, SslPolicyErrors, string?)"/> with
-    /// the certificates the upstream sent in the handshake. They are used for a post-quantum
-    /// chain alone (<see cref="ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantumChain"/>),
-    /// which <see cref="ModularCA.Shared.Signing.ManagedChainValidator"/> decides on every
-    /// platform: each certificate of the shared CA file is a trust anchor, and what the upstream
-    /// sent is where intermediates are looked for. A refusal there is logged with its reason.
-    /// The upstream's own certificate and the shared CA file choose the engine; what else the
-    /// upstream sent counts only when the path that validates runs through a post-quantum
-    /// certificate, and every other path is the platform engine's to judge.
+    /// the certificates the upstream sent in the handshake. Each certificate of the shared CA
+    /// file is a trust anchor, and what the upstream sent is only where intermediates are looked
+    /// for, never a trust anchor: a root it sends is not trusted. A post-quantum chain
+    /// (<see cref="ModularCA.Shared.Utils.PlatformChainBuild.IsPostQuantumChain"/>) is decided by
+    /// <see cref="ModularCA.Shared.Signing.ManagedChainValidator"/> on every platform, and a
+    /// refusal there is logged with its reason. The upstream's own certificate and the shared CA
+    /// file choose the engine; what else the upstream sent leads to the managed validator only
+    /// when the path that validates runs through a post-quantum certificate, and every other
+    /// path is the platform engine's to judge, with what the upstream sent in its extra store.
     /// </summary>
     public bool Accept(UpstreamTrustMode mode, X509Certificate2? certificate, SslPolicyErrors errors, string? pinnedSpki,
         X509Certificate2Collection? sentByUpstream)
@@ -156,6 +157,10 @@ public sealed class UpstreamTrustPolicy
                 {
                     chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
                     chain.ChainPolicy.CustomTrustStore.AddRange(_sharedCa);
+                    // Where intermediates are looked for, never what is trusted: a node whose
+                    // certificate an intermediate under the shared CA issued sends it.
+                    if (sentByUpstream != null)
+                        chain.ChainPolicy.ExtraStore.AddRange(sentByUpstream);
                     chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
                     chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
                     var built = ModularCA.Shared.Utils.PlatformChainBuild.TryBuild(chain, certificate, out var engineFailure);

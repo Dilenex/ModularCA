@@ -264,102 +264,38 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
-        /// Parses a subject DN string like "CN=foo,O=bar,C=US" into a dictionary.
-        /// Handles commas inside quoted values (e.g., O="Acme, Inc.").
+        /// Parses a subject DN string like "CN=foo,O=bar,C=US" into a dictionary keyed by the
+        /// attribute in upper case, each value as the subject parser would encode it
+        /// (<see cref="SubjectDnText.ReadByType"/>): backslash escapes, the quoted form
+        /// (<c>O="Acme, Inc."</c>) and multi-valued RDNs are read; a field given twice keeps its last value.
         /// </summary>
         internal static Dictionary<string, string> ParseSubjectDn(string dn)
-        {
-            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-            if (string.IsNullOrWhiteSpace(dn))
-                return result;
-
-            // Split on commas that are not inside quotes
-            var components = new List<string>();
-            var current = new System.Text.StringBuilder();
-            bool inQuotes = false;
-
-            for (int i = 0; i < dn.Length; i++)
-            {
-                char c = dn[i];
-
-                if (c == '"')
-                {
-                    inQuotes = !inQuotes;
-                    current.Append(c);
-                }
-                else if (c == ',' && !inQuotes)
-                {
-                    var part = current.ToString().Trim();
-                    if (!string.IsNullOrEmpty(part))
-                        components.Add(part);
-                    current.Clear();
-                }
-                else
-                {
-                    current.Append(c);
-                }
-            }
-
-            // Add the last component
-            var lastPart = current.ToString().Trim();
-            if (!string.IsNullOrEmpty(lastPart))
-                components.Add(lastPart);
-
-            // Parse each component into key=value
-            foreach (var component in components)
-            {
-                var eqIndex = component.IndexOf('=');
-                if (eqIndex <= 0)
-                    continue;
-
-                var key = component.Substring(0, eqIndex).Trim().ToUpperInvariant();
-                var value = component.Substring(eqIndex + 1).Trim();
-
-                // Remove surrounding quotes if present
-                if (value.Length >= 2 && value.StartsWith('"') && value.EndsWith('"'))
-                    value = value.Substring(1, value.Length - 2);
-
-                result[key] = value;
-            }
-
-            return result;
-        }
+            => SubjectDnText.ReadByType(dn);
 
         /// <summary>
-        /// Rebuilds a subject DN string from a dictionary of components.
-        /// Uses a standard ordering: CN, OU, O, L, ST, C, then any remaining.
+        /// Rebuilds a subject DN string from a dictionary of components, in the order CN, OU, O,
+        /// L, ST, C, DC, E, SERIALNUMBER, then any remaining, empty values left out. Each value is
+        /// escaped (<see cref="SubjectDnText.EscapeValue"/>), so the subject parser gives back the
+        /// value as given; a value with no special character is written as it was.
         /// </summary>
         internal static string RebuildSubjectDn(Dictionary<string, string> components)
         {
-            // Standard DN field ordering
             var orderedFields = new[] { "CN", "OU", "O", "L", "ST", "C", "DC", "E", "SERIALNUMBER" };
 
-            var parts = new List<string>();
-
-            // Add fields in standard order
+            var parts = new List<KeyValuePair<string, string>>();
             foreach (var field in orderedFields)
             {
                 if (components.TryGetValue(field, out var value) && !string.IsNullOrEmpty(value))
-                {
-                    // Quote values that contain commas
-                    var formattedValue = value.Contains(',') ? $"\"{value}\"" : value;
-                    parts.Add($"{field}={formattedValue}");
-                }
+                    parts.Add(new(field, value));
             }
-
-            // Add any remaining fields not in the standard order
             foreach (var kvp in components)
             {
                 if (!string.IsNullOrEmpty(kvp.Value) &&
                     !orderedFields.Contains(kvp.Key, StringComparer.OrdinalIgnoreCase))
-                {
-                    var formattedValue = kvp.Value.Contains(',') ? $"\"{kvp.Value}\"" : kvp.Value;
-                    parts.Add($"{kvp.Key}={formattedValue}");
-                }
+                    parts.Add(new(kvp.Key, kvp.Value));
             }
 
-            return string.Join(",", parts);
+            return SubjectDnText.Write(parts);
         }
 
         /// <summary>

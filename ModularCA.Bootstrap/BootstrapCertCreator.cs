@@ -207,17 +207,20 @@ public static class BootstrapCertCreator
     /// another CA of the instance already has throws
     /// <see cref="ModularCA.Shared.Errors.ConfigurationValidationException"/> naming both, rather
     /// than failing on the unique index, as does a label derived from the CA's name that
-    /// <see cref="EnsureRootLabelUsable"/> refuses. An explicit <paramref name="label"/> may be reserved.
+    /// <see cref="EnsureCaLabelUsable"/> refuses. An explicit <paramref name="label"/> may be reserved.
     /// A CA created as the default clears the default on every other CA. The CA's first key
     /// generation (<see cref="ModularCA.Core.Helpers.CaKeyRing.InitialGeneration"/>) is saved with it.
+    /// The CA's name is its certificate's common name, read from the subject's attribute list
+    /// (<see cref="CommonNameOfPem"/>). <paramref name="who"/> names the CA in a refusal: <c>root CA</c> or <c>Issuing CA</c>.
     /// </summary>
     public static void CreateCertificateAuthority(ModularCADbContext db, CertificateEntity caCertificateEntity,
-        string type = "Root", bool isDefault = false, string? label = null, Guid? parentCaId = null, Guid? spaceId = null)
+        string type = "Root", bool isDefault = false, string? label = null, Guid? parentCaId = null, Guid? spaceId = null,
+        string who = "root CA")
     {
-        var caName = CertificateUtil.ParseCnFromPem(caCertificateEntity.Pem);
+        var caName = CommonNameOfPem(caCertificateEntity.Pem);
         var caType = type;
         if (label == null)
-            EnsureRootLabelUsable(caName);
+            EnsureCaLabelUsable(caName, who);
         var caLabel = label ?? LabelFor(caName);
         var lowered = caLabel.ToLowerInvariant();
         var clash = db.CertificateAuthorities.IgnoreQueryFilters()
@@ -227,7 +230,7 @@ public static class BootstrapCertCreator
         if (clash != null)
             throw new ModularCA.Shared.Errors.ConfigurationValidationException(
                 $"Bootstrap cannot create CA '{caName}' (label '{caLabel}'): CA '{clash.Name}' (label '{clash.Label}') already has that "
-                + "name or label, and both are unique across the instance. Choose another root CA common name.");
+                + $"name or label, and both are unique across the instance. Choose another {who} common name.");
 
         var caEntity = new CertificateAuthorityEntity
         {
@@ -272,12 +275,20 @@ public static class BootstrapCertCreator
     /// the <c>bootstrap.yaml</c> path before any setup work, and again where the key is requested.
     /// </summary>
     public static void EnsureRootKeyAcceptable(string? algorithm, int keySize)
+        => EnsureCaKeyAcceptable(algorithm, keySize, "root CA");
+
+    /// <summary>
+    /// The refusals of <see cref="EnsureRootKeyAcceptable"/> for the key of the CA
+    /// <paramref name="who"/> names (<c>root CA</c>, <c>Issuing CA</c>): each message begins
+    /// "The {who} key:".
+    /// </summary>
+    public static void EnsureCaKeyAcceptable(string? algorithm, int keySize, string who)
     {
         if (CaKeyPolicy.RefusalForNewCa(algorithm, keySize) is { } refusal)
-            throw new ModularCA.Shared.Errors.ConfigurationValidationException("The root CA key: " + refusal);
+            throw new ModularCA.Shared.Errors.ConfigurationValidationException($"The {who} key: " + refusal);
         if (!KeyAlgorithmPolicy.IsAllowed(algorithm ?? string.Empty, keySize))
             throw new ModularCA.Shared.Errors.ConfigurationValidationException(
-                $"The root CA key: '{algorithm}' with size or curve '{keySize}' is not a key a CA can be made with. Allowed: {KeyAlgorithmPolicy.AllowedCaKeysText}.");
+                $"The {who} key: '{algorithm}' with size or curve '{keySize}' is not a key a CA can be made with. Allowed: {KeyAlgorithmPolicy.AllowedCaKeysText}.");
     }
 
     /// <summary>
@@ -286,7 +297,13 @@ public static class BootstrapCertCreator
     /// prefix (system- / space- / org-), under <see cref="ModularCA.Core.Services.CaLabelRules"/>. Called
     /// before any setup work so the operator can pick another name while nothing is built yet.
     /// </summary>
-    public static void EnsureRootLabelUsable(string commonName)
+    public static void EnsureRootLabelUsable(string commonName) => EnsureCaLabelUsable(commonName, "root CA");
+
+    /// <summary>
+    /// The refusal of <see cref="EnsureRootLabelUsable"/> for the CA <paramref name="who"/> names
+    /// (<c>root CA</c>, <c>Issuing CA</c>).
+    /// </summary>
+    public static void EnsureCaLabelUsable(string commonName, string who)
     {
         var label = LabelFor(commonName.Trim());
         try
@@ -296,9 +313,37 @@ public static class BootstrapCertCreator
         catch (ArgumentException ex)
         {
             throw new ModularCA.Shared.Errors.ConfigurationValidationException(
-                $"The root CA common name '{commonName}' gives the CA label '{label}', which cannot be used: {ex.Message} "
+                $"The {who} common name '{commonName}' gives the CA label '{label}', which cannot be used: {ex.Message} "
                 + "The label is the path of the CA's CRL, OCSP and AIA URLs; choose another common name.");
         }
+    }
+
+    /// <summary>
+    /// Throws <see cref="ModularCA.Shared.Errors.ConfigurationValidationException"/> when the
+    /// common name of a CA setup makes holds a comma, before any setup work, for the root and the
+    /// Issuing CA. A CA's name is its common name, and code that reads a subject as text takes the
+    /// common name to end at the first comma. Every other character, and a comma in the
+    /// organization, unit, locality or state, is accepted: setup builds subjects from attribute
+    /// lists and reads the common name from them.
+    /// </summary>
+    /// <param name="who">The CA, as a message names it: <c>root CA</c> or <c>Issuing CA</c>.</param>
+    /// <param name="commonName">The CA's common name.</param>
+    /// <param name="field">The field, as the input names it.</param>
+    public static void EnsureCommonNameUsable(string who, string? commonName, string field)
+    {
+        if (commonName == null || !commonName.Contains(','))
+            return;
+        throw new ModularCA.Shared.Errors.ConfigurationValidationException(
+            $"The {who}'s name '{commonName.Trim()}' ({field}) holds a comma, which a CA's name may not.",
+            ModularCA.Shared.Errors.ErrorCodes.RequestInvalid,
+            "Leave the comma out (for example, 'Example Inc. Root CA'). A comma in the organization is fine. Nothing was changed.");
+    }
+
+    /// <summary>The common name of the certificate in <paramref name="pem"/>, read from its subject's attribute list; empty when it has none.</summary>
+    public static string CommonNameOfPem(string pem)
+    {
+        var values = CertificateUtil.ParseFromPem(pem).SubjectDN.GetValueList(X509Name.CN);
+        return values.Count > 0 ? values[0] : string.Empty;
     }
 
     /// <summary>
@@ -335,22 +380,17 @@ public static class BootstrapCertCreator
 
     /// <summary>
     /// Converts a CA name into a URL-safe label (lowercase, hyphens, no special chars), as
-    /// bootstrap labels the root CA.
+    /// bootstrap labels the root CA (<see cref="CaLabelText.LabelFor"/>).
     /// </summary>
-    public static string LabelFor(string name) =>
-        new string(name.ToLowerInvariant()
-            .Replace(' ', '-')
-            .Where(c => char.IsLetterOrDigit(c) || c == '-')
-            .ToArray())
-        .Trim('-');
+    public static string LabelFor(string name) => CaLabelText.LabelFor(name);
 
     /// <summary>
     /// Creates a CRL schedule entity for the given CA certificate with default settings
-    /// (30-minute interval, 1-hour overlap, non-delta).
+    /// (30-minute interval, 1-hour overlap, non-delta), named after its common name (<see cref="CommonNameOfPem"/>).
     /// </summary>
     public static void CreateCrlSchedule(ModularCADbContext db, CertificateEntity caCertificate)
     {
-        var caName = CertificateUtil.ParseCnFromPem(caCertificate.Pem);
+        var caName = CommonNameOfPem(caCertificate.Pem);
         var crlSchedule = new CrlConfigurationEntity
         {
             Name = $"CRL Schedule - {caName}",
@@ -374,8 +414,10 @@ public static class BootstrapCertCreator
     /// and key can be added to the keystore files before they are written.
     /// Caps <c>notAfter</c> at the parent CA's <c>notAfter</c> so the TSA leaf
     /// never outlives its issuer. Extracts the parent CN via the OID list
-    /// rather than string-parsing SubjectDN.ToString(). A Composite ML-DSA CA key signs
-    /// with both halves (<see cref="PrivateKeySignatureFactory"/>).
+    /// rather than string-parsing SubjectDN.ToString(), and builds the subject <c>CN={CA CN} TSA</c>
+    /// from an attribute list, the CA's name cut so the whole fits in 64 characters
+    /// (<see cref="ModularCA.Core.Services.CaCreationService.InfrastructureCommonName"/>). A Composite
+    /// ML-DSA CA key signs with both halves (<see cref="PrivateKeySignatureFactory"/>).
     /// </summary>
     public static Org.BouncyCastle.X509.X509Certificate SignTsaCertificate(
         AsymmetricCipherKeyPair tsaKeyPair,
@@ -400,7 +442,8 @@ public static class BootstrapCertCreator
                 break;
             }
         }
-        var subjectDN = new X509Name($"CN={parentCn} TSA");
+        var subjectDN = new X509Name(new List<DerObjectIdentifier> { X509Name.CN },
+            new List<string> { ModularCA.Core.Services.CaCreationService.InfrastructureCommonName(parentCn, "TSA") });
 
         // Cap TSA validity at the parent CA's notAfter.
         var notBefore = CertificateValidityUtil.DefaultNotBefore();
@@ -461,8 +504,9 @@ public static class BootstrapCertCreator
     /// <summary>
     /// Signs a delegated OCSP responder certificate using the given CA key pair.
     /// The cert has id-kp-OCSPSigning EKU, id-pkix-ocsp-nocheck extension, and validity
-    /// capped at the parent CA's notAfter (same pattern as TSA certs). A Composite ML-DSA CA
-    /// key signs with both halves (<see cref="PrivateKeySignatureFactory"/>).
+    /// capped at the parent CA's notAfter (same pattern as TSA certs); its subject is
+    /// <c>CN={CA CN} OCSP Responder</c>, cut to 64 characters as the TSA's is. A Composite ML-DSA
+    /// CA key signs with both halves (<see cref="PrivateKeySignatureFactory"/>).
     /// </summary>
     public static Org.BouncyCastle.X509.X509Certificate SignOcspResponderCertificate(
         AsymmetricCipherKeyPair ocspKeyPair,
@@ -485,7 +529,8 @@ public static class BootstrapCertCreator
                 break;
             }
         }
-        var subjectDN = new X509Name($"CN={parentCn} OCSP Responder");
+        var subjectDN = new X509Name(new List<DerObjectIdentifier> { X509Name.CN },
+            new List<string> { ModularCA.Core.Services.CaCreationService.InfrastructureCommonName(parentCn, "OCSP Responder") });
 
         var notBefore = CertificateValidityUtil.DefaultNotBefore();
         var requested = notBefore.AddYears(10);

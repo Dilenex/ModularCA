@@ -91,6 +91,8 @@ public class PqcOnlyChokepointGuardTests
             "bootstrap's timestamp signer, which follows the root's key; setup is slice 6"),
         new("ModularCA.Bootstrap/BootstrapCertCreator.cs", "SignOcspResponderCertificate", Signs.OutsideTheMode,
             "bootstrap's OCSP responder, which follows the root's key; setup is slice 6"),
+        new("ModularCA.Bootstrap/BootstrapIssuingCa.cs", "SignCertificate", Signs.OutsideTheMode,
+            "bootstrap's Issuing CA, signed by the root; setup refuses a classical key for it in PQC Only (PqcOnlySetup.EnsureIssuingCaKey)"),
     ];
 
     /// <summary>Where a signature factory is made.</summary>

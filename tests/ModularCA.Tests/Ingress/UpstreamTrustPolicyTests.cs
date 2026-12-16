@@ -1,6 +1,8 @@
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using ModularCA.Signer.Identity;
+using ModularCA.Tests.PostQuantum;
+using Org.BouncyCastle.Asn1.X509;
 using Xunit;
 
 namespace ModularCA.Tests.Ingress;
@@ -64,6 +66,53 @@ public sealed class UpstreamTrustPolicyTests
         var policy = Policy(ca, dangerous: false);
         Assert.True(Accept(policy, "SharedCa", Node, SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch, null));
         Assert.False(Accept(policy, "SharedCa", RemoteSignerIdentityForIngress.Stranger, SslPolicyErrors.None, null));
+    }
+
+    /// <summary>The shared-CA judgment of <paramref name="certificate"/> with <paramref name="sent"/> as what the upstream sent, null when nothing.</summary>
+    private static bool Accept(object policy, X509Certificate2 certificate, params X509Certificate2[] sent)
+        => (bool)IngressApi.Call(policy, "Accept", Enum.Parse(IngressApi.TrustMode, "SharedCa"), certificate,
+            SslPolicyErrors.RemoteCertificateChainErrors, null, sent.Length == 0 ? null : new X509Certificate2Collection(sent))!;
+
+    /// <summary>A root, an intermediate it issued and a node certificate the intermediate issued, all P-256, under names unique to the run.</summary>
+    private static (X509Certificate2 Root, X509Certificate2 Intermediate, X509Certificate2 Node) UnderAnIntermediate(string tag, string role)
+    {
+        var rootName = $"CN=Upstream Test Root {tag}";
+        var intermediateName = $"CN=Upstream Test Issuing {tag}";
+        var rootKeys = ChainForge.Keys("P-256", $"upstream-root-{role}");
+        var intermediateKeys = ChainForge.Keys("P-256", $"upstream-issuing-{role}");
+        var root = ChainForge.Issue(new CertSpec { Subject = rootName, IsCa = true, KeyUsage = KeyUsage.KeyCertSign | KeyUsage.CrlSign }, rootKeys.Public, rootName, rootKeys);
+        var intermediate = ChainForge.Issue(new CertSpec { Subject = intermediateName, IsCa = true, PathLength = 0, KeyUsage = KeyUsage.KeyCertSign | KeyUsage.CrlSign, NamedIssuerKey = rootKeys.Public },
+            intermediateKeys.Public, rootName, rootKeys);
+        var node = ChainForge.Issue(new CertSpec { Subject = "CN=node.example", KeyUsage = KeyUsage.DigitalSignature, Eku = [ChainForge.ServerAuth], NamedIssuerKey = intermediateKeys.Public },
+            ChainForge.Keys("P-256", $"upstream-node-{role}").Public, intermediateName, intermediateKeys);
+        return (ChainForge.Net(root), ChainForge.Net(intermediate), ChainForge.Net(node));
+    }
+
+    /// <summary>
+    /// With the root as the shared CA, a node whose certificate an intermediate issued is accepted
+    /// when it sends the intermediate, and refused without it. A node under another root of the
+    /// same names stays refused, also when it sends that root: what a node sends only helps build
+    /// a path and is never trusted.
+    /// </summary>
+    [Fact]
+    public void Shared_ca_as_the_root_accepts_a_node_that_sends_its_intermediate_and_nothing_under_another_root()
+    {
+        var tag = Guid.NewGuid().ToString("N")[..8];
+        var (root, intermediate, node) = UnderAnIntermediate(tag, "trusted");
+        var (otherRoot, otherIntermediate, otherNode) = UnderAnIntermediate(tag, "other");
+        using var guard = new WindowsCaStoreGuard([root, intermediate, otherRoot, otherIntermediate]);
+        var policy = Policy(new X509Certificate2Collection(root), dangerous: false);
+
+        Assert.False(Accept(policy, node));
+        Assert.False(Accept(policy, node, node));
+        Assert.True(Accept(policy, node, node, intermediate));
+        Assert.True(Accept(policy, node, node, intermediate, root));
+
+        Assert.False(Accept(policy, otherNode, otherNode, otherIntermediate));
+        Assert.False(Accept(policy, otherNode, otherNode, otherIntermediate, otherRoot));
+        Assert.False(Accept(policy, otherNode, otherNode, intermediate, otherIntermediate, otherRoot));
+        Assert.False(Accept(policy, otherIntermediate, otherIntermediate, otherRoot));
+        Assert.Empty(guard.Added());
     }
 
     [Fact]

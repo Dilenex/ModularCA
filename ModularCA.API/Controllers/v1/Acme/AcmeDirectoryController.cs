@@ -33,34 +33,39 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
     private readonly ModularCADbContext _db = db;
 
     /// <summary>
-    /// Resolves a CA label into a live, ACME-enabled CA entity. Returns <c>null</c> when the CA
-    /// doesn't exist or does not serve ACME (<see cref="AcmeCaPolicy.RefusalAsync"/>: disabled,
-    /// SSH, a reserved <c>system-</c> label, or no enabled ACME protocol config), the same check
-    /// new-account and new-order make.
+    /// Resolves a CA label, or the default CA when there is none, into a live, ACME-enabled CA
+    /// entity, as new-account resolves it (<see cref="CaResolverService.FindAddressedCaAsync"/>).
+    /// Returns <c>null</c> when the CA doesn't exist or does not serve ACME
+    /// (<see cref="AcmeCaPolicy.RefusalAsync"/>: disabled, SSH, a reserved <c>system-</c> label,
+    /// or no enabled ACME protocol config), the same check new-account and new-order make.
     /// </summary>
-    private async Task<CertificateAuthorityEntity?> ResolveAcmeCaAsync(string label)
+    private async Task<CertificateAuthorityEntity?> ResolveAcmeCaAsync(string? label)
     {
-        var ca = await _db.CertificateAuthorities
-            .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.Label == label && c.IsEnabled);
+        var ca = await CaResolverService.FindAddressedCaAsync(_db, label);
         if (ca == null || await AcmeCaPolicy.RefusalAsync(_db, ca) != null)
             return null;
 
         return ca;
     }
 
+    /// <summary>The refusal for a CA that does not exist or does not serve ACME.</summary>
+    private NotFoundObjectResult CaNotFound(string? label) => NotFound(new
+    {
+        type = "urn:ietf:params:acme:error:notFound",
+        detail = string.IsNullOrWhiteSpace(label) ? "No default CA serves ACME." : $"CA '{label}' not found or disabled.",
+    });
+
     /// <summary>
     /// ACME directory — returns all endpoint URLs per RFC 8555 §7.1.1.
-    /// Checks per-CA protocol config before serving the directory.
+    /// Checks per-CA protocol config before serving the directory. Without a label it is the
+    /// default CA's, and the URLs name that CA, so a client keeps to it if the default changes.
     /// </summary>
     [HttpGet("directory")]
     public async Task<IActionResult> GetDirectory(string? caLabel = null)
     {
-        var label = caLabel ?? "default";
-
-        var ca = await ResolveAcmeCaAsync(label);
+        var ca = await ResolveAcmeCaAsync(caLabel);
         if (ca == null)
-            return NotFound(new { type = "urn:ietf:params:acme:error:notFound", detail = $"CA '{label}' not found or disabled." });
+            return CaNotFound(caLabel);
 
         MetricsService.AcmeRequestsTotal.WithLabels("directory", "ok").Inc();
         MetricsService.ProtocolRequestsTotal.WithLabels("ACME", "ok").Inc();
@@ -70,7 +75,7 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
         // header here let the advertised URL drift from the verified one, producing a
         // spurious "JWS url does not match request URL" 400 on new-order/finalize.
         var baseUrl = _config.Https.GetPublicHttpsBaseUrl();
-        var acmeBase = $"{baseUrl}/acme/{label}";
+        var acmeBase = string.IsNullOrWhiteSpace(ca.Label) ? $"{baseUrl}/api/v1/acme" : $"{baseUrl}/acme/{ca.Label}";
 
         var directory = new AcmeDirectoryResponse
         {
@@ -93,10 +98,8 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
     [HttpGet("new-nonce")]
     public async Task<IActionResult> NewNonce(string? caLabel = null)
     {
-        var label = caLabel ?? "default";
-        var ca = await ResolveAcmeCaAsync(label);
-        if (ca == null)
-            return NotFound(new { type = "urn:ietf:params:acme:error:notFound", detail = $"CA '{label}' not found or disabled." });
+        if (await ResolveAcmeCaAsync(caLabel) == null)
+            return CaNotFound(caLabel);
 
         MetricsService.AcmeRequestsTotal.WithLabels("new-nonce", "ok").Inc();
         MetricsService.ProtocolRequestsTotal.WithLabels("ACME", "ok").Inc();

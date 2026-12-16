@@ -590,14 +590,19 @@ public static class BootstrapProfileSeeder
     /// CA's key starts switched off, as it does on a CA created later: SCEP on a key that is not
     /// RSA (<see cref="ModularCA.Shared.Enrollment.ProtocolCompatibility"/>). A key that cannot
     /// be read switches nothing off. With <paramref name="pqcOnly"/> no SCEP row is seeded (SCEP
-    /// enrolls RSA keys only) and the MSAE row starts off.
+    /// enrolls RSA keys only) and the MSAE row starts off. With <paramref name="enrollment"/> false
+    /// (a root under which setup made an Issuing CA) every row is written and only OCSP may start
+    /// on, and the ACME private-address answer is not applied: the root's revocation answers keep
+    /// working, and an administrator can turn its enrollment protocols on later.
     /// </summary>
     public static void SeedProtocolConfigs(ModularCADbContext db, CertificateAuthorityEntity ca,
         SigningProfileEntity signingProfile, CertProfileEntity certProfile,
         Dictionary<string, RequestProfileEntity>? requestProfiles = null,
         bool acmeAllowPrivateAddressValidation = false,
-        bool pqcOnly = false)
+        bool pqcOnly = false,
+        bool enrollment = true)
     {
+        acmeAllowPrivateAddressValidation &= enrollment;
         var protocols = pqcOnly
             ? new[] { "ACME", "EST", "CMP", "MSAE", "OCSP" }
             : new[] { "ACME", "EST", "SCEP", "CMP", "MSAE", "OCSP" };
@@ -626,7 +631,8 @@ public static class BootstrapProfileSeeder
             {
                 CaId = ca.Id,
                 Protocol = protocol,
-                IsEnabled = !(pqcOnly && protocol == "MSAE")
+                IsEnabled = (enrollment || protocol == "OCSP")
+                    && !(pqcOnly && protocol == "MSAE")
                     && ModularCA.Shared.Enrollment.ProtocolCompatibility.RefusalForEnabling(protocol, caKeyAlgorithm) == null,
                 SigningProfileId = signingProfile.Id,
                 CertProfileId = certProfile.Id,
@@ -636,7 +642,9 @@ public static class BootstrapProfileSeeder
             db.CaProtocolConfigs.Add(config);
         }
         db.SaveChanges();
-        Console.WriteLine($"✓ Protocol configs seeded for CA '{ca.Name}' ({string.Join(", ", protocols)}).");
+        Console.WriteLine(enrollment
+            ? $"✓ Protocol configs seeded for CA '{ca.Name}' ({string.Join(", ", protocols)})."
+            : $"✓ Protocol configs seeded for CA '{ca.Name}' ({string.Join(", ", protocols)}); only OCSP is on, enrollment goes to the Issuing CA.");
 
         if (acmeAllowPrivateAddressValidation)
         {

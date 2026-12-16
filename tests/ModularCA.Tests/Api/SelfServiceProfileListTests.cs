@@ -391,6 +391,38 @@ public sealed class SelfServiceProfileListTests
         Assert.Equal(((Guid?)null, (Guid?)null), (unbound[r.W.UnboundProfile].SpaceId, unbound[r.W.UnboundProfile].CaId));
     }
 
+    /// <summary>
+    /// <c>CaIsDefault</c>, which the request form starts on, is true on the rows of the default CA
+    /// and false on every other row; once that CA is disabled, it is false on its rows too.
+    /// </summary>
+    [Fact]
+    public async Task The_rows_say_which_ca_is_the_default_while_it_is_enabled()
+    {
+        var r = new Rig();
+        foreach (var ca in r.W.Db.CertificateAuthorities)
+            ca.IsDefault = ca.Id == r.W.A.CaId;
+        r.W.Db.SaveChanges();
+        var user = r.Users["system administrator"];
+
+        async Task<Dictionary<Guid, bool>> FlagsAsync()
+        {
+            var (status, body) = await SendAsync(r.W, user, Get("User.UserSigningProfileController", "GetSigningProfiles", "/api/v1/user/signing-profiles"));
+            Assert.Equal(200, status);
+            return JsonDocument.Parse(body).RootElement.EnumerateArray()
+                .ToDictionary(e => e.GetProperty("Id").GetGuid(), e => e.GetProperty("CaIsDefault").GetBoolean());
+        }
+
+        var flags = await FlagsAsync();
+        Assert.True(flags[r.W.A.SigningProfile]);
+        Assert.Equal([r.W.A.SigningProfile], flags.Where(f => f.Value).Select(f => f.Key));
+        Assert.False(flags[r.SigningUnbound]);
+
+        r.W.Db.CertificateAuthorities.Single(c => c.Id == r.W.A.CaId).IsEnabled = false;
+        r.W.Db.SaveChanges();
+        flags = await FlagsAsync();
+        Assert.DoesNotContain(true, flags.Values);
+    }
+
     /// <summary>At system scope the signing profile with no issuer is listed and names no CA, so the form leaves it out.</summary>
     [Fact]
     public async Task The_signing_profile_with_no_issuer_names_no_ca()

@@ -232,7 +232,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'ca-certificate',
                 title: 'Certificate Details',
-                text: 'Certificate Details shows the CA’s own certificate: subject, issuer, serial number, validity dates and thumbprints. The thumbprints are what people compare before they trust this CA on their own machines.',
+                text: 'Certificate Details shows the CA’s own certificate: subject, issuer, serial number, validity dates and thumbprints. The thumbprints are what people compare before they install a root CA on their own machines.',
             },
             {
                 target: 'ca-renewal',
@@ -344,7 +344,7 @@ export const TOURS: Tour[] = [
                 path: '/authorities',
                 target: 'trusted-cas-table',
                 title: 'Trusted CAs',
-                text: 'Trusted CAs lists the certificate authorities of this instance. Selecting a row shows its SHA-256 fingerprint and downloads of its certificate and trust chain, which a machine needs before it trusts certificates issued here.',
+                text: 'Trusted CAs lists the certificate authorities of this instance. Selecting a row shows its SHA-256 fingerprint and downloads of its certificate and trust chain. Install the root CA to trust certificates issued here; intermediates are only for building chains.',
             },
             {
                 target: null,

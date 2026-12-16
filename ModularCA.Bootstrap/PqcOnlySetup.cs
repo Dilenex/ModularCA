@@ -184,6 +184,24 @@ public static class PqcOnlySetup
         return true;
     }
 
+    /// <summary>
+    /// Refuses, in the mode, an Issuing CA key that a PQC Only CA may not have, naming
+    /// <paramref name="field"/> as the input names it, with <c>MCA-POL-002</c>. The key that
+    /// follows a post-quantum root is post-quantum, so only a key the input names can be refused.
+    /// Called through <see cref="BootstrapIssuingCa.EnsureUsable"/> before any setup work.
+    /// </summary>
+    /// <param name="algorithm">The Issuing CA's key algorithm in full.</param>
+    /// <param name="field">The field, such as <c>issuingCa.keyAlgorithm</c>.</param>
+    /// <exception cref="ConfigurationValidationException">The key is not post-quantum.</exception>
+    public static void EnsureIssuingCaKey(string? algorithm, string field)
+    {
+        if (!PqcOnlyPolicy.AdmitsCaKey(algorithm))
+            throw new ConfigurationValidationException(
+                $"PQC Only is on, so the Issuing CA's key must be post-quantum, and {field} is {algorithm}.",
+                ErrorCodes.PqcOnlyKeyNotPostQuantum,
+                $"Choose ML-DSA, SLH-DSA or Composite ML-DSA for {field}, or leave it out to follow the root, or set up without PQC Only; nothing was changed.");
+    }
+
     private static void EnsureDefaultKeyFamily(DefaultKeyFamily family, bool given, string field)
     {
         if (given && family != DefaultKeyFamily.PostQuantum)

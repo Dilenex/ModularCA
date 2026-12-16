@@ -91,9 +91,11 @@ describe('the wizard pages', () => {
     const review = page('pages/Review.tsx');
 
     it('show the one shared warning on the root step and on the review, under the same condition', () => {
+        // The review's Issuing CA card repeats it for a post-quantum Issuing CA only while the root card shows none.
+        expect(review).toContain('{isPostQuantumRoot(issuingCa.keyAlgorithm) && !showsConsoleCertificateWarning(rootCa.keyAlgorithm, rootCa.defaultKeyFamily) && (');
         for (const source of [rootStep, review]) {
             expect(source).toContain("from '@shared/keyFamily'");
-            expect(source.match(/\{POST_QUANTUM_ROOT_CONSOLE_WARNING\}/g)?.length).toBe(1);
+            expect(source.match(/\{POST_QUANTUM_ROOT_CONSOLE_WARNING\}/g)?.length).toBe(source === review ? 2 : 1);
             expect(source).toMatch(/showsConsoleCertificateWarning\([^)]*\) && \(\s*<p id="\w+ConsoleCertificateWarning" role="note" className="text-xs text-warn/);
             expect(source).not.toContain('no browser can validate');
         }

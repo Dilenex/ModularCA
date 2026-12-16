@@ -10,7 +10,7 @@ export const userCaCertificates: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Array of CA certificate info models.',
+        responseDescription: 'A page of CA certificate info models. From 0.4.7 each carries selfSigned: true when the certificate names itself as issuer and its signature verifies under its own key, so a re-keyed root\'s link certificates, which carry the same name as both, are false.',
     },
     {
         method: 'GET',

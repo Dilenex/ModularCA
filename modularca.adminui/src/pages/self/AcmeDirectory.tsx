@@ -217,9 +217,9 @@ const AcmeDirectory: React.FC = () => {
 
                     <p className="text-xs text-ink-muted pt-3 border-t border-line">
                         The client must trust the certificate this server presents. If it is issued by a CA of this instance,
-                        install that CA certificate from{' '}
+                        install the root CA certificate it chains to from{' '}
                         <Link to="/authorities" className="text-accent-ink hover:underline">Trusted CAs</Link>{' '}
-                        in the client's trust store first.
+                        in the client's trust store first. Intermediate CA certificates are for building chains and do not need to be installed.
                     </p>
                 </div>
             )}

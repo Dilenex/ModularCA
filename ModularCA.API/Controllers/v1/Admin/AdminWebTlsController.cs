@@ -65,7 +65,8 @@ public class AdminWebTlsController(
     /// <summary>
     /// Returns the current Web TLS certificate's parsed details for the admin UI to pre-populate
     /// a reissue form. The response is built primarily from the in-memory <see cref="X509Certificate2"/>
-    /// held by <see cref="ApiCertificateProvider"/>; when a matching <see cref="CertificateEntity"/>
+    /// held by <see cref="ApiCertificateProvider"/>, its subject fields read from the encoded subject
+    /// (<see cref="SubjectDnText.FieldsOf"/>); when a matching <see cref="CertificateEntity"/>
     /// row exists in the database the <c>SubjectAlternativeNamesJson</c> column is preferred over
     /// the X509 SAN extension so the response stays in sync with the canonical issuance record.
     /// It also carries the certificate's SHA-256 fingerprint, its whole days to expiry, and whether
@@ -89,7 +90,12 @@ public class AdminWebTlsController(
             .AsNoTracking()
             .ResolveBySerialOrNullAsync(normalizedSerial);
 
-        var dnComponents = ParseSubjectDnInline(current.Subject);
+        // Read from the certificate's encoded subject, not from .NET's text of it, which quotes
+        // and orders values in its own way.
+        var dnComponents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (field, value) in SubjectDnText.FieldsOf(
+            Org.BouncyCastle.Asn1.X509.X509Name.GetInstance(Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(current.SubjectName.RawData))))
+            dnComponents[field] = value;
 
         // Prefer the persisted SAN list (canonical issuance record) when available; otherwise
         // fall back to parsing the X509 SAN extension off the in-memory certificate.
@@ -125,10 +131,7 @@ public class AdminWebTlsController(
             Organization = dnComponents.GetValueOrDefault("O"),
             OrganizationalUnit = dnComponents.GetValueOrDefault("OU"),
             Locality = dnComponents.GetValueOrDefault("L"),
-            // .NET's X509Certificate2.Subject emits state as "S=", BouncyCastle uses "ST=".
-            // Accept either form so the reissue form populates correctly regardless of who
-            // issued the running cert.
-            State = dnComponents.GetValueOrDefault("ST") ?? dnComponents.GetValueOrDefault("S"),
+            State = dnComponents.GetValueOrDefault("ST"),
             Country = dnComponents.GetValueOrDefault("C"),
             Sans = sans,
             NotBefore = current.NotBefore.ToUniversalTime(),
@@ -155,7 +158,11 @@ public class AdminWebTlsController(
 
     /// <summary>
     /// Reissues the running Web TLS certificate with operator-supplied subject-DN and SAN
-    /// overrides. The override fields are merged into a new subject DN string; a new key and
+    /// overrides. The override fields are written into a new subject DN string, each value escaped
+    /// (<see cref="SubjectDnText"/>) so an organization such as "Example, Inc." or "#1 Cleaners"
+    /// reaches the certificate as typed, and a value the subject parser cannot carry (a common name
+    /// over 64 characters) is a 400 naming the field; with no field given, the subject of the
+    /// certificate in service is kept, in its own order. A new key and
     /// request are made with <see cref="ICsrService"/>'s <c>GenerateInfrastructureCsrAsync</c>
     /// and issued with <see cref="ICertificateIssuanceService"/>'s <c>IssueWebTlsCertificateAsync</c>,
     /// which carries the one named PQC Only exemption (decision D4), under the certificate profile of the certificate in service and the signing profile the
@@ -254,15 +261,27 @@ public class AdminWebTlsController(
             });
         }
 
-        // Build subject DN from the request fields
-        var parts = new List<string>();
-        if (!string.IsNullOrWhiteSpace(request.CommonName)) parts.Add($"CN={request.CommonName}");
-        if (!string.IsNullOrWhiteSpace(request.OrganizationalUnit)) parts.Add($"OU={request.OrganizationalUnit}");
-        if (!string.IsNullOrWhiteSpace(request.Organization)) parts.Add($"O={request.Organization}");
-        if (!string.IsNullOrWhiteSpace(request.Locality)) parts.Add($"L={request.Locality}");
-        if (!string.IsNullOrWhiteSpace(request.State)) parts.Add($"ST={request.State}");
-        if (!string.IsNullOrWhiteSpace(request.Country)) parts.Add($"C={request.Country}");
-        var newSubjectDn = parts.Count > 0 ? string.Join(",", parts) : current.Subject;
+        // Build subject DN from the request fields, each value escaped so the CSR's subject
+        // parser gives it back as typed; one it cannot carry is refused, naming the field.
+        var parts = new List<(string Field, string Type, string Value)>();
+        void AddPart(string field, string type, string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) parts.Add((field, type, value.Trim()));
+        }
+        AddPart("commonName", "CN", request.CommonName);
+        AddPart("organizationalUnit", "OU", request.OrganizationalUnit);
+        AddPart("organization", "O", request.Organization);
+        AddPart("locality", "L", request.Locality);
+        AddPart("state", "ST", request.State);
+        AddPart("country", "C", request.Country);
+        foreach (var (field, type, value) in parts)
+        {
+            if (SubjectDnText.WhyNotCarried(type, value) is { } why)
+                return BadRequest(new { error = $"The certificate's subject cannot carry {field} '{value}': {why}. Change the value or leave it out." });
+        }
+        var newSubjectDn = parts.Count > 0
+            ? SubjectDnText.Write([.. parts.Select(p => (p.Type, p.Value))])
+            : Org.BouncyCastle.Asn1.X509.X509Name.GetInstance(Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(current.SubjectName.RawData)).ToString();
 
         // Resolve the Web TLS cert profile and signing profile from the current cert's CSR
         var currentCsr = await _db.CertificateRequests
@@ -455,64 +474,6 @@ public class AdminWebTlsController(
     /// </summary>
     private static string NormalizeSerial(string? serial)
         => ModularCA.Shared.Utils.CertificateUtil.NormalizeSerialForLookup(serial);
-
-    /// <summary>
-    /// Minimal subject DN parser duplicated from <c>RequestProfileValidationService.ParseSubjectDn</c>
-    /// (which is internal to the Core assembly and not reachable from this project). Splits on
-    /// top-level commas and assigns each <c>KEY=value</c> fragment into a case-insensitive
-    /// dictionary. Quoted values containing commas are preserved.
-    /// </summary>
-    private static Dictionary<string, string> ParseSubjectDnInline(string dn)
-    {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(dn))
-            return result;
-
-        var components = new List<string>();
-        var current = new System.Text.StringBuilder();
-        bool inQuotes = false;
-
-        foreach (var c in dn)
-        {
-            if (c == '"')
-            {
-                inQuotes = !inQuotes;
-                current.Append(c);
-            }
-            else if (c == ',' && !inQuotes)
-            {
-                var part = current.ToString().Trim();
-                if (!string.IsNullOrEmpty(part))
-                    components.Add(part);
-                current.Clear();
-            }
-            else
-            {
-                current.Append(c);
-            }
-        }
-
-        var lastPart = current.ToString().Trim();
-        if (!string.IsNullOrEmpty(lastPart))
-            components.Add(lastPart);
-
-        foreach (var component in components)
-        {
-            var eqIndex = component.IndexOf('=');
-            if (eqIndex <= 0)
-                continue;
-
-            var key = component[..eqIndex].Trim().ToUpperInvariant();
-            var value = component[(eqIndex + 1)..].Trim();
-
-            if (value.Length >= 2 && value.StartsWith('"') && value.EndsWith('"'))
-                value = value[1..^1];
-
-            result[key] = value;
-        }
-
-        return result;
-    }
 
     /// <summary>
     /// Extracts the SAN list for the response payload. When a database record exists and has a

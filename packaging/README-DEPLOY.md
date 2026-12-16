@@ -138,6 +138,48 @@ The wizard prints a one-time setup token to the service log:
 
     journalctl -u modularca | grep -i "setup token"
 
+### The Issuing CA
+
+Setup makes two CAs for certificates: the root, and an Issuing CA under it. The Issuing CA is an
+intermediate CA with path length 0. It signs the console's certificate at the first start and is
+the default CA for new certificates and for ACME, EST and the other protocols reached without a CA
+label. This is on by default, in the wizard and in an unattended `bootstrap.yaml` or setup API
+request that does not mention it. To set up the earlier layout, where the root signs everything,
+clear the box in the wizard, or give `IssuingCA: Create: false` in `bootstrap.yaml` or
+`"issuingCa": { "create": false }` in the request.
+
+- **Trust the root only.** Install the root CA certificate on the computers and clients that will
+  use the instance. The server sends its certificate with the intermediate CA certificates above
+  it and never the root, so the Issuing CA's certificate does not need to be installed. With some
+  post-quantum chains the platform cannot send the intermediate; the certificate is then sent
+  alone and a warning is logged. Another server that uses a certificate from the Issuing CA must
+  send the Issuing CA's certificate with it in the same way.
+- **Compare the root's fingerprint before installing it.** The wizard's last page shows the root
+  certificate's SHA-256 fingerprint with a Copy button, an unattended bootstrap prints it as
+  `Root CA certificate SHA-256 fingerprint`, and the setup API returns it as
+  `rootCaSha256Fingerprint`. It is in the form `openssl x509 -noout -fingerprint -sha256 -in <file>`
+  prints and the console's Trusted CAs page shows (`AB:CD:...`). The download link on the
+  wizard's last page is plain HTTP, so check the file you fetched against it.
+- **The Issuing CA's certificate holds the root's URLs.** It carries the root's CRL, OCSP and CA
+  certificate URLs as they were at setup, or none when plain HTTP was off. If you add or correct
+  the root's service URLs afterwards (no public name at setup, or HTTP port 0), renew the Issuing
+  CA as well (Renew certificate on its page): a renewal writes those URLs from the root's current
+  ones.
+- **The root's enrollment protocols start off.** Its ACME, EST, SCEP, CMP and Windows
+  autoenrollment rows exist and can be turned on in the console under Protocol Config. Its OCSP
+  responder stays on.
+- **Scripts that use the root's ACME or EST path** (`/acme/<root-label>/directory`,
+  `/.well-known/est/<root-label>/...`) are refused on a new install. Point them at the Issuing
+  CA's label or at the path without a label, or set up with `Create: false`.
+- **Names.** A CA name may not hold a comma; an organization may (`O: "Example, Inc."` works).
+  The Issuing CA's name defaults to the organization's followed by "Issuing CA 1", with commas left
+  out. Its key follows the root's, and its validity defaults to 10 years, never past the root's end.
+- **Windows hosts.** .NET puts the Issuing CA's certificate in the machine's intermediate CA store.
+  A test machine that is set up again and again keeps the old ones there; remove them by hand.
+
+An upgrade does not change an existing install: its CAs, its default CA and the issuer of its
+console certificate stay as they are.
+
 ## Upgrading
 
 There are three ways to upgrade a tarball install, and the first two check the package's signature
@@ -420,6 +462,12 @@ an empty application database:
    are on Spaces Policy, formerly Spaces & Quotas. The ACME policies are on the ACME page, the
    backup settings on Backup & Restore, CA Lifecycle Notices and the OCSP responder rules on the
    Certificates tab of Settings. Settings leaves a pointer where each one was.
+9. **New installs get an Issuing CA; existing ones do not change.** The upgrade adds no CA and
+   moves no default. A script or orchestrator that sets up new instances gets the root and an
+   Issuing CA unless its `bootstrap.yaml` says `IssuingCA: Create: false` (see "The Issuing CA"
+   under "First install"); one that enrolls at the root's ACME or EST label must change its path.
+   The console's certificate is now sent with its intermediate CA certificates, so an instance
+   whose console certificate was reissued under an intermediate starts sending that intermediate.
 
 The changelog lists the rest.
 
@@ -2735,6 +2783,7 @@ Things to know:
   bootstraps without the wizard. The first administrator's password is not printed: read it with
   `docker compose exec modularca cat config/initial-admin-password`, or give `bootstrap.yaml` a
   claim token hash instead (see "Things worth knowing before the first production start").
+  A file without an `IssuingCA` section still gets an Issuing CA (see "The Issuing CA").
   Set `HttpsApi.PublicDomain` in `bootstrap.yaml` to the name clients will use. Left out, it is
   the first DNS name under `HttpsApi.SANs` that is not `localhost`, and `localhost` when there
   is none, which only works from the host itself.
@@ -3072,7 +3121,9 @@ and no signer client certificate.
    the ingress cannot validate it as a browser would. Pin it (`PinnedSpki` on the route: the
    SHA-256 of the node's web TLS certificate SubjectPublicKeyInfo, hex, which changes when
    that certificate is reissued), or name the CA that issued every node's web TLS certificate
-   in `Ingress.UpstreamCaCertificatePath`, or, for loopback upstreams only, accept any
+   in `Ingress.UpstreamCaCertificatePath`. That may be the root: the ingress builds the chain
+   through the intermediate CA certificates the node sends, but trusts only the file. Or, for
+   loopback upstreams only, accept any
    certificate with `DangerousAcceptAnyUpstreamCertificate`. A non-loopback `https://`
    upstream under that flag stops the ingress at startup. A plain `http://` upstream on
    loopback needs none of this.

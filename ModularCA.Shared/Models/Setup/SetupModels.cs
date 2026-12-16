@@ -17,6 +17,10 @@ public class SetupRequest
 
     public SetupOrganization Organization { get; set; } = new();
     public SetupRootCa RootCa { get; set; } = new();
+
+    /// <summary>The Issuing CA setup makes under the root. Left out, it is made with its defaults.</summary>
+    public SetupIssuingCa IssuingCa { get; set; } = new();
+
     public SetupAdmin Admin { get; set; } = new();
     public SetupFeatures Features { get; set; } = new();
     public SetupWebTlsCertificate WebTlsCertificate { get; set; } = new();
@@ -130,6 +134,55 @@ public class SetupRootCa
 
     /// <summary>CA certificate validity in years.</summary>
     public int ValidityYears { get; set; } = 10;
+}
+
+/// <summary>
+/// The Issuing CA: an intermediate CA under the root, which signs this server's Web TLS
+/// certificate and is the default CA for new certificates and the enrollment protocols.
+/// </summary>
+public class SetupIssuingCa
+{
+    /// <summary>
+    /// Whether setup makes the Issuing CA. True by default. False leaves the root as the only CA
+    /// for certificates: it signs the Web TLS certificate and is the default CA, and the other
+    /// fields are not read.
+    /// </summary>
+    public bool Create { get; set; } = true;
+
+    /// <summary>
+    /// The Issuing CA's common name. Left out or empty, it is
+    /// <see cref="ModularCA.Shared.Utils.KeyFamilyDefaults.IssuingCaName"/> of the organization's name.
+    /// </summary>
+    public string? CommonName { get; set; }
+
+    /// <summary>
+    /// Its key algorithm, spelled as <see cref="SetupRootCa.Algorithm"/>. Left out or empty, the key
+    /// follows the root's (<see cref="ModularCA.Shared.Utils.KeyFamilyDefaults.IssuingCaKey"/>) and
+    /// <see cref="KeySize"/> is not read.
+    /// </summary>
+    public string? KeyAlgorithm { get; set; }
+
+    /// <summary>
+    /// Its key size or parameter set, spelled as <see cref="SetupRootCa.KeySize"/>. Left out beside
+    /// an ECDSA <see cref="KeyAlgorithm"/>, it is 384.
+    /// </summary>
+    public string? KeySize { get; set; }
+
+    /// <summary>Its validity in years, shortened to end with the root. 10 by default.</summary>
+    public int ValidityYears { get; set; } = 10;
+
+    /// <summary>The key to make: the one named, or the one that follows the root's.</summary>
+    /// <param name="rootAlgorithm">The root's algorithm in full.</param>
+    /// <param name="rootKeySize">The root's key size; 0 for an algorithm that has none.</param>
+    /// <returns>The algorithm in full, and its size: 0 for an algorithm that has none.</returns>
+    public (string Algorithm, int KeySize) ResolveKey(string rootAlgorithm, int rootKeySize)
+    {
+        if (string.IsNullOrWhiteSpace(KeyAlgorithm))
+            return ModularCA.Shared.Utils.KeyFamilyDefaults.IssuingCaKey(rootAlgorithm, rootKeySize);
+        var named = KeyAlgorithm.Trim();
+        var size = string.IsNullOrWhiteSpace(KeySize) && named.Equals("ECDSA", StringComparison.OrdinalIgnoreCase) ? "384" : KeySize;
+        return (SetupKeySizeParser.ResolveAlgorithm(named, size), SetupKeySizeParser.ParseToInt(named, size));
+    }
 }
 
 /// <summary>
@@ -389,6 +442,23 @@ public class SetupResponse
     public string Message { get; set; } = string.Empty;
     public string? AdminUsername { get; set; }
     public string? AdminPassword { get; set; }
+
+    /// <summary>The root CA's name: the certificate to install on computers that will use this server.</summary>
+    public string? RootCaName { get; set; }
+
+    /// <summary>The root CA's label, as it appears in its download address.</summary>
+    public string? RootCaLabel { get; set; }
+
+    /// <summary>
+    /// The SHA-256 fingerprint of the root CA's certificate, uppercase hex pairs joined by colons:
+    /// what <c>openssl x509 -noout -fingerprint -sha256</c> prints and the console's Trusted CAs
+    /// page shows, to compare before the certificate is installed.
+    /// </summary>
+    public string? RootCaSha256Fingerprint { get; set; }
+
+    /// <summary>The Issuing CA's name; null when setup made none.</summary>
+    public string? IssuingCaName { get; set; }
+
     public List<string> Warnings { get; set; } = new();
 }
 

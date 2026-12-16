@@ -44,10 +44,13 @@ export default function PublicUiGuide() {
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
                     Download CA certificates for trust store configuration. Relying parties use these to
-                    validate certificates issued by the CAs in this deployment.
+                    validate certificates issued by the CAs in this deployment. The page says to install and
+                    trust the root CA certificate; intermediate CA certificates are for building chains, so
+                    clients need not install them, but a server using a certificate from one must send it with
+                    its own.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>List of the enabled CA certificates, each with its serial number and expiry date</li>
+                    <li>List of the enabled CA certificates, roots first, each marked Root CA or Intermediate CA, with its serial number and expiry date</li>
                     <li>Selecting a CA shows its issuer, validity, key algorithm and SHA-256 fingerprint</li>
                     <li>Compare the fingerprint with a value published through another channel before trusting a download</li>
                     <li>Download a CA certificate in PEM or DER format</li>

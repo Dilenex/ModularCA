@@ -415,7 +415,9 @@ public sealed class PostQuantumChainSiteTests(ITestOutputHelper output)
     /// certificate is prepared with the context the listener presents it with; where it cannot
     /// (measured: Windows, for a certificate a composite CA with an Ed25519 or RSA-PSS half
     /// signed), the preparation is refused with that reason, never as a chain that does not
-    /// build, so a certificate that would fail every handshake is not put in service.
+    /// build, so a certificate that would fail every handshake is not put in service. A context
+    /// holds the Issuing CA's certificate to send with it (or nothing, where the platform could
+    /// present the certificate only alone), and never the root.
     /// </summary>
     [Theory]
     [InlineData(CompositeLane.MlDsa65Ed25519)]
@@ -424,6 +426,7 @@ public sealed class PostQuantumChainSiteTests(ITestOutputHelper output)
     public async Task A_web_tls_certificate_under_a_post_quantum_ca_is_prepared_where_the_platform_can_present_it(string caAlgorithm)
     {
         var pki = await Pki.CreateAsync(caAlgorithm);
+        using var guard = StoreGuard(pki);
         var canPresent = PlatformCanPresent(pki.Leaf, pki.LeafKeys.Private, out var why);
         output.WriteLine($"{caAlgorithm}: this platform's TLS stack {(canPresent ? "can present" : $"cannot present ({why})")} a P-256 certificate its CA signed");
 
@@ -434,7 +437,11 @@ public sealed class PostQuantumChainSiteTests(ITestOutputHelper output)
             using var certificate = replacement!.Certificate;
             Assert.True(certificate.HasPrivateKey);
             Assert.NotNull(replacement.ServerContext);
-            Assert.Empty(replacement.ServerContext!.IntermediateCertificates);
+            var sent = replacement.ServerContext!.IntermediateCertificates.Select(c => c.RawData).ToList();
+            output.WriteLine($"{caAlgorithm}: the context holds {sent.Count} intermediate(s)");
+            Assert.DoesNotContain(sent, d => d.AsSpan().SequenceEqual(pki.Root.GetEncoded()));
+            if (sent.Count > 0)
+                Assert.Equal(pki.Issuing.GetEncoded(), Assert.Single(sent));
 
             var provider = new ApiCertificateProvider();
             provider.SetCertificate(replacement.Certificate, replacement.ServerContext);
@@ -457,15 +464,28 @@ public sealed class PostQuantumChainSiteTests(ITestOutputHelper output)
         Assert.Contains("does not chain to its issuing CA", wrong.Message);
     }
 
-    /// <summary>A classical Web TLS certificate is prepared as before: the platform's engine checks its chain, and it gets no context of its own.</summary>
+    /// <summary>
+    /// A classical Web TLS certificate under an Issuing CA: the platform's engine checks its chain
+    /// as before, and its context holds the Issuing CA's certificate to send with it, not the root.
+    /// </summary>
     [Fact]
     public async Task A_classical_web_tls_certificate_is_prepared_as_before()
     {
         var pki = await Pki.CreateAsync(CompositeProtocolLane.ClassicalCa);
+        using var guard = StoreGuard(pki);
         WebTlsCertificateReplacement? replacement = null;
         var engines = Observed(() => replacement = WebTlsCertificateFile.Prepare(pki.Leaf, pki.LeafKeys.Private, [pki.Issuing, pki.Root], "pw"));
         using var certificate = replacement!.Certificate;
         Assert.Equal(new[] { ChainEngine.Platform }, engines.Distinct());
-        Assert.Null(replacement.ServerContext);
+        Assert.NotNull(replacement.ServerContext);
+        Assert.Equal(pki.Issuing.GetEncoded(), Assert.Single(replacement.ServerContext!.IntermediateCertificates).RawData);
+    }
+
+    /// <summary>Removes from the Windows CA stores what a context made under <paramref name="pki"/> put there.</summary>
+    private static WindowsCaStoreGuard StoreGuard(Pki pki)
+    {
+        using var issuing = X509CertificateLoader.LoadCertificate(pki.Issuing.GetEncoded());
+        using var root = X509CertificateLoader.LoadCertificate(pki.Root.GetEncoded());
+        return new WindowsCaStoreGuard([issuing, root]);
     }
 }

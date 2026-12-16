@@ -764,7 +764,10 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// default key family, a root key that is not post-quantum, a Web TLS key that is neither
     /// post-quantum nor RSA or ECDSA, SCEP or MSAE turned on) is refused with 400 and its
     /// <c>MCA-POL</c> code before any setup work, and a root key left out is ML-DSA-65
-    /// (<see cref="ModularCA.Bootstrap.PqcOnlySetup.PrepareSetupRequest"/>).
+    /// (<see cref="ModularCA.Bootstrap.PqcOnlySetup.PrepareSetupRequest"/>). An empty
+    /// <c>issuingCa</c> section, a root CA name with a comma, and an Issuing CA
+    /// setup could not make (<see cref="ModularCA.Bootstrap.BootstrapIssuingCa.EnsureUsable"/>) are
+    /// refused with 400 before any setup work too; the Issuing CA's name is logged.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("initialize")]
@@ -796,19 +799,27 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
                 return BadRequest(new { error = "Root CA Common Name is required." });
             if (request.Admin?.MultipleAdministrators == null)
                 return BadRequest(new { error = "Say whether more than one person will administer this CA (admin.multipleAdministrators: true or false). It decides whether key ceremonies start on." });
-            if (RootCaNameClashesWithSystemCa(request.RootCa.CommonName))
+            if (CaNameClashesWithSystemCa(request.RootCa.CommonName))
                 return BadRequest(new { error = "The Root CA Common Name is taken by the system signing CA, whose name and label are reserved. CA names and labels are unique across the instance; choose another." });
             try
             {
                 ModularCA.Bootstrap.BootstrapCertCreator.EnsureRootLabelUsable(request.RootCa.CommonName);
-                // PQC Only: its refusals, then its defaults (a root key left out is ML-DSA-65).
-                if (request.PqcOnly)
+                // An empty section (an "issuingCa": null among them) is refused before it is read.
+                if (request.PqcOnly || request.IssuingCa is null)
                     ModularCA.Bootstrap.BootstrapInputSections.EnsureSetupSectionsPresent(request);
+                // PQC Only: its refusals, then its defaults (a root key left out is ML-DSA-65).
                 ModularCA.Bootstrap.PqcOnlySetup.PrepareSetupRequest(request);
                 // A new CA's RSA key is at least 3072 bits; refused before anything is built.
                 ModularCA.Bootstrap.BootstrapCertCreator.EnsureRootKeyAcceptable(
                     request.RootCa.Algorithm,
                     ModularCA.Shared.Models.Setup.SetupKeySizeParser.ParseToInt(request.RootCa.Algorithm, request.RootCa.KeySize));
+                // A root name with a comma, and an Issuing CA setup could not make.
+                ModularCA.Bootstrap.BootstrapCertCreator.EnsureCommonNameUsable("root CA", request.RootCa.CommonName, "rootCa.commonName");
+                var issuingPlan = ModularCA.Bootstrap.BootstrapIssuingCa.PlanFrom(request);
+                ModularCA.Bootstrap.BootstrapIssuingCa.EnsureUsable(issuingPlan, request.RootCa.CommonName, request.PqcOnly, "issuingCa.",
+                    request.RootCa.ValidityYears);
+                Log.Information("Setup wizard: Issuing CA {IssuingCaName} requested under root {RootCaCN}",
+                    issuingPlan?.CommonName ?? "(none)", request.RootCa.CommonName);
             }
             catch (ModularCA.Shared.Errors.RequestValidationException ex)
             {
@@ -838,10 +849,12 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
             try
             {
                 ModularCA.Bootstrap.BootstrapCertCreator.EnsureWebTlsSansSupported(request.WebTlsCertificate?.Sans);
+                if (request.WebTlsCertificate != null)
+                    ModularCA.Bootstrap.BootstrapInputSections.EnsureWebTlsSubjectUsable(request.WebTlsCertificate);
             }
             catch (ModularCA.Shared.Errors.RequestValidationException ex)
             {
-                return BadRequest(new { error = ex.Message });
+                return BadRequest(new { error = string.IsNullOrEmpty(ex.Remediation) ? ex.Message : $"{ex.Message} {ex.Remediation}" });
             }
 
             // Refuse to issue a Web TLS cert that won't validate against the
@@ -997,10 +1010,18 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
 
     /// <summary>
     /// Whether a root CA named <paramref name="commonName"/> would take the system signing CA's
-    /// name or label, which bootstrap creates next. CA names and labels are unique across the
-    /// instance, so bootstrap would refuse it after the databases were already built.
+    /// name or label (<see cref="CaNameClashesWithSystemCa"/>).
     /// </summary>
-    public static bool RootCaNameClashesWithSystemCa(string commonName)
+    public static bool RootCaNameClashesWithSystemCa(string commonName) => CaNameClashesWithSystemCa(commonName);
+
+    /// <summary>
+    /// Whether a CA setup makes (the root, or the Issuing CA, which
+    /// <see cref="ModularCA.Bootstrap.BootstrapIssuingCa.EnsureUsable"/> also refuses) named
+    /// <paramref name="commonName"/> would take the system signing CA's name or label, which
+    /// bootstrap creates too. CA names and labels are unique across the instance, so bootstrap
+    /// would refuse it after the databases were already built.
+    /// </summary>
+    public static bool CaNameClashesWithSystemCa(string commonName)
         => string.Equals(commonName.Trim(), ModularCA.Bootstrap.BootstrapCertCreator.SystemSigningCaName, StringComparison.Ordinal)
            || string.Equals(ModularCA.Bootstrap.BootstrapCertCreator.LabelFor(commonName.Trim()),
                ModularCA.Bootstrap.BootstrapCertCreator.SystemSigningCaLabel, StringComparison.OrdinalIgnoreCase);

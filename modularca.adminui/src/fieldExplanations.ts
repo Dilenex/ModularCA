@@ -32,7 +32,7 @@ export interface FieldExplanation {
 export const REQUEST_FIELD_EXPLANATIONS = {
     ca: {
         title: 'Certificate Authority',
-        text: 'Certificate Authority is the CA that will sign the certificate. Machines that trust this CA will trust the result. It comes first: the three profile lists under it offer only what goes with the chosen CA.',
+        text: 'Certificate Authority is the CA that will sign the certificate. Machines that trust its root CA will trust the result. It comes first: the three profile lists under it offer only what goes with the chosen CA.',
     },
     requestProfile: {
         title: 'Request Profile',

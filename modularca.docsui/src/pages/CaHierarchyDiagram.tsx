@@ -10,7 +10,8 @@ import { Code, ConsoleLink, Notice, Ui } from '../components/DocBlocks';
  * Every statement here was checked against the server (CaCreationService, the signer's rules in
  * InProcessSigningService, BootstrapService, IssuerChainResolver) when the page was rewritten for
  * 0.4.6. The page it replaced described three tiers, a system signing CA under the root, and
- * cross-certification, none of which the product has.
+ * cross-certification, none of which the product has. The Issuing CA that setup makes was added
+ * after checking BootstrapIssuingCa, WebTlsCertificateFile and requestCaPicker.
  */
 
 const h2 = 'text-2xl font-bold text-ink mb-3';
@@ -30,14 +31,14 @@ export default function CaHierarchyDiagram() {
 
             <section className="mb-10">
                 <h2 className={h2}>The two levels</h2>
-                <Diagram label="A root CA signs two intermediate CAs, and each intermediate issues certificates. The root can also issue certificates itself."
+                <Diagram label="A root CA signs two intermediate CAs, the Issuing CA that setup made and one added later, and each intermediate issues certificates. The root can also issue certificates itself."
                     width={600} height={300} minWidth={500}
-                    caption={<>A root CA signs intermediate CAs, and the intermediates issue certificates. The dashed line is the root issuing a certificate itself, which is allowed and best kept for a lab.</>}>
+                    caption={<>A root CA signs intermediate CAs, and the intermediates issue certificates. Setup makes the first, the Issuing CA, which is the default CA. The dashed line is the root issuing a certificate itself, which is allowed and best kept for a lab.</>}>
                     <Node cx={300} y={14} title="Root CA" sub="self-signed, trusted by clients" tone="anchor" w={212} />
                     <Edge d="M300 68 V96 H110 V122" />
                     <Edge d="M300 68 V122" />
                     <Edge d="M300 68 V96 H490 V226" dashed />
-                    <Node cx={110} y={124} title="Intermediate CA" sub="issues certificates" />
+                    <Node cx={110} y={124} title="Issuing CA" sub="from setup, the default" />
                     <Node cx={300} y={124} title="Intermediate CA" sub="issues certificates" />
                     <Edge d="M110 178 V226" />
                     <Edge d="M300 178 V226" />
@@ -63,7 +64,7 @@ export default function CaHierarchyDiagram() {
                 </p>
                 <ul className={list}>
                     <li>It signs the certificates of the intermediate CAs under it.</li>
-                    <li>It can issue certificates itself. A new instance works with the root alone.</li>
+                    <li>It can issue certificates itself. On a new install it is not the default CA, and its own ACME, EST, SCEP, CMP and Windows autoenrollment start off; its OCSP responder stays on. An administrator can turn the protocols on in Protocol Config.</li>
                     <li>Its certificate can be renewed over the key it has, so what trusts the key keeps trusting it.</li>
                     <li>People install it from <ConsoleLink to="/user/authorities">Trusted CAs</ConsoleLink>, which shows its SHA-256 fingerprint to compare.</li>
                 </ul>
@@ -72,6 +73,28 @@ export default function CaHierarchyDiagram() {
                     compromised is revoked at the root and replaced; a root that is compromised means
                     installing a new trust anchor on every machine.
                 </Notice>
+            </section>
+
+            <section className="mb-10">
+                <h2 className={h2}>The Issuing CA setup makes</h2>
+                <p className={para}>
+                    First-time setup makes one intermediate CA under the root, the Issuing CA, unless it is told
+                    not to: the wizard&apos;s Issuing CA step, <Code>issuingCa.create</Code> in the setup API, or{' '}
+                    <Code>IssuingCA.Create</Code> in <Code>bootstrap.yaml</Code>. Left out, it is made. It is an
+                    ordinary intermediate CA, as the rules below describe, with these roles on a new install:
+                </p>
+                <ul className={list}>
+                    <li>It signs the console&rsquo;s own web certificate, at the first start.</li>
+                    <li>It is the default CA: the console&rsquo;s request form starts on it, and ACME, EST and the other protocols reached without a CA label use it.</li>
+                    <li>Its name is the organization&rsquo;s followed by &ldquo;Issuing CA 1&rdquo; unless setup is given one, or &ldquo;ModularCA Issuing CA 1&rdquo; when the organization&rsquo;s would not make a usable CA name. Its key follows the root&rsquo;s, and it is valid for 10 years by default, never past the root&rsquo;s end.</li>
+                    <li>It is in the organization&rsquo;s space and has its own groups, CRL, OCSP responder and timestamp certificates.</li>
+                </ul>
+                <p className={para}>
+                    Clients install and trust the root only. The server sends its web certificate with the
+                    Issuing CA&rsquo;s certificate and never the root&rsquo;s. Without an Issuing CA, the root signs
+                    the console&rsquo;s certificate and is the default CA, as on installs made before it existed. An
+                    upgrade never adds one to an existing install.
+                </p>
             </section>
 
             <section className="mb-10">

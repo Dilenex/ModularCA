@@ -97,7 +97,7 @@ export const adminProtocolConfigs: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'A zip file (application/zip) holding the service-account script, the Group Policy push, the root certificate, a client self-check, and a readme.',
-        notes: 'The kit contains no secret. Returns 404 unless the CA and the realm binding exist in the same scope.',
+        responseDescription: 'A zip file (application/zip) holding the service-account script, the Group Policy push, the root certificate (<root-label>-root.cer), a client self-check, and a readme.',
+        notes: 'The kit contains no secret. Returns 404 unless the CA and the realm binding exist in the same scope. From 0.4.7 the root file is the self-signed certificate at the top of the CA\'s chain, found through the issuer links with each signature checked: for an Issuing CA, the root above it, never the Issuing CA\'s own certificate, which members need not install because every enrollment answer carries the chain. It is named after the root CA\'s label, or after its common name when no CA of this instance owns it. When no verified root can be reached the kit carries no root file and the readme says what is missing.',
     },
 ];

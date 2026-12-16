@@ -45,6 +45,11 @@ function filenameFromContentDisposition(header: string | null, fallback: string)
     return plain ? plain[1].trim() : fallback;
 }
 
+/** Roots first, since a root is what gets installed; the server's order otherwise. */
+function rootsFirst(cas: any[]): any[] {
+    return [...cas].sort((a, b) => Number(b?.isRoot === true) - Number(a?.isRoot === true));
+}
+
 const CaCertificates: React.FC = () => {
     const { showToast } = useToast();
     const [cas, setCas] = useState<any[]>([]);
@@ -54,7 +59,7 @@ const CaCertificates: React.FC = () => {
 
     useEffect(() => {
         apiGet<any>('/api/v1/public/ca')
-            .then((data) => setCas(Array.isArray(data) ? data : (data.items || [])))
+            .then((data) => setCas(rootsFirst(Array.isArray(data) ? data : (data.items || []))))
             .catch((err) => setError(err.message))
             .finally(() => setLoading(false));
     }, []);
@@ -63,7 +68,7 @@ const CaCertificates: React.FC = () => {
         <div className="space-y-6">
             <div>
                 <h1 className="text-xl font-semibold text-ink">CA Certificates</h1>
-                <p className="text-sm text-ink-muted mt-1">Download root and intermediate CA certificates to establish trust with this CA.</p>
+                <p className="text-sm text-ink-muted mt-1">Install and trust the root CA certificate on the devices that will use certificates from this server. Intermediate CA certificates, where listed, are for building chains: clients need not install them, but a server using a certificate from one must send it with its own.</p>
             </div>
 
             {loading && <p className="text-sm text-ink-muted">Loading...</p>}
@@ -84,7 +89,14 @@ const CaCertificates: React.FC = () => {
                                 className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-hover bg-sunken transition-colors"
                             >
                                 <div className="min-w-0 [overflow-wrap:anywhere]">
-                                    <h3 className="text-sm font-semibold text-ink">{ca.subjectDN || ca.name}</h3>
+                                    <h3 className="text-sm font-semibold text-ink">
+                                        {ca.subjectDN || ca.name}
+                                        {typeof ca.isRoot === 'boolean' && (
+                                            <span className="ml-2 px-2 py-0.5 text-[11px] font-normal rounded bg-sunken text-ink-muted border border-line-strong whitespace-nowrap">
+                                                {ca.isRoot ? 'Root CA' : 'Intermediate CA'}
+                                            </span>
+                                        )}
+                                    </h3>
                                     <p className="text-xs text-ink-muted mt-1">
                                         Serial: <span className="font-mono break-all">{id}</span>
                                         {ca.notAfter && <> &middot; Valid until {formatDate(ca.notAfter)}</>}
@@ -145,10 +157,17 @@ const CaCertificates: React.FC = () => {
                                             Download DER
                                         </button>
                                     </div>
-                                    <p className="text-xs text-ink-muted">
-                                        Which file: Windows, iPhone, iPad and Android install the DER file (.cer).
-                                        Most Linux tools and servers expect the PEM file.
-                                    </p>
+                                    {ca.isRoot === false ? (
+                                        <p className="text-xs text-ink-muted">
+                                            An intermediate CA: clients use it to build chains up to the root and need not install it.
+                                            A server using a certificate from this CA must send this certificate with its own, usually from a PEM chain file.
+                                        </p>
+                                    ) : (
+                                        <p className="text-xs text-ink-muted">
+                                            Which file: Windows, iPhone, iPad and Android install the DER file (.cer).
+                                            Most Linux tools and servers expect the PEM file.
+                                        </p>
+                                    )}
                                 </div>
                             )}
                         </div>

@@ -68,13 +68,12 @@ public class SchedulerJobRunner
     /// <param name="jobName">Stable metric/audit key. May include a <c>:rowId</c> suffix for per-row jobs.</param>
     /// <param name="body">The actual work to perform; the body resolves its own services from a fresh DI scope inside, since this runner does not create one (job bases own scope creation so they can pass scoped services to the body).</param>
     /// <param name="stoppingToken">Global background-service stopping token.</param>
-    /// <param name="cronAnchor">Optional matched-occurrence timestamp; when set, <c>LastRunUtc</c> is anchored to this value instead of <c>now</c> (prevents cron drift under DST/NTP steps).</param>
-    /// <param name="nextRunOverride">Optional next-run timestamp to write into <c>SchedulerJobStates.NextRunUtc</c>. Singleton cron jobs pass the next computed occurrence; per-row jobs pass <c>null</c> because their next-run lives on the row itself.</param>
+    /// <param name="nextRunOverride">Optional next-run timestamp to write into <c>SchedulerJobStates.NextRunUtc</c>. Singleton cron jobs pass the first occurrence they still owe after this run; per-row jobs and manual runs pass <c>null</c>, which leaves the stored value as it is.</param>
+    /// <remarks><c>LastRunUtc</c> is set to the time the body started, for every run that is not cancelled by shutdown.</remarks>
     public async Task RunAsync(
         string jobName,
         Func<CancellationToken, Task> body,
         CancellationToken stoppingToken,
-        DateTime? cronAnchor = null,
         DateTime? nextRunOverride = null)
     {
         if (stoppingToken.IsCancellationRequested) return;
@@ -96,9 +95,9 @@ public class SchedulerJobRunner
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // Graceful shutdown — do NOT persist state or escalate. Writing LastRunUtc
-            // here would mislead missed-run policy on the next start (it'd think the
-            // job ran successfully when it was just interrupted).
+            // Graceful shutdown — do NOT persist state or escalate. Writing state here would
+            // mark the occurrence as covered, and the missed-run policy on the next start
+            // would not run the interrupted job again.
             result = "cancelled";
             shutdownCancelled = true;
             return;
@@ -141,7 +140,7 @@ public class SchedulerJobRunner
                 using var stateCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 try
                 {
-                    await PersistJobStateAsync(jobName, startUtc, sw.ElapsedMilliseconds, result, errorMessage, cronAnchor, nextRunOverride, stateCts.Token);
+                    await PersistJobStateAsync(jobName, startUtc, sw.ElapsedMilliseconds, result, errorMessage, nextRunOverride, stateCts.Token);
                 }
                 catch (Exception stateEx)
                 {
@@ -172,8 +171,10 @@ public class SchedulerJobRunner
     }
 
     /// <summary>
-    /// Writes / updates the <c>SchedulerJobStates</c> row for this execution. Always uses a
-    /// fresh DI scope so cancellation of the job body doesn't poison the state write.
+    /// Writes / updates the <c>SchedulerJobStates</c> row for this execution: <c>LastRunUtc</c> is
+    /// <paramref name="startUtc"/>, and <c>NextRunUtc</c> changes only when
+    /// <paramref name="nextRunOverride"/> is given. Always uses a fresh DI scope so cancellation
+    /// of the job body doesn't poison the state write.
     /// </summary>
     private async Task PersistJobStateAsync(
         string jobName,
@@ -181,7 +182,6 @@ public class SchedulerJobRunner
         long durationMs,
         string result,
         string? errorMessage,
-        DateTime? cronAnchor,
         DateTime? nextRunOverride,
         CancellationToken cancellationToken)
     {
@@ -197,7 +197,7 @@ public class SchedulerJobRunner
             db.SchedulerJobStates.Add(row);
         }
 
-        row.LastRunUtc = cronAnchor ?? startUtc;
+        row.LastRunUtc = startUtc;
         row.LastResult = result;
         row.LastError = errorMessage == null ? null : Truncate(errorMessage, 2000);
         row.LastDurationMs = durationMs;

@@ -130,7 +130,6 @@ public abstract class PerRowScheduledJob<TRow> : ISchedulerJob where TRow : clas
             jobName,
             ct => ExecuteRowAsync(row, ct),
             cancellationToken,
-            cronAnchor: null,
             nextRunOverride: null);
     }
 }

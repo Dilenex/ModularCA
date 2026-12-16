@@ -37,7 +37,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Surface internal helpers (DnEquals, ResolveJobTimeout, ComputeAnchorForFirstRun, …)
+    <!-- Surface internal helpers (DnEquals, ResolveJobTimeout, DueOccurrence, …)
          to the unit-test project so tests can verify them without going through the full
          public API. Production callers see no behavior change. -->
     <InternalsVisibleTo Include="ModularCA.Tests" />

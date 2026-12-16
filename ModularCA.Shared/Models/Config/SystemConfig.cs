@@ -663,11 +663,12 @@ namespace ModularCA.Shared.Models.Config
         public int LeaseTtlSeconds { get; set; } = 60;
 
         /// <summary>
-        /// Startup missed-run behaviour. <c>SkipMissed</c> ignores
-        /// all past-due cron occurrences. <c>RunOnce</c> (default) runs one catch-up
-        /// per job whose <c>NextRunUtc</c> is in the past. <c>RunAll</c> emulates
-        /// the legacy "run every cron-gated job on first boot" behaviour. Each job reads it
-        /// on the tick it finds no earlier run of its own.
+        /// What a job with one cron schedule does about occurrences that passed while it did
+        /// not tick (the service down, or the job held by the instance mode). <c>RunOnce</c>
+        /// (default) runs once, then follows its schedule. <c>SkipMissed</c> runs none of them and
+        /// waits for the next occurrence; one that fell due within the lease TTL plus 15 minutes
+        /// counts as seen late and runs. <c>RunAll</c> replays each one, one per poll. Read on
+        /// every tick. Per-row jobs (CRL export, LDAP publish) always run once.
         /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public string MissedRunPolicy { get; set; } = "RunOnce";

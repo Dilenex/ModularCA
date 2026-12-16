@@ -1,56 +1,78 @@
 using ModularCA.Core.Services.SchedulerJobs;
+using ModularCA.Shared.Entities;
+using ModularCA.Shared.Models.Config;
 using NCrontab;
 using Xunit;
 
 namespace ModularCA.Tests.Core.Services.SchedulerJobs;
 
 /// <summary>
-/// Tests for <see cref="SingletonCronJob.ComputeAnchorForFirstRun"/>. The helper picks the
-/// most-recent past cron occurrence relative to <c>now</c>, NOT <c>now</c> itself. Anchoring
-/// to <c>now</c> on the first-ever run permanently drifts subsequent
-/// <c>schedule.GetNextOccurrence(LastRunUtc)</c> off the cron grid — every following tick
-/// fires "X-time-after-the-last-tick" instead of "at the next 5 AM UTC" or whatever the cron
-/// actually says.
+/// Tests for <see cref="SingletonCronJob.DueOccurrence"/> and <see cref="SingletonCronJob.NextRun"/>.
+/// The occurrence a job owes is always a point of the cron grid, whatever time its last run
+/// started: deriving the schedule from a wall-clock run time instead would let a late or long
+/// run move every following run off the grid ("X time after the last run" instead of "at the
+/// next 05:00 UTC").
 /// </summary>
 public class SingletonCronJobAnchorTests
 {
+    private static readonly CrontabSchedule Daily = CrontabSchedule.TryParse("0 5 * * *")!; // daily at 05:00 UTC
+
+    private static DateTime At(int day, int hour, int minute, int second = 0)
+        => new(2026, 4, day, hour, minute, second, DateTimeKind.Utc);
+
     [Fact]
-    public void Daily_Cron_Anchors_To_Most_Recent_Past_Occurrence()
+    public void A_job_with_no_history_owes_nothing()
     {
-        var schedule = CrontabSchedule.TryParse("0 5 * * *")!; // daily at 05:00 UTC
-        // Now = 2026-04-26 07:00 UTC. The most recent past occurrence is 2026-04-26 05:00.
-        var now = new DateTime(2026, 4, 26, 7, 0, 0, DateTimeKind.Utc);
-
-        var anchor = SingletonCronJob.ComputeAnchorForFirstRun(schedule, now);
-
-        Assert.Equal(new DateTime(2026, 4, 26, 5, 0, 0, DateTimeKind.Utc), anchor);
+        Assert.Null(SingletonCronJob.DueOccurrence(Daily, null));
+        Assert.Null(SingletonCronJob.DueOccurrence(Daily, new SchedulerJobStateEntity { JobName = "j" }));
     }
 
     [Fact]
-    public void When_Now_Is_Before_Today_Occurrence_Anchors_To_Yesterday()
+    public void A_run_that_started_late_owes_the_next_grid_point()
     {
-        var schedule = CrontabSchedule.TryParse("0 5 * * *")!; // daily at 05:00 UTC
-        // Now = 2026-04-26 03:00. Today's 05:00 hasn't happened yet, so the most recent past
-        // occurrence is 2026-04-25 05:00.
-        var now = new DateTime(2026, 4, 26, 3, 0, 0, DateTimeKind.Utc);
+        var state = new SchedulerJobStateEntity { JobName = "j", LastRunUtc = At(26, 7, 30, 15), NextRunUtc = At(27, 5, 0) };
 
-        var anchor = SingletonCronJob.ComputeAnchorForFirstRun(schedule, now);
-
-        Assert.Equal(new DateTime(2026, 4, 25, 5, 0, 0, DateTimeKind.Utc), anchor);
+        Assert.Equal(At(27, 5, 0), SingletonCronJob.DueOccurrence(Daily, state));
     }
 
     [Fact]
-    public void Subsequent_GetNextOccurrence_From_Anchor_Stays_On_Cron_Grid()
+    public void A_stored_next_run_older_than_the_last_run_is_still_owed()
     {
-        // Property the anchor protects: scheduling Plus(LastRunUtc) lands on the cron grid,
-        // not at "X-time-after-now". This is what prevents permanent drift.
-        var schedule = CrontabSchedule.TryParse("0 5 * * *")!;
-        var now = new DateTime(2026, 4, 26, 7, 30, 15, DateTimeKind.Utc);
+        // RunAll catching up: the last run started today, and yesterday's occurrence is still owed.
+        var state = new SchedulerJobStateEntity { JobName = "j", LastRunUtc = At(26, 7, 0), NextRunUtc = At(25, 5, 0) };
 
-        var anchor = SingletonCronJob.ComputeAnchorForFirstRun(schedule, now);
-        var nextFromAnchor = schedule.GetNextOccurrence(anchor);
+        Assert.Equal(At(25, 5, 0), SingletonCronJob.DueOccurrence(Daily, state));
+    }
 
-        // Next occurrence is always the next 05:00 UTC — exactly on the grid.
-        Assert.Equal(new DateTime(2026, 4, 27, 5, 0, 0, DateTimeKind.Utc), nextFromAnchor);
+    [Fact]
+    public void A_slot_valued_row_from_an_earlier_version_owes_the_occurrence_after_that_slot()
+    {
+        var state = new SchedulerJobStateEntity { JobName = "j", LastRunUtc = At(20, 5, 0), NextRunUtc = At(26, 5, 0) };
+
+        Assert.Equal(At(21, 5, 0), SingletonCronJob.DueOccurrence(Daily, state));
+    }
+
+    [Fact]
+    public void A_stored_next_run_off_the_current_grid_moves_to_the_next_grid_point()
+    {
+        // The cron was every five minutes when the row was written.
+        var state = new SchedulerJobStateEntity { JobName = "j", NextRunUtc = At(26, 5, 5) };
+
+        Assert.Equal(At(27, 5, 0), SingletonCronJob.DueOccurrence(Daily, state));
+    }
+
+    [Fact]
+    public void NextRun_shows_the_owed_occurrence_and_skips_what_SkipMissed_will_not_run()
+    {
+        var state = new SchedulerJobStateEntity { JobName = "j", LastRunUtc = At(20, 5, 0, 20), NextRunUtc = At(21, 5, 0) };
+        var now = At(26, 7, 0);
+        var config = new SystemConfig();
+
+        config.Scheduler.MissedRunPolicy = "RunOnce";
+        Assert.Equal(At(21, 5, 0), SingletonCronJob.NextRun(Daily, state, now, config));
+
+        config.Scheduler.MissedRunPolicy = "SkipMissed";
+        Assert.Equal(At(27, 5, 0), SingletonCronJob.NextRun(Daily, state, now, config));
+        Assert.Equal(At(27, 5, 0), SingletonCronJob.NextRun(Daily, null, now, config));
     }
 }

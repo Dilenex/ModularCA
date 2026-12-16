@@ -5,6 +5,7 @@ import Welcome, { type WelcomeResult } from './pages/Welcome';
 import DatabaseConfig, { type DatabaseData } from './pages/DatabaseConfig';
 import Organization, { type OrganizationData } from './pages/Organization';
 import RootCaConfig, { type RootCaData } from './pages/RootCaConfig';
+import IssuingCaConfig from './pages/IssuingCaConfig';
 import AdminAccount, { type AdminAccountData } from './pages/AdminAccount';
 import SecurityFeatures, { type SecurityData } from './pages/SecurityFeatures';
 import NetworkAdvanced, { type NetworkData } from './pages/NetworkAdvanced';
@@ -14,6 +15,9 @@ import { SourceNotice } from '@shared/components/SourceNotice';
 import { entriesFromList, hasTypedEntryProblems } from '@shared/components/typedEntryList';
 import { INFRA_SAN_TYPES } from '@shared/generalNames';
 import { consoleKeyCase } from './pages/pqcOnlySetup';
+import {
+    type IssuingCaData, hasIssuingCaProblems, initialIssuingCa, issuingCaProblems, rootCaName, rootNameProblem, scepKeyNotice, withOrganization, withRootKey,
+} from './pages/issuingCa';
 
 // Helper used by Review.tsx after a successful initialization
 // to scrub the cleartext database superuser password and admin password from React
@@ -66,24 +70,26 @@ function deriveWebTlsDefaults(network: NetworkData): { commonName: string; sans:
 }
 
 // Steps 0 and 1 (Welcome, Database) are not shown in the progress indicator.
-// The indicator shows steps 2-8 (Organization through Review) numbered 1-7.
+// The indicator shows steps 2-9 (Organization through Review) numbered 1-8.
 const STEP_WELCOME = 0;
 const STEP_DATABASE = 1;
 const STEP_ORGANIZATION = 2;
 const STEP_ROOT_CA = 3;
-const STEP_ADMIN = 4;
-const STEP_SECURITY = 5;
-const STEP_NETWORK = 6;
-const STEP_WEB_TLS = 7;
-const STEP_REVIEW = 8;
+const STEP_ISSUING_CA = 4;
+const STEP_ADMIN = 5;
+const STEP_SECURITY = 6;
+const STEP_NETWORK = 7;
+const STEP_WEB_TLS = 8;
+const STEP_REVIEW = 9;
 
-const indicatorLabels = ['Organization', 'Root CA', 'Admin', 'Security', 'Network', 'Web TLS', 'Review'];
-const TOTAL_STEPS = 9; // 0-8
+const indicatorLabels = ['Organization', 'Root CA', 'Issuing CA', 'Admin', 'Security', 'Network', 'Web TLS', 'Review'];
+const TOTAL_STEPS = 10; // 0-9
 
 interface WizardData {
     database: DatabaseData;
     organization: OrganizationData;
     rootCa: RootCaData;
+    issuingCa: IssuingCaData;
     admin: AdminAccountData;
     security: SecurityData;
     network: NetworkData;
@@ -119,6 +125,7 @@ const initialData: WizardData = {
         defaultKeyFamily: 'Classical',
         pqcOnly: false,
     },
+    issuingCa: initialIssuingCa({ keyAlgorithm: 'ECDSA', keySize: '384' }),
     admin: {
         username: 'admin',
         email: '',
@@ -269,7 +276,8 @@ const WizardContent: React.FC = () => {
             case STEP_WELCOME: return true; // Welcome handles its own gating
             case STEP_DATABASE: return true; // Database handles its own gating
             case STEP_ORGANIZATION: return data.organization.orgName.trim().length > 0;
-            case STEP_ROOT_CA: return data.rootCa.commonName.trim().length > 0;
+            case STEP_ROOT_CA: return data.rootCa.commonName.trim().length > 0 && rootNameProblem(data.rootCa.commonName) === null;
+            case STEP_ISSUING_CA: return !hasIssuingCaProblems(issuingCaProblems(data.issuingCa, data.rootCa));
             case STEP_ADMIN: {
                 const { username, password, confirmPassword, multipleAdministrators } = data.admin;
                 const allRulesMet = passwordRules.every(rule => rule(password));
@@ -342,7 +350,7 @@ const WizardContent: React.FC = () => {
                             // navigating back and forward silently reverted a hand-edited name.
                             const wasAutoFilled =
                                 prev.rootCa.commonName === '' ||
-                                prev.rootCa.commonName === `${prev.organization.orgName} Root CA`;
+                                prev.rootCa.commonName === rootCaName(prev.organization.orgName);
                             const nextName = org.orgName.trim();
                             return {
                                 ...prev,
@@ -350,9 +358,10 @@ const WizardContent: React.FC = () => {
                                 rootCa: {
                                     ...prev.rootCa,
                                     commonName: wasAutoFilled && nextName
-                                        ? `${nextName} Root CA`
+                                        ? rootCaName(nextName)
                                         : prev.rootCa.commonName,
                                 },
+                                issuingCa: withOrganization(prev.issuingCa, prev.organization.orgName, org.orgName),
                             };
                         })}
                     />
@@ -367,8 +376,18 @@ const WizardContent: React.FC = () => {
                         onChange={rootCa => setData({
                             ...data,
                             rootCa,
+                            issuingCa: withRootKey(data.issuingCa, rootCa),
                             security: rootCa.pqcOnly ? { ...data.security, enableScep: false, enableMsae: false } : data.security,
                         })}
+                    />
+                );
+            case STEP_ISSUING_CA:
+                return (
+                    <IssuingCaConfig
+                        data={data.issuingCa}
+                        rootCa={data.rootCa}
+                        orgName={data.organization.orgName}
+                        onChange={issuingCa => setData({ ...data, issuingCa })}
                     />
                 );
             case STEP_ADMIN:
@@ -383,6 +402,8 @@ const WizardContent: React.FC = () => {
                     <SecurityFeatures
                         data={data.security}
                         pqcOnly={data.rootCa.pqcOnly}
+                        issuingCa={data.issuingCa.create}
+                        scepNotice={scepKeyNotice(data.security.enableScep, data.rootCa.pqcOnly, data.rootCa.keyAlgorithm, data.issuingCa)}
                         onChange={security => setData({ ...data, security })}
                     />
                 );
@@ -398,6 +419,7 @@ const WizardContent: React.FC = () => {
                     <WebTlsCertificate
                         data={data.webTlsCertificate}
                         pqcOnly={data.rootCa.pqcOnly}
+                        issuingCa={data.issuingCa.create}
                         onChange={webTlsCertificate => setData({ ...data, webTlsCertificate })}
                         onResetFromNetwork={() => {
                             const derived = deriveWebTlsDefaults(data.network);
@@ -418,6 +440,9 @@ const WizardContent: React.FC = () => {
                         database={data.database}
                         organization={data.organization}
                         rootCa={data.rootCa}
+                        issuingCa={data.issuingCa}
+                        // A refusal about the root or the Issuing CA offers the step that fixes it.
+                        onEditStep={target => setStep(target === 'issuingCa' ? STEP_ISSUING_CA : STEP_ROOT_CA)}
                         admin={data.admin}
                         security={data.security}
                         network={data.network}

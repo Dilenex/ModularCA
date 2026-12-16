@@ -348,7 +348,7 @@ sudo -u modularca /opt/modularca/ModularCA.API --settings history IpWhitelist.En
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
                     Supplies the values an unattended <code>--bootstrap</code> run would otherwise collect
-                    interactively: the root CA subject and key parameters, the default signing profile, the
+                    interactively: the root CA subject and key parameters, the Issuing CA under it, the default signing profile, the
                     HTTPS API certificate, and which enrollment protocols start enabled. It is an INPUT file,
                     read at bootstrap time and never written back. It records no state, and its presence does
                     not gate the setup wizard -- that decision is made from the database. A factory reset
@@ -370,6 +370,17 @@ CA:
   # PQC Only for the whole instance from setup on. With it, leave Algorithm
   # out (an ML-DSA-65 root) or name ML-DSA, SLH-DSA or a composite.
   # PqcOnly: true
+
+IssuingCA:
+  # An intermediate CA under the root that signs the console certificate
+  # and is the default CA. Made with these defaults when the section is
+  # left out. Create: false leaves the root as the only CA for certificates.
+  Create: true
+  # CN: "ModularCA Issuing CA 1"   # left out: "<CA.Subject.O> Issuing CA 1"
+  #                                # (or this, if that name is refused)
+  # Algorithm: ECDSA               # left out: follows the root's key
+  # KeySize: 384
+  ValidityYears: 10                # 1 to 50, never past the root's end
 
 SigningProfile:
   Name: "default"
@@ -421,6 +432,24 @@ Acme:
                     administrator exists.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
+                    <code>IssuingCA</code> is the unattended form of the wizard&apos;s Issuing CA step. A file
+                    without the section gets an Issuing CA with the defaults shown; only{' '}
+                    <code>Create: false</code> leaves it out, and the root then signs the console certificate and
+                    is the default CA, as before. The Issuing CA is an intermediate CA under the root, path length
+                    0, in the organization&apos;s space. It signs the console certificate at the first start and is
+                    the default CA for certificates and the enrollment protocols. The root keeps a row for each
+                    protocol, but only OCSP is on; its ACME and EST can be turned on later in the console. A script
+                    that uses the root&apos;s ACME or EST path must use the Issuing CA&apos;s label, the path without
+                    a label, or <code>Create: false</code>.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><code>CN</code> left out is <code>CA.Subject.O</code> followed by &ldquo;Issuing CA 1&rdquo;, with commas left out, or &ldquo;ModularCA Issuing CA 1&rdquo; without an O or when that name would be refused: a letter outside a to z (&ldquo;Müller GmbH&rdquo;), a label that starts <code>system-</code>, <code>space-</code> or <code>org-</code> (&ldquo;Space Systems&rdquo;), or a name too long for a CA (more than 64 characters, or a label of more than 63). The bootstrap prints a line when it uses that name. A <code>CN</code> written in the file is refused, never replaced; when the name it would use is the root&apos;s, set <code>CN</code> or <code>Create: false</code>. A CA name may not hold a comma; an organization may, and the certificates carry it as written. The name must differ from the root&apos;s and give a different label: &ldquo;Example CA R1 S1&rdquo; under &ldquo;Example CA R1&rdquo; is fine</li>
+                    <li><code>Algorithm</code> left out follows the root: the same ECDSA curve, ML-DSA set, composite or Ed25519 key, RSA of the same size up to 4096 bits, and ML-DSA-65 under an SLH-DSA 128 or 192 root or ML-DSA-87 under an SLH-DSA 256 root. Named, <code>KeySize</code> left out is 384 for ECDSA and 4096 for RSA. With <code>CA.PqcOnly</code> the key must be post-quantum</li>
+                    <li><code>ValidityYears</code> is 1 to 50. A validity longer than the root&apos;s is shortened to end with it: with the 10-year root above, the two end together</li>
+                    <li>Everything is checked before anything is changed. The bootstrap prints the Issuing CA&apos;s subject and the SHA-256 of its public key, or that <code>Create</code> is false. For the root it also prints the certificate&apos;s SHA-256 fingerprint, in the form <code>openssl x509 -noout -fingerprint -sha256</code> gives, to compare with the downloaded root before installing it</li>
+                    <li>The Issuing CA&apos;s certificate carries the root&apos;s CRL, OCSP and CA certificate URLs as they are at bootstrap. With no public name or <code>HttpsApi.HttpPort: 0</code>, service URLs corrected or added afterwards reach it only when the Issuing CA is renewed</li>
+                </ul>
+                <p className="text-ink leading-relaxed mb-3">
                     <code>HttpsApi.PublicDomain</code> is the bare hostname or IP address clients reach the
                     instance by, with no scheme, port or path. Bootstrap writes it to{' '}
                     <code>Https.PublicDomain</code> in <code>config.yaml</code>, which the node will not
@@ -428,7 +457,8 @@ Acme:
                     the CRL, OCSP and AIA URLs in issued certificates from it. Left out, it is the first DNS
                     name under <code>SANs</code> that is not <code>localhost</code>, or{' '}
                     <code>localhost</code> when there is none, which only works from the host itself. A
-                    name the SANs do not cover is added to the web certificate.
+                    name the SANs do not cover is added to the web certificate. Correcting the URLs later
+                    also means renewing the Issuing CA, whose certificate carries the root&apos;s.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     <code>CA.PqcOnly</code> (new in 0.4.7) is the unattended form of the wizard&apos;s
@@ -443,14 +473,17 @@ Acme:
                     or <code>Features.MSAE</code> set to <code>true</code> (<code>MCA-POL-004</code>). The
                     profiles setup makes list only ML-DSA, SLH-DSA and Composite ML-DSA, with no key sizes,
                     except two that the console certificate is issued under: the Web TLS Certificate Profile
-                    and the root&apos;s signing profile keep RSA and ECDSA, the keys of the mode&apos;s one
-                    exception. The root&apos;s signing profile also lists ML-KEM-768 and ML-KEM-1024, for the
+                    and the signing profile of the CA that issues it (the Issuing CA&apos;s, or the root&apos;s
+                    without one) keep RSA and ECDSA, the keys of the mode&apos;s one
+                    exception. That signing profile also lists ML-KEM-768 and ML-KEM-1024, for the
                     certificate profile &ldquo;Encryption (ML-KEM)&rdquo; (keyEncipherment, emailProtection, at
                     most a year) and the request profile &ldquo;Encryption Key (ML-KEM)&rdquo; that defaults to
                     it, for the console and the API. No SCEP request profile or SCEP protocol row is made,
-                    and MSAE&apos;s row for the root starts off. The system signing CA and the root&apos;s
+                    and MSAE&apos;s row starts off. The system signing CA and the root&apos;s
                     OCSP responder and timestamp signer get the root&apos;s algorithm (ML-DSA of the
-                    composite&apos;s level under a composite root), as without the mode.
+                    composite&apos;s level under a composite root), as without the mode. An
+                    <code>IssuingCA.Algorithm</code> that is not post-quantum is refused
+                    (<code>MCA-POL-002</code>); left out, it follows the post-quantum root.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     <code>HttpsApi.KeyAlgorithm</code> and <code>HttpsApi.KeySize</code> (new in 0.4.7) name
@@ -756,6 +789,13 @@ sudo -u modularca /opt/modularca/ModularCA.API --bootstrap --wipe-audit`}</pre>
                     Then start the service, sign in as the first administrator, and give every client the
                     new root CA certificate. Enrollment clients, ACME accounts, users and profiles have to
                     be made again.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    On a Windows host, .NET adds the Issuing CA&apos;s certificate to the machine&apos;s
+                    intermediate CA store when the server prepares its console certificate, and a reset does
+                    not remove it. A test machine set up many times collects old Issuing CAs there, often
+                    with the same name. Remove them under Intermediate Certification Authorities in{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">certlm.msc</code>.
                 </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">The audit history</h3>
@@ -1260,7 +1300,8 @@ PUT  /api/v1/admin/config/ldap-auth
                 <h2 className="text-2xl font-bold text-ink mb-3">Setup Wizard vs. Unattended Bootstrap</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     An instance is set up in one of two ways. Both create the databases and their roles,
-                    the root CA, the keystores and the first administrator, and both write{' '}
+                    the root CA, the Issuing CA under it unless told not to, the keystores and the first
+                    administrator, and both write{' '}
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> and{' '}
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>.
                 </p>

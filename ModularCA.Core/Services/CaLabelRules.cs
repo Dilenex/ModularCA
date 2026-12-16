@@ -15,14 +15,13 @@ namespace ModularCA.Core.Services;
 /// </summary>
 public static class CaLabelRules
 {
-    private static readonly System.Text.RegularExpressions.Regex Pattern =
-        new(@"^[a-z0-9][a-z0-9-]{0,62}$", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex Pattern = ModularCA.Shared.Utils.CaLabelText.Pattern;
 
     /// <summary>
     /// Prefixes kept for the CAs and groups bootstrap creates: <c>space-</c> names a space's
-    /// groups from 0.4.0, and <c>org-</c> named them before.
+    /// groups from 0.4.0, and <c>org-</c> named them before (<see cref="ModularCA.Shared.Utils.CaLabelText.ReservedPrefixes"/>).
     /// </summary>
-    public static readonly string[] ReservedPrefixes = ["system-", "space-", "org-"];
+    public static readonly string[] ReservedPrefixes = ModularCA.Shared.Utils.CaLabelText.ReservedPrefixes;
 
     /// <summary>
     /// Throws <see cref="ArgumentException"/> when <paramref name="label"/> does not match the

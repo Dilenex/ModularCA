@@ -25,6 +25,8 @@ interface WebTlsCertificateProps {
     data: WebTlsCertificateData;
     /** Whether PQC Only was chosen on the root CA step: the step then says what the mode makes of the key. */
     pqcOnly?: boolean;
+    /** Whether the Issuing CA step creates one: it signs this certificate, otherwise the root does. */
+    issuingCa: boolean;
     onChange: (data: WebTlsCertificateData) => void;
     onResetFromNetwork: () => void;
 }
@@ -32,9 +34,9 @@ interface WebTlsCertificateProps {
 /// <summary>
 /// Web TLS certificate configuration step for the setup wizard.
 /// Collects the subject, SANs, HTTPS port, and validity used for the
-/// management UI TLS certificate issued at the end of bootstrap.
+/// management UI TLS certificate issued at the first start after setup.
 /// </summary>
-const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, pqcOnly = false, onChange, onResetFromNetwork }) => {
+const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, pqcOnly = false, issuingCa, onChange, onResetFromNetwork }) => {
     const pqcOnlyNotice = pqcOnly ? consoleKeyNotice(data.keyAlgorithm) : null;
     const autoFocusRef = useAutoFocus<HTMLInputElement>();
     // The rows are kept here so a blank row being filled in survives; `data.sans` holds only the
@@ -62,8 +64,8 @@ const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, pqcOnly = f
             {/* Info box */}
             <div className="bg-info-soft border border-info/40 rounded-lg p-4 space-y-3">
                 <p className="text-sm text-info">
-                    This certificate is issued at the end of bootstrap using the Web TLS (Internal) request profile,
-                    Main Certificate Profile, and your root CA's signing profile. The fields below will be validated
+                    This certificate is issued when the server first starts after setup, using the Web TLS (Internal) request profile,
+                    the Web TLS Certificate Profile, and {issuingCa ? "the Issuing CA's" : "your root CA's"} signing profile. The fields below will be validated
                     against the request profile's rules before the certificate is issued. Organization and
                     Organizational Unit are optional — leave them blank if the cert should not carry organizational
                     identity.

@@ -9,7 +9,7 @@ import { Link } from 'react-router-dom';
 const cards = [
     {
         title: 'CA Certificates',
-        description: 'Download root and intermediate CA certificates to establish trust.',
+        description: 'Download the root CA certificate to install and trust, and any intermediate certificates for building chains.',
         path: '/certificates',
         icon: '⎇',
     },

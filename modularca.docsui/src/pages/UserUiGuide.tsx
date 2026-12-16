@@ -66,7 +66,7 @@ export default function UserUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Upload a PEM-encoded CSR file or paste CSR text</li>
-                    <li>Choose the issuing CA first, then the request, signing and certificate profile that go with it. The CA is already chosen when you can request from only one. Changing the CA clears the profiles</li>
+                    <li>Choose the issuing CA first, then the request, signing and certificate profile that go with it. The CA is already chosen when you can request from only one. With several, the form starts on the default CA, marked (default), when you can request from it and it is in scope; otherwise it starts empty. Changing the CA clears the profiles</li>
                     <li>Fill in subject fields within allowed constraints</li>
                     <li>Add Subject Alternative Names</li>
                     <li>For a key the server generates, choose the key algorithm and its size or curve from the ones the chosen profiles allow</li>
@@ -308,12 +308,17 @@ rm secret.bin`}</pre>
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
                     View information about the Certificate Authorities available in the deployment. Provides
-                    CA certificates for trust configuration.
+                    CA certificates for trust configuration. The page says to install and trust the root CA
+                    certificate; intermediate CA certificates are for building chains, so clients need not
+                    install them, but a server using a certificate from one must send it with its own. A CA&apos;s
+                    details say which it is. A certificate is a Root only when the server finds it signed by
+                    its own key; a re-keyed root&apos;s link certificates, which carry the root&apos;s name as
+                    issuer and subject, show as Link and are not to be installed as roots.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>List of available CAs the user can request certificates from</li>
                     <li>The SHA-256 fingerprint of each CA certificate, with a Copy button, to compare before installing a download</li>
-                    <li>Download CA certificates for trust store installation</li>
+                    <li>Download the root CA certificate for trust store installation, and intermediate certificates where a chain file needs them</li>
                     <li>View CA certificate details and chain</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
@@ -343,8 +348,9 @@ rm secret.bin`}</pre>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The client must trust the certificate this server presents. If a CA of this instance issued
-                    it, install that CA certificate from <ConsoleLink to="/user/authorities">Trusted CAs</ConsoleLink> in
-                    the trust store of the client first.
+                    it, install and trust the root CA certificate it chains to, from{' '}
+                    <ConsoleLink to="/user/authorities">Trusted CAs</ConsoleLink>, in the trust store of the client
+                    first. Intermediate CA certificates are for building chains and do not need to be installed.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/user/acme

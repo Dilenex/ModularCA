@@ -145,8 +145,8 @@ namespace ModularCA.Core.Services
                 "SchedulerService started. InstanceId={InstanceId} PollInterval={PollInterval}",
                 InstanceId, _pollInterval);
 
-            // Log the missed-run policy on startup. Each job's base class owns the actual
-            // missed-run gate via SchedulerJobStates.LastRunUtc.
+            // Log the missed-run policy on startup. Each job's base class applies it on every
+            // tick, from its SchedulerJobStates row.
             _logger.LogInformation(
                 "SchedulerService: missed-run policy = {Policy}. InstanceId={InstanceId}",
                 _config.Scheduler.MissedRunPolicy, InstanceId);
@@ -302,7 +302,7 @@ namespace ModularCA.Core.Services
                 if (holdSignerJobs && typeof(ISignerDependentJob).IsAssignableFrom(jobType))
                     continue;
 
-                // Held jobs are not marked as run, so they run in the first cycle after the mode allows them.
+                // Held jobs are not marked as run: once the mode allows them, the missed-run policy treats the hold as downtime.
                 if (heldForMode.Contains(jobType))
                     continue;
 

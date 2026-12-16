@@ -3,7 +3,7 @@ import type { OrganizationData } from './Organization';
 import type { RootCaData } from './RootCaConfig';
 import type { AdminAccountData } from './AdminAccount';
 import type { SecurityData } from './SecurityFeatures';
-import { CMP_AFTER_SETUP_NOTE, EST_AFTER_SETUP_NOTE } from './protocolNotes';
+import { EST_AFTER_SETUP_NOTE, cmpAfterSetupNote } from './protocolNotes';
 import type { NetworkData } from './NetworkAdvanced';
 import type { WebTlsCertificateData } from './WebTlsCertificate';
 import { getCsrfToken } from '../utils/csrf';
@@ -11,6 +11,12 @@ import { COMPOSITE_CA_WARNING } from '@shared/compositeMlDsa';
 import { POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf } from '@shared/keyFamily';
 import { defaultKeyFamilySummary, qualifyPqcAlgorithm, rootKeyRequest, rootKeySummary, showsConsoleCertificateWarning } from './rootKey';
 import { consoleKeyNotice, pqcOnlySummary } from './pqcOnlySetup';
+import {
+    ISSUING_CA_SKIPPED_NOTICE, type IssuingCaData, caLabelFor, issuingCaRequest, issuingCaSizeWarning, refusalStep,
+    rootCertificateUrl, scepKeyNotice, trustRootNotice, validityClampNotice,
+} from './issuingCa';
+import { isPostQuantumRoot } from './rootKey';
+import { ROOT_FINGERPRINT_NOTE, rootFingerprintFrom } from './rootFingerprint';
 
 interface DatabaseConfig {
     rootHost: string;
@@ -29,6 +35,9 @@ interface ReviewProps {
     database: DatabaseConfig;
     organization: OrganizationData;
     rootCa: RootCaData;
+    issuingCa: IssuingCaData;
+    /** Opens the root or the Issuing CA step, offered when setup refuses something there. */
+    onEditStep?: (step: 'rootCa' | 'issuingCa') => void;
     admin: AdminAccountData;
     security: SecurityData;
     network: NetworkData;
@@ -43,10 +52,13 @@ interface ReviewProps {
 }
 
 
-const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, security, network, webTlsCertificate, setupToken, onClearSecrets }) => {
+const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, issuingCa, onEditStep, admin, security, network, webTlsCertificate, setupToken, onClearSecrets }) => {
     const [submitting, setSubmitting] = useState(false);
     const [success, setSuccess] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // What the server says it made; the wizard's own values stand in when the answer lacks them.
+    const [made, setMade] = useState<{ rootCaName: string; rootCaLabel: string; rootFingerprint: string | null; issuingCaCreated: boolean } | null>(null);
+    const [fingerprintCopied, setFingerprintCopied] = useState(false);
 
     // Mirrors SystemConfig.HttpsConfig.GetPublicHttpsBaseUrl / GetPublicHttpBaseUrl: the public
     // port falls back to the listener port when unset, and the scheme's default port is omitted.
@@ -61,6 +73,12 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
         httpsPublicPort !== network.httpsBindPort || httpPublicPort !== network.httpPort;
 
     const rootKey = rootKeySummary(rootCa.keyAlgorithm, rootCa.keySize || '');
+    const issuingKey = rootKeySummary(issuingCa.keyAlgorithm, issuingCa.keySize || '');
+    const issuingClamp = validityClampNotice(issuingCa.validityYears, rootCa.validityYears);
+    const issuingSizeWarning = issuingCaSizeWarning(issuingCa.keyAlgorithm);
+    const scepNotice = scepKeyNotice(security.enableScep, rootCa.pqcOnly, rootCa.keyAlgorithm, issuingCa);
+    const issuerName = issuingCa.create ? issuingCa.commonName.trim() : rootCa.commonName.trim();
+    const fixStep = error ? refusalStep(error) : null;
 
     const enabledFeatures = [
         security.enableCrl && 'CRL',
@@ -99,6 +117,8 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
                 defaultKeyFamily: defaultKeyFamilyOf(rootCa.defaultKeyFamily),
                 validityYears: rootCa.validityYears,
             },
+            // Cleared, only create: false goes, and the root signs as it always has.
+            issuingCa: issuingCaRequest(issuingCa),
             admin: {
                 username: admin.username.trim(),
                 email: admin.email.trim() || undefined,
@@ -201,6 +221,18 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
                 throw new Error(message);
             }
 
+            let answer: { rootCaName?: unknown; rootCaLabel?: unknown; rootCaSha256Fingerprint?: unknown; issuingCaName?: unknown } = {};
+            try {
+                answer = await res.json();
+            } catch {
+                // The trust notice falls back to the wizard's own values.
+            }
+            setMade({
+                rootCaName: typeof answer.rootCaName === 'string' && answer.rootCaName ? answer.rootCaName : rootCa.commonName.trim(),
+                rootCaLabel: typeof answer.rootCaLabel === 'string' && answer.rootCaLabel ? answer.rootCaLabel : caLabelFor(rootCa.commonName.trim()),
+                rootFingerprint: rootFingerprintFrom(answer.rootCaSha256Fingerprint),
+                issuingCaCreated: 'issuingCaName' in answer ? typeof answer.issuingCaName === 'string' && answer.issuingCaName !== '' : issuingCa.create,
+            });
             setSuccess(true);
             // Scrub the cleartext root + admin passwords from
             // wizard state immediately so they don't linger in heap until the
@@ -214,6 +246,11 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
     };
 
     if (success) {
+        const trustName = made?.rootCaName ?? rootCa.commonName.trim();
+        const trustUrl = rootCertificateUrl(httpBaseUrl, network.httpPort, made?.rootCaLabel ?? caLabelFor(rootCa.commonName.trim()));
+        const fingerprint = made?.rootFingerprint ?? null;
+        const copyFingerprint = (fp: string) =>
+            navigator.clipboard.writeText(fp).then(() => setFingerprintCopied(true)).catch(() => setFingerprintCopied(false));
         return (
             <div className="space-y-6 text-center">
                 <div className="bg-ok-soft border border-ok/40 rounded-xl p-8">
@@ -229,6 +266,26 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
                     <p className="text-sm text-ok">
                         Admin username: <span className="font-mono font-semibold">{admin.username}</span>
                     </p>
+                </div>
+                <div id="trustRootNotice" role="note" className="bg-info-soft border border-info/40 rounded-lg p-4 text-left">
+                    <p className="text-sm text-info">{trustRootNotice(trustName, made?.issuingCaCreated ?? issuingCa.create)}</p>
+                    {trustUrl && (
+                        <a href={trustUrl} className="inline-block mt-2 text-sm text-accent-ink underline hover:no-underline data-mono break-all">
+                            {trustUrl}
+                        </a>
+                    )}
+                    {fingerprint && (
+                        <div id="rootFingerprint" className="mt-3 bg-ground border border-line rounded p-3 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-ink">SHA-256 fingerprint</span>
+                                <button type="button" onClick={() => copyFingerprint(fingerprint)} className="px-2 py-0.5 text-[11px] bg-sunken text-ink rounded hover:bg-hover transition-colors">
+                                    {fingerprintCopied ? 'Copied' : 'Copy'}
+                                </button>
+                            </div>
+                            <code className="block data-mono text-ink break-all select-all">{fingerprint}</code>
+                            <p className="text-[11px] text-ink-muted">{ROOT_FINGERPRINT_NOTE}</p>
+                        </div>
+                    )}
                 </div>
                 <div className="bg-warn-soft border border-warn/40 rounded-lg p-4">
                     <p className="text-warn font-medium">The server is restarting out of setup mode.</p>
@@ -281,6 +338,32 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
                 )}
             </SummaryCard>
 
+            {/* Issuing CA */}
+            <SummaryCard title="Issuing CA">
+                {issuingCa.create ? (
+                    <>
+                        <SummaryRow label="Common Name" value={issuingCa.commonName.trim()} />
+                        <SummaryRow label="Label" value={caLabelFor(issuingCa.commonName.trim())} />
+                        <SummaryRow label="Issued By" value={rootCa.commonName.trim()} />
+                        <SummaryRow label="Key Algorithm" value={issuingKey.experimental ? `${issuingKey.algorithm}, experimental` : issuingKey.algorithm} />
+                        {issuingKey.keySize && <SummaryRow label="Key Size" value={issuingKey.keySize} />}
+                        <SummaryRow label="Validity" value={`${issuingCa.validityYears} years`} />
+                        <SummaryRow label="Signs" value="The console's certificate; the default CA for new certificates and enrollment" />
+                        {issuingClamp && <p role="note" className="text-xs text-info pt-1">{issuingClamp}</p>}
+                        {issuingKey.experimental && <p role="note" className="text-xs text-warn pt-1">{COMPOSITE_CA_WARNING}</p>}
+                        {issuingSizeWarning && <p role="note" className="text-xs text-warn pt-1">{issuingSizeWarning}</p>}
+                        {isPostQuantumRoot(issuingCa.keyAlgorithm) && !showsConsoleCertificateWarning(rootCa.keyAlgorithm, rootCa.defaultKeyFamily) && (
+                            <p role="note" className="text-xs text-warn pt-1">{POST_QUANTUM_ROOT_CONSOLE_WARNING}</p>
+                        )}
+                    </>
+                ) : (
+                    <>
+                        <SummaryRow label="Create" value="No" />
+                        <p id="reviewIssuingCaSkipped" role="note" className="text-xs text-info pt-1">{ISSUING_CA_SKIPPED_NOTICE}</p>
+                    </>
+                )}
+            </SummaryCard>
+
             {/* Admin Account */}
             <SummaryCard title="Admin Account">
                 <SummaryRow label="Username" value={admin.username} />
@@ -305,7 +388,8 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
             <SummaryCard title="Security &amp; Features">
                 <SummaryRow label="Enabled Protocols" value={enabledFeatures.length > 0 ? enabledFeatures.join(', ') : 'None'} />
                 {security.enableEst && <p role="note" className="text-xs text-warn pt-1">{EST_AFTER_SETUP_NOTE}</p>}
-                {security.enableCmp && <p role="note" className="text-xs text-warn pt-1">{CMP_AFTER_SETUP_NOTE}</p>}
+                {security.enableCmp && <p role="note" className="text-xs text-warn pt-1">{cmpAfterSetupNote(issuingCa.create)}</p>}
+                {scepNotice && <p role="note" className="text-xs text-info pt-1">{scepNotice}</p>}
                 {security.enableAcme && (
                     <SummaryRow
                         label="ACME Clients"
@@ -380,6 +464,7 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
                 <SummaryRow label="SANs" value={webTlsCertificate.sans.length > 0 ? webTlsCertificate.sans.join(', ') : '(none)'} />
                 <SummaryRow label="Validity" value={`${webTlsCertificate.validityDays} days`} />
                 <SummaryRow label="Key" value={qualifyPqcAlgorithm(webTlsCertificate.keyAlgorithm, webTlsCertificate.keySize)} />
+                <SummaryRow label="Signed By" value={issuingCa.create ? `${issuerName} (Issuing CA)` : `${issuerName} (root CA)`} />
                 {rootCa.pqcOnly && (
                     <p id="reviewPqcOnlyConsoleNotice" role="note"
                         className={consoleKeyNotice(webTlsCertificate.keyAlgorithm, false).severity === 'warning' ? 'text-xs text-warn pt-1' : 'text-xs text-info pt-1'}>
@@ -390,14 +475,24 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, admin, 
 
             {/* Error banner */}
             {error && (
-                <div className="bg-crit-soft border border-crit/40 rounded-lg p-4">
+                <div role="alert" className="bg-crit-soft border border-crit/40 rounded-lg p-4">
                     <p className="text-sm text-crit">{error}</p>
-                    <button
-                        onClick={() => setError(null)}
-                        className="mt-2 text-sm text-crit underline hover:no-underline"
-                    >
-                        Try Again
-                    </button>
+                    <div className="flex flex-wrap gap-x-4 gap-y-2 mt-2">
+                        {fixStep && onEditStep && (
+                            <button
+                                onClick={() => onEditStep(fixStep)}
+                                className="text-sm text-crit font-medium underline hover:no-underline"
+                            >
+                                {fixStep === 'issuingCa' ? 'Change the Issuing CA' : 'Change the root CA'}
+                            </button>
+                        )}
+                        <button
+                            onClick={() => setError(null)}
+                            className="text-sm text-crit underline hover:no-underline"
+                        >
+                            Try Again
+                        </button>
+                    </div>
                 </div>
             )}
 

@@ -34,17 +34,17 @@ export default function SetupUiGuide() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Wizard Flow</h2>
                 <p className="text-ink leading-relaxed mb-4">
-                    The setup wizard progresses through 9 internal steps (0-8). The Welcome and Database
-                    steps are preliminary; the progress indicator visible to the user shows steps 1-7
+                    The setup wizard progresses through 10 internal steps (0-9). The Welcome and Database
+                    steps are preliminary; the progress indicator visible to the user shows steps 1-8
                     starting from Organization through Review.
                 </p>
                 <Diagram
-                    label="The nine steps of the setup wizard in order: Welcome, Database, Organization, Root CA, Admin, Security, Network, Web TLS, Review."
+                    label="The ten steps of the setup wizard in order: Welcome, Database, Organization, Root CA, Issuing CA, Admin, Security, Network, Web TLS, Review."
                     width={824} height={178} minWidth={680}
                     caption={<>
                         The wizard runs Welcome, where the setup token is entered, then Database, which is skipped
-                        when the database is already configured. The seven steps its progress indicator numbers
-                        follow: Organization, Root CA, Admin, Security, Network, Web TLS and Review.
+                        when the database is already configured. The eight steps its progress indicator numbers
+                        follow: Organization, Root CA, Issuing CA, Admin, Security, Network, Web TLS and Review.
                     </>}>
                     <Node cx={84} y={14} title="Welcome" sub="the setup token" w={140} />
                     <Edge d="M154 41 H176" />
@@ -54,15 +54,17 @@ export default function SetupUiGuide() {
                     <Edge d="M482 41 H504" />
                     <Node cx={576} y={14} title="Root CA" sub="step 2" w={140} />
                     <Edge d="M646 41 H668" />
-                    <Node cx={740} y={14} title="Admin" sub="step 3" w={140} />
+                    <Node cx={740} y={14} title="Issuing CA" sub="step 3" w={140} />
                     <Edge d="M740 68 V89 H84 V108" />
-                    <Node cx={84} y={110} title="Security" sub="step 4" w={140} />
+                    <Node cx={84} y={110} title="Admin" sub="step 4" w={140} />
                     <Edge d="M154 137 H176" />
-                    <Node cx={248} y={110} title="Network" sub="step 5" w={140} />
+                    <Node cx={248} y={110} title="Security" sub="step 5" w={140} />
                     <Edge d="M318 137 H340" />
-                    <Node cx={412} y={110} title="Web TLS" sub="step 6" w={140} />
+                    <Node cx={412} y={110} title="Network" sub="step 6" w={140} />
                     <Edge d="M482 137 H504" />
-                    <Node cx={576} y={110} title="Review" sub="step 7" w={140} />
+                    <Node cx={576} y={110} title="Web TLS" sub="step 7" w={140} />
+                    <Edge d="M646 137 H668" />
+                    <Node cx={740} y={110} title="Review" sub="step 8" w={140} />
                 </Diagram>
                 <p className="text-ink leading-relaxed">
                     Users can navigate back to previous steps to modify values before final submission.
@@ -161,7 +163,7 @@ export default function SetupUiGuide() {
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Subject Fields</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Common Name (CN):</strong> Root CA display name (required, auto-filled)</li>
+                    <li><strong>Common Name (CN):</strong> Root CA display name (required, auto-filled). A CA name may not hold a comma, and the step says so at once. The organization may: &ldquo;Example, Inc.&rdquo; auto-fills &ldquo;Example Inc. Root CA&rdquo;, and the certificates still carry O=Example, Inc.</li>
                     <li><strong>Organizational Unit (OU):</strong> Department or division</li>
                     <li><strong>Locality (L):</strong> City</li>
                     <li><strong>State (ST):</strong> State or province</li>
@@ -214,7 +216,7 @@ export default function SetupUiGuide() {
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Under a composite root the system signing CA, the root&apos;s OCSP responder and its timestamp signer get ML-DSA keys of the composite&apos;s level (ML-DSA-65 under MLDSA65), not composite keys</li>
                     <li>Under any root whose key is not RSA, a composite with an RSA half included, the root CA starts with SCEP off. SCEP has no post-quantum path; use EST or CMP</li>
-                    <li>The instance&apos;s own web certificate is issued by this root at the first start (see Step 7), so the choice made here decides which browsers accept the console&apos;s certificate</li>
+                    <li>The instance&apos;s own web certificate is issued at the first start by the Issuing CA under this root, or by the root itself without one (see Steps 4 and 8). Either way its chain carries a signature made with the root&apos;s key, so the choice made here decides which browsers accept the console&apos;s certificate</li>
                 </ul>
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
                     <p className="text-ink text-sm">
@@ -234,24 +236,122 @@ export default function SetupUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The instance is in the mode from the moment setup begins, before the root is made, so every certificate setup makes falls in it</li>
-                    <li>The profiles setup makes list only ML-DSA, SLH-DSA and Composite ML-DSA, with no key sizes. Two keep RSA and ECDSA, for the console certificate alone: the Web TLS Certificate Profile and the root&apos;s signing profile</li>
+                    <li>The profiles setup makes list only ML-DSA, SLH-DSA and Composite ML-DSA, with no key sizes. Two keep RSA and ECDSA, for the console certificate alone: the Web TLS Certificate Profile and the signing profile of the CA that signs that certificate, the Issuing CA&apos;s, or the root&apos;s without one</li>
                     <li>An encryption certificate profile, &ldquo;Encryption (ML-KEM)&rdquo; (keyEncipherment, emailProtection, ML-KEM-768 and ML-KEM-1024, at most a year), and a request profile, &ldquo;Encryption Key (ML-KEM)&rdquo;, that defaults to it, for the console and the API</li>
-                    <li>SCEP is not set up (no request profile, no protocol row for the root) and Windows autoenrollment starts off: the Security step greys both out</li>
-                    <li>The system signing CA and the root&apos;s OCSP responder and timestamp signer get the root&apos;s algorithm, ML-DSA of the composite&apos;s level under a composite root, so they are post-quantum as well</li>
+                    <li>SCEP is not set up (no request profile, no protocol row for any CA) and Windows autoenrollment starts off: the Security step greys both out</li>
+                    <li>The system signing CA and the root&apos;s OCSP responder and timestamp signer get the root&apos;s algorithm, ML-DSA of the composite&apos;s level under a composite root, so they are post-quantum as well. The Issuing CA must have a post-quantum key too, and its responder and signer follow its key the same way</li>
                     <li>SSH CAs sign nothing while the whole instance is in the mode, and none can be created</li>
                     <li>The mode can be turned off later in the admin console, in Settings, through a ceremony unless a system super-administrator does it</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The server refuses what the mode refuses, with an <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MCA-POL</code> code,
                     before any setup work: an explicit <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">rootCa.defaultKeyFamily</code> of
-                    Classical and a root key that is not post-quantum (MCA-POL-002), a console key that is
+                    Classical and a root key that is not post-quantum (MCA-POL-002), an Issuing CA key that is
+                    not post-quantum (MCA-POL-002, naming <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">issuingCa.keyAlgorithm</code>), a console key that is
                     neither post-quantum nor RSA or ECDSA (MCA-POL-002), and SCEP or MSAE turned on (MCA-POL-004).
                 </p>
             </section>
 
-            {/* Step 4: Admin */}
+            {/* Step 4: Issuing CA */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 4: Admin Account</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 4: Issuing CA</h2>
+                <p className="text-ink leading-relaxed mb-3">
+                    Configure the Issuing CA: an intermediate CA under the root. The step says why: &ldquo;This
+                    CA signs the certificate that protects this server&apos;s web console, so your root key
+                    isn&apos;t used for everyday signing.&rdquo; It is also the default CA for new certificates and
+                    for the enrollment protocols.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>Create an Issuing CA (recommended):</strong> ticked by default. Cleared, the step shows a cyan notice and no other field: the root signs the console&apos;s certificate and everything enrolled, and is the default CA, as on an install made before this step existed. An intermediate CA can be added later in the console</li>
+                    <li><strong>Common Name:</strong> required. It starts as the organization name followed by &ldquo;Issuing CA 1&rdquo;, with any comma left out (&ldquo;Example, Inc.&rdquo; gives &ldquo;Example Inc. Issuing CA 1&rdquo;), or as &ldquo;ModularCA Issuing CA 1&rdquo; when that name would be refused (&ldquo;Müller GmbH&rdquo;, &ldquo;Space Systems&rdquo;, a long name), and follows the organization name until you edit it. The hint under it shows the label made from it, which is the path of the CA&apos;s CRL and certificate addresses</li>
+                    <li><strong>Key Algorithm and Key Size:</strong> the choices of the root step. The key follows the root step until you change it; the hint says which</li>
+                    <li><strong>Validity Period (years):</strong> 10 by default, from 1 to 50</li>
+                    <li><strong>Subject DN Preview:</strong> the common name, then O, OU, L, ST and C as the root has them</li>
+                </ul>
+                <h3 className="text-lg font-semibold text-ink mb-2">The key that follows the root</h3>
+                <table className="w-full text-sm text-ink mb-3">
+                    <thead>
+                        <tr className="border-b border-line text-left">
+                            <th className="py-2 pr-4">Root key</th>
+                            <th className="py-2">Issuing CA key</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr className="border-b border-line"><td className="py-2 pr-4">ECDSA</td><td className="py-2">The same curve</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4">RSA</td><td className="py-2">RSA of the same size, at most 4096 bits. SCEP needs an RSA CA</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4">Ed25519, ML-DSA, Composite ML-DSA</td><td className="py-2">The same algorithm or parameter set</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4">SLH-DSA 128 or 192</td><td className="py-2">ML-DSA-65, so the certificates it issues do not carry an SLH-DSA signature</td></tr>
+                        <tr><td className="py-2 pr-4">SLH-DSA 256</td><td className="py-2">ML-DSA-87</td></tr>
+                    </tbody>
+                </table>
+                <p className="text-ink leading-relaxed mb-3">
+                    A key the root step would refuse is refused here too: RSA under 3072 bits and Ed448. With PQC
+                    Only the key must be ML-DSA, SLH-DSA or Composite ML-DSA.
+                </p>
+                <h3 className="text-lg font-semibold text-ink mb-2">What the step checks</h3>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>The name may not hold a comma, be empty, or be longer than 64 characters (the server checks the length)</li>
+                    <li>It may not be the root&apos;s name, or give the root&apos;s label: a name that differs from it only in case or punctuation is refused. &ldquo;Example CA R1 S1&rdquo; under &ldquo;Example CA R1&rdquo; is fine</li>
+                    <li>It may not be the system signing CA&apos;s name or label</li>
+                    <li>Its label must be 1 to 63 characters of a to z, 0 to 9 and hyphens, and may not start with system-, space- or org-</li>
+                    <li>A validity longer than the root&apos;s is not refused. It is shortened to end with the root, and the step says so: &ldquo;Shortened to end with the root, after n years.&rdquo; The certificate always ends at least five minutes before the root&apos;s</li>
+                </ul>
+                <h3 className="text-lg font-semibold text-ink mb-2">Notices</h3>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>Amber, for an SLH-DSA key: every certificate this CA issues carries an SLH-DSA signature of 8 to 50 KB</li>
+                    <li>Amber, on the review, for a post-quantum key: the same warning as for a post-quantum root, that only some browsers open the console</li>
+                    <li>Cyan, on the Security step, when SCEP is ticked and the Issuing CA&apos;s key is not RSA: SCEP stays off</li>
+                </ul>
+                <h3 className="text-lg font-semibold text-ink mb-2">What setup makes</h3>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>An intermediate CA signed by the root, with path length 0 and no extended key usage, in the organization&apos;s space. Its certificate carries the root&apos;s CRL, OCSP and CA certificate addresses, or none when plain HTTP is off. Addresses added or corrected on the root afterwards reach it only when it is renewed (<strong>Renew certificate</strong> on its page), which writes them from the root&apos;s current ones</li>
+                    <li>Its own CRL schedule, OCSP responder and timestamp certificates, service URLs under its own label, and its four CA groups. The first administrator joins its administrator group</li>
+                    <li>Its signing profile is linked to the certificate profiles for servers, users and devices and to the Web TLS Certificate Profile, which is why it signs the console&apos;s certificate at the first start. The root&apos;s signing profile keeps the CA, OCSP and timestamp profiles</li>
+                    <li>It is the default CA. ACME, EST and the other protocols reached without a CA label, and the console&apos;s request form, use it</li>
+                    <li>Its protocol settings are what the root&apos;s were without it, including the answer to the ACME private-network question. The root keeps a row for each protocol, but only OCSP is on. An administrator can turn the root&apos;s enrollment protocols on later in Protocol Config</li>
+                    <li>The root can still be chosen for a certificate in the console; it is no longer the default</li>
+                </ul>
+                <div className="border-l-4 border-info bg-info-soft p-4 rounded-r mb-3">
+                    <p className="text-ink text-sm">
+                        <span className="font-semibold">Trust:</span> clients install and trust the root only. The
+                        server sends its certificate with the Issuing CA&apos;s, and never the root&apos;s, so the
+                        Issuing CA&apos;s certificate does not need to be installed. The review&apos;s success view
+                        says so and links to the root&apos;s certificate at{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">http://&lt;host&gt;:&lt;http-port&gt;/ca/&lt;root-label&gt;</code>,
+                        unless plain HTTP is off.
+                    </p>
+                </div>
+                <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
+                    <p className="text-ink text-sm">
+                        <span className="font-semibold">Scripts:</span> an ACME or EST client pointed at the
+                        root&apos;s label (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/acme/&lt;root-label&gt;/directory</code>)
+                        is refused on a new install, because the root&apos;s ACME and EST start off. Use the Issuing
+                        CA&apos;s label, the path without a label, or set the instance up without an Issuing CA.
+                    </p>
+                </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    The setup API takes the step as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">issuingCa</code>,
+                    and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">bootstrap.yaml</code> as{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IssuingCA</code>. Either left out gives an
+                    Issuing CA with the defaults above; <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">create: false</code>{' '}
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Create: false</code>) leaves the root as the only CA for
+                    certificates. Setup refuses a name or key it could not use before anything is changed, and the
+                    review then offers <strong>Change the Issuing CA</strong>. An upgrade never adds an Issuing CA to an
+                    existing install.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    On a Windows host, .NET adds the Issuing CA&apos;s certificate to the machine&apos;s
+                    intermediate CA store (the user&apos;s, when the machine&apos;s cannot be written) when the
+                    server prepares its console certificate for TLS. A test machine set up many times
+                    collects the old ones there; remove them with the certificate manager
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">certlm.msc</code>, Intermediate
+                    Certification Authorities).
+                </p>
+            </section>
+
+            {/* Step 5: Admin */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 5: Admin Account</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Create the initial administrator account. This account has full system access and is used
                     to log in after setup completes.
@@ -287,9 +387,9 @@ export default function SetupUiGuide() {
                 </p>
             </section>
 
-            {/* Step 5: Security */}
+            {/* Step 6: Security */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 5: Security &amp; Features</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 6: Security &amp; Features</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Enable or disable protocols, configure backup and authentication settings. These can be
                     changed later through the Admin UI Settings page.
@@ -306,7 +406,8 @@ export default function SetupUiGuide() {
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     These switches are for the whole instance. SCEP runs only on a CA whose key is RSA, so
-                    with any other root key the root CA starts with SCEP off, whatever is ticked here. With
+                    with any other key the CA that serves enrollment, the Issuing CA or the root without one,
+                    starts with SCEP off, whatever is ticked here; the step says so in a cyan notice. With
                     PQC Only chosen in Step 3, SCEP and MSAE cannot be ticked: SCEP is not set up, and MSAE
                     starts off and can be turned on later in the CA&apos;s protocol settings.
                 </p>
@@ -318,7 +419,8 @@ export default function SetupUiGuide() {
                     those addresses, and looks names up in this host&apos;s hosts file as well as DNS.
                     Leave it on <em>No</em> for a CA that validates public names, because with it on
                     whoever can request a certificate can make this server fetch from addresses inside
-                    your network. The answer applies to the root CA the wizard creates and is written
+                    your network. The answer applies to the Issuing CA the wizard creates, or to the root
+                    without one, and is written
                     to the audit log when it is <em>Yes</em>. Change it later, per CA, in the console
                     under the CA&apos;s protocol settings.
                 </p>
@@ -340,9 +442,9 @@ export default function SetupUiGuide() {
                 </ul>
             </section>
 
-            {/* Step 6: Network */}
+            {/* Step 7: Network */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 6: Network &amp; Advanced</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 7: Network &amp; Advanced</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Configure network settings, ports, mTLS, backup storage, and logging parameters.
                 </p>
@@ -355,7 +457,7 @@ export default function SetupUiGuide() {
                     <li><strong>HTTPS Public Port:</strong> Port clients connect to for HTTPS (default: 8443; use 443 behind a reverse proxy)</li>
                     <li><strong>HTTPS Bind Port:</strong> Internal Kestrel bind port (default: 8443)</li>
                     <li><strong>HTTP Public Port:</strong> Port for CRL/OCSP/AIA (default: 8080; use 80 behind a reverse proxy)</li>
-                    <li><strong>HTTP Bind Port:</strong> Internal HTTP bind port (set to 0 to disable; default: 8080)</li>
+                    <li><strong>HTTP Bind Port:</strong> Internal HTTP bind port (set to 0 to disable; default: 8080). With 0, no CRL, OCSP or AIA address is published; service URLs added afterwards also mean renewing the Issuing CA, when setup makes one</li>
                     <li><strong>Listen Address:</strong> Network interface to bind on (default: 0.0.0.0)</li>
                     <li><strong>mTLS Auth Port:</strong> Dedicated port for mutual TLS authentication (set to 0 to disable)</li>
                     <li><strong>mTLS Auth Subdomain:</strong> Subdomain for mTLS endpoint (e.g., mtls)</li>
@@ -372,12 +474,13 @@ export default function SetupUiGuide() {
                 </ul>
             </section>
 
-            {/* Step 7: Web TLS */}
+            {/* Step 8: Web TLS */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 7: Web TLS Certificate</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 8: Web TLS Certificate</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Configure the TLS certificate that secures the ModularCA management UI and API. This
-                    certificate is issued at the end of bootstrap using the root CA.
+                    certificate is issued at the first start after setup by the Issuing CA, or by the root CA
+                    when setup made no Issuing CA.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Subject Fields</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
@@ -413,9 +516,9 @@ export default function SetupUiGuide() {
                     issued at start never keeps an ML-DSA key.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
-                    The step looks only at this certificate&apos;s own key. It does not look at the root CA&apos;s
-                    algorithm and gives no warning about it. The certificate is issued by the root CA at the first
-                    start, so under an ML-DSA, SLH-DSA or Composite ML-DSA root its chain is post-quantum whatever
+                    The step looks only at this certificate&apos;s own key. The review warns about a post-quantum
+                    root or Issuing CA. The certificate is issued under the root at the first start, so under an
+                    ML-DSA, SLH-DSA or Composite ML-DSA root or Issuing CA its chain is post-quantum whatever
                     key is chosen here, and only some browsers accept it. Until it is issued the instance serves a
                     temporary self-signed certificate. For a post-quantum chain the instance also tests whether this
                     server&apos;s TLS stack can present the certificate, and for a post-quantum key it presents it once
@@ -428,6 +531,15 @@ export default function SetupUiGuide() {
                     composite CA. On Linux an instance served its console over an ML-DSA chain (see the
                     Overview); mutual TLS and certificate sign-in there are unmeasured. For a console that every
                     browser accepts, choose an RSA or ECDSA root in Step 3; a composite root can be created afterwards in the admin console.
+                </p>
+                <h3 className="text-lg font-semibold text-ink mb-2">What the server sends</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    The server sends the certificate with the intermediate CA certificates above it, never the
+                    root, so a client that trusts the root builds the chain without fetching anything. A
+                    certificate the root issued directly is sent alone, as before. With some post-quantum chains
+                    the platform&apos;s TLS stack cannot send the intermediate; the certificate is then sent
+                    alone, a client must find the Issuing CA&apos;s certificate itself, and the server log has a
+                    warning that says so.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Under PQC Only</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -447,14 +559,15 @@ export default function SetupUiGuide() {
                     <p className="text-ink text-sm">
                         <span className="font-semibold">Note:</span> Setup validates the subject and the names
                         against the Web TLS (Internal) request profile. The certificate is issued at the first
-                        start, under the Web TLS Certificate Profile and the root CA&apos;s signing profile.
+                        start, under the Web TLS Certificate Profile and the Issuing CA&apos;s signing profile, or
+                        the root CA&apos;s when setup made no Issuing CA.
                     </p>
                 </div>
             </section>
 
-            {/* Step 8: Review */}
+            {/* Step 9: Review */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 8: Review &amp; Submit</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 9: Review &amp; Submit</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Review all configuration before submitting. The review step displays a summary of every
                     setting from the previous steps. Use the Back button to return and adjust any values.
@@ -467,13 +580,26 @@ export default function SetupUiGuide() {
                     <li>Root CA key pair is generated and stored in the keystore</li>
                     <li>Root CA self-signed certificate is created</li>
                     <li>The system signing CA is created: a self-signed root of its own, which signs the instance&apos;s keystore files and is not part of the CA hierarchy</li>
-                    <li>The Web TLS certificate is issued by the root CA, at the first start after setup</li>
+                    <li>Unless the Issuing CA step was cleared, the Issuing CA&apos;s key pair is generated and the root signs its certificate. It becomes the default CA</li>
+                    <li>The Web TLS certificate is issued by the Issuing CA, or by the root without one, at the first start after setup</li>
                     <li>Administrator account is created</li>
                     <li>The first space, the system groups and the instance CA policy are initialized; with PQC Only, the instance policy is in the mode since setup began</li>
                     <li>Configuration files are written (db.yaml, config.yaml, bootstrap.yaml)</li>
                     <li>Cleartext passwords are scrubbed from browser memory</li>
                     <li>Setup is sealed and the system redirects to the Admin UI login</li>
                 </ol>
+                <p className="text-ink leading-relaxed mb-3">
+                    The review has an Issuing CA card: the name, label, issuer, key, validity and what it signs,
+                    or &ldquo;No&rdquo; with the cyan notice when the step was cleared. The success view tells you to
+                    trust the root CA certificate, by name, on the computers that will use this server, says that
+                    the Issuing CA&apos;s certificate does not need to be installed, and links to the root&apos;s
+                    certificate unless plain HTTP is off. Under the link it shows the root certificate&apos;s SHA-256
+                    fingerprint with a <strong>Copy</strong> button, in the form{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">openssl x509 -noout -fingerprint -sha256</code>{' '}
+                    prints and the console&apos;s Trusted CAs page shows: compare it with the downloaded certificate
+                    before installing it. When setup refuses a name or key of the root or the
+                    Issuing CA, the error offers <strong>Change the root CA</strong> or <strong>Change the Issuing CA</strong>.
+                </p>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
                         <span className="font-semibold">Tip:</span> The bootstrap process typically takes 10-30

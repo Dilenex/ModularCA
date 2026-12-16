@@ -279,6 +279,104 @@ public sealed class PostQuantumTlsLoopbackTests(ITestOutputHelper output)
             Assert.NotNull(seen);
     }
 
+    /// <summary>The algorithms of the root and the Issuing CA: the classical control, ML-DSA-65, a composite, and Ed25519 (classical, but not processed by every engine).</summary>
+    public static TheoryData<string> IssuingCaChains() => [ClassicalRoot, Pq.MlDsa65, CompositeLane.MlDsa65Ed25519, "Ed25519"];
+
+    /// <summary>
+    /// A P-256 server certificate issued by an intermediate ("Issuing") CA under a root in no
+    /// store, both of <paramref name="caAlgorithm"/>, presented with the context
+    /// <see cref="WebTlsCertificateFile.ServerContextFor"/> makes from the chain as the database
+    /// gives it (intermediate and root). A client on another TLS stack records what is sent: the
+    /// certificate and the intermediate when the context holds the intermediate, the certificate
+    /// alone when the platform could only present it so, and never the root. A server that can
+    /// present the certificate alone (as before intermediates were sent) can still present it.
+    /// The platform's client with the ingress's shared-CA callback, trusting the root alone,
+    /// accepts it whenever its callback is reached. What each host does is printed.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(IssuingCaChains))]
+    public async Task A_certificate_under_an_issuing_ca_is_sent_with_it_and_never_with_the_root(string caAlgorithm)
+    {
+        var tag = Guid.NewGuid().ToString("N")[..8];
+        var rootName = $"O=Example Lab,CN=Loopback Root {tag}";
+        var issuingName = $"O=Example Lab,CN=Loopback Issuing {tag}";
+        var rootKeys = ChainForge.Keys(caAlgorithm, "issuing-chain-root-" + tag);
+        var issuingKeys = ChainForge.Keys(caAlgorithm, "issuing-chain-issuing-" + tag);
+        var serverKeys = ChainForge.Keys("P-256", "leaf");
+        var rootCertificate = ChainForge.Issue(new CertSpec { Subject = rootName, IsCa = true, KeyUsage = KeyUsage.KeyCertSign | KeyUsage.CrlSign, NotAfter = DateTime.UtcNow.AddDays(3650) },
+            rootKeys.Public, rootName, rootKeys);
+        var issuingCertificate = ChainForge.Issue(new CertSpec { Subject = issuingName, IsCa = true, PathLength = 0, KeyUsage = KeyUsage.KeyCertSign | KeyUsage.CrlSign, NamedIssuerKey = rootKeys.Public },
+            issuingKeys.Public, rootName, rootKeys);
+        var leafSpec = new CertSpec { Subject = $"O=Example Lab,CN={Host}", KeyUsage = KeyUsage.DigitalSignature, Eku = [ChainForge.ServerAuth], NamedIssuerKey = issuingKeys.Public };
+        leafSpec.Sans.Add(ChainForge.Dns(Host));
+        var leaf = ChainForge.Issue(leafSpec, serverKeys.Public, issuingName, issuingKeys);
+
+        using var root = ChainForge.Net(rootCertificate);
+        using var issuing = ChainForge.Net(issuingCertificate);
+        using var guard = new WindowsCaStoreGuard([root, issuing]);
+        using var server = WithKey(leaf, serverKeys.Private);
+
+        string? aloneRefusal = null;
+        try
+        {
+            SslStreamCertificateContext.Create(server, additionalCertificates: null, offline: true);
+        }
+        catch (CryptographicException ex)
+        {
+            aloneRefusal = ex.Message.Trim();
+        }
+
+        var context = WebTlsCertificateFile.ServerContextFor(server, [issuing, root], out var failure);
+        var held = context?.IntermediateCertificates.Select(c => c.Subject).ToList() ?? [];
+        output.WriteLine($"{caAlgorithm}: the certificate alone {(aloneRefusal == null ? "can be presented" : $"cannot be presented ({aloneRefusal})")}; "
+            + $"ServerContextFor: {(context == null ? "no context" : $"a context holding [{string.Join(" | ", held)}]")}{(failure == null ? "" : $", failure: {failure}")}");
+        Assert.DoesNotContain(root.Subject, held);
+        if (aloneRefusal == null)
+            Assert.Null(failure);
+        if (failure != null)
+            Assert.Null(context);
+        var postQuantum = caAlgorithm is not (ClassicalRoot or "Ed25519");
+        if (postQuantum && failure == null)
+            Assert.NotNull(context);
+
+        var other = new BouncyCastleTls.Client([], null, ProtocolVersion.TLSv13);
+        var listenerOptions = new SslServerAuthenticationOptions { ServerCertificate = server, ServerCertificateContext = context };
+        var toAnotherStack = await ConnectAsync(listenerOptions, other);
+        output.WriteLine($"{caAlgorithm}: listener to a BouncyCastle client, TLS 1.3: {Outcome(toAnotherStack)}; the server sent "
+            + $"[{string.Join(" | ", other.ServerCertificates.Select(d => X509CertificateLoader.LoadCertificate(d).Subject))}]");
+        output.WriteLine($"{caAlgorithm}: added to the Windows CA stores: [{string.Join(", ", guard.Added())}]");
+        Assert.DoesNotContain(other.ServerCertificates, d => d.AsSpan().SequenceEqual(root.RawData));
+        if (toAnotherStack is (null, null) && context != null)
+        {
+            Assert.Equal(server.RawData, other.ServerCertificates[0]);
+            Assert.Equal(held.Count == 1 ? [server.RawData, issuing.RawData] : new[] { server.RawData }, other.ServerCertificates);
+        }
+        if (caAlgorithm == ClassicalRoot)
+        {
+            Assert.True(toAnotherStack is (null, null), Outcome(toAnotherStack));
+            Assert.Equal(new[] { server.RawData, issuing.RawData }, other.ServerCertificates);
+        }
+
+        Seen? seen = null;
+        var callback = SharedCaCallback(root);
+        var toThePlatform = await ConnectAsync(listenerOptions, new SslClientAuthenticationOptions
+        {
+            TargetHost = Host,
+            RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
+            {
+                var accepted = callback(sender, certificate, chain, errors);
+                seen = Describe(errors, chain, accepted, null);
+                return accepted;
+            },
+        });
+        output.WriteLine($"{caAlgorithm}: listener to the platform's client with the ingress's shared-CA callback over the root: {Outcome(toThePlatform)}; "
+            + (seen == null ? "the callback was not called" : $"the callback saw {seen}"));
+        if (seen != null && held.Count == 1)
+            Assert.True(seen.Accepted);
+        if (caAlgorithm == ClassicalRoot)
+            Assert.True(toThePlatform is (null, null), Outcome(toThePlatform));
+    }
+
     public static TheoryData<string, string> MlDsaServerKeys() => new()
     {
         { "ML-DSA-65", ClassicalRoot }, { "ML-DSA-65", "ML-DSA-87" }, { "ML-DSA-44", "ML-DSA-87" }, { "ML-DSA-87", "ML-DSA-87" },

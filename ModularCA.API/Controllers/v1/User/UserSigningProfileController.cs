@@ -38,8 +38,9 @@ public class UserSigningProfileController(
     /// <para>
     /// Each row names the CA the profile issues from, as submission reads it: <c>CaId</c>,
     /// <c>CaName</c> and <c>CaSpaceId</c> (the CA's space, null for an instance CA). All three
-    /// are null for a profile with no issuer. The request form builds its CA picker from them
-    /// and offers the signing profiles of the chosen CA.
+    /// are null for a profile with no issuer. <c>CaIsDefault</c> is true when that CA is the
+    /// default CA for new certificates and enabled. The request form builds its CA picker from
+    /// them, starts on the default CA, and offers the signing profiles of the chosen CA.
     /// </para>
     /// </summary>
     [HttpGet]
@@ -76,6 +77,7 @@ public class UserSigningProfileController(
             issuing[sp.Id].CaId,
             issuing[sp.Id].CaName,
             issuing[sp.Id].CaSpaceId,
+            issuing[sp.Id].CaIsDefault,
         }));
     }
 }

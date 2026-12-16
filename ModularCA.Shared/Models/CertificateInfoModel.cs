@@ -80,6 +80,14 @@ namespace ModularCA.Shared.Models
         /// <summary>Serial of the replacing certificate, when known and visible to the caller.</summary>
         public string? ReplacedBySerial { get; set; }
 
+        /// <summary>
+        /// Whether the certificate is self-signed: it names itself as issuer and its signature
+        /// verifies under its own key (<c>CertificateUtil.IsSelfSigned</c>), so a re-keyed root's
+        /// link certificates, which carry the same name as both, are not. Filled by the Trusted
+        /// CAs list (<c>GET /api/v1/user/authorities</c>) only; null elsewhere.
+        /// </summary>
+        public bool? SelfSigned { get; set; }
+
         /// <summary>How the certificate was issued (ACME, EST, SCEP, CMP, MSAE, Manual), when recorded. Detail reads only.</summary>
         public string? IssuanceChannel { get; set; }
 

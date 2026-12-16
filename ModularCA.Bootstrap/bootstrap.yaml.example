@@ -24,8 +24,9 @@ CA:
   # PQC Only for the whole instance from setup on: every CA must have a post-quantum key under
   # post-quantum CAs, and every certificate a post-quantum key. SecurityPolicy.PqcOnlySince is set
   # to the time the bootstrap begins, and the profiles setup makes list post-quantum algorithms only
-  # (ML-DSA, SLH-DSA, Composite ML-DSA), except that the Web TLS profile and the root's signing
-  # profile keep RSA and ECDSA for the console certificate. An "Encryption (ML-KEM)" certificate
+  # (ML-DSA, SLH-DSA, Composite ML-DSA), except that the Web TLS profile and the signing profile
+  # of the CA that signs the console certificate (the Issuing CA's, or the root's without one) keep
+  # RSA and ECDSA for that certificate. An "Encryption (ML-KEM)" certificate
   # profile and an "Encryption Key (ML-KEM)" request profile are added for encryption keys. SCEP is
   # not set up and MSAE starts off.
   # With it, leave Algorithm out for an ML-DSA-65 root (or name ML-DSA, SLH-DSA or a composite) and
@@ -36,6 +37,29 @@ CA:
   # console's Settings can turn the mode off later, through a ceremony unless a system
   # super-administrator does it.
   # PqcOnly: true
+
+IssuingCA:
+  # An intermediate CA under the root, path length 0, in the organization's space. It signs the
+  # console's Web TLS certificate and is the default CA for certificates and the enrollment
+  # protocols, so the root key is not used for everyday signing. The root keeps its enrollment
+  # protocol settings, switched off, and its OCSP responder. Trust the root on the computers that
+  # use this server; the Issuing CA's certificate does not need to be installed.
+  # A file without this section still gets an Issuing CA, with the values shown or described here.
+  # Create: false leaves the root as the only CA for certificates: it signs the console
+  # certificate and is the default CA.
+  Create: true
+  # Its name. Left out, it is "<CA.Subject.O> Issuing CA 1" ("ModularCA Issuing CA 1" without an O).
+  # It must differ from the root's name and give a different label: "Example CA R1 S1" under
+  # "Example CA R1" is fine. A name with a comma is refused; a comma in CA.Subject.O is fine.
+  # CN: "ModularCA Issuing CA 1"
+  # Its key. Left out, it follows the root: the same ECDSA curve or ML-DSA set, RSA of the same size
+  # up to 4096 (SCEP needs an RSA CA), ML-DSA-65 under an SLH-DSA 128 or 192 root and ML-DSA-87 under
+  # an SLH-DSA 256 root. With CA.PqcOnly it must be post-quantum.
+  # Algorithm: ECDSA
+  # KeySize: 384
+  # In years, 1 to 50. A validity longer than the root's is shortened to end with the root: with
+  # the root's 10 years above, the two end together.
+  ValidityYears: 10
 
 SigningProfile:
   Name: "default"
@@ -112,6 +136,12 @@ Acme:
 
 HttpsApi:
   CN: "ModularCA API"
+  # The rest of the console certificate's subject. All optional; Country is two letters.
+  # Organization: "Example, Inc."
+  # OrganizationalUnit: "IT"
+  # Locality: "Denver"
+  # State: "Colorado"
+  # Country: "US"
   # The bare hostname or IP address clients reach this instance by: no scheme, port or path.
   # ACME directory URLs, redirects, passkey sign-in and the CRL, OCSP and AIA URLs in issued
   # certificates are built from it, and the node will not start without one. Leave the key out

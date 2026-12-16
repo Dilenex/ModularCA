@@ -43,6 +43,12 @@ public class SigningProfileDto
     /// <summary>The space of the CA in <see cref="CaId"/>; null for an instance CA or when there is no CA.</summary>
     public Guid? CaSpaceId { get; set; }
 
+    /// <summary>
+    /// Whether the CA in <see cref="CaId"/> is the default CA for new certificates: flagged default
+    /// and enabled. False when there is no CA. Read-only: the service fills it in.
+    /// </summary>
+    public bool CaIsDefault { get; set; }
+
     public int? MaxPathLength { get; set; }
 
     /// <summary>

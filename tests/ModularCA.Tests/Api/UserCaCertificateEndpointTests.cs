@@ -155,4 +155,38 @@ public sealed class UserCaCertificateEndpointTests
 
         Assert.IsType<OkObjectResult>((await InfoAsync(Controller(db, InstanceWide()), w.OtherSpaceCaCert.SerialNumber)).Result);
     }
+
+    [Fact]
+    public async Task The_list_marks_only_a_certificate_signed_by_its_own_key_as_self_signed()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var w = Seed(db);
+        using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var rootWithKey = SelfSignedCaWithKey("CN=Portal Root", rootKey);
+        using var newKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        // A re-keyed root's link: the new key under the root's name, signed by the old key.
+        var linkRequest = new CertificateRequest("CN=Portal Root", newKey, HashAlgorithmName.SHA256);
+        linkRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        using var link = linkRequest.Create(rootWithKey, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddMonths(6), new byte[] { 9, 1 });
+        var oldRow = Entity(rootWithKey, isCa: true);
+        var linkRow = Entity(link, isCa: true);
+        db.Certificates.AddRange(oldRow, linkRow);
+        db.SaveChanges();
+
+        var controller = Controller(db, InstanceWide());
+        var ok = Assert.IsType<OkObjectResult>(await (Task<IActionResult>)controller.GetType().GetMethod("GetValidCaCertificates")!.Invoke(controller, [1, 100])!);
+        var items = Assert.IsAssignableFrom<IEnumerable<CertificateInfoModel>>(ok.Value!.GetType().GetProperty("items")!.GetValue(ok.Value)).ToList();
+
+        Assert.Equal(linkRow.Issuer, linkRow.SubjectDN);
+        Assert.True(items.Single(c => c.CertificateId == w.CaCert.CertificateId).SelfSigned);
+        Assert.True(items.Single(c => c.CertificateId == oldRow.CertificateId).SelfSigned);
+        Assert.False(items.Single(c => c.CertificateId == linkRow.CertificateId).SelfSigned);
+    }
+
+    private static X509Certificate2 SelfSignedCaWithKey(string cn, ECDsa key)
+    {
+        var req = new CertificateRequest(cn, key, HashAlgorithmName.SHA256);
+        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        return req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+    }
 }

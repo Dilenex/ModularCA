@@ -8,7 +8,6 @@ using Org.BouncyCastle.Math;
 using Org.BouncyCastle.X509;
 using Org.BouncyCastle.X509.Extension;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace ModularCA.Core.Implementations
 {
@@ -37,7 +36,7 @@ namespace ModularCA.Core.Implementations
             var notBefore = request.NotBefore;
             var notAfter = request.NotAfter;
 
-            var subjectDN = new X509Name(BuildSubject(request));
+            var subjectDN = BuildSubject(request);
             var issuerDN = subjectDN;
 
             var certGen = new X509V3CertificateGenerator();
@@ -152,18 +151,44 @@ namespace ModularCA.Core.Implementations
             => KeyAlgorithmPolicy.GenerateKeyPair(algorithm, keySize);
 
         /// <summary>
-        /// Builds an RFC 2253-ish subject DN string from the fields on <paramref name="req"/>.
+        /// Builds the subject from the fields on <paramref name="req"/> as attribute and value
+        /// lists, in the order CN, O, OU, L, ST, C, each value trimmed and taken literally: a
+        /// comma, plus sign, quote, equals sign or backslash is part of the value, never a
+        /// separator or an escape. The country is a PrintableString and every other attribute a
+        /// UTF8String, which is what parsing the joined text gave for every value that parsed.
         /// </summary>
-        private static string BuildSubject(CertificateRequestModel req)
+        internal static X509Name BuildSubject(CertificateRequestModel req)
         {
-            var sb = new StringBuilder();
-            if (!string.IsNullOrWhiteSpace(req.CommonName)) sb.Append($"CN={req.CommonName}, ");
-            if (!string.IsNullOrWhiteSpace(req.Organization)) sb.Append($"O={req.Organization}, ");
-            if (!string.IsNullOrWhiteSpace(req.OrganizationalUnit)) sb.Append($"OU={req.OrganizationalUnit}, ");
-            if (!string.IsNullOrWhiteSpace(req.Locality)) sb.Append($"L={req.Locality}, ");
-            if (!string.IsNullOrWhiteSpace(req.State)) sb.Append($"ST={req.State}, ");
-            if (!string.IsNullOrWhiteSpace(req.Country)) sb.Append($"C={req.Country}, ");
-            return sb.ToString().TrimEnd(',', ' ');
+            var oids = new List<DerObjectIdentifier>();
+            var values = new List<string>();
+            void Add(DerObjectIdentifier oid, string? value)
+            {
+                if (string.IsNullOrWhiteSpace(value)) return;
+                oids.Add(oid);
+                values.Add(value.Trim());
+            }
+            Add(X509Name.CN, req.CommonName);
+            Add(X509Name.O, req.Organization);
+            Add(X509Name.OU, req.OrganizationalUnit);
+            Add(X509Name.L, req.Locality);
+            Add(X509Name.ST, req.State);
+            Add(X509Name.C, req.Country);
+            return new X509Name(oids, values, LiteralEntryConverter.Instance);
+        }
+
+        /// <summary>
+        /// Encodes a subject value as given: no leading <c>#</c> is read as hex and no leading
+        /// backslash is dropped, as BouncyCastle's default converter does. The country is a
+        /// PrintableString, as the default converter makes it; every other attribute used here a
+        /// UTF8String.
+        /// </summary>
+        private sealed class LiteralEntryConverter : X509NameEntryConverter
+        {
+            public static readonly LiteralEntryConverter Instance = new();
+
+            /// <summary>The value of <paramref name="oid"/> as its ASN.1 string type.</summary>
+            public override Asn1Object GetConvertedValue(DerObjectIdentifier oid, string value)
+                => oid.Equals(X509Name.C) ? new DerPrintableString(value) : new DerUtf8String(value);
         }
 
 

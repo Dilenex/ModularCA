@@ -48,6 +48,9 @@ public class AcmeClientMatrixFixtureTests
         BootstrapServiceUrlBuilder.EnsurePublicDomainUsable(config.HttpsApi.PublicDomain);
         BootstrapCertCreator.EnsureWebTlsSansSupported(config.HttpsApi.SANs);
         BootstrapCertCreator.EnsureRootLabelUsable(config.CA.Subject.CN!);
+        // The clients use the root's own ACME directory, so the install opts out of the Issuing CA.
+        Assert.False(config.IssuingCA.Create);
+        Assert.Null(BootstrapIssuingCa.PlanFrom(config));
 
         var publicName = BootstrapServiceUrlBuilder.ResolvePublicDomain(config.HttpsApi.PublicDomain, config.HttpsApi.SANs);
         var label = BootstrapCertCreator.LabelFor(config.CA.Subject.CN!);

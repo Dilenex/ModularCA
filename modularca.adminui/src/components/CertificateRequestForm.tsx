@@ -17,7 +17,7 @@ import { defaultKeyFamilyOf } from '@shared/keyFamily';
 import { PQC_ONLY_Q1 } from '../pages/pqcOnly';
 import { compositeDescription } from '@shared/compositeMlDsa';
 import { designatedCertProfileIds, offeredCertProfiles, settleCertProfile } from '../pages/requestCertProfiles';
-import { casInScope, certProfilesOf, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf } from '../pages/requestCaPicker';
+import { casInScope, certProfilesOf, defaultRequestCaId, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf } from '../pages/requestCaPicker';
 import { useScope } from '../context/ScopeContext';
 import { certificateGroup, issuerGroup, keysGroup, namesGroup, type ConstraintGroup } from '../pages/profileConstraints';
 import { ConstraintPanel } from './ConstraintPanel';
@@ -43,9 +43,11 @@ import { SAN_TYPES as SAN_TYPE_DEFS } from '@shared/generalNames';
  *
  * The issuing CA comes first, because it decides which profiles go together: a request profile
  * bound to one CA is refused with another CA's signing profile, and a certificate profile only
- * fits a CA of its own scope. The picker opens empty, with the profile pickers disabled, unless
- * one CA is offered: the caller can use only one (a badge can leave one), or the console's
- * scope names one. Under a space scope it offers that space's CAs. The CAs are read off the
+ * fits a CA of its own scope. With one CA offered (the caller can use only one, a badge can leave
+ * one, or the console's scope names one) that CA is the choice. With several it starts on the
+ * default CA when that CA is offered, and opens empty, with the profile pickers disabled,
+ * otherwise; once the requester uses the picker, their choice stands. Under a space scope it
+ * offers that space's CAs. The CAs are read off the
  * signing profile rows, so a signing profile with no issuer never reaches the form. Choosing a
  * CA empties the three profile pickers and puts the CA's default signing profile in; the
  * filtering is in `pages/requestCaPicker.ts`.
@@ -442,6 +444,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
 
     // Issuance options
     const [selectedCa, setSelectedCa] = useState('');
+    // True once the requester has used the CA picker; from then on the default CA is not applied.
+    const [caPicked, setCaPicked] = useState(false);
     const [signingProfiles, setSigningProfiles] = useState<any[]>([]);
     // False until the signing profile list has answered, so "no CA" is not said while loading.
     const [signingProfilesLoaded, setSigningProfilesLoaded] = useState(false);
@@ -508,6 +512,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     // console's scope narrows them. One offered CA is shown as text and is the choice.
     const usableCas = useMemo(() => requestCas(signingProfiles, canUseCa), [signingProfiles, canUseCa]);
     const offeredCas = useMemo(() => casInScope(usableCas, scope), [usableCas, scope]);
+    const defaultCaId = useMemo(() => defaultRequestCaId(signingProfiles), [signingProfiles]);
     const chosenCa = offeredCas.find(c => c.id === selectedCa) ?? null;
     const caSigningProfiles = signingProfilesOf(signingProfiles, chosenCa?.id ?? '');
     const caRequestProfiles = requestProfilesOf(requestProfiles, chosenCa?.id ?? '');
@@ -687,13 +692,19 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         setKeyChoice(null);
     };
 
-    // The picker follows the lists and the scope switcher: the only offered CA is chosen, and
-    // a choice the scope no longer offers is dropped.
+    const pickCa = (caId: string) => {
+        setCaPicked(true);
+        chooseCa(caId);
+    };
+
+    // The picker follows the lists and the scope switcher: the only offered CA is chosen, the
+    // default CA is the start until the requester picks, and a choice the scope no longer offers
+    // is dropped.
     const offeredCaKey = offeredCas.map(c => c.id).join(',');
     useEffect(() => {
-        const settled = settleCa(selectedCa, offeredCas);
+        const settled = settleCa(selectedCa, offeredCas, caPicked ? '' : defaultCaId);
         if (settled !== selectedCa) chooseCa(settled);
-    }, [offeredCaKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [offeredCaKey, defaultCaId]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // What the chosen profiles impose, a group to a profile, for the panel beside the pickers.
     const constraintGroups: ConstraintGroup[] = [];
@@ -1106,19 +1117,21 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                     <select
                                         id="request-ca"
                                         value={selectedCa}
-                                        onChange={(e) => chooseCa(e.target.value)}
+                                        onChange={(e) => pickCa(e.target.value)}
                                         disabled={offeredCas.length === 0}
                                         className={inputClass}
                                     >
                                         <option value="">Choose a certificate authority…</option>
                                         {offeredCas.map((ca) => (
-                                            <option key={ca.id} value={ca.id}>{ca.name}</option>
+                                            <option key={ca.id} value={ca.id}>{ca.name}{ca.id === defaultCaId ? ' (default)' : ''}</option>
                                         ))}
                                     </select>
                                     {offeredCas.length > 1 && (
                                         <FieldHint className="mt-1">
                                             {chosenCa
-                                                ? 'Changing the CA clears the profiles chosen below.'
+                                                ? (!caPicked && chosenCa.id === defaultCaId
+                                                    ? 'Starts on the default CA. Changing the CA clears the profiles chosen below.'
+                                                    : 'Changing the CA clears the profiles chosen below.')
                                                 : 'Choose the CA that will issue the certificate. The profiles below are the ones that go with it.'}
                                         </FieldHint>
                                     )}
@@ -1667,6 +1680,9 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                 </button>
                 {submitBlocker && !loading && (
                     <p className="text-xs text-ink-muted">{submitBlocker}</p>
+                )}
+                {!submitBlocker && !loading && chosenCa && (
+                    <p className="text-xs text-ink-muted">Requested from <span className="font-medium text-ink">{chosenCa.name}</span>.</p>
                 )}
             </div>
 

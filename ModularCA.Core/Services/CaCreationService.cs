@@ -154,7 +154,7 @@ public class CaCreationService(
     /// issuers) that <paramref name="resolved"/> holds to a CA certificate being built; an
     /// extension with no URL is left out. Shared with the renewal of a CA certificate.
     /// </summary>
-    internal static void AddCdpAndAiaFromResolved(X509V3CertificateGenerator certGen, ResolvedCaServiceUrls resolved)
+    public static void AddCdpAndAiaFromResolved(X509V3CertificateGenerator certGen, ResolvedCaServiceUrls resolved)
     {
         var cdpUrls = resolved.CdpUrls.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var ocspUrls = resolved.OcspUrls.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -543,7 +543,7 @@ public class CaCreationService(
             parentSigningProfile.MaxPathLength = 0; // pathLenConstraint=0 for intermediates
 
             // Build subject DN
-            var subjectDnStr = BuildSubjectDN(subjectCN, subjectO, subjectOU, subjectL, subjectST, subjectC).ToString();
+            var subjectDnStr = BuildSubjectDnText(subjectCN, subjectO, subjectOU, subjectL, subjectST, subjectC);
 
             // Generate the CSR over the pending key, signed through the signer, and issue it
             // through the standard pipeline: the parent is a registered CA whose key the signer
@@ -1530,11 +1530,14 @@ public class CaCreationService(
     /// <summary>
     /// Applies <see cref="CaLabelRules"/> to a new CA named <paramref name="name"/> with
     /// <paramref name="label"/> (derived from the name when null): <see cref="ArgumentException"/>
-    /// for an invalid or reserved label, <see cref="ResourceConflictException"/> for a label or name
-    /// another CA has. Ceremony initiation calls it so a bad name is refused before anyone approves.
+    /// for an invalid or reserved label or a name with a comma, which code that reads a subject as
+    /// text takes to end there (setup refuses one too), <see cref="ResourceConflictException"/> for
+    /// a label or name another CA has. Ceremony initiation calls it so a bad name is refused before anyone approves.
     /// </summary>
     public async Task EnsureNamingAsync(string name, string? label)
     {
+        if (name.Contains(','))
+            throw new ArgumentException($"A CA's name may not hold a comma: '{name.Trim()}'. Leave the comma out; a comma in the organization is fine.");
         var caLabel = label ?? ToSafeLabel(name);
         CaLabelRules.Validate(caLabel);
         await CaLabelRules.EnsureUniqueAsync(db, caLabel, name);
@@ -1948,7 +1951,7 @@ public class CaCreationService(
     /// <paramref name="certType"/>. A CA name too long for the two to fit in 64 characters is cut
     /// to what fits, so a CA with a long name still gets its helper certificates.
     /// </summary>
-    internal static string InfrastructureCommonName(string caCommonName, string certType)
+    public static string InfrastructureCommonName(string caCommonName, string certType)
     {
         var room = CommonNameLimit - certType.Length - 1;
         if (caCommonName.Length <= room)
@@ -2115,15 +2118,29 @@ public class CaCreationService(
         _ => throw new InvalidOperationException("Unknown ML-DSA parameter set."),
     };
 
-    private static X509Name BuildSubjectDN(string cn, string? o, string? ou, string? l, string? st, string? c)
+    /// <summary>
+    /// The subject of a CA created here, parsed from <see cref="BuildSubjectDnText"/> as the CSR
+    /// service parses an intermediate's, so a root and an intermediate given the same fields get
+    /// the same subject.
+    /// </summary>
+    internal static X509Name BuildSubjectDN(string cn, string? o, string? ou, string? l, string? st, string? c)
+        => new(BuildSubjectDnText(cn, o, ou, l, st, c));
+
+    /// <summary>
+    /// The subject of a CA created here as text: CN, then O, OU, L, ST and C when given, each
+    /// value trimmed and escaped (<see cref="SubjectDnText"/>), so a value with <c>,</c>, <c>+</c>,
+    /// <c>"</c>, <c>\</c> or a leading <c>#</c> reaches the certificate as given. Values with no
+    /// such character are written as before, and give the same certificate.
+    /// </summary>
+    internal static string BuildSubjectDnText(string cn, string? o, string? ou, string? l, string? st, string? c)
     {
-        var parts = new List<string> { $"CN={cn}" };
-        if (!string.IsNullOrWhiteSpace(o)) parts.Add($"O={o}");
-        if (!string.IsNullOrWhiteSpace(ou)) parts.Add($"OU={ou}");
-        if (!string.IsNullOrWhiteSpace(l)) parts.Add($"L={l}");
-        if (!string.IsNullOrWhiteSpace(st)) parts.Add($"ST={st}");
-        if (!string.IsNullOrWhiteSpace(c)) parts.Add($"C={c}");
-        return new X509Name(string.Join(",", parts));
+        var parts = new List<(string Type, string Value)> { ("CN", (cn ?? string.Empty).Trim()) };
+        if (!string.IsNullOrWhiteSpace(o)) parts.Add(("O", o.Trim()));
+        if (!string.IsNullOrWhiteSpace(ou)) parts.Add(("OU", ou.Trim()));
+        if (!string.IsNullOrWhiteSpace(l)) parts.Add(("L", l.Trim()));
+        if (!string.IsNullOrWhiteSpace(st)) parts.Add(("ST", st.Trim()));
+        if (!string.IsNullOrWhiteSpace(c)) parts.Add(("C", c.Trim()));
+        return SubjectDnText.Write([.. parts]);
     }
 
 }

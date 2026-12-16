@@ -243,7 +243,7 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
 
         var (settled, supplied) = Settle(profile, fields);
         if (!string.IsNullOrEmpty(commonName) && !settled.Any(f => Canonical(f.Key) == "CN"))
-            supplied["CN"] = commonName;
+            supplied["CN"] = SubjectDnText.AsConverterInput(commonName);
         return supplied.Count == 0 ? null : JsonSerializer.Serialize(supplied);
     }
 

@@ -26,11 +26,23 @@ function statusBadgeType(s: string): 'active' | 'disabled' | 'pending' {
     return 'pending';
 }
 
-function caType(cert: any): string {
-    // A self-signed cert (issuer == subject) is a root CA; otherwise intermediate
-    if (cert.issuer && cert.subjectDN && cert.issuer === cert.subjectDN) return 'Root';
+/**
+ * Root only when the server found the certificate self-signed (`selfSigned`: signed by its own
+ * key). A re-keyed root's link certificates carry the root's name as both issuer and subject but
+ * are signed by its other key, so the names alone would offer them for installation as roots.
+ */
+function caType(cert: Pick<CaCertificate, 'selfSigned' | 'issuer' | 'subjectDN'>): 'Root' | 'Link' | 'Intermediate' {
+    if (cert.selfSigned === true) return 'Root';
+    if (cert.issuer && cert.subjectDN && cert.issuer === cert.subjectDN) return 'Link';
     return 'Intermediate';
 }
+
+/** What the details say about installing a CA certificate of each type. */
+const TYPE_ADVICE: Record<ReturnType<typeof caType>, string> = {
+    Root: 'A root CA: install and trust this certificate on the devices that will use certificates from it.',
+    Intermediate: 'An intermediate CA: clients use it to build chains up to the root and need not install it. A server using a certificate from this CA must send this certificate with its own.',
+    Link: "A link certificate of a re-keyed root: it lets clients that trust only one of the root's keys build chains. Do not install it as a root.",
+};
 
 function parseCn(dn: string): string {
     const match = dn?.match(/CN=([^,]+)/);
@@ -74,6 +86,8 @@ interface CaCertificate {
     isCA: boolean;
     revoked: boolean;
     thumbprints?: string | null;
+    /** Whether the certificate is signed by its own key, as the server checked it. */
+    selfSigned?: boolean | null;
 }
 
 const CaInformation: React.FC = () => {
@@ -218,6 +232,9 @@ const CaInformation: React.FC = () => {
                     )}
                     <p className="text-[11px] text-ink-muted">Compare this with the value your administrator published through another channel before trusting the download. Run <code className="font-mono">openssl x509 -noout -fingerprint -sha256 -in file.pem</code> on the file to check it matches.</p>
                 </div>
+                <p className="text-xs text-ink-muted">
+                    {TYPE_ADVICE[type]}
+                </p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                     <DetailField label="Subject" value={cert.subjectDN} />
                     <DetailField label="Issuer" value={cert.issuer} />
@@ -261,7 +278,10 @@ const CaInformation: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Trusted CAs</h1>
+            <div>
+                <h1 className="text-xl font-semibold text-ink">Trusted CAs</h1>
+                <p className="text-sm text-ink-muted mt-1">Install and trust the root CA certificate on your devices. Intermediate CA certificates, where listed, are for building chains: clients need not install them, but a server using a certificate from one must send it with its own.</p>
+            </div>
 
             {/* A plain wrapper for the crash course to point at; the table inside is laid out as before. */}
             <div data-tour="trusted-cas-table">

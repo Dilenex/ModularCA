@@ -10,6 +10,10 @@ CA:
   KeySize: 384
   ValidityYears: 10
 
+# The root issues directly here: the clients use its ACME directory, /acme/ci-root/directory.
+IssuingCA:
+  Create: false
+
 SigningProfile:
   Name: "default"
   IsCa: true

@@ -1,29 +1,45 @@
 using System.IO.Compression;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using ModularCA.Core.Helpers;
 using ModularCA.Core.Services.Hostnames;
 using ModularCA.Core.Services.Msae.Kerberos;
 using ModularCA.Database;
+using ModularCA.Shared.Entities;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Utils;
 
 namespace ModularCA.Core.Services.Msae;
 
 /// <summary>
 /// Builds the zip a customer's domain administrator needs to point a forest at one CA: the
-/// service-account script, the Group Policy push, the space root, a client self-check, and a
-/// readme with the two rules that are not obvious.
+/// service-account script, the Group Policy push, the root at the top of the CA's chain, a client
+/// self-check, and a readme with the two rules that are not obvious.
 /// </summary>
 /// <remarks>
 /// Everything in the kit derives from the binding and the CA; nothing needs a round trip to a
 /// client. The policy id Windows records for a policy server is the CA's own id, and the friendly
 /// name is the one the policy service advertises, so the Group Policy entry the script writes is
 /// exactly what a hand registration would have produced. No secret is in the kit: the account
-/// password, when ModularCA generated one, was shown once at import and is not stored.
+/// password, when ModularCA generated one, was shown once at import and is not stored. The root
+/// file is the self-signed certificate the CA's chain ends in, never the CA's own certificate
+/// when that is an intermediate (<see cref="TrustAnchorAsync"/>).
 /// </remarks>
 public sealed class MsaeSetupKitService(ModularCADbContext db, SystemConfig config, IPublicNameResolver names)
 {
     /// <summary>One file in the kit.</summary>
     public sealed record KitFile(string Name, string Content);
+
+    /// <summary>
+    /// What the kit says about the root members must trust: the root's file name, PEM, subject and
+    /// SHA-256 fingerprint, and whether it is the CA's own certificate, when its chain was
+    /// verified; else <paramref name="Problem"/>, why no root file is in the kit.
+    /// </summary>
+    private sealed record TrustAnchor(string? FileName, string? Pem, string? RootName, string? Fingerprint, bool IsCaItself, string? Problem)
+    {
+        /// <summary>No root file, for the reason <paramref name="problem"/> gives.</summary>
+        public static TrustAnchor Missing(string problem) => new(null, null, null, null, false, problem);
+    }
 
     /// <summary>The kit for <paramref name="realmId"/> against <paramref name="caId"/>, or null when either is missing or they belong to different spaces.</summary>
     public async Task<byte[]?> BuildAsync(Guid caId, Guid realmId, CancellationToken cancellation = default)
@@ -63,19 +79,99 @@ public sealed class MsaeSetupKitService(ModularCADbContext db, SystemConfig conf
         var friendlyName = $"{ca.Name} (ModularCA)";
         var spaceName = ca.Space?.Name ?? "space";
 
+        var anchor = await TrustAnchorAsync(ca, label, cancellation);
         var files = new List<KitFile>
         {
-            new("README.md", Readme(label, realm.Realm, realm.DnsDomain, cepUrl, policyId, host)),
+            new("README.md", Readme(label, realm.Realm, realm.DnsDomain, cepUrl, policyId, host, TrustStep(ca, anchor))),
             new("1-ad-service-account.ps1", KerberosRealmService.SetupScript(realm, spaceName, cepUrl, null, null)),
             new("2-gpo-policy-server.ps1", GpoScript(cepUrl, policyId, friendlyName, realm.DnsDomain)),
             new("3-client-check.ps1", ClientCheck(baseUrl, label, ca.Name, host)),
         };
-        if (!string.IsNullOrWhiteSpace(ca.Certificate?.Pem))
-            files.Add(new($"{label}-root.cer", ca.Certificate.Pem.Trim() + "\n"));
+        if (anchor.FileName != null && anchor.Pem != null)
+            files.Add(new(anchor.FileName, anchor.Pem));
         return files;
     }
 
-    private static string Readme(string label, string realm, string dnsDomain, string cepUrl, string policyId, string host) => $"""
+    /// <summary>
+    /// The root members must trust for <paramref name="ca"/>: its own certificate when that is
+    /// self-signed, else the certificate its chain ends in, found by following the issuer links
+    /// (<see cref="IssuerChainResolver.ResolveIssuerPathAsync"/>). Every link must be signed by the
+    /// next and the top must be self-signed; otherwise no root is returned and
+    /// <see cref="TrustAnchor.Problem"/> says why, so an intermediate is never shipped as a root.
+    /// The file is named after the root's CA label, <paramref name="label"/> for a root CA, or
+    /// after the root's common name when no CA of this instance owns it.
+    /// </summary>
+    private async Task<TrustAnchor> TrustAnchorAsync(CertificateAuthorityEntity ca, string label, CancellationToken cancellation)
+    {
+        if (ca.Certificate == null || string.IsNullOrWhiteSpace(ca.Certificate.Pem))
+            return TrustAnchor.Missing($"{ca.Name} has no certificate stored on this server");
+
+        var rows = new List<CertificateEntity> { ca.Certificate };
+        rows.AddRange(await IssuerChainResolver.ResolveIssuerPathAsync(db, ca.Certificate));
+        var certificates = new List<Org.BouncyCastle.X509.X509Certificate>();
+        foreach (var row in rows)
+        {
+            try { certificates.Add(CertificateUtil.ParseFromPem(row.Pem)); }
+            catch { return TrustAnchor.Missing($"the stored certificate {row.SubjectDN} cannot be read"); }
+        }
+        for (var i = 0; i < certificates.Count - 1; i++)
+        {
+            if (!CertificateUtil.IsSignedBy(certificates[i], certificates[i + 1]))
+                return TrustAnchor.Missing($"the certificate stored as the issuer of {rows[i].SubjectDN} did not sign it");
+        }
+        var top = certificates[^1];
+        if (!CertificateUtil.IsSelfSigned(top))
+            return TrustAnchor.Missing($"the certificate that issued {rows[^1].SubjectDN} ({rows[^1].Issuer}) is not stored on this server");
+
+        var rootRow = rows[^1];
+        string? rootLabel = rows.Count == 1 ? label : null;
+        if (rootLabel == null && IssuerChainResolver.OwnerOf(db, rootRow.CertificateId) is { } owner)
+            rootLabel = await db.CertificateAuthorities.AsNoTracking()
+                .Where(c => c.Id == owner.CaId).Select(c => c.Label).FirstOrDefaultAsync(cancellation);
+        var stem = !string.IsNullOrWhiteSpace(rootLabel) ? rootLabel : FileStem(top);
+        return new($"{stem}-root.cer", rootRow.Pem.Trim() + "\n", rootRow.SubjectDN, CertificateUtil.Sha256Fingerprint(top), rows.Count == 1, null);
+    }
+
+    /// <summary>A file name stem from the root's common name, for a root no CA of this instance owns.</summary>
+    private static string FileStem(Org.BouncyCastle.X509.X509Certificate root)
+    {
+        var cn = root.SubjectDN.GetValueList(Org.BouncyCastle.Asn1.X509.X509Name.CN).OfType<string>().FirstOrDefault() ?? "";
+        var stem = new string(cn.Select(ch => char.IsAsciiLetterOrDigit(ch) || ch is '.' or '_' ? char.ToLowerInvariant(ch) : '-').ToArray());
+        stem = string.Join('-', stem.Split('-', StringSplitOptions.RemoveEmptyEntries));
+        return stem.Length == 0 ? "ca" : stem;
+    }
+
+    /// <summary>The readme's third step: which root members must trust, or why the kit carries none and what to do.</summary>
+    private static string TrustStep(CertificateAuthorityEntity ca, TrustAnchor anchor)
+    {
+        if (anchor.FileName == null)
+        {
+            var missing = $"""
+                3. No root certificate is in this kit: {anchor.Problem}. Members must trust the root
+                   CA at the top of {ca.Name}'s chain. Have the CA's administrator store that root's
+                   certificate on this server and download the kit again, or publish the root you
+                   already hold through the same GPO (Public Key Policies, Trusted Root Certification
+                   Authorities).
+                """;
+            return string.IsNullOrWhiteSpace(ca.Certificate?.Pem) ? missing
+                : missing + $" Do not publish {ca.Name}'s own certificate there in its place: it is not a root.";
+        }
+        var step = $"""
+            3. `{anchor.FileName}` is the root CA certificate ({anchor.RootName}) and must be trusted by
+               every member. Either publish it through the same GPO (Public Key Policies, Trusted Root
+               Certification Authorities) or import it by hand. Before you do, compare its SHA-256
+               fingerprint with the one the CA's administrator gave you: {anchor.Fingerprint}
+            """;
+        if (anchor.IsCaItself)
+            return step;
+        return step + "\n\n" + $"""
+               {ca.Name} is an intermediate CA under that root. Its certificate need not be installed:
+               every enrollment answer carries the chain, and Windows files the intermediate under
+               Intermediate Certification Authorities itself.
+            """;
+    }
+
+    private static string Readme(string label, string realm, string dnsDomain, string cepUrl, string policyId, string host, string trustStep) => $"""
         # Windows autoenrollment from {label}, forest {realm}
 
         Run these in order. Each script says what it needs at the top.
@@ -87,8 +183,7 @@ public sealed class MsaeSetupKitService(ModularCADbContext db, SystemConfig conf
         2. `2-gpo-policy-server.ps1` as a domain administrator with the Group Policy tools. Writes the
            policy server and autoenrollment settings into a Group Policy object (the Default Domain
            Policy unless you pass -GpoName). Members pick it up at their next refresh.
-        3. `{label}-root.cer` must be trusted by every member. Either publish it through the same GPO
-           (Public Key Policies, Trusted Root Certification Authorities) or import it by hand.
+        {trustStep}
         4. `3-client-check.ps1` on one member, run as SYSTEM (for machine certificates) after a policy
            refresh. It shows what the CA thinks of the machine's ticket and pulses autoenrollment.
 

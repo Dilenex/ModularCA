@@ -2,7 +2,9 @@ using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModularCA.Core.Services;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
+using ModularCA.Tests.PostQuantum;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Operators;
@@ -60,8 +62,34 @@ public sealed class WebTlsCertificateFileTests : IDisposable
         return new Issued(generator.Generate(new Asn1SignatureFactory(signature, signingKeys.Private)), keys);
     }
 
-    private static readonly Issued Root = Make("File Test Root", null, ca: true);
-    private static readonly Issued Intermediate = Make("File Test Issuing", Root, ca: true);
+    // Unique per run: a context made for a certificate under an intermediate puts the
+    // intermediate in a Windows CA store, and a name seen before could match a leftover there.
+    private static readonly string RunTag = Guid.NewGuid().ToString("N")[..8];
+    private static readonly Issued Root = Make($"File Test Root {RunTag}", null, ca: true);
+    private static readonly Issued Intermediate = Make($"File Test Issuing {RunTag}", Root, ca: true);
+
+    /// <summary>Removes from the Windows CA stores what a test's context put there for <see cref="Root"/> and <see cref="Intermediate"/>.</summary>
+    private static WindowsCaStoreGuard StoreGuard(params Issued[] more)
+    {
+        var own = new[] { Root, Intermediate }.Concat(more).Select(i => X509CertificateLoader.LoadCertificate(i.Certificate.GetEncoded())).ToList();
+        try
+        {
+            return new WindowsCaStoreGuard(own);
+        }
+        finally
+        {
+            own.ForEach(c => c.Dispose());
+        }
+    }
+
+    /// <summary>The certificate of <paramref name="issued"/>, without its key, as the platform loads it.</summary>
+    private static X509Certificate2 Net(Issued issued) => X509CertificateLoader.LoadCertificate(issued.Certificate.GetEncoded());
+
+    /// <summary>The certificates' encodings in hex, sorted: what a PKCS#12 file holds, in no particular order.</summary>
+    private static IEnumerable<string> Hex(params BcCertificate[] certificates) => certificates.Select(c => Convert.ToHexString(c.GetEncoded())).Order();
+
+    /// <summary>The thumbprints of <paramref name="certificates"/>, in their order.</summary>
+    private static List<string> Thumbprints(IEnumerable<X509Certificate2> certificates) => certificates.Select(c => c.Thumbprint).ToList();
 
     private static WebTlsCertificateReplacement Prepared(string password, Issued? issuer = null, string algorithm = "ECDSA", int size = 256)
     {
@@ -107,12 +135,104 @@ public sealed class WebTlsCertificateFileTests : IDisposable
     public void A_certificate_issued_by_an_intermediate_is_checked_against_the_root_above_it()
     {
         var leaf = Make("console.test", Intermediate, ca: false);
+        using var guard = StoreGuard();
 
         var replacement = WebTlsCertificateFile.Prepare(leaf.Certificate, leaf.Keys.Private, [Intermediate.Certificate, Root.Certificate], "pw");
 
         Assert.True(replacement.Certificate.HasPrivateKey);
         // The file carries the certificate and its issuing CA, as it always did.
         Assert.Equal(2, X509CertificateLoader.LoadPkcs12Collection(replacement.Pfx, "pw", X509KeyStorageFlags.EphemeralKeySet).Count);
+    }
+
+    // ── What is presented: the intermediates, never the root ────────────────────────────────
+
+    /// <summary>A certificate a root issued: the file holds it and the root, as it always did, and it gets no context of its own.</summary>
+    [Fact]
+    public void Under_a_root_the_file_holds_the_root_and_the_certificate_is_presented_as_before()
+    {
+        var leaf = Make("console.test", Root, ca: false);
+
+        var replacement = WebTlsCertificateFile.Prepare(leaf.Certificate, leaf.Keys.Private, [Root.Certificate], "pw");
+
+        var entries = X509CertificateLoader.LoadPkcs12Collection(replacement.Pfx, "pw", X509KeyStorageFlags.EphemeralKeySet);
+        Assert.Equal(Hex(leaf.Certificate, Root.Certificate), entries.Select(c => Convert.ToHexString(c.RawData)).Order());
+        Assert.Null(replacement.ServerContext);
+    }
+
+    /// <summary>A certificate an intermediate issued: the file and the context hold the intermediate, and neither holds the root.</summary>
+    [Fact]
+    public void Under_an_intermediate_the_file_and_the_context_hold_the_intermediate_and_not_the_root()
+    {
+        var leaf = Make("console.test", Intermediate, ca: false);
+        using var guard = StoreGuard();
+
+        var replacement = WebTlsCertificateFile.Prepare(leaf.Certificate, leaf.Keys.Private, [Intermediate.Certificate, Root.Certificate], "pw");
+
+        var entries = X509CertificateLoader.LoadPkcs12Collection(replacement.Pfx, "pw", X509KeyStorageFlags.EphemeralKeySet);
+        Assert.Equal(Hex(leaf.Certificate, Intermediate.Certificate), entries.Select(c => Convert.ToHexString(c.RawData)).Order());
+        Assert.NotNull(replacement.ServerContext);
+        Assert.Equal(Intermediate.Certificate.GetEncoded(), Assert.Single(replacement.ServerContext.IntermediateCertificates).RawData);
+    }
+
+    /// <summary>Under two intermediates the file holds both, the lower first, and no root; with no issuer, the certificate alone.</summary>
+    [Fact]
+    public void The_file_holds_every_intermediate_of_a_longer_chain_and_no_root()
+    {
+        var lower = Make($"File Test Lower Issuing {RunTag}", Intermediate, ca: true);
+        var leaf = Make("console.test", lower, ca: false);
+
+        var entries = WebTlsCertificateFile.FileEntries(leaf.Certificate, [lower.Certificate, Intermediate.Certificate, Root.Certificate]);
+
+        Assert.Equal(new[] { leaf.Certificate, lower.Certificate, Intermediate.Certificate }, entries);
+        Assert.Equal(new[] { leaf.Certificate }, WebTlsCertificateFile.FileEntries(leaf.Certificate, []));
+    }
+
+    /// <summary>The issuer objects are disposed right after the call, as callers do; the context still holds the intermediate and presents it.</summary>
+    [Fact]
+    public void The_context_keeps_none_of_the_issuer_objects_it_was_given()
+    {
+        var leaf = Make("console.test", Intermediate, ca: false);
+        using var guard = StoreGuard();
+        using var server = X509CertificateLoader.LoadPkcs12(
+            Pkcs12Codec.Write("api-tls", leaf.Keys.Private, [leaf.Certificate], "pw"), "pw");
+        var issuers = new[] { Net(Intermediate), Net(Root) };
+
+        var context = WebTlsCertificateFile.ServerContextFor(server, issuers, out var failure);
+        foreach (var issuer in issuers)
+            issuer.Dispose();
+
+        Assert.Null(failure);
+        Assert.NotNull(context);
+        Assert.Equal(Intermediate.Certificate.GetEncoded(), Assert.Single(context.IntermediateCertificates).RawData);
+        Assert.Null(WebTlsCertificateFile.LoopbackHandshakeFailure(context));
+    }
+
+    /// <summary>
+    /// The start loads the file <see cref="WebTlsCertificateFile.Prepare"/> wrote and gets the same
+    /// context the replacement went into service with: the intermediate under an intermediate, and
+    /// no context under a root.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_file_written_by_prepare_gives_the_same_context_at_start(bool underIntermediate)
+    {
+        var issuer = underIntermediate ? Intermediate : Root;
+        var leaf = Make("console.test", issuer, ca: false);
+        using var guard = StoreGuard();
+        var replacement = WebTlsCertificateFile.Prepare(leaf.Certificate, leaf.Keys.Private,
+            underIntermediate ? [Intermediate.Certificate, Root.Certificate] : [Root.Certificate], "pw");
+        File.WriteAllBytes(PfxPath, replacement.Pfx);
+
+        // As the start loads it (StartModularCA).
+        using var loaded = X509CertificateLoader.LoadPkcs12FromFile(PfxPath, "pw", X509KeyStorageFlags.EphemeralKeySet);
+        var atStart = WebTlsCertificateFile.ServerContextForFile(loaded, PfxPath, "pw", out var failure);
+
+        Assert.Null(failure);
+        Assert.Equal(replacement.ServerContext == null, atStart == null);
+        if (atStart != null)
+            Assert.Equal(Thumbprints(replacement.ServerContext!.IntermediateCertificates), Thumbprints(atStart.IntermediateCertificates));
+        Assert.Equal(underIntermediate, atStart != null);
     }
 
     [Fact]
@@ -190,6 +310,32 @@ public sealed class WebTlsCertificateFileTests : IDisposable
         {
             Assert.Contains("nothing was written", refused.Message, StringComparison.OrdinalIgnoreCase);
             Assert.True(refused.Message.Contains("cannot present it", StringComparison.Ordinal)
+                || refused.Message.Contains("do not load on this server", StringComparison.Ordinal), refused.Message);
+        }
+        Assert.Empty(Files());
+    }
+
+    /// <summary>
+    /// An ML-DSA console certificate under an intermediate: where the test handshake fails with
+    /// the intermediate, it is tried with the certificate alone, as before intermediates were
+    /// sent, and refused only when that fails too (on the Windows host this was written on, both
+    /// failed and the refusal is the one an ML-DSA certificate under a root gets).
+    /// </summary>
+    [Fact]
+    public void An_ml_dsa_certificate_under_an_intermediate_is_refused_only_as_it_would_be_without_one()
+    {
+        var leaf = Make("console.test", Intermediate, ca: false, "ML-DSA-65", 0);
+        using var guard = StoreGuard();
+
+        try
+        {
+            var prepared = WebTlsCertificateFile.Prepare(leaf.Certificate, leaf.Keys.Private, [Intermediate.Certificate, Root.Certificate], "pw");
+            Assert.NotNull(prepared.ServerContext);
+            Assert.DoesNotContain(prepared.ServerContext.IntermediateCertificates, c => c.RawData.AsSpan().SequenceEqual(Root.Certificate.GetEncoded()));
+        }
+        catch (WebTlsCertificateFileException refused)
+        {
+            Assert.True(refused.Message.Contains("cannot present it: a test handshake over loopback failed", StringComparison.Ordinal)
                 || refused.Message.Contains("do not load on this server", StringComparison.Ordinal), refused.Message);
         }
         Assert.Empty(Files());

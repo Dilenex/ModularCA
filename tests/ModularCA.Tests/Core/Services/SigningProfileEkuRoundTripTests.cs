@@ -88,6 +88,42 @@ public class SigningProfileEkuRoundTripTests
         Assert.Null((await new SigningProfileService(read).GetByIdAsync(ofGone))!.CaId);
     }
 
+    /// <summary>
+    /// <c>caIsDefault</c>, which the request form starts on, is true only on the profiles of the
+    /// default CA while it is enabled: not for another CA, a disabled default, a deleted default
+    /// or a profile with no issuer.
+    /// </summary>
+    [Fact]
+    public async Task Only_the_enabled_default_cas_profiles_say_their_ca_is_the_default()
+    {
+        var dbName = $"sp-default-{Guid.NewGuid():N}";
+        var (defaultCert, otherCert, disabledCert, deletedCert) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var (ofDefault, ofOther, ofDisabled, ofDeleted, unbound) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+
+        using (var seed = InMemoryDbContextFactory.Create(dbName))
+        {
+            seed.CertificateAuthorities.AddRange(
+                new CertificateAuthorityEntity { Name = "Issuing", Label = "issuing", CertificateId = defaultCert, Type = "Intermediate", IsDefault = true, IsEnabled = true },
+                new CertificateAuthorityEntity { Name = "Root", Label = "root", CertificateId = otherCert, Type = "Root", IsEnabled = true },
+                new CertificateAuthorityEntity { Name = "Off", Label = "off", CertificateId = disabledCert, Type = "Root", IsDefault = true, IsEnabled = false },
+                new CertificateAuthorityEntity { Name = "Gone", Label = "gone", CertificateId = deletedCert, Type = "Root", IsDefault = true, IsEnabled = true, IsDeleted = true });
+            seed.SigningProfiles.AddRange(
+                new SigningProfileEntity { Id = ofDefault, Name = "of-default", IssuerId = defaultCert },
+                new SigningProfileEntity { Id = ofOther, Name = "of-other", IssuerId = otherCert },
+                new SigningProfileEntity { Id = ofDisabled, Name = "of-disabled", IssuerId = disabledCert },
+                new SigningProfileEntity { Id = ofDeleted, Name = "of-deleted", IssuerId = deletedCert },
+                new SigningProfileEntity { Id = unbound, Name = "unbound" });
+            await seed.SaveChangesAsync();
+        }
+
+        using var read = InMemoryDbContextFactory.Create(dbName);
+        var all = (await new SigningProfileService(read).GetAllAsync()).ToDictionary(p => p.Id);
+        Assert.True(all[ofDefault].CaIsDefault);
+        foreach (var id in new[] { ofOther, ofDisabled, ofDeleted, unbound })
+            Assert.False(all[id].CaIsDefault, all[id].Name);
+        Assert.True((await new SigningProfileService(read).GetByIdAsync(ofDefault))!.CaIsDefault);
+    }
+
     [Fact]
     public async Task UpdateAsync_persists_AllowedEKUs()
     {

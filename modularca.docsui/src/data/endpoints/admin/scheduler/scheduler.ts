@@ -21,7 +21,7 @@ export const adminScheduler: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Array of { name, cronExpression, enabled, timeoutSeconds, lastRunUtc, lastResult (success|failed|cancelled|null), lastDurationMs, lastError, consecutiveFailureCount, nextRunUtc }.',
+        responseDescription: 'Array of { name, cronExpression, enabled, timeoutSeconds, lastRunUtc, lastResult (success|failed|cancelled|null), lastDurationMs, lastError, consecutiveFailureCount, nextRunUtc }. lastRunUtc is when the last run started. nextRunUtc is when the scheduler will next run the job under the current cron and missed-run policy; it is in the past while a run that is owed waits for the next poll.',
     },
     {
         method: 'PUT',
@@ -94,7 +94,7 @@ export const adminScheduler: ApiEndpoint[] = [
         category: 'Admin Scheduler',
         requestBody: [
             { name: 'leaseTtlSeconds', type: 'integer', required: false, description: 'Lease TTL in seconds. Must be >= 15.' },
-            { name: 'missedRunPolicy', type: 'string', required: false, description: 'One of SkipMissed, RunOnce, RunAll.' },
+            { name: 'missedRunPolicy', type: 'string', required: false, description: 'One of SkipMissed, RunOnce (the default), RunAll: what a job does about the occurrences that passed while it did not run. RunOnce runs once; SkipMissed runs none and waits for the next, except one that fell due within the lease TTL plus 15 minutes; RunAll replays each, one per poll.' },
             { name: 'defaultJobTimeoutSeconds', type: 'integer', required: false, description: 'Fallback per-job timeout when a job-specific override is not set.' },
             { name: 'consecutiveFailureAlertThreshold', type: 'integer', required: false, description: 'Number of consecutive job failures before an alert fires.' },
         ],

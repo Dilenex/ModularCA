@@ -566,7 +566,8 @@ an enrollment is refused.
   signed are served as before.
 - **The scheduler** asks before each job. While restricted it holds only the directory group
   sync and the audit retention. In DR mode it holds every job but the backup and its
-  verification. A held job is not marked as run, so it runs when the mode allows it again.
+  verification. A held job is not marked as run: when the mode allows it again, the
+  missed-run policy treats the hold as downtime (by default, the job runs once).
   Scheduled issuance (auto-renewal, the web TLS renewal, CRL generation) continues while
   restricted and stops in DR mode.
 - **Key operations** are refused at the node before it asks the signer to generate a key. The

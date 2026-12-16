@@ -224,7 +224,7 @@ const MsaeSetup: React.FC = () => {
                         <div className="rounded-lg border border-line bg-raised p-4">
                             <h2 className="text-sm font-semibold text-ink">Setup kit for the customer's domain administrator</h2>
                             <p className="mt-1 text-xs text-ink-muted">
-                                A zip with the service-account script, the Group Policy push for this policy server, the root CA certificate, a client self-check and a readme. It contains no secret: a generated account password was shown once at import and is not stored.
+                                A zip with the service-account script, the Group Policy push for this policy server, the certificate of the root at the top of this CA's chain, a client self-check and a readme. It contains no secret: a generated account password was shown once at import and is not stored.
                             </p>
                             <ul className="mt-3 space-y-2">
                                 {readiness.realms.map((r) => (

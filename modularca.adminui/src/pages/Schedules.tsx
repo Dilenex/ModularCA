@@ -43,7 +43,7 @@ import {
     schedulesTab,
 } from './schedulesModel';
 
-const MISSED_RUN_HINT = 'SkipMissed forgets runs missed while the service was down. RunOnce catches up with a single run. RunAll replays every missed occurrence; after a week-long outage that can fire dozens of jobs at once.';
+const MISSED_RUN_HINT = 'SkipMissed forgets runs missed while the service was down. RunOnce catches up with a single run. RunAll replays every missed occurrence, one each poll; after a week-long outage a five-minute job runs back to back for about 17 hours.';
 const LEASE_TTL_HINT = 'How long one instance holds the right to run jobs before another may take over. Shorter means faster failover and a higher risk of two instances running the same job.';
 
 const cardClass = 'bg-raised border border-line rounded-lg';

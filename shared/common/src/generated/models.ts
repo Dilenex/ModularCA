@@ -469,6 +469,7 @@ export interface CertificateInfoModel {
     issuerCertificateId?: string | null;
     replaced: boolean;
     replacedBySerial?: string | null;
+    selfSigned?: boolean | null;
     issuanceChannel?: string | null;
     retiredAt?: string | null;
     retiredBy?: string | null;
@@ -1858,6 +1859,15 @@ export interface SetupFeatures {
 }
 
 /** From `ModularCA.Shared/Models/Setup/SetupModels.cs`. */
+export interface SetupIssuingCa {
+    create: boolean;
+    commonName?: string | null;
+    keyAlgorithm?: string | null;
+    keySize?: string | null;
+    validityYears: number;
+}
+
+/** From `ModularCA.Shared/Models/Setup/SetupModels.cs`. */
 export interface SetupNetwork {
     listenAddress: string;
     mtlsEnabled: boolean;
@@ -1884,6 +1894,7 @@ export interface SetupRequest {
     pqcOnly: boolean;
     organization: SetupOrganization;
     rootCa: SetupRootCa;
+    issuingCa: SetupIssuingCa;
     admin: SetupAdmin;
     features: SetupFeatures;
     webTlsCertificate: SetupWebTlsCertificate;
@@ -1898,6 +1909,10 @@ export interface SetupResponse {
     message: string;
     adminUsername?: string | null;
     adminPassword?: string | null;
+    rootCaName?: string | null;
+    rootCaLabel?: string | null;
+    rootCaSha256Fingerprint?: string | null;
+    issuingCaName?: string | null;
     warnings: string[];
 }
 
@@ -1994,6 +2009,7 @@ export interface SigningProfileDto {
     caId?: string | null;
     caName?: string | null;
     caSpaceId?: string | null;
+    caIsDefault: boolean;
     maxPathLength?: number | null;
     nameConstraintsPermitted?: string | null;
     nameConstraintsExcluded?: string | null;

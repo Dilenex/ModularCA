@@ -23,8 +23,9 @@ public class ApiCertificateProvider
 
     /// <summary>
     /// The context the HTTPS listener presents the certificate in service with, when one was
-    /// made for it (<see cref="WebTlsCertificateFile.ServerContextFor"/>: a certificate of a
-    /// post-quantum chain); null for every other certificate, which the listener presents as it is.
+    /// made for it (<see cref="WebTlsCertificateFile.ServerContextFor"/>: a certificate issued
+    /// under an intermediate CA, which the context sends with it, or of a post-quantum chain);
+    /// null for every other certificate, which the listener presents as it is.
     /// </summary>
     public SslStreamCertificateContext? GetServerContext()
     {

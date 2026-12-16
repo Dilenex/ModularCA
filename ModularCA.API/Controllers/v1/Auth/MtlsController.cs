@@ -244,7 +244,7 @@ public class MtlsController : ControllerBase
         System.Security.Cryptography.RandomNumberGenerator.Fill(serialBytes);
         serialBytes[0] &= 0x7F; // Ensure positive (MSB = 0)
         var serialNumber = new BigInteger(1, serialBytes);
-        var subjectDn = new X509Name($"CN={user.Username}, O=ModularCA mTLS");
+        var subjectDn = new X509Name(SubjectDnText.Write(("CN", user.Username), ("O", "ModularCA mTLS")));
 
         var certGen = new X509V3CertificateGenerator();
         certGen.SetSerialNumber(serialNumber);

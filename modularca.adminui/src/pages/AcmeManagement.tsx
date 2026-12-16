@@ -312,7 +312,7 @@ const AcmeEndpointsSection: React.FC = () => {
 
     const directoryUrl = selectedCa
         ? `${API_BASE}/acme/${selectedCa}/directory`
-        : `${API_BASE}/acme/directory`;
+        : `${API_BASE}/api/v1/acme/directory`;
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4 space-y-4">

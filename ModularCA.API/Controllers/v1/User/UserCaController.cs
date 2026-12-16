@@ -25,6 +25,8 @@ namespace ModularCA.API.Controllers.v1.User
 
         /// <summary>
         /// Lists valid CA certificates visible to the user, filtered by space scope, with pagination.
+        /// Each item carries <see cref="CertificateInfoModel.SelfSigned"/>, which the Trusted CAs
+        /// page uses to tell a root to install from an intermediate, a link or a cross-certificate.
         /// </summary>
         /// <param name="page">Page number (1-based). Defaults to 1.</param>
         /// <param name="pageSize">Number of items per page. Defaults to 25, clamped to 1-100.</param>
@@ -74,6 +76,7 @@ namespace ModularCA.API.Controllers.v1.User
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
                 .ToList();
+            await MarkSelfSignedAsync(pagedItems);
 
             return Ok(new
             {
@@ -83,6 +86,36 @@ namespace ModularCA.API.Controllers.v1.User
                 totalPages = (int)Math.Ceiling((double)total / pageSize),
                 items = pagedItems
             });
+        }
+
+        /// <summary>
+        /// Sets <see cref="CertificateInfoModel.SelfSigned"/> on each of <paramref name="items"/>
+        /// from its stored certificate; false when the certificate cannot be read.
+        /// </summary>
+        private async Task MarkSelfSignedAsync(List<CertificateInfoModel> items)
+        {
+            var ids = items.Select(c => c.CertificateId).ToList();
+            var stored = await _db.Certificates.AsNoTracking()
+                .Where(c => ids.Contains(c.CertificateId))
+                .Select(c => new { c.CertificateId, c.Pem, c.RawCertificate })
+                .ToDictionaryAsync(c => c.CertificateId);
+            foreach (var item in items)
+            {
+                item.SelfSigned = false;
+                if (!stored.TryGetValue(item.CertificateId, out var row))
+                    continue;
+                try
+                {
+                    var parsed = row.RawCertificate is { Length: > 0 }
+                        ? new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(row.RawCertificate)
+                        : CertificateUtil.ParseFromPem(row.Pem);
+                    item.SelfSigned = CertificateUtil.IsSelfSigned(parsed);
+                }
+                catch
+                {
+                    // An unreadable certificate is not offered as a root.
+                }
+            }
         }
 
         /// <summary>

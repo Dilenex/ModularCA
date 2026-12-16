@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModularCA.Database;
+using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Config;
@@ -13,12 +14,19 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// Base class for jobs that have a single global cron schedule (Backup, AuditRetention,
 /// AutoRenewal, Compliance, CertExpiryNotification, CertExpire, AcmeCleanup,
 /// LdapGroupSync, TlsRenewal). Subclasses override <see cref="CronExpression"/> and
-/// <see cref="ExecuteAsync"/>; the base class evaluates past-due against the persistent
-/// <c>SchedulerJobStates.LastRunUtc</c>, applies <c>Scheduler.MissedRunPolicy</c> on first
-/// run, anchors the next <c>LastRunUtc</c> to the matched cron occurrence (DST/NTP-stable),
-/// and routes execution through <see cref="SchedulerJobRunner"/> for metrics/audit/state.
+/// <see cref="ExecuteAsync"/>; the base class decides on each tick whether an occurrence is due,
+/// applies <c>Scheduler.MissedRunPolicy</c> to occurrences that passed while the job did not
+/// tick, and routes execution through <see cref="SchedulerJobRunner"/> for metrics, audit and
+/// state.
 /// </summary>
 /// <remarks>
+/// <para>
+/// State lives in the job's <c>SchedulerJobStates</c> row: <c>LastRunUtc</c> is when the last
+/// run started, and <c>NextRunUtc</c> is the first occurrence the job still owes, always a point
+/// of the cron grid. Each run moves <c>NextRunUtc</c> past what it covered, so a clock that
+/// steps back after a run cannot make the job owe that occurrence again, and a late poll or a
+/// long run never moves the schedule off the grid.
+/// </para>
 /// <para>
 /// Subclasses MUST also override <see cref="Name"/> with a stable short identifier matching
 /// the <c>SchedulerJobStates.JobName</c> column convention (e.g. <c>"BackupCreation"</c>).
@@ -84,7 +92,25 @@ public abstract class SingletonCronJob : ISchedulerJob
     /// </summary>
     protected abstract Task ExecuteAsync(CancellationToken cancellationToken);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// How long after it fell due an occurrence still counts as seen late rather than missed
+    /// under <c>SkipMissed</c>: 15 minutes beyond the scheduler lease TTL. The lease TTL plus a
+    /// poll covers a handover between instances; the rest covers the 30-second poll and the
+    /// longest default job timeout (10 minutes) of a job ahead in the same poll cycle.
+    /// </summary>
+    public static TimeSpan SkipMissedGrace(SystemConfig config)
+        => TimeSpan.FromMinutes(15) + TimeSpan.FromSeconds(Math.Max(15, config.Scheduler.LeaseTtlSeconds));
+
+    /// <summary>
+    /// Runs the job when an occurrence is due, as <c>Scheduler.MissedRunPolicy</c> says:
+    /// <list type="bullet">
+    /// <item><description><c>RunOnce</c> (the default, and any unknown value): one run however many occurrences passed, then the next occurrence after now.</description></item>
+    /// <item><description><c>SkipMissed</c>: one run only when an owed occurrence fell due within <see cref="SkipMissedGrace"/>; occurrences older than that are not run, and the job waits for the next one without writing state.</description></item>
+    /// <item><description><c>RunAll</c>: one run per owed occurrence, the oldest first, one per tick.</description></item>
+    /// </list>
+    /// A job with no history runs at once under <c>RunOnce</c> and <c>RunAll</c>, and under
+    /// <c>SkipMissed</c> at the first occurrence it sees within the grace.
+    /// </summary>
     public async Task TickAsync(CancellationToken cancellationToken)
     {
         var cron = CronExpression;
@@ -113,67 +139,86 @@ public abstract class SingletonCronJob : ISchedulerJob
         }
 
         var now = TimeProvider.GetUtcNow().UtcDateTime;
-        DateTime? cronAnchor = null;
-
-        // Read prior state from a short-lived scope. Treat absence per Scheduler.MissedRunPolicy.
+        SchedulerJobStateEntity? state;
         await using (var scope = ServiceProvider.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
-            var state = await db.SchedulerJobStates.AsNoTracking()
+            state = await db.SchedulerJobStates.AsNoTracking()
                 .FirstOrDefaultAsync(s => s.JobName == Name, cancellationToken);
-
-            if (state?.LastRunUtc != null)
-            {
-                var nextOccurrence = schedule.GetNextOccurrence(state.LastRunUtc.Value);
-                if (now < nextOccurrence)
-                    return;
-                cronAnchor = nextOccurrence;
-            }
-            else
-            {
-                // No prior history. SkipMissed → wait until the next natural occurrence.
-                if (string.Equals(Config.Scheduler.MissedRunPolicy, "SkipMissed",
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-                // RunOnce / RunAll → fire immediately, anchor to the MOST RECENT PAST OCCURRENCE
-                // (not 'now') so subsequent schedule.GetNextOccurrence(LastRunUtc) stays aligned
-                // to the cron grid. Anchoring to 'now' permanently drifts the schedule off-grid.
-                cronAnchor = ComputeAnchorForFirstRun(schedule, now);
-            }
         }
 
-        // Past due. Run via the shared runner (handles timeout/metrics/audit/state).
-        var nextRun = schedule.GetNextOccurrence(now);
+        var due = DueOccurrence(schedule, state);
+        if (due > now)
+            return;
+
+        var policy = Config.Scheduler.MissedRunPolicy;
+        if (IsPolicy(policy, "SkipMissed") && !SeenInTime(schedule, due, now, SkipMissedGrace(Config)))
+        {
+            Logger.LogDebug(
+                "SingletonCronJob({JobName}): occurrences missed while the job did not tick are skipped; waiting for {Next:o}",
+                Name, Utc(schedule.GetNextOccurrence(now)));
+            return;
+        }
+
+        var nextRun = IsPolicy(policy, "RunAll") && due is { } owed
+            ? Utc(schedule.GetNextOccurrence(owed))
+            : Utc(schedule.GetNextOccurrence(now));
         await _runner.RunAsync(
             Name,
             ExecuteAsync,
             cancellationToken,
-            cronAnchor: cronAnchor,
             nextRunOverride: nextRun);
     }
 
     /// <summary>
-    /// Computes the most recent past cron occurrence relative to <paramref name="now"/> so
-    /// first-run anchoring lands on the cron grid rather than on wall-clock. NCrontab only
-    /// exposes <c>GetNextOccurrence</c>, so we back up by one reasonable cron cycle and walk
-    /// forward. 25 hours covers every cron we care about (daily crons are the slowest common
-    /// case); sub-minute crons don't exist in our config since <c>CrontabSchedule</c> parses
-    /// minute-granular.
+    /// The first occurrence of <paramref name="schedule"/> the job still owes, or null when it has
+    /// no history. It is the earlier of the stored <c>NextRunUtc</c> and the first occurrence after
+    /// <c>LastRunUtc</c>, moved to the first point of the current grid at or after it. The second
+    /// term makes a cron changed since the last run apply from that run on, and reads rows written by
+    /// earlier versions, whose <c>LastRunUtc</c> held the occurrence that run covered.
     /// </summary>
-    internal static DateTime ComputeAnchorForFirstRun(CrontabSchedule schedule, DateTime now)
+    internal static DateTime? DueOccurrence(CrontabSchedule schedule, SchedulerJobStateEntity? state)
     {
-        var nextFromNow = schedule.GetNextOccurrence(now);
-        var lookback = now.AddHours(-25);
-        var occurrence = lookback;
-        while (true)
+        DateTime? owed = state?.NextRunUtc;
+        if (state?.LastRunUtc is { } last)
         {
-            var next = schedule.GetNextOccurrence(occurrence);
-            if (next > now || next == nextFromNow) return occurrence;
-            occurrence = next;
+            var afterLast = schedule.GetNextOccurrence(last);
+            if (owed == null || afterLast < owed)
+                owed = afterLast;
         }
+        if (owed is not { } value)
+            return null;
+        return value == DateTime.MinValue ? Utc(value) : Utc(schedule.GetNextOccurrence(value.AddTicks(-1)));
     }
+
+    /// <summary>
+    /// The time the next tick will run the job, for display: the owed occurrence (in the past
+    /// while the job waits for a poll), or the next occurrence after <paramref name="now"/> when
+    /// it has no history or <c>SkipMissed</c> skips what it owes.
+    /// </summary>
+    public static DateTime NextRun(CrontabSchedule schedule, SchedulerJobStateEntity? state, DateTime now, SystemConfig config)
+    {
+        var due = DueOccurrence(schedule, state);
+        if (due is { } owed && (owed > now || !IsPolicy(config.Scheduler.MissedRunPolicy, "SkipMissed")
+                                || SeenInTime(schedule, owed, now, SkipMissedGrace(config))))
+            return owed;
+        return Utc(schedule.GetNextOccurrence(now));
+    }
+
+    /// <summary>
+    /// Whether an occurrence the job owes fell due within <paramref name="grace"/> before
+    /// <paramref name="now"/>. Every occurrence after <c>now - grace</c> is one it owes when
+    /// <paramref name="due"/> is older, so one look at the grid answers.
+    /// </summary>
+    private static bool SeenInTime(CrontabSchedule schedule, DateTime? due, DateTime now, TimeSpan grace)
+        => due > now - grace || schedule.GetNextOccurrence(now - grace) <= now;
+
+    /// <summary>Whether <paramref name="policy"/> names the policy <paramref name="name"/>, ignoring case.</summary>
+    private static bool IsPolicy(string? policy, string name)
+        => string.Equals(policy, name, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Marks <paramref name="value"/> as UTC, as the database columns require.</summary>
+    private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
     /// <summary>
     /// Raises a <c>SchedulerConfigurationInvalid</c> alert when the cron expression fails to

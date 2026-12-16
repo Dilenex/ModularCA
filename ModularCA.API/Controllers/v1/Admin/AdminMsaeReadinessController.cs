@@ -29,8 +29,8 @@ public class AdminMsaeReadinessController(MsaeReadinessService readiness, MsaeSe
 
     /// <summary>
     /// The zip a customer's domain administrator runs to point one forest at this CA: the
-    /// service-account script, the Group Policy push, the space root, a client self-check and a
-    /// readme. Contains no secret.
+    /// service-account script, the Group Policy push, the root at the top of the CA's verified
+    /// chain (none when it cannot be reached), a client self-check and a readme. Contains no secret.
     /// </summary>
     [HttpGet("setup-kit")]
     public async Task<IActionResult> SetupKit(Guid caId, [FromQuery] Guid realmId, CancellationToken cancellation)

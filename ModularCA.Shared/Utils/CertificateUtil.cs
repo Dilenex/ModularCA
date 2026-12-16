@@ -143,6 +143,41 @@ public static class CertificateUtil
     }
 
     /// <summary>
+    /// The SHA-256 fingerprint of <paramref name="cert"/>'s DER encoding as uppercase hex pairs
+    /// joined by colons (<c>AB:CD:...</c>): the value <c>openssl x509 -noout -fingerprint -sha256</c>
+    /// prints and the console's Trusted CAs page shows.
+    /// </summary>
+    public static string Sha256Fingerprint(X509Certificate cert)
+        => BitConverter.ToString(SHA256.HashData(cert.GetEncoded())).Replace('-', ':');
+
+    /// <summary>
+    /// Whether <paramref name="cert"/> is signed by the key of <paramref name="issuer"/> and names
+    /// <paramref name="issuer"/>'s subject as its issuer. False, never an exception, when the
+    /// signature does not verify or cannot be processed.
+    /// </summary>
+    public static bool IsSignedBy(X509Certificate cert, X509Certificate issuer)
+    {
+        if (!cert.IssuerDN.Equivalent(issuer.SubjectDN))
+            return false;
+        try
+        {
+            SignatureVerification.VerifyCertificate(cert, KeyCodec.PublicKeyOf(issuer));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="cert"/> is self-signed: its issuer is its own subject and its
+    /// signature verifies under its own key. A re-keyed root's link certificates carry the same
+    /// name as issuer and subject but are signed by the other key, so they are not.
+    /// </summary>
+    public static bool IsSelfSigned(X509Certificate cert) => IsSignedBy(cert, cert);
+
+    /// <summary>
     /// True when the certificate has a key usage extension with the digitalSignature bit set.
     /// A certificate with no key usage extension counts as not carrying it.
     /// </summary>

@@ -252,6 +252,16 @@ public sealed class PqcOnlySetupTests : IDisposable
     }
 
     [Fact]
+    public void The_mode_refuses_a_classical_issuing_ca_key_naming_the_field()
+    {
+        var refused = Assert.Throws<ConfigurationValidationException>(() => PqcOnlySetup.EnsureIssuingCaKey("RSA", "issuingCa.keyAlgorithm"));
+        Assert.Equal(ErrorCodes.PqcOnlyKeyNotPostQuantum, refused.Code);
+        Assert.Contains("issuingCa.keyAlgorithm is RSA", refused.Message);
+        PqcOnlySetup.EnsureIssuingCaKey("ML-DSA-65", "issuingCa.keyAlgorithm");
+        PqcOnlySetup.EnsureIssuingCaKey("MLDSA65-ECDSA-P384-SHA512", "issuingCa.keyAlgorithm");
+    }
+
+    [Fact]
     public void Both_setup_paths_seed_with_the_mode_s_lists_and_start_the_mode()
     {
         foreach (var file in new[] { "BootstrapModularCA.cs", "BootstrapService.cs" })
@@ -260,7 +270,8 @@ public sealed class PqcOnlySetupTests : IDisposable
             Assert.Contains("SetupAlgorithmLists.For(", text, StringComparison.Ordinal);
             Assert.Contains("PqcOnlySetup.ApplyMode(dbContext, ", text, StringComparison.Ordinal);
             Assert.Contains("SeedInfrastructureCertProfiles(dbContext, lists)", text, StringComparison.Ordinal);
-            Assert.Contains("SeedStandardCertProfiles(dbContext, signingProfile, lists)", text, StringComparison.Ordinal);
+            // The standard profiles go to the CA that issues: the Issuing CA's signing profile, or the root's without one.
+            Assert.Contains("SeedStandardCertProfiles(dbContext, leafSigningProfile, lists)", text, StringComparison.Ordinal);
             Assert.Contains("JsonSerializer.Serialize(lists.RootSigningKeys)", text, StringComparison.Ordinal);
             Assert.Contains("JsonSerializer.Serialize(lists.EndEntityKeys)", text, StringComparison.Ordinal);
             Assert.DoesNotContain("KeyAlgorithmPolicy.SeededKeyAlgorithms", text, StringComparison.Ordinal);

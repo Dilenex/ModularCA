@@ -1,6 +1,7 @@
 import React from 'react';
 import { PQC_ONLY_MSAE_NOTE, PQC_ONLY_SCEP_NOTE } from './pqcOnlySetup';
 import { afterSetupNote } from './protocolNotes';
+import { issuerPhrase } from './issuingCa';
 
 export interface SecurityData {
     enableCrl: boolean;
@@ -24,6 +25,10 @@ interface SecurityFeaturesProps {
     data: SecurityData;
     /** Whether PQC Only was chosen on the root CA step: SCEP and MSAE are then off and cannot be turned on. */
     pqcOnly?: boolean;
+    /** Whether the Issuing CA step creates one: it, not the root, then serves the protocols. */
+    issuingCa: boolean;
+    /** The cyan SCEP notice (scepKeyNotice in issuingCa.ts), or null. */
+    scepNotice?: string | null;
     onChange: (data: SecurityData) => void;
 }
 
@@ -60,7 +65,7 @@ const acmeNetworkChoices: { value: boolean; title: string; description: string }
 /// Security and features configuration step for the setup wizard.
 /// Includes protocol toggles, backup settings, WebAuthn configuration, and security parameters.
 /// </summary>
-const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, pqcOnly = false, onChange }) => {
+const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, pqcOnly = false, issuingCa, scepNotice = null, onChange }) => {
     const pqcOnlyNote = (key: FeatureToggle['key']): string | null =>
         !pqcOnly ? null : key === 'enableScep' ? PQC_ONLY_SCEP_NOTE : key === 'enableMsae' ? PQC_ONLY_MSAE_NOTE : null;
     return (
@@ -93,7 +98,8 @@ const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, pqcOnly = fal
                                 <span className="text-sm font-medium text-ink">{feature.acronym}</span>
                                 <p className="text-xs text-ink-muted mt-0.5">{feature.description}</p>
                                 {pqcOnlyNote(feature.key) && <p className="text-xs text-ink-muted mt-0.5">{pqcOnlyNote(feature.key)}</p>}
-                                {afterSetupNote(feature.key, data) && <p className="text-xs text-warn mt-0.5">{afterSetupNote(feature.key, data)}</p>}
+                                {afterSetupNote(feature.key, data, issuingCa) && <p className="text-xs text-warn mt-0.5">{afterSetupNote(feature.key, data, issuingCa)}</p>}
+                                {feature.key === 'enableScep' && scepNotice && <p className="text-xs text-info mt-0.5">{scepNotice}</p>}
                             </div>
                         </label>
                         {feature.key === 'enableAcme' && data.enableAcme && (
@@ -128,7 +134,7 @@ const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, pqcOnly = fal
                                     </p>
                                 )}
                                 <p className="text-xs text-ink-muted mt-3">
-                                    This applies to the root CA created here. Change it later, per CA, in
+                                    This applies to {issuerPhrase(issuingCa)} created here. Change it later, per CA, in
                                     the console under the CA&apos;s protocol settings.
                                 </p>
                             </fieldset>
