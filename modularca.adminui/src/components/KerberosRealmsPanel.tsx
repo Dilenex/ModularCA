@@ -113,9 +113,12 @@ const KerberosRealmsPanel: React.FC<{ spaceId: string | null; spaceName: string;
 
     return (
         <div className="space-y-3">
-            <p className="text-xs text-ink-muted">
-                Active Directory forests whose machines and users may enroll from this space's CAs by Windows integrated authentication. Each forest holds a service account with the enrollment SPN; its key is imported here and never shown again.
-            </p>
+            {/* The instance card on Spaces Policy carries its own description. */}
+            {spaceId != null && (
+                <p className="text-xs text-ink-muted">
+                    Active Directory forests whose machines and users may enroll from this space's CAs by Windows integrated authentication. Each forest holds a service account with the enrollment SPN; its key is imported here and never shown again.
+                </p>
+            )}
 
             {adding && (
                 <div className="bg-raised border border-line rounded-lg p-4 space-y-3">
@@ -163,7 +166,7 @@ const KerberosRealmsPanel: React.FC<{ spaceId: string | null; spaceName: string;
                 rowKey={(r) => r.id}
                 loading={loading}
                 error={error}
-                empty="No forests bound. Bind one to enable Windows integrated authentication for this space's CAs."
+                empty={`No forests bound. Bind one to enable Windows integrated authentication for ${spaceId == null ? "the instance's CAs" : "this space's CAs"}.`}
                 columns={columns}
                 disableExport
                 renderDrawer={(r) => <RealmDrawer realm={r} base={base} spaceName={spaceName} caLabels={spaceCaLabels} users={users} onChanged={load} />}

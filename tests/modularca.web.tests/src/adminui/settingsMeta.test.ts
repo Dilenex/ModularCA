@@ -108,7 +108,7 @@ describe('the fields each card of the Settings page is said to hold', () => {
     });
 
     it('finds the cards', () => {
-        expect(cards.length).toBeGreaterThan(30);
+        expect(cards.length).toBeGreaterThan(25);
         expect(source.match(/<SectionHeader /g)?.length).toBe(cards.length);
     });
 

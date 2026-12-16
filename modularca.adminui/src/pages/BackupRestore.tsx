@@ -1,18 +1,27 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
+import { FieldHint } from '@shared/components/forms';
+import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
+import { copyText } from '@shared/clipboard';
 import { errorNotice } from '@shared-auth/api/notices';
-import { apiGet, apiPostWithMfa, apiLogout, API_BASE } from '../api/client';
+import { api, apiGet, apiBlobWithMfa, apiPostWithMfa, apiLogout, API_BASE } from '../api/client';
 import { isApiError } from '@shared-auth/api/problem';
 import { restoreGateToasts } from '@shared-auth/api/restoreGate';
 import {
     KEYS_SET_ASIDE_WARNING, RESTORE_POLL_MS, classifyHealth, followNotices, manifestSummary, onHealth, onRestoreAnswer, quietsOtherNotices,
     restoreRefusal, shouldPoll, startFollow, type RestoreAnswer, type RestoreFollowState, type RestorePreview,
 } from './restoreFollow';
+import {
+    CLI_RESTORE_NOTE, RESTORE_NEEDS_NOTICE, RESTORE_WARNING, backupStatusLine, encryptionModeName, latestBackup, uploadProblem, verificationLabel,
+    type BackupEntry, type BackupSchedule,
+} from './backupPage';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { StepUpOps } from '@shared/generated';
 import ConfirmModal from '../components/ConfirmModal';
+import { BackupSettingsCard } from '../components/BackupSettingsCard';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -26,22 +35,177 @@ function formatSize(bytes: number): string {
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-interface BackupEntry {
-    fileName: string;
-    sizeBytes: number;
-    createdUtc: string;
+function saveBlob(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
 }
+
+const secondaryButton = 'px-3 py-1.5 bg-sunken hover:bg-hover disabled:opacity-50 text-ink text-xs font-medium rounded transition-colors';
+
+/* ─── Status Line ─── */
+const BackupStatusSection: React.FC<{ backups: BackupEntry[]; loading: boolean }> = ({ backups, loading }) => {
+    const [schedule, setSchedule] = useState<BackupSchedule | null>(null);
+
+    useEffect(() => {
+        apiGet<{ name: string; enabled: boolean; nextRunUtc: string | null }[]>('/api/v1/admin/scheduler/jobs', { toast: false })
+            .then((jobs) => {
+                const job = Array.isArray(jobs) ? jobs.find((j) => j.name === 'BackupCreation') : undefined;
+                setSchedule(job ? { enabled: job.enabled, nextRunUtc: job.nextRunUtc } : null);
+            })
+            .catch(() => setSchedule(null));
+    }, []);
+
+    const latest = latestBackup(backups);
+    const line = backupStatusLine(latest, schedule, formatDate, formatSize);
+    const label = latest ? verificationLabel(latest.verification, formatDate) : null;
+
+    return (
+        <div className="space-y-3">
+            <div className="bg-raised border border-line rounded-lg px-4 py-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink" aria-live="polite">
+                {loading ? (
+                    <span className="text-ink-muted">Loading...</span>
+                ) : (
+                    <>
+                        <span>{line.last}</span>
+                        {label && line.verified && <span title={label.detail}><StatusBadge status={label.status} label={line.verified} /></span>}
+                        <span className="text-ink-faint" aria-hidden="true">·</span>
+                        <span>{line.next}</span>
+                        <Link to="/schedules" className="text-accent hover:text-accent-hover underline">Schedules</Link>
+                    </>
+                )}
+            </div>
+            <InlineNotice notice={{ severity: 'warning', detail: RESTORE_NEEDS_NOTICE }} />
+        </div>
+    );
+};
+
+/* ─── Backup History Section ─── */
+const FileNameCell: React.FC<{ entry: BackupEntry }> = ({ entry }) => {
+    const [copied, setCopied] = useState(false);
+    const copy = async () => {
+        if (await copyText(entry.fileName)) {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+        }
+    };
+    return (
+        <div className="flex items-start gap-2 min-w-0">
+            <span className="data-mono text-ink break-all whitespace-normal" title={entry.fileName}>{entry.fileName}</span>
+            {entry.uploaded && <Tag label="Uploaded" />}
+            <button type="button" onClick={copy} aria-label={`Copy ${entry.fileName}`}
+                className="shrink-0 px-1.5 py-0.5 text-[11px] rounded border border-line bg-raised text-ink-muted hover:bg-hover hover:text-ink transition-colors">
+                {copied ? 'Copied' : 'Copy'}
+            </button>
+        </div>
+    );
+};
+
+const BackupHistorySection: React.FC<{
+    backups: BackupEntry[];
+    loading: boolean;
+    error: NoticeInput | null;
+    onRefresh: () => void;
+    onRestore: (fileName: string) => void;
+}> = ({ backups, loading, error, onRefresh, onRestore }) => {
+    const { requireStepUp } = useStepUp();
+    const [downloading, setDownloading] = useState<string | null>(null);
+    const [downloadError, setDownloadError] = useState<NoticeInput | null>(null);
+
+    const download = async (fileName: string) => {
+        setDownloading(fileName);
+        setDownloadError(null);
+        try {
+            const resp = await apiBlobWithMfa(
+                '/api/v1/admin/backup/download',
+                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName }) },
+                requireStepUp,
+                StepUpOps.DownloadBackup,
+            );
+            saveBlob(await resp.blob(), fileName);
+        } catch (err: any) {
+            if (err?.message !== 'Step-up MFA cancelled') setDownloadError(errorNotice(err, 'The download failed.'));
+        } finally {
+            setDownloading(null);
+        }
+    };
+
+    const columns: DataTableColumn<BackupEntry>[] = [
+        { key: 'fileName', header: 'Filename', defaultWidth: 360, minWidth: 220, truncate: false, sortable: true, card: 'title', exportValue: (b) => b.fileName, render: (b) => <FileNameCell entry={b} /> },
+        { key: 'created', header: 'Created', defaultWidth: 170, sortable: true, card: 'fact', sortValue: (b) => (b.createdUtc ? new Date(b.createdUtc) : null), exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted">{formatDate(b.createdUtc)}</span> },
+        { key: 'size', header: 'Size', defaultWidth: 100, align: 'right', sortable: true, sortValue: (b) => b.sizeBytes ?? null, exportValue: (b) => b.sizeBytes ?? '', render: (b) => <span className="text-xs text-ink-muted tabular-nums">{formatSize(b.sizeBytes)}</span> },
+        {
+            key: 'verified', header: 'Verified', defaultWidth: 120, truncate: false, sortable: true, card: 'status',
+            headerTitle: 'What the last integrity check found. For an encrypted archive it checks the header only; nothing is decrypted.',
+            sortValue: (b) => b.verification?.state ?? 'unchecked',
+            exportValue: (b) => verificationLabel(b.verification, formatDate).detail,
+            render: (b) => {
+                const label = verificationLabel(b.verification, formatDate);
+                return <span title={label.detail}><StatusBadge status={label.status} label={label.text} /></span>;
+            },
+        },
+        {
+            key: 'actions', header: '', defaultWidth: 170, align: 'right', truncate: false, hideable: false, resizable: false, exportValue: () => '',
+            render: (b) => (
+                <div className="flex justify-end gap-1.5">
+                    <button type="button" onClick={() => download(b.fileName)} disabled={downloading !== null || !b.fileName.endsWith('.enc')}
+                        title={b.fileName.endsWith('.enc') ? 'Download the encrypted archive (step-up MFA)' : 'A plain archive is not downloaded from the console'}
+                        className={secondaryButton}>
+                        {downloading === b.fileName ? 'Downloading...' : 'Download'}
+                    </button>
+                    <button type="button" onClick={() => onRestore(b.fileName)} className={secondaryButton}>Restore...</button>
+                </div>
+            ),
+        },
+    ];
+
+    return (
+        <div className="bg-raised border border-line rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-line flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-ink">Backup History</h3>
+                <button onClick={onRefresh} className={secondaryButton}>Refresh</button>
+            </div>
+
+            {loading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
+            {error && <InlineNotice notice={error} />}
+            {downloadError && <InlineNotice notice={downloadError} className="m-3" onDismiss={() => setDownloadError(null)} />}
+
+            {!loading && !error && backups.length === 0 && (
+                <div className="p-4 text-sm text-ink-muted text-center">No backups found. Create one to get started.</div>
+            )}
+
+            {!loading && !error && backups.length > 0 && (
+                <div className="overflow-x-auto">
+                    <DataTable<BackupEntry>
+                        tableId="backups"
+                        title="Backups"
+                        rows={backups}
+                        rowKey={(b) => b.fileName}
+                        empty="No backups yet"
+                        sort={{ key: 'created', dir: 'desc' }}
+                        columns={columns}
+                    />
+                </div>
+            )}
+        </div>
+    );
+};
 
 /* ─── Create Backup Section ─── */
 const CreateBackupSection: React.FC<{ onBackupCreated: () => void }> = ({ onBackupCreated }) => {
     const { requireStepUp } = useStepUp();
     const [creating, setCreating] = useState(false);
-    const [status, setStatus] = useState<string | null>(null);
+    const [status, setStatus] = useState<NoticeInput | null>(null);
     const [error, setError] = useState<NoticeInput | null>(null);
 
     const handleCreateBackup = async () => {
         setCreating(true);
-        setStatus('Creating backup... This may take a moment.');
+        setStatus({ severity: 'info', detail: 'Creating the backup. This may take a moment.' });
         setError(null);
         try {
             const result = await apiPostWithMfa<any>(
@@ -50,7 +214,7 @@ const CreateBackupSection: React.FC<{ onBackupCreated: () => void }> = ({ onBack
                 requireStepUp,
                 StepUpOps.CreateBackup,
             );
-            setStatus(`Backup created successfully: ${result.fileName}`);
+            setStatus({ severity: 'success', detail: `Backup created: ${result.fileName}` });
             onBackupCreated();
         } catch (err: any) {
             if (err.message === 'Step-up MFA cancelled') {
@@ -96,303 +260,12 @@ const CreateBackupSection: React.FC<{ onBackupCreated: () => void }> = ({ onBack
                 <ul className="space-y-1 list-disc list-inside text-ink-muted">
                     <li>The backup key (backup.key) or the backup password: a restore needs it</li>
                     <li>The keystore passphrases (keystore.yaml): a restore needs them</li>
-                    <li>The database credentials (db.yaml) and the web certificate's key (api-tls.pfx)</li>
+                    <li>The database credentials (db.yaml) and the web certificate's key (api-tls.pfx); a restored node issues itself a new web certificate</li>
                 </ul>
             </div>
 
-            {status && (
-                <div className="p-3 bg-info-soft border border-info/40 rounded text-info text-sm">
-                    {status}
-                </div>
-            )}
-            {error && (
-                <InlineNotice notice={error} />
-            )}
-        </div>
-    );
-};
-
-/* ─── Backup Encryption Section ─── */
-interface EncryptionStatus {
-    mode: 'RandomKey' | 'StoredPassword';
-    passwordSet: boolean;
-    randomKeySet: boolean;
-    passwordFilePath: string;
-    randomKeyFilePath: string;
-}
-
-const BackupEncryptionSection: React.FC = () => {
-    const { requireStepUp } = useStepUp();
-    const [status, setStatus] = useState<EncryptionStatus | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [newPassword, setNewPassword] = useState('');
-    const [confirmPassword, setConfirmPassword] = useState('');
-    const [actionError, setActionError] = useState<string | null>(null);
-    const [actionSuccess, setActionSuccess] = useState<string | null>(null);
-    const [submitting, setSubmitting] = useState(false);
-    // Reverting to RandomKey was the last native confirm() in this console; ConfirmModal is used
-    // everywhere else, and a native dialog cannot show the consequence with any emphasis.
-    const [confirmRevert, setConfirmRevert] = useState(false);
-
-    useEffect(() => {
-        apiGet<EncryptionStatus>('/api/v1/admin/backup/encryption')
-            .then(setStatus)
-            .catch((err) => setActionError(err.message || 'Failed to load encryption status'))
-            .finally(() => setLoading(false));
-    }, []);
-
-    const handleSetPassword = async () => {
-        setActionError(null);
-        setActionSuccess(null);
-        if (newPassword.length < 16) {
-            setActionError('Password must be at least 16 characters.');
-            return;
-        }
-        if (new Set(newPassword).size < 8) {
-            setActionError('Password must contain at least 8 different characters.');
-            return;
-        }
-        if (newPassword !== confirmPassword) {
-            setActionError('Passwords do not match.');
-            return;
-        }
-        setSubmitting(true);
-        try {
-            await apiPostWithMfa(
-                '/api/v1/admin/backup/encryption/set-password',
-                { password: newPassword },
-                requireStepUp,
-                StepUpOps.SetBackupPassword,
-                undefined,
-            );
-            setActionSuccess('Backup encryption switched to StoredPassword mode. The derived KEK has been written to the password file. New backups will use the new password.');
-            setNewPassword('');
-            setConfirmPassword('');
-            const fresh = await apiGet<EncryptionStatus>('/api/v1/admin/backup/encryption');
-            setStatus(fresh);
-        } catch (err: any) {
-            if (err.message === 'Step-up MFA cancelled') {
-                setSubmitting(false);
-                return;
-            }
-            setActionError(err.message || 'Failed to set backup password');
-        } finally {
-            setSubmitting(false);
-        }
-    };
-
-    const handleRevertToRandomKey = async () => {
-        setConfirmRevert(false);
-        setActionError(null);
-        setActionSuccess(null);
-        setSubmitting(true);
-        try {
-            await apiPostWithMfa(
-                '/api/v1/admin/backup/encryption/revert-to-random-key',
-                {},
-                requireStepUp,
-                StepUpOps.ChangeBackupEncryptionMode,
-                undefined,
-            );
-            setActionSuccess('Reverted to RandomKey mode. Password file deleted.');
-            const fresh = await apiGet<EncryptionStatus>('/api/v1/admin/backup/encryption');
-            setStatus(fresh);
-        } catch (err: any) {
-            if (err.message === 'Step-up MFA cancelled') {
-                setSubmitting(false);
-                return;
-            }
-            setActionError(err.message || 'Failed to revert to RandomKey mode');
-        } finally {
-            setSubmitting(false);
-        }
-    };
-
-    const isStoredPassword = status?.mode === 'StoredPassword';
-    const formInvalid = newPassword.length < 16 || newPassword !== confirmPassword;
-
-    return (
-        <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
-            <div>
-                <h3 className="text-ink font-semibold">Backup Encryption</h3>
-                <p className="text-ink-muted text-sm mt-1">
-                    Choose how backup archives are encrypted. RandomKey uses a 32-byte random key file.
-                    StoredPassword derives the key from an admin-supplied password via scrypt, enabling
-                    password-only disaster recovery if the key file is lost.
-                </p>
-            </div>
-
-            {loading && (
-                <div className="p-4 text-sm text-ink-muted text-center">Loading encryption status...</div>
-            )}
-
-            {!loading && status && (
-                <>
-                    <div className="bg-ground border border-line rounded p-4 space-y-2">
-                        <div className="flex items-center gap-2">
-                            <span className="text-xs text-ink-muted">Current mode:</span>
-                            <span
-                                className={
-                                    isStoredPassword
-                                        ? 'inline-block px-2 py-0.5 rounded text-xs font-semibold bg-ok-soft border border-ok/40 text-ok'
-                                        : 'inline-block px-2 py-0.5 rounded text-xs font-semibold bg-info-soft border border-info/40 text-info'
-                                }
-                            >
-                                {status.mode}
-                            </span>
-                        </div>
-                        <div className="text-xs text-ink-muted">
-                            {isStoredPassword ? 'Password file: ' : 'Key file: '}
-                            <span className="font-mono text-ink">
-                                {isStoredPassword ? status.passwordFilePath : status.randomKeyFilePath}
-                            </span>
-                        </div>
-                        {isStoredPassword && !status.passwordSet && (
-                            <div className="p-2 bg-warn-soft border border-warn/40 rounded text-xs text-warn">
-                                ⚠ Password file missing — restore will require the password you set previously.
-                            </div>
-                        )}
-                    </div>
-
-                    {actionError && (
-                        <div className="p-3 bg-crit-soft border border-crit/40 rounded text-crit text-sm">
-                            {actionError}
-                        </div>
-                    )}
-                    {actionSuccess && (
-                        <div className="p-3 bg-ok-soft border border-ok/40 rounded text-ok text-sm">
-                            {actionSuccess}
-                        </div>
-                    )}
-
-                    <div className="space-y-3">
-                        <h4 className="text-sm font-semibold text-ink">
-                            {isStoredPassword ? 'Rotate backup password' : 'Set backup password'}
-                        </h4>
-                        <div>
-                            <label className="block text-xs text-ink-muted mb-1">Password</label>
-                            <input
-                                type="password"
-                                value={newPassword}
-                                onChange={(e) => setNewPassword(e.target.value)}
-                                disabled={submitting}
-                                className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
-                                autoComplete="new-password"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-xs text-ink-muted mb-1">Confirm password</label>
-                            <input
-                                type="password"
-                                value={confirmPassword}
-                                onChange={(e) => setConfirmPassword(e.target.value)}
-                                disabled={submitting}
-                                className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
-                                autoComplete="new-password"
-                            />
-                        </div>
-                        <p className="text-xs text-ink-muted">
-                            Minimum 16 characters, at least 8 of them different, with a letter and a digit,
-                            symbol or space; a passphrase of several words is easiest. Store this
-                            password in a secure location — if lost, any backups created in this mode become
-                            unrecoverable unless you also have the password file.
-                        </p>
-                        <button
-                            onClick={handleSetPassword}
-                            disabled={submitting || formInvalid}
-                            className="px-4 py-2 bg-accent hover:bg-accent-hover disabled:bg-ink-faint text-on-accent text-sm font-medium rounded transition-colors"
-                        >
-                            {submitting
-                                ? 'Working...'
-                                : isStoredPassword
-                                    ? 'Rotate Password'
-                                    : 'Set Password & Enable StoredPassword Mode'}
-                        </button>
-                    </div>
-
-                    {isStoredPassword && (
-                        <div className="pt-4 border-t border-line space-y-2">
-                            <button
-                                onClick={() => setConfirmRevert(true)}
-                                disabled={submitting}
-                                className="px-4 py-2 bg-sunken hover:bg-hover disabled:bg-ink-faint text-ink text-sm font-medium rounded transition-colors"
-                            >
-                                Revert to RandomKey mode
-                            </button>
-                            <p className="text-xs text-ink-muted">
-                                Deletes the password file. Existing archives remain restorable via the password.
-                            </p>
-                            <ConfirmModal
-                                isOpen={confirmRevert}
-                                title="Revert to RandomKey mode?"
-                                message={
-                                    <>
-                                        <p>This deletes the password-derived KEK file and switches future backups to the random-key file.</p>
-                                        <p className="mt-2">
-                                            Archives already created in StoredPassword mode stay decryptable only with the password
-                                            (if you remember it) or with a copy of the password file (if you saved one). Without either,
-                                            they are lost.
-                                        </p>
-                                    </>
-                                }
-                                confirmLabel="Revert"
-                                confirmClass="px-4 py-2 text-sm bg-warn text-on-accent rounded hover:bg-warn-hover transition-colors"
-                                loading={submitting}
-                                onConfirm={handleRevertToRandomKey}
-                                onCancel={() => setConfirmRevert(false)}
-                            />
-                        </div>
-                    )}
-                </>
-            )}
-
-            {!loading && !status && actionError && (
-                <div className="p-3 bg-crit-soft border border-crit/40 rounded text-crit text-sm">
-                    {actionError}
-                </div>
-            )}
-        </div>
-    );
-};
-
-/* ─── Backup History Section ─── */
-const BackupHistorySection: React.FC<{ backups: BackupEntry[]; loading: boolean; error: NoticeInput | null; onRefresh: () => void }> = ({ backups, loading, error, onRefresh }) => {
-    return (
-        <div className="bg-raised border border-line rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-line flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-ink">Backup History</h3>
-                <button
-                    onClick={onRefresh}
-                    className="px-3 py-1.5 bg-sunken hover:bg-hover text-ink text-xs font-medium rounded transition-colors"
-                >
-                    Refresh
-                </button>
-            </div>
-
-            {loading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
+            {status && <InlineNotice notice={status} />}
             {error && <InlineNotice notice={error} />}
-
-            {!loading && !error && backups.length === 0 && (
-                <div className="p-4 text-sm text-ink-muted text-center">No backups found. Create one to get started.</div>
-            )}
-
-            {!loading && !error && backups.length > 0 && (
-                <div className="overflow-x-auto">
-                    <DataTable<any>
-                        tableId="backups"
-                        title="Backups"
-                        rows={backups}
-                        rowKey={(b) => b.fileName}
-                        empty="No backups yet"
-                        sort={{ key: 'created', dir: 'desc' }}
-                        columns={[
-                            { key: 'fileName', header: 'Filename', defaultWidth: 320, sortable: true, exportValue: (b) => b.fileName, render: (b) => <span className="data-mono text-ink truncate">{b.fileName}</span> },
-                            { key: 'created', header: 'Created', defaultWidth: 180, sortable: true, sortValue: (b) => b.createdUtc ? new Date(b.createdUtc) : null, exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted">{formatDate(b.createdUtc)}</span> },
-                            { key: 'size', header: 'Size', defaultWidth: 110, align: 'right', sortable: true, sortValue: (b) => b.sizeBytes ?? null, exportValue: (b) => b.sizeBytes ?? '', render: (b) => <span className="text-xs text-ink-muted tabular-nums">{formatSize(b.sizeBytes)}</span> },
-                        ] as DataTableColumn<any>[]}
-                    />
-                </div>
-            )}
         </div>
     );
 };
@@ -410,7 +283,85 @@ async function readHealth(): Promise<{ status: number | null; body: unknown }> {
     }
 }
 
-const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
+/** Takes an archive in from this computer; restoring it is the separate step below. */
+const UploadArchive: React.FC<{ disabled: boolean; existing: string[]; onUploaded: (fileName: string) => void }> = ({ disabled, existing, onUploaded }) => {
+    const { requireStepUp } = useStepUp();
+    const [open, setOpen] = useState(false);
+    const [file, setFile] = useState<File | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [notice, setNotice] = useState<NoticeInput | null>(null);
+    const input = useRef<HTMLInputElement | null>(null);
+
+    const problem = file ? uploadProblem(file.name, file.size, existing) : null;
+
+    const close = () => {
+        setOpen(false);
+        setFile(null);
+        if (input.current) input.current.value = '';
+    };
+
+    const upload = async () => {
+        if (!file || problem) return;
+        setNotice(null);
+        let token: string;
+        try {
+            token = await requireStepUp(StepUpOps.UploadBackup);
+        } catch {
+            return;
+        }
+        setBusy(true);
+        try {
+            const form = new FormData();
+            form.append('archive', file, file.name);
+            const result = await api<{ fileName: string }>('/api/v1/admin/backup/upload', {
+                method: 'POST', body: form, headers: { 'X-MFA-Token': token }, toast: false,
+            });
+            setNotice({ severity: 'success', detail: `Uploaded as ${result.fileName} and selected below. Nothing is restored until you choose Restore from Selected Backup.` });
+            close();
+            onUploaded(result.fileName);
+        } catch (err) {
+            setNotice(errorNotice(err, 'The upload failed. Nothing was kept.'));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <div className="space-y-2">
+            {!open ? (
+                <button type="button" onClick={() => { setOpen(true); setNotice(null); }} disabled={disabled} className={secondaryButton}>
+                    Upload an archive...
+                </button>
+            ) : (
+                <div className="bg-ground border border-line rounded p-3 space-y-2">
+                    <label className="block text-xs text-ink-muted" htmlFor="backup-upload-file">Archive from this computer (.enc)</label>
+                    <input id="backup-upload-file" ref={input} type="file" accept=".enc" disabled={busy} aria-describedby="backup-upload-file-hint"
+                        onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                        className="block text-sm text-ink file:mr-3 file:px-3 file:py-1.5 file:rounded file:border-0 file:bg-sunken file:text-ink hover:file:bg-hover" />
+                    {problem
+                        ? <FieldHint id="backup-upload-file-hint" tone="warn">{problem}</FieldHint>
+                        : <FieldHint id="backup-upload-file-hint">Uploading adds the archive to the list and restores nothing. Up to 2 GiB; it never replaces an archive already there.</FieldHint>}
+                    <div className="flex gap-2">
+                        <button type="button" onClick={upload} disabled={busy || !file || !!problem}
+                            className="px-4 py-2 bg-accent hover:bg-accent-hover disabled:bg-ink-faint text-on-accent text-sm font-medium rounded transition-colors">
+                            {busy ? 'Uploading...' : 'Upload'}
+                        </button>
+                        <button type="button" onClick={close} disabled={busy}
+                            className="px-4 py-2 bg-sunken hover:bg-hover text-ink text-sm font-medium rounded transition-colors">
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            )}
+            {notice && <InlineNotice notice={notice} onDismiss={() => setNotice(null)} />}
+        </div>
+    );
+};
+
+/** A request from elsewhere on the page to choose an archive for restore; `seq` makes a repeat of the same name count. */
+interface RestoreChoice { fileName: string; seq: number }
+
+const RestoreSection: React.FC<{ backups: BackupEntry[]; choice: RestoreChoice | null; onUploaded: (fileName: string) => void }> = ({ backups, choice, onUploaded }) => {
     const { requireStepUp } = useStepUp();
     const [selectedFile, setSelectedFile] = useState('');
     const [previewing, setPreviewing] = useState(false);
@@ -429,6 +380,7 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
     const [now, setNow] = useState(() => Date.now());
     const followRef = useRef<RestoreFollowState | null>(null);
     followRef.current = follow;
+    const sectionRef = useRef<HTMLDivElement | null>(null);
 
     const following = follow !== null && shouldPoll(follow);
     // Nothing in progress: no restore followed, or one whose outcome this tab could not learn.
@@ -466,6 +418,22 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
         setError(null);
         if (follow?.phase === 'unknown') setFollow(null);
     };
+
+    const choose = (fileName: string) => {
+        setSelectedFile(fileName);
+        resetChoice();
+        setVerdict(null);
+        setKeysSetAside([]);
+        setAcceptKeysSetAside(false);
+    };
+
+    // A row's Restore button or a finished upload picks the archive here.
+    useEffect(() => {
+        if (!choice || !idle || previewing) return;
+        choose(choice.fileName);
+        sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [choice]);
 
     const handlePreview = async () => {
         if (!selectedFile) return;
@@ -540,34 +508,31 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
     const locked = previewing || !idle;
 
     return (
-        <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
+        <div ref={sectionRef} className="bg-raised border border-line rounded-lg p-6 space-y-4 scroll-mt-4">
             <h3 className="text-ink font-semibold">Restore from Backup</h3>
             <p className="text-ink-muted text-sm">
-                Restores the CA from a backup archive. This will overwrite the application database,
-                keystores, and configuration. The audit history is kept unless you choose to replace it.
+                Choose an archive from the list, or upload one first. The audit history is kept unless you choose to replace it.
             </p>
 
-            <div className="bg-crit-soft border border-crit/40 rounded p-3 text-sm text-crit">
-                <strong>WARNING:</strong> Restore is a destructive operation. All current data will be replaced
-                with the backup contents. While it runs this node answers nothing else, and once it is done
-                the node restarts by itself and everyone signs in again.
-                This action requires step-up MFA verification.
-            </div>
+            <InlineNotice notice={{ severity: 'error', detail: RESTORE_WARNING }} />
+
+            <UploadArchive disabled={locked} existing={backups.map((b) => b.fileName)} onUploaded={onUploaded} />
 
             {backups.length > 0 ? (
                 <div className="space-y-3">
                     <div>
-                        <label className="block text-xs text-ink-muted mb-1">Select backup to restore</label>
+                        <label className="block text-xs text-ink-muted mb-1" htmlFor="restore-archive">Select backup to restore</label>
                         <select
+                            id="restore-archive"
                             value={selectedFile}
                             disabled={locked}
-                            onChange={(e) => { setSelectedFile(e.target.value); resetChoice(); setVerdict(null); setKeysSetAside([]); setAcceptKeysSetAside(false); }}
+                            onChange={(e) => choose(e.target.value)}
                             className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
                         >
                             <option value="">-- Select a backup --</option>
                             {backups.map((b) => (
                                 <option key={b.fileName} value={b.fileName}>
-                                    {b.fileName} ({formatSize(b.sizeBytes)}) - {formatDate(b.createdUtc)}
+                                    {b.fileName} ({formatSize(b.sizeBytes)}) - {formatDate(b.createdUtc)}{b.uploaded ? ' - uploaded' : ''}
                                 </option>
                             ))}
                         </select>
@@ -575,21 +540,22 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
 
                     {selectedFile && idle && (
                         <div>
-                            <label className="block text-xs text-ink-muted mb-1">
+                            <label className="block text-xs text-ink-muted mb-1" htmlFor="restore-recovery-password">
                                 Recovery password <span className="text-ink-muted">(optional)</span>
                             </label>
                             <input
+                                id="restore-recovery-password"
                                 type="password"
                                 value={recoveryPassword}
                                 onChange={(e) => setRecoveryPassword(e.target.value)}
-                                placeholder="Leave blank unless restoring a StoredPassword archive without the key file"
+                                placeholder="Leave blank unless the archive was made with a password and the stored key is missing"
                                 autoComplete="off"
                                 className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
                             />
                             <p className="mt-1 text-xs text-ink-muted">
-                                Only needed for disaster recovery: supply the backup password that was set at creation time
-                                when <code className="px-1 bg-sunken rounded">config/backup-password.key</code>
-                                is missing or was rotated to a different password. Ignored for RandomKey and legacy archives.
+                                Only needed for disaster recovery of an archive made in Password mode: give the backup password
+                                when <code className="px-1 bg-sunken rounded">config/backup-password.key</code> is missing or holds
+                                a different password. Ignored for Key file and legacy archives.
                             </p>
                         </div>
                     )}
@@ -629,7 +595,7 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
 
                     {preview && idle && (
                         <div className="bg-crit-soft border border-crit/40 rounded p-4 space-y-3">
-                            <p className="text-crit text-sm font-semibold">
+                            <p className="text-crit text-sm font-semibold break-all">
                                 Are you sure you want to restore from "{preview.fileName}"?
                             </p>
                             <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-xs text-ink">
@@ -666,7 +632,7 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
                     )}
                 </div>
             ) : (
-                <div className="text-sm text-ink-muted">No backups available to restore from. Create a backup first.</div>
+                <div className="text-sm text-ink-muted">No backups available to restore from. Create a backup or upload one first.</div>
             )}
 
             {restoring && (
@@ -705,49 +671,295 @@ const RestoreSection: React.FC<{ backups: BackupEntry[] }> = ({ backups }) => {
     );
 };
 
+/* ─── Backup Encryption Section ─── */
+interface EncryptionStatus {
+    mode: 'RandomKey' | 'StoredPassword';
+    passwordSet: boolean;
+    randomKeySet: boolean;
+    passwordFilePath: string;
+    randomKeyFilePath: string;
+}
+
+const BackupEncryptionSection: React.FC = () => {
+    const { requireStepUp } = useStepUp();
+    const [status, setStatus] = useState<EncryptionStatus | null>(null);
+    const [loading, setLoading] = useState(true);
+    const [formOpen, setFormOpen] = useState(false);
+    const [newPassword, setNewPassword] = useState('');
+    const [confirmPassword, setConfirmPassword] = useState('');
+    const [actionError, setActionError] = useState<string | null>(null);
+    const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+    const [submitting, setSubmitting] = useState(false);
+    // Switching back to the key file was the last native confirm() in this console; ConfirmModal is
+    // used everywhere else, and a native dialog cannot show the consequence with any emphasis.
+    const [confirmRevert, setConfirmRevert] = useState(false);
+
+    useEffect(() => {
+        apiGet<EncryptionStatus>('/api/v1/admin/backup/encryption')
+            .then(setStatus)
+            .catch((err) => setActionError(err.message || 'Failed to load encryption status'))
+            .finally(() => setLoading(false));
+    }, []);
+
+    const closeForm = () => {
+        setFormOpen(false);
+        setNewPassword('');
+        setConfirmPassword('');
+        setActionError(null);
+    };
+
+    const handleSetPassword = async () => {
+        setActionError(null);
+        setActionSuccess(null);
+        if (newPassword.length < 16) {
+            setActionError('Password must be at least 16 characters.');
+            return;
+        }
+        if (new Set(newPassword).size < 8) {
+            setActionError('Password must contain at least 8 different characters.');
+            return;
+        }
+        if (newPassword !== confirmPassword) {
+            setActionError('Passwords do not match.');
+            return;
+        }
+        setSubmitting(true);
+        try {
+            await apiPostWithMfa(
+                '/api/v1/admin/backup/encryption/set-password',
+                { password: newPassword },
+                requireStepUp,
+                StepUpOps.SetBackupPassword,
+                undefined,
+            );
+            setActionSuccess('New backups are encrypted with this password. Keep it off this host: it restores them if the key file is lost.');
+            closeForm();
+            const fresh = await apiGet<EncryptionStatus>('/api/v1/admin/backup/encryption');
+            setStatus(fresh);
+        } catch (err: any) {
+            if (err.message === 'Step-up MFA cancelled') {
+                setSubmitting(false);
+                return;
+            }
+            setActionError(err.message || 'Failed to set backup password');
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    const handleRevertToRandomKey = async () => {
+        setConfirmRevert(false);
+        setActionError(null);
+        setActionSuccess(null);
+        setSubmitting(true);
+        try {
+            await apiPostWithMfa(
+                '/api/v1/admin/backup/encryption/revert-to-random-key',
+                {},
+                requireStepUp,
+                StepUpOps.ChangeBackupEncryptionMode,
+                undefined,
+            );
+            setActionSuccess('New backups use the key file again. The stored password key was deleted.');
+            const fresh = await apiGet<EncryptionStatus>('/api/v1/admin/backup/encryption');
+            setStatus(fresh);
+        } catch (err: any) {
+            if (err.message === 'Step-up MFA cancelled') {
+                setSubmitting(false);
+                return;
+            }
+            setActionError(err.message || 'Failed to switch back to the key file');
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    const isStoredPassword = status?.mode === 'StoredPassword';
+    const formInvalid = newPassword.length < 16 || newPassword !== confirmPassword;
+
+    return (
+        <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
+            <div>
+                <h3 className="text-ink font-semibold">Backup Encryption</h3>
+                <p className="text-ink-muted text-sm mt-1">
+                    Archives are encrypted with a random key kept in a file on this host (Key file), or with a key
+                    derived from a password you set (Password), so the password alone restores them if the key file
+                    is lost. You can switch back to Key file at any time while the key file is still on this host.
+                </p>
+            </div>
+
+            {loading && (
+                <div className="p-4 text-sm text-ink-muted text-center">Loading encryption status...</div>
+            )}
+
+            {!loading && status && (
+                <>
+                    <div className="bg-ground border border-line rounded p-4 space-y-2">
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs text-ink-muted">Current mode:</span>
+                            <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-sunken border border-line text-ink">
+                                {encryptionModeName(status.mode)}
+                            </span>
+                            <span className="text-[11px] text-ink-faint data-mono">{status.mode}</span>
+                        </div>
+                        <div className="text-xs text-ink-muted">
+                            {isStoredPassword ? 'Stored password key: ' : 'Key file: '}
+                            <span className="font-mono text-ink">
+                                {isStoredPassword ? status.passwordFilePath : status.randomKeyFilePath}
+                            </span>
+                        </div>
+                        {isStoredPassword && !status.passwordSet && (
+                            <InlineNotice notice={{ severity: 'warning', detail: 'The stored password key is missing from this host, so a restore needs the password you set.' }} />
+                        )}
+                    </div>
+
+                    {actionError && <InlineNotice notice={{ severity: 'error', detail: actionError }} />}
+                    {actionSuccess && <InlineNotice notice={{ severity: 'success', detail: actionSuccess }} onDismiss={() => setActionSuccess(null)} />}
+
+                    {!formOpen ? (
+                        <div className="flex flex-wrap gap-2">
+                            <button
+                                onClick={() => { setFormOpen(true); setActionSuccess(null); }}
+                                disabled={submitting}
+                                className="px-4 py-2 bg-accent hover:bg-accent-hover disabled:bg-ink-faint text-on-accent text-sm font-medium rounded transition-colors"
+                            >
+                                {isStoredPassword ? 'Change password' : 'Use a password'}
+                            </button>
+                            {isStoredPassword && (
+                                <button
+                                    onClick={() => setConfirmRevert(true)}
+                                    disabled={submitting || !status.randomKeySet}
+                                    className="px-4 py-2 bg-sunken hover:bg-hover disabled:opacity-50 text-ink text-sm font-medium rounded transition-colors"
+                                >
+                                    Switch back to Key file
+                                </button>
+                            )}
+                        </div>
+                    ) : (
+                        <div className="space-y-3 bg-ground border border-line rounded p-4">
+                            <h4 className="text-sm font-semibold text-ink">
+                                {isStoredPassword ? 'Change the backup password' : 'Encrypt backups with a password'}
+                            </h4>
+                            <div>
+                                <label className="block text-xs text-ink-muted mb-1" htmlFor="backup-password">Password</label>
+                                <input
+                                    id="backup-password"
+                                    type="password"
+                                    value={newPassword}
+                                    onChange={(e) => setNewPassword(e.target.value)}
+                                    disabled={submitting}
+                                    className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
+                                    autoComplete="new-password"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs text-ink-muted mb-1" htmlFor="backup-password-confirm">Confirm password</label>
+                                <input
+                                    id="backup-password-confirm"
+                                    type="password"
+                                    value={confirmPassword}
+                                    onChange={(e) => setConfirmPassword(e.target.value)}
+                                    disabled={submitting}
+                                    className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
+                                    autoComplete="new-password"
+                                />
+                            </div>
+                            <FieldHint>
+                                Minimum 16 characters, at least 8 of them different, with a letter and a digit,
+                                symbol or space; a passphrase of several words is easiest. Store this
+                                password in a secure location: if lost, backups made with it cannot be restored
+                                unless you also have the stored password key.
+                            </FieldHint>
+                            <div className="flex gap-2">
+                                <button
+                                    onClick={handleSetPassword}
+                                    disabled={submitting || formInvalid}
+                                    className="px-4 py-2 bg-accent hover:bg-accent-hover disabled:bg-ink-faint text-on-accent text-sm font-medium rounded transition-colors"
+                                >
+                                    {submitting ? 'Working...' : isStoredPassword ? 'Change password' : 'Set password'}
+                                </button>
+                                <button
+                                    onClick={closeForm}
+                                    disabled={submitting}
+                                    className="px-4 py-2 bg-sunken hover:bg-hover text-ink text-sm font-medium rounded transition-colors"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {isStoredPassword && !status.randomKeySet && (
+                        <FieldHint tone="warn">
+                            Switching back needs the key file ({status.randomKeyFilePath}), which is not on this host. Put it back, or create a new one with --bootstrap, first.
+                        </FieldHint>
+                    )}
+
+                    <ConfirmModal
+                        isOpen={confirmRevert}
+                        title="Switch back to Key file?"
+                        message={
+                            <>
+                                <p>New backups use the key file again, and the stored password key is deleted.</p>
+                                <p className="mt-2">
+                                    Archives already made with the password stay readable only with that password, or with a
+                                    copy of the stored password key if you kept one. Without either, they are lost.
+                                </p>
+                            </>
+                        }
+                        confirmLabel="Switch back"
+                        confirmClass="px-4 py-2 text-sm bg-warn text-on-accent rounded hover:bg-warn-hover transition-colors"
+                        loading={submitting}
+                        onConfirm={handleRevertToRandomKey}
+                        onCancel={() => setConfirmRevert(false)}
+                    />
+                </>
+            )}
+
+            {!loading && !status && actionError && (
+                <InlineNotice notice={{ severity: 'error', detail: actionError }} />
+            )}
+        </div>
+    );
+};
+
 /* ─── Backup & Restore Page ─── */
 const BackupRestore: React.FC = () => {
     const [backups, setBackups] = useState<BackupEntry[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
+    const [choice, setChoice] = useState<RestoreChoice | null>(null);
 
     const loadBackups = useCallback(() => {
         setLoading(true);
         setError(null);
-        apiGet<BackupEntry[]>('/api/v1/admin/backup')
+        return apiGet<BackupEntry[]>('/api/v1/admin/backup')
             .then((data) => setBackups(Array.isArray(data) ? data : []))
             .catch((err) => setError(errorNotice(err, 'The request failed.')))
             .finally(() => setLoading(false));
     }, []);
 
-    useEffect(() => { loadBackups(); }, [loadBackups]);
+    useEffect(() => { void loadBackups(); }, [loadBackups]);
+
+    const chooseForRestore = (fileName: string) => setChoice((c) => ({ fileName, seq: (c?.seq ?? 0) + 1 }));
+    const uploaded = (fileName: string) => { void loadBackups().then(() => chooseForRestore(fileName)); };
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <h1 className="text-xl font-semibold text-ink">Backup & Restore</h1>
-            <CreateBackupSection onBackupCreated={loadBackups} />
+            <BackupStatusSection backups={backups} loading={loading} />
+            <BackupHistorySection backups={backups} loading={loading} error={error} onRefresh={() => { void loadBackups(); }} onRestore={chooseForRestore} />
+            <CreateBackupSection onBackupCreated={() => { void loadBackups(); }} />
+            <RestoreSection backups={backups} choice={choice} onUploaded={uploaded} />
             <BackupEncryptionSection />
-            <BackupHistorySection backups={backups} loading={loading} error={error} onRefresh={loadBackups} />
-            <RestoreSection backups={backups} />
+            <BackupSettingsCard />
 
-            {/* System Info Card */}
             <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
-                <h3 className="text-ink font-semibold">System Information</h3>
-                <div className="grid grid-cols-2 gap-4 text-sm">
-                    <div>
-                        <span className="text-ink-muted">API Endpoint</span>
-                        <p className="text-ink data-mono">{API_BASE}</p>
-                    </div>
-                    <div>
-                        <span className="text-ink-muted">Current Time (UTC)</span>
-                        <p className="text-ink">{new Date().toUTCString()}</p>
-                    </div>
-                </div>
+                <h3 className="text-ink font-semibold">From the command line</h3>
                 {/* The commands are a plain notice (the console's info style). Only the instruction
                     to stop the service is a warning, in its own amber box underneath. */}
                 <div className="bg-info-soft border border-info/40 rounded p-3 text-sm text-info">
-                    <strong>CLI alternative:</strong> On the host, a backup or a restore can also be run from the command line,
-                    as the service account.
+                    On the host, a backup or a restore can also be run from the command line, as the service account.
                     <code className="block mt-1 bg-sunken p-2 rounded data-mono">
                         sudo -u modularca /opt/modularca/ModularCA.API --backup
                     </code>
@@ -755,10 +967,9 @@ const BackupRestore: React.FC = () => {
                         sudo -u modularca /opt/modularca/ModularCA.API --restore /opt/modularca/backups/&lt;archive&gt;.enc [--restore-audit]
                     </code>
                 </div>
-                <div className="bg-warn-soft border border-warn/40 rounded p-3 text-sm text-warn">
-                    Stop the service before a restore, with <span className="data-mono">sudo systemctl stop modularca</span>,
-                    and start it again afterward. A restore is refused while a node or the signer service is still
-                    running on the database.
+                <div className="bg-warn-soft border border-warn/40 rounded p-3 text-sm text-warn space-y-1">
+                    <p>{CLI_RESTORE_NOTE}</p>
+                    <p className="data-mono text-xs">sudo systemctl stop modularca</p>
                 </div>
             </div>
         </div>

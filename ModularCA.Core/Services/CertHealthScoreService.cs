@@ -16,7 +16,8 @@ namespace ModularCA.Core.Services;
 /// <summary>
 /// Evaluates certificate health by inspecting key strength, signature algorithm,
 /// validity window, revocation status, vulnerability findings, CT submission,
-/// and wildcard usage. Scores start at 100 and are reduced by each failing factor.
+/// and wildcard usage. Scores start at 100 and are reduced by each failing factor. A revoked
+/// certificate is scored but not graded (<see cref="CertHealthScore.Graded"/>).
 /// The public TLS validity factor is judged only when
 /// <see cref="ComplianceScanConfig.ScorePublicTlsValidity"/> is on; when it is off the factor
 /// is neither listed nor deducted.
@@ -107,7 +108,9 @@ public class CertHealthScoreService : ICertHealthScoreService
     /// <summary>
     /// Runs all scoring rules against a single certificate entity and its active vulnerabilities.
     /// The score is 100 less the points of each factor that applies, floored at 0; a factor that
-    /// is switched off (the public TLS validity one, by default) is not among them.
+    /// is switched off (the public TLS validity one, by default) is not among them. A revoked
+    /// certificate is not graded: it gets no grade and <see cref="CertHealthScore.Graded"/> false,
+    /// so summaries leave it out. An expired one is graded.
     /// </summary>
     /// <param name="cert">The certificate.</param>
     /// <param name="vulnerabilities">Its unresolved compliance findings.</param>
@@ -359,12 +362,14 @@ public class CertHealthScoreService : ICertHealthScoreService
         // --- Compute final score ---
         int totalDeductions = factors.Sum(f => f.Points);
         int score = Math.Max(0, 100 - totalDeductions);
+        bool graded = !cert.Revoked;
 
         return new CertHealthScore
         {
             CertificateId = cert.CertificateId,
             Score = score,
-            Grade = ScoreToGrade(score),
+            Grade = graded ? ScoreToGrade(score) : string.Empty,
+            Graded = graded,
             Factors = factors
         };
     }

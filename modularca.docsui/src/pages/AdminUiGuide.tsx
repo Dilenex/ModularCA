@@ -23,8 +23,8 @@ export default function AdminUiGuide() {
                     </p>
                     <p className="text-ink leading-relaxed mb-3">
                         A confirmation is good for one action on one target, such as one certificate or one
-                        user, and only once. It lasts 90 seconds by default; the Security Policy card of
-                        Settings sets between 30 and 300. A bulk action asks once for up to 100 rows.
+                        user, and only once. It lasts 90 seconds by default; the Step-up and MFA card on the
+                        Security tab of Settings sets between 30 and 300. A bulk action asks once for up to 100 rows.
                     </p>
                     <h3 className="text-lg font-semibold text-ink mb-2">Operations Requiring Step-Up</h3>
                     <ul className="list-disc list-inside space-y-1 text-ink mb-3">
@@ -37,8 +37,8 @@ export default function AdminUiGuide() {
                         <li><strong>Users, groups and roles:</strong> create, change and delete; reset a password; reset MFA; add or remove a group member</li>
                         <li><strong>Ceremonies:</strong> start, approve, reject, cancel and execute</li>
                         <li><strong>Spaces:</strong> create, enable, disable and change settings</li>
-                        <li><strong>Settings:</strong> every save on the Settings page, the security and password policies, rate limits, feature flags, the instance mode, replacing the JWT secret and restarting the application</li>
-                        <li><strong>Operations:</strong> create a backup, restore one and change backup encryption; change or run a scheduled job; create, change or delete a whitelist; the Web TLS certificate reissue</li>
+                        <li><strong>Settings:</strong> every save on the Settings page, the security and password policies, rate limits, feature flags, the instance mode (on System Health), the instance CA policy (on Spaces Policy), the ACME policies (on ACME) and the backup settings (on Backup &amp; Restore), replacing the JWT secret and restarting the application</li>
+                        <li><strong>Operations:</strong> create a backup, restore one and change backup encryption; change or run a scheduled job; create, change or delete an IP access list rule, and the IP access master switch and exempt paths; the Web TLS certificate reissue</li>
                         <li><strong>Enrollment:</strong> create an enrollment credential; create or delete an ACME EAB key</li>
                         <li><strong>Your own account:</strong> change the password or email; set up or remove the authenticator app, a security key or a client certificate</li>
                     </ul>
@@ -89,12 +89,12 @@ export default function AdminUiGuide() {
                 <div className="bg-sunken rounded p-4 data-mono leading-relaxed">
                     <strong>Overview:</strong> Dashboard, System Health<br />
                     <strong>Certificates:</strong> All Certificates, Request Certificate, Pending Requests,
-                        Cert Inventory, Compliance, Post-Quantum Readiness, Expiry Calendar<br />
+                        Certificate Inventory, Compliance, Post-Quantum Readiness, Expiry Calendar<br />
                     <strong>CA Management:</strong> Authorities, Profiles, Templates, CA Distribution,
                         Trust Anchors, Protocol Config, Windows Autoenrollment<br />
                     <strong>Access &amp; Identity:</strong> Users, Groups, Roles, Enrollment, ACME<br />
-                    <strong>Administration:</strong> Ceremonies, Spaces &amp; Quotas, Settings, Audit Logs,
-                        Notifications, Whitelists, Backup &amp; Restore, Schedules, Web TLS Certificate
+                    <strong>Administration:</strong> Ceremonies, Spaces Policy, Settings, Audit Logs,
+                        Notifications, IP Access Lists, Backup &amp; Restore, Schedules, Web TLS Certificate
                 </div>
             </section>
 
@@ -185,12 +185,13 @@ export default function AdminUiGuide() {
                     seconds.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>Instance mode:</strong> at the top, the mode (full, restricted, maintenance or DR mode), who set it, when and why. <strong>Change mode</strong> opens the four choices, a reason box and the button that sets the mode, with step-up MFA; the button stays disabled until a mode other than the current one is chosen. Restricted mode keeps issuing and revoking and freezes everything that changes how the instance is run. DR mode stops everything except signing in, backups and changing the mode. A banner stands on every page while the mode is not full, and its Instance mode link opens this panel</li>
                     <li><strong>Health Checks:</strong> Database, Audit Database, Keystore, Signer, Signer Journal, TLS Certificate and Disk Space, with the free space</li>
                     <li><strong>OCSP Responders</strong>, <strong>Enrollment Protocols</strong> and <strong>Security Baseline:</strong> described below</li>
                     <li><strong>Disaster Recovery:</strong> DR Readiness, Last Backup, Backup Age, Backup Count and Issues</li>
                     <li><strong>System Status:</strong> the version, Server Uptime and Current Time</li>
                     <li><strong>Certificate Statistics:</strong> Total, Active, Revoked, Expired and In expiry warning</li>
-                    <li><strong>Scheduler Status:</strong> the CRL schedules with their last run, and how many feature flags are on and off. The scheduled jobs themselves are under Schedules</li>
+                    <li><strong>Schedules and Features:</strong> how many CRL schedules are on, the CRL that has waited longest since it was last generated, and how many feature flags are on and off, with links to Schedules and Settings</li>
                     <li><strong>Protocol Activity:</strong> recent requests over EST, SCEP, CMP, ACME and MSAE</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
@@ -315,7 +316,7 @@ export default function AdminUiGuide() {
                     Certificates.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>The columns are Status, Serial, Subject, Key Alg and Expires. Sort by Serial, Subject or Expires; a page holds 20, 50 or 100 rows</li>
+                    <li>The columns are Status, Serial, Subject, Issuer, Key Alg and Expires. Subject and Issuer show the common name, and the full name on hover. Expires shows the time of day only within a year. Sort by Serial, Subject, Issuer or Expires; a page holds 20, 50 or 100 rows</li>
                     <li>Filters: Search (subject, serial, SAN or issuer), Status (Active, Revoked, Expired, In expiry warning, In expiry alert), Expiring (within 7, 30, 60 or 90 days) and Replacement. More filters adds Issuing CA, Serial Number, Subject Alternative Name, Key Algorithm and the issue and expiry dates</li>
                     <li>Tick rows to revoke them together, or to export them as CSV</li>
                     <li>A row opens the certificate&apos;s page: subject, issuer, SANs, serial, validity, when its expiry warning and alert start, key and signature algorithms and thumbprints. Under Extensions: Basic Constraints, Key Usage, Extended Key Usage, Subject Key ID, Authority Key ID, the OCSP and CA Issuer addresses, CRL Distribution Point and Certificate Policies</li>
@@ -357,7 +358,8 @@ export default function AdminUiGuide() {
                     <li><strong>Step 1: CA and Profiles.</strong> Choose the issuing CA first, then the request, signing and certificate profile that go with it. The CA is already chosen when you can use only one or the console is scoped to one; under a space scope the space&apos;s CAs are offered. Changing the CA clears the profiles. What These Profiles Allow, beside it, shows what the server will hold the request to</li>
                     <li><strong>Step 2: Key.</strong> Paste CSR, Upload CSR File, or Generate Key Pair, which has the server make the key</li>
                     <li><strong>Step 3: Certificate Fields.</strong> The subject (CN, O, OU, L, ST, C) and the Subject Alternative Names: DNS, IP, email, URI and UPN</li>
-                    <li><strong>Step 4: Validity.</strong> Not Before and Not After, within the ceiling the form shows</li>
+                    <li><strong>Step 4: Validity.</strong> Not Before and Not After, within the ceiling the form shows. Not After is filled in from the chosen profiles and follows Not Before until you change it</li>
+                    <li>While Request Certificate cannot be pressed, a line beside it names the first thing still missing</li>
                     <li>A key the server generated is held with the request. Once the certificate is issued, both are downloaded once from the request (see Pending Requests)</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
@@ -400,10 +402,10 @@ export default function AdminUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Bars by Month, Quarter or Year, over 12 months, 24 months, 5 years or All</li>
-                    <li>A bar is colored by status, not by urgency: In expiry warning, Active, Expired and Revoked. Four tiles give the same counts</li>
+                    <li>A bar is colored by status, not by urgency: In expiry warning, Active, Expired and Revoked. Four tiles give the same counts for the months shown, and the line above them names those months: they count the certificates that expire then, not every certificate</li>
                     <li>Click a bar to go deeper: a year opens its quarters, a quarter its months, and a month a calendar with the number of certificates expiring on each day</li>
                     <li>Click a day to open All Certificates with the certificates that expire on it</li>
-                    <li>Filter by CA, unless the console is scoped to one</li>
+                    <li>The page follows the console&apos;s scope: pick a CA or a space in the top bar to narrow it</li>
                     <li>The page changes nothing. Reissue a certificate from its own page</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
@@ -451,7 +453,7 @@ export default function AdminUiGuide() {
                     sidebar calls the page Authorities.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>The table shows each CA&apos;s Type (Root, Intermediate or Issuing), Name, Space, Status, OCSP, Children and Expires. A row opens the CA&apos;s page</li>
+                    <li>The table shows each CA&apos;s Type (Root, Intermediate or Issuing), Name, Space, Status, OCSP, Children and Expires. A CA that belongs to no space shows Instance under Space. Hover over an OCSP status for the reason it is refused or not served. A row opens the CA&apos;s page</li>
                     <li><strong>+ New certificate authority</strong> asks for the Space, Root CA or Intermediate CA, the subject, Key Algorithm and Key Size, Validity in years (25 is filled in for a root and 10 for an intermediate), a Label, which is permanent, the Parent CA of an intermediate, a CA Certificate Profile, a Public Base URL and Name Constraints</li>
                     <li>Root CA is offered only to whoever manages the whole system</li>
                     <li>An intermediate CA is created under a root CA; a CA under an intermediate is refused</li>
@@ -834,12 +836,14 @@ export default function AdminUiGuide() {
                     and the key a client registers with when the CA requires external account binding.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>ACME Policies</strong> (system administrators only): External Account Required, Enforce CAA and the Terms of Service URL, for the whole instance, saved with step-up MFA</li>
                     <li><strong>ACME Endpoints:</strong> the directory URL of each CA, in the form https://&lt;public name&gt;/acme/&lt;ca-label&gt;/directory, and what the directory answers. People with no administrative role read the same URL on the self-service ACME page (/user/acme); it is not on the public pages</li>
                     <li><strong>EAB Keys:</strong> create the key ID and HMAC key a client registers with at a CA that requires external account binding. A key is shown as active, used or expired, and can be deleted</li>
                     <li><strong>ACME Audit:</strong> the audit records of the ACME protocol</li>
                     <li>Whether a CA serves ACME, whether it requires external account binding and which challenge types it offers are set under Protocol Config, not here</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
+                    PUT /api/v1/admin/config/acme-policies<br />
                     GET /api/v1/admin/acme/eab-keys<br />
                     POST /api/v1/admin/acme/eab-keys<br />
                     GET /api/v1/admin/audit/acme
@@ -1038,6 +1042,7 @@ export default function AdminUiGuide() {
                     For a host the CA writes the first hostname as the certificate&apos;s name in host logs.
                     &ldquo;Valid for&rdquo; starts at the most allowed: the smallest limit among the profiles, the SSH CA key and the
                     ticked login names, and never past the end of a grant. The form names the login name that sets the limit.
+                    While Sign cannot be pressed, a line beside it names the first thing still missing.
                     The certificate records both who it was issued to and who issued it; the tables and the certificate&apos;s
                     page show them as Issued to and Issued by. A certificate from before 0.4.2 shows &ldquo;Not recorded&rdquo; and
                     &ldquo;Issued before login names were recorded&rdquo; where the reason for a name is not known.
@@ -1303,7 +1308,7 @@ sshd -t && systemctl reload ssh`}</pre>
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The refusal appears where the action was taken, with links to the next step you are allowed to take</li>
-                    <li>A system super-administrator can turn the requirement off: Settings, Security, Key Ceremonies for instance CAs, and the Key Ceremonies section of a space&apos;s page for that space</li>
+                    <li>A system super-administrator can turn the requirement off: the Instance card of Spaces Policy for instance CAs, and the Key Ceremonies section of a space&apos;s page for that space</li>
                     <li>Or add a second administrator under Users, then try again</li>
                     <li>Both switches warn before you turn the requirement on while nobody else could approve; the warning does not block the save</li>
                     <li>A ceremony that was already pending and can no longer be approved says so in its drawer, where its initiator can cancel it</li>
@@ -1323,13 +1328,12 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/intel/inventory
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Counts and charts over the certificates in the console&apos;s scope. The sidebar calls the
-                    page Cert Inventory.
+                    Counts and charts over the certificates in the console&apos;s scope.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Seven counts, each opening All Certificates with that filter: Total, Active, Expiring in 0 to 30, 31 to 60 and 61 to 90 days, Expired and Revoked</li>
-                    <li><strong>Health Scores:</strong> the average score and how many certificates have each grade</li>
-                    <li><strong>Algorithm Distribution</strong> and <strong>Key Size Distribution</strong></li>
+                    <li><strong>Health Scores:</strong> the average score and how many certificates have each grade. Revoked certificates are not graded, and a line says how many were left out</li>
+                    <li><strong>Algorithm Distribution</strong> and <strong>Key Size Distribution</strong>. Key sizes are counted for RSA, DSA and ECDSA keys; ML-DSA, SLH-DSA, EdDSA and composite keys are named by their parameter set under Algorithm Distribution, and the key size card is left out when no key has a size</li>
                     <li><strong>Expiry Timeline (Next 12 Months)</strong></li>
                     <li><strong>Per-CA Breakdown</strong>, where Filter narrows the page to one CA</li>
                     <li><strong>Recently Issued</strong> and <strong>Recently Revoked</strong></li>
@@ -1337,10 +1341,12 @@ sshd -t && systemctl reload ssh`}</pre>
                 <h3 className="text-lg font-semibold text-ink mb-2">The health score</h3>
                 <p className="text-ink leading-relaxed mb-3">
                     A certificate starts at 100 and loses points for each factor that applies, down to 0. The
-                    grade is A from 90, B from 80, C from 70, D from 60 and F below that.
+                    grade is A from 90, B from 80, C from 70, D from 60 and F below that. A revoked
+                    certificate is not graded, and is left out of the average and the grade counts. An expired
+                    certificate is graded, and always comes out F.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Revoked: 100. Expired: 50; in its expiry alert: 30; in its expiry warning: 15</li>
+                    <li>Expired: 50; in its expiry alert: 30; in its expiry warning: 15</li>
                     <li>An MD5 signature: 50. A SHA-1 signature: 40</li>
                     <li>An RSA key under 2048 bits: 40. An RSA key of exactly 2048 bits: 10. An ML-DSA or SLH-DSA key gives 5 points back</li>
                     <li>A validity over Warn Over Validity Days (825 by default): 25</li>
@@ -1362,20 +1368,22 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/intel/compliance
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The certificate posture of the instance as it is now: inventory, algorithms, expiry and
-                    the findings of the compliance scan. The old address /admin/intel/vulnerabilities opens
-                    this page; there is no separate Vulnerabilities page.
+                    The certificates in the console&apos;s scope as they are now: counts, key algorithms, expiry
+                    and the findings of the compliance scan. The page follows the scope picked in the top bar.
+                    The old address /admin/intel/vulnerabilities opens this page; there is no separate
+                    Vulnerabilities page.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Inventory Summary</strong>, <strong>Algorithm Distribution</strong> and <strong>Expiry Forecast</strong> (within 30, 60, 90, 180 and 365 days)</li>
+                    <li><strong>Inventory Summary</strong>, <strong>Algorithm Distribution</strong> and <strong>Expiry Forecast</strong> (within 30, 60, 90, 180 and 365 days) count end-entity certificates, as System Health and Certificate Inventory do. CA certificates are counted on a line of their own</li>
                     <li><strong>Findings</strong> come from the compliance scan, a scheduled job that runs once a day unless you change it under Schedules. It looks at certificates that are neither revoked nor expired</li>
                     <li>A finding is one of: a weak key or a deprecated signature algorithm (Critical); a validity that is too long, a TLS server certificate with no SANs, or a certificate in its expiry warning with no renewal request (Warning); a wildcard name (Info)</li>
                     <li>From 0.4.7, when the Certificate Policy is enabled and has an Algorithm Sunset Rule, a certificate that stays valid after the sunset date of its algorithm gets the finding <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">OutlivesAlgorithmSunset</code> (Warning). It names the rule and the date, follows the rule when its date moves, and is resolved by the scan when no rule covers the certificate any more. With no sunset rule, nothing changes</li>
                     <li>From 0.4.7, where the instance or a space is in PQC Only mode, a live certificate of that scope issued since the mode was turned on whose key, signature or recorded issuer path is not post-quantum gets the finding <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PqcOnlyBreach</code> (Critical) and raises an alert. The scan reads every key from the certificates themselves; the console&apos;s classical TLS certificate, issued from an infrastructure request under the Web TLS Certificate Profile, is the one exception. It should never be raised; it is resolved when the certificate is revoked or the scope leaves the mode</li>
                     <li>Filter the findings by severity and type. Resolve marks one as dealt with</li>
                     <li>The thresholds are on the Compliance Scan card of the Certificates tab of Settings: Enabled, Min RSA Key Size, Warn Over Validity Days and Deprecated Algorithms. The scan reports; it never blocks issuance</li>
-                    <li>The same card has Score against public TLS validity. It changes the health score shown on Cert Inventory, not the findings here</li>
-                    <li><strong>Export Report (CSV)</strong> writes a report for a range of dates, for every CA or for one</li>
+                    <li>The same card has Score against public TLS validity. It changes the health score shown on Certificate Inventory, not the findings here</li>
+                    <li><strong>Export Report (CSV)</strong> lists every certificate in scope, CA certificates included, one row each. Its last column, Type, says CA or End entity. The health score is empty for a revoked certificate</li>
+                    <li>Recently issued and revoked certificates are on Certificate Inventory; the page links there</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/compliance<br />
@@ -1423,15 +1431,18 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/audit
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The audit records, in seven tabs: General, EST, SCEP, CMP, ACME, MSAE and Network.
+                    The audit records, in seven tabs: General, EST, SCEP, CMP, ACME, MSAE and Request audit.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>General:</strong> what people and the system did. Each record has a Timestamp, Status, Actor, Action, Target and Source IP</li>
+                    <li><strong>Integrity line</strong> (system administrators): above the tabs, the state of the audit hash chain. <strong>Verify now (high compute)</strong> reads every record of every chain, up to 100,000 each, and recomputes its hash; the page never runs it on its own. The line says verified through the last record (cyan), checked in part with the newest records not examined (amber), or a break (red), and Details lists each chain. The result is kept until the browser tab closes</li>
+                    <li><strong>General:</strong> what people and the system did. Each record has a Timestamp, Status, Actor, Action, Target and Source IP. The actor links to the account for someone who can manage users; the system never links. A long id in Target (a GUID or a long hex value) is shortened, with the whole value on hover and in the record</li>
                     <li><strong>EST, SCEP, CMP, ACME and MSAE:</strong> one tab for each enrollment protocol, with the Operation, the subject, the Serial and the CA</li>
-                    <li><strong>Network:</strong> the requests the instance received, with Source IP, Method, Request Path, Protocol and CA</li>
-                    <li>Every tab filters by CA, From and To. General also filters by Action, Outcome, User (the exact username) and Revoked serial</li>
-                    <li>Export CSV saves the rows on the page, or the rows you ticked</li>
-                    <li>A row opens the record, and the record has a page of its own</li>
+                    <li><strong>Request audit:</strong> the requests the instance received, with Source IP, Method, Request Path, Protocol and CA. What is recorded here is set under Settings, Logging, Request audit (links still say <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">tab=Network</code>)</li>
+                    <li>Timestamps are in your browser&apos;s time zone, to the second; hovering one shows it in UTC</li>
+                    <li>Every tab filters by CA, a quick range (last hour, 24 hours, 7 days, 30 days), and From and To with a time of day. A To time includes the minute it names. General also filters by Action (grouped by area; type to narrow), Outcome, User (part of a username, any case), Target contains (part of a target id or type; a serial is found with or without separators) and Revoked serial</li>
+                    <li><strong>Hide routine</strong> (General, on by default, remembered per browser): leaves out successful rows of scheduled CRL publishing, ACME clean-up, the hub&apos;s reads, session refreshes and backup listings. A failure is never hidden. The table header and a line above it say how many rows are hidden. It changes the view only: the rows stay recorded and in the chain</li>
+                    <li>On General, <strong>Export CSV</strong> saves every row of the current view, across pages and with the filters and Hide routine applied; <strong>Export everything</strong> ignores them and saves every General row the scope can see. Both stop at 50,000 rows and say so. On the other tabs Export CSV saves the rows on the page, or the rows you ticked</li>
+                    <li>A row opens the record, with its Outcome as OK or Failed, and the record has a page of its own</li>
                     <li>A canceled key ceremony is recorded as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">KeyCeremonyCanceled</code>; records from before 0.4.6 say <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">KeyCeremonyCancelled</code>. The Action filter lists the new name and returns both. A rule in a log collector has to match both</li>
                     <li>In a record&apos;s details, a value whose name suggests a secret (password, token, key and the like) is stored as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">***</code>. From 0.4.6 the values that only describe a key are kept: its algorithm, size, type and usages, and a profile&apos;s allowed lists. Records written before stay as they were</li>
                     <li>
@@ -1448,6 +1459,8 @@ sshd -t && systemctl reload ssh`}</pre>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/audit<br />
                     GET /api/v1/admin/audit/action-types<br />
+                    GET /api/v1/admin/audit/routine<br />
+                    GET /api/v1/admin/audit/verify/chains<br />
                     GET /api/v1/admin/audit/network<br />
                     GET /api/v1/admin/audit/est
                 </div>
@@ -1455,30 +1468,41 @@ sshd -t && systemctl reload ssh`}</pre>
 
             {/* Notification Management */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Notification Management</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Notifications</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     Route: /admin/notifications
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Which events send an email, and to whom. The page is headed Email Notifications.
+                    The one place for notification settings: which events are delivered, how and to whom. A banner above the tabs says
+                    whether anything is delivered, green when every channel that is on can deliver, amber with what to fix when one
+                    cannot or none is on. The tab is kept in the address (?tab=events, delivery or alerts).
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Notification Preferences</strong> lists the events: CertExpiring, CertRevoked, CertIssued (off at first), AccountLocked, PasswordReset, PasswordExpiring, CrlGenerationFailed and TlsCertRenewed. The list is fixed; an event is switched on or off with Enable and Disable</li>
-                    <li>Edit sets Override Recipients for an event. Left empty, the event goes to the administrator recipients</li>
-                    <li>CertExpiring is sent once when a certificate&apos;s expiry warning starts and once when its alert starts; the days of the expiry notification settings (90, 60, 30, 14, 7, 3 and 1 by default) add reminders inside the warning, each sent once</li>
-                    <li>Send Test Email sends one message to the administrator recipients</li>
-                    <li>Two cards show, and do not change, the security alert settings and the email settings. The mail server is set on the Email / SMTP card of the Integrations tab of Settings</li>
+                    <li><strong>Events</strong> lists each event by its plain name, with the internal name beside it: Certificate expiring (CertExpiring), Certificate revoked, Certificate issued (off at first), Account locked, Password reset, Password expiring, CRL generation failed and Web TLS certificate renewed. Status is Enabled when a channel carries the event, No delivery (amber) when its email is on and nothing can carry it, Disabled when its email is off and no webhook takes it, and Not raised for an event nothing in this version raises (Password reset, Password expiring, CRL generation failed)</li>
+                    <li>Channels says which channels carry the event: Email, and Webhook with the number of endpoints that take it. Recipients shows the addresses its email goes to; Admin default marks the administrator recipients, and No recipients (amber) means its email reaches nobody</li>
+                    <li>An event&apos;s switch turns its email on or off. Webhooks receive every event an endpoint takes while they are on, whatever the switch says. Edit sets Override Recipients; left empty, the event goes to the administrator recipients. The drawer says what raises the event and links to the settings that decide when it fires</li>
+                    <li>CertExpiring is sent once when a certificate&apos;s expiry warning starts and once when its alert starts; the days of the expiry notification settings (90, 60, 30, 14, 7, 3 and 1 by default) add reminders inside the warning, each sent once. The daily scan runs only while email is on, so with email off webhooks receive CertExpiring only for renewals that wait for approval</li>
+                    <li><strong>Delivery</strong> holds the email settings (mail server, sign-in, sender and administrator recipients) and the webhook settings, each with its own Save, which asks for MFA. Send Test Email sends one message to the administrator recipients with the saved settings and says why it is unavailable while email is off, has no SMTP server or has no recipient; a failure to send is reported, not shown as sent</li>
+                    <li>Webhook endpoints are added, edited and removed here and kept in the database, wrapped by the signer with their signing secrets. A URL must be https, must not carry credentials and must not name localhost or a private, loopback or link-local address; a host name that resolves to one is refused at each delivery. The signing secret is write-only: the page shows whether one is set, blank keeps it, and a changed URL needs it re-entered or cleared. Events limits an endpoint to some events; empty takes all</li>
+                    <li>Send Test Webhook posts one test event to each saved endpoint, whatever events it takes, and shows each endpoint&apos;s result; Test on an endpoint tests that one</li>
+                    <li><strong>Security alerts</strong> (system administrators only) sets whether alerts are raised, the minimum severity and the cooldown, and warns when alerts would only be written to the log</li>
+                    <li>A system operator sees the Events and Delivery tabs, can switch events and send the tests, and cannot change the delivery settings; endpoint URLs are not shown to them</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/notifications<br />
                     PUT /api/v1/admin/notifications/&#123;eventType&#125;<br />
-                    POST /api/v1/admin/notifications/test
+                    GET /api/v1/admin/notifications/delivery<br />
+                    POST /api/v1/admin/notifications/test<br />
+                    POST /api/v1/admin/notifications/test-webhook<br />
+                    PUT /api/v1/admin/config/email<br />
+                    PUT /api/v1/admin/config/webhook<br />
+                    PUT /api/v1/admin/config/alert
                 </div>
             </section>
 
-            {/* Spaces & Quotas */}
+            {/* Spaces Policy */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Spaces &amp; Quotas</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Spaces Policy</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     Route: /admin/spaces, /admin/spaces/&#123;id&#125; (the old /admin/tenants paths redirect here until 0.5)
                 </div>
@@ -1492,10 +1516,14 @@ sshd -t && systemctl reload ssh`}</pre>
                     <li><strong>All Spaces</strong> lists each space with its Status and its numbers of CAs, users and certificates</li>
                     <li>A space&apos;s page has Space Ceilings, Key Ceremonies, Per-CA Issuance Quotas, where each CA&apos;s certificate limit (Max) and pending-request limit (Max Pend) are set as totals, not as numbers per hour or day, and User Approval Quorum. The pending-request limit is stored and shown; nothing refuses a request over it yet. One Save stores the page. The old address /admin/quotas opens the list</li>
                     <li>Disable and Enable are on a space&apos;s page. A space is not deleted</li>
-                    <li>The Instance card shows the instance beside the spaces: its key ceremony setting, its validity ceiling, its users and certificates and its own CAs</li>
+                    <li>The <strong>Instance</strong> card holds the policy of the instance&apos;s own CAs (the system signing CA and SSH CAs), independent of every space&apos;s: whether they need a key ceremony and how many approvals, and Max Cert Validity with what happens over it. Save Instance Policy stores them with step-up MFA; a change to the key ceremony settings by anyone but a system super-administrator opens a ceremony instead. The card also shows the instance&apos;s users, certificates and CAs</li>
+                    <li><strong>Kerberos realms for instance CAs</strong> binds the Active Directory forests that enroll with the instance CAs through Windows autoenrollment; a space binds its own on its page</li>
+                    <li><strong>Controlled-User Approval Quorum</strong> sets the system quorum for promoting, demoting and deleting privileged users, and the instance&apos;s own; a space&apos;s is on its page</li>
+                    <li>The page was called Spaces &amp; Quotas before 0.4.7; its address is unchanged</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/quotas/by-space<br />
+                    PUT /api/v1/admin/security-policy<br />
                     POST /api/v1/admin/spaces<br />
                     PUT /api/v1/admin/spaces/&#123;id&#125;<br />
                     PUT /api/v1/admin/spaces/&#123;id&#125;/settings<br />
@@ -1515,30 +1543,24 @@ sshd -t && systemctl reload ssh`}</pre>
                     host); Configuration Lifecycle explains the tags.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>General:</strong> the instance mode, Public Domain (the name and port clients reach the instance by), HTTP, HTTPS, Metrics, HSM, Backup and Restart Application. HTTPS and HSM are shown and not changed here</li>
-                    <li><strong>Security:</strong> Login Protection, Token Binding &amp; Lifetime, Reverse Proxy, Key Ceremonies, Security Policy (sessions, approval and mTLS, MFA and step-up, the OCSP responder), Login Banner, Password Policy, JWT, mTLS, IP Whitelist, Rate Limiting, LDAP Authentication and CA Lifecycle Notices</li>
-                    <li><strong>Certificates:</strong> Certificate Policy, Auto-Renewal, Cert Expiry Notifications, Compliance Scan and Time-Stamp Authority. Compliance Scan holds Score against public TLS validity, which is off by default; see the health score under Certificate Inventory</li>
-                    <li><strong>Integrations:</strong> Email / SMTP, Webhook, Cert-Manager Integration, Integration API, ACME Policies, Policy Sync and Alert</li>
-                    <li><strong>Logging:</strong> Logging, where Min Level applies at once, Log Storage and Network Audit</li>
-                    <li><strong>Features:</strong> Feature Flags</li>
+                    <li><strong>General:</strong> a line with the instance mode (set on System Health), Public Domain (the name and port clients reach the instance by), HTTP, HTTPS, Metrics, HSM and Restart Application. HTTPS is shown and not changed here: its values are in this host&apos;s config.yaml and take effect at a restart, and its certificate is managed under Web TLS Certificate. HSM is shown only while the HSM is on, or when its state is not known. The backup settings are on Backup &amp; Restore</li>
+                    <li><strong>Security</strong>, in three groups and a fourth for approvals. <strong>Sign-in:</strong> Login Protection, Password Policy, Login Banner, LDAP Authentication and mTLS, which also holds Require mTLS OCSP Check. <strong>Sessions &amp; step-up:</strong> Sessions (session limits, refresh token lifetime and binding, and the access token expiry), JWT, and Step-up and MFA. <strong>Network access:</strong> Reverse Proxy and Rate Limiting; the IP access master switch and exempt paths are on IP Access Lists. <strong>Approvals:</strong> Self-approval. Key ceremonies, the maximum certificate validity of instance CAs and the user quorum are on Spaces Policy</li>
+                    <li><strong>Certificates:</strong> PQC Only, Certificate Policy, Auto-Renewal, Cert Expiry Notifications, CA Lifecycle Notices, Compliance Scan, OCSP responder and Time-Stamp Authority. While PQC Only is on for the instance, the Post-quantum only preset is shown as already enforced. Compliance Scan holds Score against public TLS validity, which is off by default; see the health score under Certificate Inventory</li>
+                    <li><strong>Integrations:</strong> Cert-Manager Integration, Integration API and Policy Sync. Email, webhooks and security alerts are on Notifications, and the ACME policies are on the ACME page</li>
+                    <li><strong>Logging:</strong> Application log, with the level (which applies at once) and the log files (which apply at a restart) under one Save, and Request audit</li>
+                    <li><strong>Features:</strong> Feature Flags, each under its plain name with its key beside it</li>
                     <li>Restart Server, on the Restart Application card, restarts the application</li>
-                    <li>
-                        Instance mode (General tab): shows whether the instance is in full, restricted or DR mode, who set
-                        it and when, and sets it by hand with a reason. Restricted mode keeps issuing and revoking and
-                        freezes everything that changes how the instance is run. DR mode stops everything except signing
-                        in, backups and changing the mode. A banner stands on every page while the mode is not full.
-                    </li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">Session lifetime</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    On the Security tab, the Security Policy card holds two limits on a signed-in session. <strong>Session Idle
+                    On the Security tab, the Sessions card holds two limits on a signed-in session. <strong>Session Idle
                     Timeout</strong> (minutes, default 30) ends a session that makes no request. <strong>Max Session
                     Lifetime</strong> is in hours, counted from the sign-in: after it the user signs in again however active
                     they are. A new install starts with 12 hours, the most NIST SP 800-63B allows between sign-ins at AAL2 and
                     AAL3 (with 30 idle minutes at AAL2 and 15 at AAL3). 0 means no maximum.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
-                    The Token Binding &amp; Lifetime card holds the <strong>Refresh Token Lifetime</strong> in days: how long one
+                    The same card holds the <strong>Refresh Token Lifetime</strong> in days: how long one
                     refresh token stays usable when the session is not refreshed in the meantime. Of the two, the maximum session
                     lifetime wins. A refresh token expires when its lifetime runs out or when its session reaches the maximum,
                     whichever comes first, so no chain of refreshes outlives the maximum, and with a 12-hour maximum the
@@ -1549,7 +1571,7 @@ sshd -t && systemctl reload ssh`}</pre>
                 <p className="text-ink leading-relaxed mb-3">
                     An install made before 0.4.5 stored the maximum in days, 14 by default. The upgrade keeps it as the same
                     length in hours (336) and signs nobody out. The field then shows a line offering 12 hours with a button that
-                    fills it in; the change is made when you save the card.
+                    fills it in; the change is made when you save the session limits.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Password policy</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1611,11 +1633,14 @@ sshd -t && systemctl reload ssh`}</pre>
                     Make a backup of the instance, and restore one.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>Status line:</strong> when the last backup was made and its size, whether it passed its check, and when the next scheduled backup runs, with a link to Schedules. An amber notice under it names what no archive holds: the backup key file or password and the keystore passphrases, which every restore needs, the database credentials and the web certificate&apos;s key</li>
+                    <li><strong>Backup History:</strong> the archives, with Filename (in full, with a Copy button), Created, Size and Verified, and Download and Restore buttons on each row. Verified is what the verification job last found: it checks an encrypted archive&apos;s header and decrypts nothing. An archive uploaded from this page is tagged Uploaded. Download takes step-up MFA and gives the encrypted archive only</li>
                     <li><strong>Create Backup:</strong> Create Backup Now makes an archive, with step-up MFA</li>
-                    <li><strong>Backup History:</strong> the archives, with Filename, Created and Size</li>
-                    <li><strong>Restore from Backup:</strong> choose an archive, give the Recovery password if the archive needs one, and decide whether to also replace the audit history with the backup&apos;s, which is off unless you tick it. The restore shows what the archive holds and asks for step-up MFA twice, once to read it and once to restore. While it runs the node answers nothing else; afterwards it restarts by itself, and everyone signs in again</li>
-                    <li><strong>Backup Encryption:</strong> an archive is encrypted with a random key kept in a file on the host, or with a password you set, of at least 16 characters</li>
-                    <li>When backups run is set under Schedules. Where they are written, how many are kept and whether they are verified are on the Backup card of the General tab of Settings</li>
+                    <li><strong>Restore from Backup:</strong> choose an archive, give the Recovery password if the archive needs one, and decide whether to also replace the audit history with the backup&apos;s, which is off unless you tick it. The restore shows what the archive holds and asks for step-up MFA twice, once to read it and once to restore. While it runs the node answers nothing else; afterward it restarts by itself, and everyone signs in again</li>
+                    <li><strong>Upload an archive:</strong> takes an encrypted archive from your computer into the backup directory, with step-up MFA, where it is listed and can then be restored; uploading restores nothing. The file must keep its downloaded name (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">modularca-backup-&lt;date&gt;-&lt;time&gt;-&lt;suffix&gt;.enc</code>) and be at most 2 GiB. It is kept as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">modularca-upload-…</code>, never replaces an archive already there, and retention never deletes it</li>
+                    <li><strong>Backup Encryption:</strong> Key file (a random key kept in a file on the host) or Password (a key derived from a password you set, of at least 16 characters). Use a password and Change password open the form. Switch back to Key file is offered in Password mode while the key file is still on the host</li>
+                    <li><strong>Backup Settings:</strong> where archives are written, how many are kept, the age that raises a stale-backup alert and whether they are verified; each field says when a change takes effect. When backups run is set under Schedules</li>
+                    <li><strong>From the command line:</strong> the backup and restore commands for the host. Stop the service before a command-line restore; a restore from this page pauses its own node, so only other nodes need stopping</li>
                     <li>An archive leaves out <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">db.yaml</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystore.yaml</code></li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1629,6 +1654,9 @@ sshd -t && systemctl reload ssh`}</pre>
                 <div className="bg-sunken rounded p-4 data-mono">
                     POST /api/v1/admin/backup<br />
                     GET /api/v1/admin/backup<br />
+                    POST /api/v1/admin/backup/download<br />
+                    POST /api/v1/admin/backup/upload<br />
+                    PUT /api/v1/admin/config/backup<br />
                     POST /api/v1/admin/backup/restore<br />
                     GET /api/v1/admin/backup/encryption
                 </div>
@@ -1644,8 +1672,10 @@ sshd -t && systemctl reload ssh`}</pre>
                     The TLS certificate the console and the API are served with.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Current Web TLS Certificate</strong> shows its serial, subject, Subject Alternative Names, signing profile, key algorithm, validity and the days left</li>
-                    <li><strong>Reissue Web TLS Certificate</strong> asks for the subject, the Subject Alternative Names (DNS names and IP addresses only), Validity in days, a Key Algorithm and the Signing Profile, which decides the issuing CA. It asks for step-up MFA</li>
+                    <li><strong>Current Web TLS Certificate</strong> shows the common name and the other subject fields that are set, the serial, the SHA-256 fingerprint (with a Copy button), the Subject Alternative Names, the validity with the whole days left beside Valid To (amber at 30 or fewer, red at 7 or fewer), the signing profile and the key: its algorithm, and its Curve (ECDSA), Key Size (RSA) or Parameter set (ML-DSA)</li>
+                    <li>When the certificate has a record, the card downloads it as PEM, or with its issuers as a PEM chain, through the same endpoints as All Certificates (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GET /api/v1/admin/certificates/&#123;serial&#125;/file</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/chain</code>), and links to it there. Both need view access to certificates of its CA</li>
+                    <li><strong>Renewal</strong> on the card says when the scheduled renewal renews the certificate: on or after its end less the renewal window, at the first scheduled check. Otherwise it says why not: the HTTPS mode is not SelfIssued, the certificate has no record naming its signing profile, the renewal check schedule is empty or not a cron expression, or the renewal window is not an ISO 8601 duration</li>
+                    <li><strong>Reissue Web TLS Certificate</strong> is closed until you click Reissue…; Cancel closes it again. It asks for the subject, the Subject Alternative Names (DNS names and IP addresses only), Validity in days, a Key Algorithm and the Signing Profile, which decides the issuing CA and starts on the current one. It asks for step-up MFA</li>
                     <li>The key can be ECDSA (P-256, P-384, P-521), RSA (2048, 3072, 4096, 7680 or 8192 bits) or ML-DSA (ML-DSA-44, ML-DSA-65, ML-DSA-87), and no other. This is the console&apos;s own server certificate. Only some browsers open the console over an ML-DSA certificate: Edge on Windows 11 was seen to, Firefox was not (the Overview gives the versions), and the page warns in amber when ML-DSA is chosen. SLH-DSA and Composite ML-DSA have not been tested in any browser, and browsers refuse an Ed25519 server certificate, so the API refuses those keys with a 400</li>
                     <li>That rule is about the certificate&apos;s own key. The Signing Profile decides who signs it; under a CA whose chain has an ML-DSA signature only some browsers open the console, and none has been tested with an SLH-DSA or Composite ML-DSA chain. The server checks the new certificate in managed code and then tests whether its TLS stack can present it; for an ML-DSA key it presents it once in a test handshake over loopback. Where either fails, the reissue fails and the current certificate stays in use</li>
                     <li>Locked out over an ML-DSA certificate: open the console in a browser that can, and reissue with ECDSA or RSA; or, on the host, move <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/api-tls.pfx</code> aside and restart. The instance then starts on a temporary certificate and issues a replacement with an ECDSA P-256 key, keeping the subject, the names and the lifetime</li>
@@ -1654,7 +1684,7 @@ sshd -t && systemctl reload ssh`}</pre>
                     <li>A reissue is checked against the certificate profile of the certificate in use (the Web TLS Certificate Profile: its key sizes, signature algorithms, usages and its maximum validity, 397 days as seeded) and against the signing profile you choose (its key algorithms, its extended key usages and the name constraints of its CA). No request profile applies to a reissue. The request profile named Web TLS (Internal) is used by setup alone, for the names typed in the wizard</li>
                     <li>The page warns when the name you are connected by is not among the Subject Alternative Names</li>
                     <li>The page does not take a certificate from another CA</li>
-                    <li>The instance also renews this certificate by itself, once it is within 30 days of its end, while it is the certificate the instance issued. A renewal keeps the subject and the names and makes a new key of the same algorithm and size as the certificate it replaces. It keeps an ML-DSA key at the same parameter set, and makes an ECDSA P-256 key only when the key cannot be read, or when it is not RSA, ECDSA or ML-DSA. If the profiles no longer allow that key, or the server cannot present the renewed certificate, the renewal fails, the current certificate stays in use and administrators are notified</li>
+                    <li>The instance also renews this certificate by itself, once it is within the renewal window of its end (30 days by default), while it is the certificate the instance issued (HTTPS mode SelfIssued). A renewal keeps the subject and the names and makes a new key of the same algorithm and size as the certificate it replaces. It keeps an ML-DSA key at the same parameter set, and makes an ECDSA P-256 key only when the key cannot be read, or when it is not RSA, ECDSA or ML-DSA. If the profiles no longer allow that key, or the server cannot present the renewed certificate, the renewal fails, the current certificate stays in use and administrators are notified</li>
                     <li>No backup holds the certificate file. After a restore onto a new host the instance finds it missing at start and issues a replacement, with the subject, the names, the lifetime and the key algorithm and size of the last Web TLS certificate. The key is ECDSA P-256 when that cannot be read or is not RSA or ECDSA: unlike a renewal, the replacement never keeps an ML-DSA key, since the new host may not be able to present one</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
@@ -1663,31 +1693,39 @@ sshd -t && systemctl reload ssh`}</pre>
                 </div>
             </section>
 
-            {/* Whitelists */}
+            {/* IP Access Lists */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Whitelists</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">IP Access Lists</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     Route: /admin/whitelists
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Rules that say from which addresses a part of the instance may be reached. Every request
-                    is checked against them while the IP Whitelist card of the Security tab of Settings has
-                    them enabled.
+                    Rules that say from which addresses a part of the instance may be reached. While the master
+                    switch is on, every request is checked against them, and a refused request is answered 403.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>A rule has a Name, a Description, a Scope, a list of CIDRs and Enabled. The scopes are System, Setup, Admin, Auth, Api, ShortUrl, Ca and Protocol; a Ca or Protocol rule also names the Certificate Authority, and a Protocol rule the protocol</li>
-                    <li>The most specific enabled rule for the address of a request decides. A client inside its CIDRs passes; any other is answered 403</li>
-                    <li>A rule with an empty list blocks everyone. <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">0.0.0.0/0</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">::/0</code> allow every address</li>
-                    <li>A rule takes addresses and CIDR ranges only, not domain names</li>
-                    <li>Setup creates the system default rules. They can be edited and not deleted</li>
-                    <li>Enable, Disable and Delete work on the rows you tick</li>
-                    <li>If a rule locks the administrators out, switch the check off on the host: see Changing a setting from the host under Configuration Lifecycle</li>
+                    <li>The page was called Whitelists before 0.4.7; its address and the API are unchanged</li>
+                    <li>The banner at the top says Enforcing, in green, or Not enforcing: the master switch is off, in amber. While it is off no rule applies and a rule&apos;s status reads Enabled, not enforced</li>
+                    <li>Under the banner is your own address as the rules see it: the connection&apos;s address, or the client named by a reverse proxy in the Trusted Proxy CIDRs (or a PROXY protocol header), and whether the rules let it into the admin console</li>
+                    <li><strong>Master Switch and Exempt Paths</strong>, for system administrators, holds the switch and the path prefixes that always pass whatever the rules say. They moved here from the Security tab of Settings and are saved with step-up MFA, as before</li>
+                    <li>A rule has a Name, a Description, what it applies to (its scope), a list of addresses and Enabled. The scopes are System (shown as Everything else), Setup, Admin, Auth, Public, Api, ShortUrl, Ca and Protocol; a Ca or Protocol rule also names the Certificate Authority, and a Protocol rule the protocol. Public is seeded and can be edited, not created</li>
+                    <li>Which rule decides: the most specific enabled rule alone, in this order: this protocol on this CA, any protocol on this CA, this protocol on every CA, then the area of the path. Protocol, metrics and integration paths then fall back to System. A client inside the deciding rule&apos;s list passes; any other is refused. A request no enabled rule covers is let in, so disabling the Admin, Auth, Setup or Public rule opens that area to every address</li>
+                    <li>The Addresses column shows the first three entries and how many more. A list with both <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">0.0.0.0/0</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">::/0</code> reads Any address; an empty list reads Blocks everyone, in amber. A rule takes addresses and CIDR ranges only, not domain names</li>
+                    <li>A row opens in place to show its full description, every address and its recent changes, with a link to the rule&apos;s page, where it is edited or deleted. The CA column is shown only when a rule names a CA</li>
+                    <li>Setup creates the system default rules. They can be edited and not deleted. Enable, Disable and Delete work on the rows you tick</li>
+                    <li>A change that would refuse your own address on the admin console or sign-in, where it is let in now, shows an amber warning while you edit it. The server refuses it (409, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IP_ACCESS_SELF_LOCKOUT</code>) unless it is confirmed, and the page then offers Save anyway. This covers creating, editing, enabling, disabling and deleting rules, and turning the master switch on or removing an exempt path</li>
+                    <li><strong>Test an address</strong> runs the live rules for one address and one path, the way a request is checked, and says whether it is allowed, which rule decided and why, or that no rule matched. It changes nothing and is not audited</li>
+                    <li>If a rule locks the administrators out anyway, switch the check off on the host: see Changing a setting from the host under Configuration Lifecycle</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/whitelists<br />
+                    GET /api/v1/admin/whitelists/caller<br />
+                    GET /api/v1/admin/whitelists/evaluate<br />
+                    POST /api/v1/admin/whitelists/lockout-check<br />
                     POST /api/v1/admin/whitelists<br />
                     PUT /api/v1/admin/whitelists/&#123;id&#125;<br />
-                    DELETE /api/v1/admin/whitelists/&#123;id&#125;
+                    DELETE /api/v1/admin/whitelists/&#123;id&#125;<br />
+                    PUT /api/v1/admin/config/ip-whitelist
                 </div>
             </section>
 
@@ -1698,18 +1736,30 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/schedules
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The scheduled jobs of the instance, for a system administrator.
+                    The scheduled jobs of the instance, for a system administrator. The page has two tabs,
+                    Jobs and Settings, and the tab is kept in the address (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">?tab=settings</code>).
+                    It loads its data again every 30 seconds while the browser tab is visible, without
+                    clearing the rows you ticked, the sort or unsaved settings.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>System Jobs:</strong> each job with its cron schedule, timeout, last run, next run, last duration, last error and consecutive failures. A job can be edited, enabled or disabled, and run now</li>
+                    <li><strong>Jobs</strong> opens with a line saying whether the scheduler is running, read from the scheduler lease: it is running while an instance keeps renewing the lease, and the line turns amber once the lease has been expired for longer than one poll (30 seconds). <strong>Coordination</strong>, closed at first, shows which instance holds the lease, when it last renewed it and when it expires</li>
+                    <li><strong>System Jobs:</strong> each job by its name in the console, with the internal name that logs and config.yaml use beside it; its cron schedule with a plain reading where the shape is a simple one (&quot;Daily at 05:00 UTC&quot;, &quot;Every 15 minutes&quot;); timeout, last run, next run, last result and consecutive failures. Opening a row shows what the job does. A disabled job shows no next run</li>
+                    <li>A job opens on a page of its own that says what it does, links to the page it serves where there is one, and shows the last error of a failed or canceled run. Its cron expression and timeout are changed there (Edit); the page reloads every 30 seconds while in View. A job can be enabled or disabled, and run now; the run starts at once on the instance you are connected to</li>
+                    <li>Cron expressions are evaluated in UTC. Run times show in your browser&apos;s time zone; hover one for UTC</li>
+                    <li>Certificate auto-renewal renews issued end-entity certificates near their expiry. Web TLS renewal renews only the certificate the console itself is served with, while the instance issued it</li>
+                    <li>Backup creation and Backup verification share one cron expression. Disabling either turns scheduled backups off as a whole, so the other stops too</li>
+                    <li>AcmeCleanup, ProtocolCleanup, SshLoginNameSweep and TlsRenewal have no switch: they always run on their schedule</li>
                     <li><strong>CRL Schedules</strong> and <strong>LDAP Publishers:</strong> the per-CA schedules, which can be run now here and are edited under CA Distribution</li>
-                    <li><strong>Scheduler Config:</strong> the settings of the scheduler itself</li>
+                    <li><strong>Settings:</strong> the scheduler&apos;s own settings, Lease TTL, Missed-Run Policy, Default Job Timeout and Consecutive Failure Alert Threshold. Each change asks for step-up MFA</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
+                    GET /api/v1/admin/scheduler/health<br />
                     GET /api/v1/admin/scheduler/jobs<br />
                     PUT /api/v1/admin/scheduler/jobs/&#123;name&#125;<br />
+                    PUT /api/v1/admin/scheduler/jobs/&#123;name&#125;/enabled<br />
                     POST /api/v1/admin/scheduler/jobs/&#123;name&#125;/run<br />
-                    GET /api/v1/admin/scheduler/schedules
+                    GET /api/v1/admin/scheduler/schedules<br />
+                    PUT /api/v1/admin/scheduler/config
                 </div>
             </section>
 

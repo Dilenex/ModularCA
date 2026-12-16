@@ -146,8 +146,7 @@ export default function QuickStart() {
 
                 <Step number={3} title="Find your CA, and add an intermediate CA under it" id="authorities">
                     <p>
-                        Open <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink> (the page is titled{' '}
-                        <Ui>CA Management</Ui>). The <Ui>Certificate Authorities</Ui> table lists the root CA that
+                        Open <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink>. The <Ui>Certificate Authorities</Ui> table lists the root CA that
                         setup made, with <Ui>Type</Ui> &ldquo;Root&rdquo; and <Ui>Status</Ui> &ldquo;Enabled&rdquo;.
                         Select its row to see its <Ui>Label</Ui>: the short name that appears in the CA&rsquo;s ACME,
                         CRL and CA certificate addresses.
@@ -468,19 +467,19 @@ export default function QuickStart() {
                     </p>
                     <p>
                         With two administrators, each can check the other. If setup was told that one person
-                        administers the instance, the Dashboard now says the instance is still set up for one, with a{' '}
-                        <Ui>Review in Settings</Ui> link. On the{' '}
-                        <ConsoleLink to="/admin/settings?tab=Security">Security tab of Settings</ConsoleLink>:
+                        administers the instance, the Dashboard now says the instance is still set up for one, with
+                        links to where each change is made:
                     </p>
                     <ul className="list-disc pl-5 space-y-1">
                         <li>
-                            In <Ui>Key Ceremonies</Ui>, turn on <Ui>Require key ceremonies for instance CAs</Ui>. A key
-                            ceremony makes other administrators approve before a CA is created, revoked or deleted;
-                            whoever starts one can never approve it. Each space has its own switch, on its page under{' '}
-                            <ConsoleLink to="/admin/spaces">Spaces &amp; Quotas</ConsoleLink>.
+                            On <ConsoleLink to="/admin/spaces">Spaces Policy</ConsoleLink>, in the <Ui>Instance</Ui> card,
+                            turn on <Ui>Require key ceremonies for instance CAs</Ui> and save. A key ceremony makes other
+                            administrators approve before a CA is created, revoked or deleted; whoever starts one can
+                            never approve it. Each space has its own switch, on its page under Spaces Policy.
                         </li>
                         <li>
-                            In <Ui>Security Policy</Ui>, turn off <Ui>Allow System Super Self-Approval</Ui>. A
+                            On the <ConsoleLink to="/admin/settings?tab=Security">Security tab of Settings</ConsoleLink>,
+                            in <Ui>Self-approval</Ui>, turn off <Ui>Allow System Super Self-Approval</Ui>. A
                             certificate request then needs the approval of someone other than its requester.
                         </li>
                     </ul>
@@ -533,7 +532,7 @@ export default function QuickStart() {
                             than one administrator.
                         </li>
                         <li>
-                            <ConsoleLink to="/admin/spaces">Spaces &amp; Quotas</ConsoleLink>: delegate a part of the
+                            <ConsoleLink to="/admin/spaces">Spaces Policy</ConsoleLink>: delegate a part of the
                             instance to its own administrators.
                         </li>
                         <li>

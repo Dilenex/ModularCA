@@ -118,6 +118,7 @@ public sealed class VocabularyTests
         new("ModularCA.Shared/Enums/AuditActionType.cs", Reason.Pinned, Text: "added to a tenant"),
         new("ModularCA.Shared/Enums/AuditActionType.cs", Reason.Pinned, Text: "per-tenant audit chain"),
         new("ModularCA.Shared/Enums/AuditActionType.cs", Reason.Pinned, Text: "retired tenant"),
+        new("modularca.adminui/src/pages/auditActionGroups.ts", Reason.Pinned, Text: "'Tenant"),
         new("ModularCA.Shared/Licensing/License.cs", Reason.Pinned, Text: "maxTenants"),
         new("ARCHITECTURE-OPEN-CORE.md", Reason.Pinned, Text: "maxTenants"),
         new("ModularCA.Shared/Signing/SigningRefusedException.cs", Reason.Pinned, Text: "TenantMismatch"),
@@ -178,7 +179,7 @@ public sealed class VocabularyTests
         new("tests/modularca.web.tests/src/adminui/spaces.test.ts", Reason.Legacy),
         new("tests/modularca.web.tests/src/common/tablePrefsKeys.test.ts", Reason.Legacy),
 
-        new("modularca.adminui/src/pages/Settings.tsx", Reason.External, Text: "login.microsoftonline.com/{tenant}"),
+        new("modularca.adminui/src/pages/NotificationDelivery.tsx", Reason.External, Text: "login.microsoftonline.com/{tenant}"),
 
         new("CHANGELOG.md", Reason.History),
         new("docs/architecture/instance-tenancy.md", Reason.History),

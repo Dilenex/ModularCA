@@ -66,7 +66,7 @@ const ADMIN_ROUTE_TITLES: Array<[string, string]> = [
     ['/certificates', 'All Certificates'],
 
     // Intelligence
-    ['/intel/inventory', 'Cert Inventory'],
+    ['/intel/inventory', 'Certificate Inventory'],
     ['/intel/compliance', 'Compliance'],
     ['/intel/post-quantum', 'Post-Quantum Readiness'],
     ['/intel/vulnerabilities', 'Vulnerabilities'],
@@ -117,14 +117,14 @@ const ADMIN_ROUTE_TITLES: Array<[string, string]> = [
     // Administration
     ['/ceremonies', 'Ceremonies'],
     ['/spaces/:id', 'Space Detail'],
-    ['/spaces', 'Spaces & Quotas'],
+    ['/spaces', 'Spaces Policy'],
     ['/quotas', 'Quotas'],
     ['/settings', 'Settings'],
     ['/audit/:type/:id', 'Audit Entry'],
     ['/audit', 'Audit Logs'],
     ['/notifications', 'Notifications'],
-    ['/whitelists/:id', 'Whitelist Detail'],
-    ['/whitelists', 'Whitelists'],
+    ['/whitelists/:id', 'IP Access List Rule'],
+    ['/whitelists', 'IP Access Lists'],
     ['/backup', 'Backup & Restore'],
     ['/schedules/jobs/:name', 'Scheduler Job'],
     ['/schedules', 'Schedules'],

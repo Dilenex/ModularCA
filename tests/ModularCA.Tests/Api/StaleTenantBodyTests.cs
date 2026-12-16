@@ -41,10 +41,14 @@ public sealed class StaleTenantBodyTests
         Ns + "GenerateSshCaKeyRequest",
         Ns + "ProtocolDefaultUpdateRequest",
         typeof(KeyCeremonyParameters).FullName!,
+        // From 0.4.7 the compliance report takes a space; a null space means the whole instance.
+        typeof(ModularCA.Core.Services.ComplianceReportRequest).FullName!,
     };
 
     private static Type TypeOf(string name)
-        => name == typeof(KeyCeremonyParameters).FullName ? typeof(KeyCeremonyParameters) : ApiAssembly.TypeNamed(name);
+        => name == typeof(KeyCeremonyParameters).FullName ? typeof(KeyCeremonyParameters)
+            : name == typeof(ModularCA.Core.Services.ComplianceReportRequest).FullName ? typeof(ModularCA.Core.Services.ComplianceReportRequest)
+            : ApiAssembly.TypeNamed(name);
 
     private static ServiceProvider Mvc()
     {

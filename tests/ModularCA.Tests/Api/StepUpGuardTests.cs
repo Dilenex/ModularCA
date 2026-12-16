@@ -29,6 +29,7 @@ public class StepUpGuardTests
         ["AdminCertSignRequestController.ParseCsr"] = ChangesNothing,
         ["AdminCertSignRequestController.ValidateAgainstProfile"] = ChangesNothing,
         ["AdminPolicyController.CheckPolicy"] = ChangesNothing,
+        ["AdminWhitelistController.LockoutCheck"] = ChangesNothing,
         ["AdminPqcOnlyController.PreviewInstance"] = ChangesNothing,
         ["AdminPqcOnlyController.PreviewSpace"] = ChangesNothing,
         ["AdminComplianceController.ExportCsv"] = ChangesNothing,

@@ -669,6 +669,73 @@ public sealed class SettingsRuntimeTests : IDisposable
         Assert.Equal(revision, (await Store().LoadAsync()).Revision);
     }
 
+    // ---- webhook endpoints ---------------------------------------------------------------------
+
+    /// <summary>
+    /// The console replaces the endpoint list in memory and saves, as every settings endpoint
+    /// does. The list, URLs and signing secrets with it, is stored wrapped and never written to
+    /// the file, and the next start delivers to it.
+    /// </summary>
+    [Fact]
+    public async Task Webhook_endpoints_edited_in_the_console_are_stored_wrapped_and_used_at_the_next_start()
+    {
+        var signer = new SettingsTestSigner();
+        var path = WriteFullFile(FromFileWithSecrets());
+        var started = await StartFromFile(path, signer);
+
+        started.Config.Webhook.Endpoints =
+        [
+            new WebhookEndpoint { Url = "https://hooks.example.test/ca", Secret = HookSecret, Events = ["CertificateIssued"] },
+            new WebhookEndpoint { Url = "https://second.example.test/in", Secret = "whsec-second-endpoint", Events = [] },
+        ];
+        await started.Persistence.SaveAsync(Store(signer), Alice);
+
+        var snapshot = await Store().LoadAsync();
+        Assert.Equal(2, snapshot.Secrets["Webhook_Endpoints"].Version);
+        Assert.False(snapshot.Settings.ContainsKey("Webhook_Endpoints"));
+        var yaml = File.ReadAllText(path);
+        Assert.DoesNotContain("second.example.test", yaml);
+        Assert.DoesNotContain("whsec-second-endpoint", yaml);
+        var audited = System.Text.Json.JsonSerializer.Serialize(_audit.Entries.Select(e => e.Details));
+        Assert.DoesNotContain("whsec-second-endpoint", audited);
+        Assert.DoesNotContain("second.example.test", audited);
+
+        var next = await StartFromFile(path, signer);
+        Assert.Equal(["https://hooks.example.test/ca", "https://second.example.test/in"], next.Config.Webhook.Endpoints.Select(e => e.Url));
+        Assert.Equal("whsec-second-endpoint", next.Config.Webhook.Endpoints[1].Secret);
+        Assert.Empty(next.Report.SecretProblems!);
+
+        // Removing every endpoint clears the stored list; a file that still has none adds nothing back.
+        next.Config.Webhook.Endpoints = [];
+        await next.Persistence.SaveAsync(Store(signer), Alice);
+        Assert.Null((await Store().LoadAsync()).Secrets["Webhook_Endpoints"].Value);
+        Assert.Empty((await StartFromFile(path, signer)).Config.Webhook.Endpoints);
+    }
+
+    /// <summary>
+    /// Endpoints typed into config.yaml after the list was stored do not replace it, and the
+    /// start says so rather than dropping them without a word.
+    /// </summary>
+    [Fact]
+    public async Task Webhook_endpoints_typed_back_into_the_file_after_the_move_are_reported_and_not_used()
+    {
+        var signer = new SettingsTestSigner();
+        var path = WriteFullFile(FromFileWithSecrets());
+        await StartFromFile(path, signer);
+
+        var edited = YamlConfigLoader.Load(path);
+        edited.Webhook.Endpoints = [new WebhookEndpoint { Url = "https://typed-in.example.test/hook", Secret = "whsec-typed-in" }];
+        ConfigYamlWriter.Write(path, edited);
+
+        var next = await StartFromFile(path, signer);
+
+        Assert.Equal("https://hooks.example.test/ca", Assert.Single(next.Config.Webhook.Endpoints).Url);
+        var problem = Assert.Single(next.Report.SecretProblems!, p => p.Contains("Webhook.Endpoints"));
+        Assert.Contains("stored value is in force", problem);
+        Assert.DoesNotContain("whsec-typed-in", problem);
+        Assert.DoesNotContain("typed-in.example.test", problem);
+    }
+
     // ---- replacing the JWT secret ---------------------------------------------------------------
 
     [Fact]

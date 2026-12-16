@@ -18,8 +18,8 @@ StartLimitBurst=5
 
 [Service]
 Type=oneshot
-User=root
-Group=root
+# Runs as root, the default. No User= or Group= line: with one, systemd 257 leaves the helper
+# unable to switch to the service account, which is how it takes the request.
 ExecStart=/usr/local/sbin/modularca-apply-update.sh --from-request
 # The installer runs the new build's upgrade check, which may wait up to Schema.WaitSeconds
 # (900 s by default) for a database, before it replaces anything.

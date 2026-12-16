@@ -96,6 +96,8 @@ public class LiveSettingsMiddlewareTests
         public bool IsWarm => true;
         public Task ReloadAsync(CancellationToken ct = default) => Task.CompletedTask;
         public WhitelistDecision Evaluate(string path, IPAddress? remoteIp) { Evaluations++; return WhitelistDecision.Deny; }
+        public WhitelistEvaluation Explain(string path, IPAddress? remoteIp) => throw new NotSupportedException();
+        public WhitelistEvaluation ExplainAgainst(IReadOnlyList<WhitelistEntity> rules, string path, IPAddress? remoteIp) => throw new NotSupportedException();
         public Task<List<WhitelistEntity>> GetAllAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<WhitelistEntity?> GetByIdAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<WhitelistEntity> CreateAsync(WhitelistEntity entity, CancellationToken ct = default) => throw new NotSupportedException();

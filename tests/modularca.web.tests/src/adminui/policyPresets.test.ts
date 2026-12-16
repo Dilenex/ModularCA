@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
     DEFAULT_KEY_FAMILY_OPTIONS, POLICY_PRESETS, POLICY_PRESET_HINT, type PresetPreviewCounts,
-    applyPolicyPreset, findServerPreset, otherServerPresets, presetBlockedReason, presetPreviewCounts, presetRemovalNote, presetRemovals, presetWarning,
-    profileKeyAlgorithms,
+    PRESET_ENFORCED_BY_PQC_ONLY, applyPolicyPreset, findServerPreset, otherServerPresets, presetBlockedReason, presetEnforcedReason, presetPreviewCounts,
+    presetRemovalNote, presetRemovals, presetWarning, profileKeyAlgorithms,
 } from '@adminui/pages/policyPresets';
 import { sunsetRuleError } from '@adminui/pages/sunsetRules';
 import {
@@ -261,5 +261,23 @@ describe('the Certificate Policy card', () => {
         // The counts come from reads that already exist.
         expect(source).toContain("apiGet<any>('/api/v1/admin/post-quantum/readiness')");
         expect(source).toContain("apiGet<any>('/api/v1/admin/cert-profiles')");
+    });
+});
+
+describe('the Post-quantum only preset while PQC Only is on for the instance', () => {
+    it('is marked as already enforced, and the dated preset is still offered', () => {
+        const only = POLICY_PRESETS.find((p) => p.id === 'post-quantum-only')!;
+        const dated = POLICY_PRESETS.find((p) => p.id === 'post-quantum-cas')!;
+        expect(presetEnforcedReason(only, true)).toBe(PRESET_ENFORCED_BY_PQC_ONLY);
+        expect(presetEnforcedReason(only, false)).toBeNull();
+        expect(presetEnforcedReason(dated, true)).toBeNull();
+        expect(PRESET_ENFORCED_BY_PQC_ONLY).toContain('PQC Only is on for the instance');
+    });
+
+    it('is disabled on the card with that hint beside it', () => {
+        const source = readFileSync(resolve(__dirname, '../../../../modularca.adminui/src/pages/Settings.tsx'), 'utf8');
+        expect(source).toContain('const enforced = presetEnforcedReason(preset, pqcOnly);');
+        expect(source).toContain('disabled={presetFilling !== null || !!blocked || !!enforced}');
+        expect(source).toContain('{enforced && <FieldHint>{enforced}</FieldHint>}');
     });
 });

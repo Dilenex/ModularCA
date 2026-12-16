@@ -58,6 +58,15 @@ public class AdminAuditController : ControllerBase
     public IActionResult GetActionTypes() => Ok(AuditActionType.All);
 
     /// <summary>
+    /// The rules that make a row routine, as the list's <c>excludeRoutine</c> filter applies them
+    /// (<see cref="AuditRoutine.Rules"/>): each names an action and, where only some of its rows
+    /// are routine, the actor and target id. A row is routine when it succeeded and matches a
+    /// rule; a failed row never is.
+    /// </summary>
+    [HttpGet("routine")]
+    public IActionResult GetRoutineRules() => Ok(AuditRoutine.Rules);
+
+    /// <summary>
     /// The texts a <c>targetEntityId</c> filter matches: the value as given, and, when it is
     /// hex of at most twenty octets (colons and spaces between the digits allowed, as a serial
     /// is pasted from <c>openssl</c> or a certificate viewer) and so may be a certificate serial,
@@ -92,6 +101,14 @@ public class AdminAuditController : ControllerBase
     /// <c>revokedSerial</c> finds the records that name one serial among those that restored
     /// revocations from the signer's journal or recorded serials with no certificate, whether
     /// the record is for that serial alone or for a batch that carries it in its details.
+    /// <c>actorContains</c> and <c>targetContains</c> match part of the actor's username, or of the
+    /// target's id or type, ignoring case; the text is matched literally (see
+    /// <see cref="AuditTextSearch"/>), and over 255 characters it is refused (400). Neither column
+    /// has an index a partial match can use, so the scan is bounded only by the other filters,
+    /// the date range above all.
+    /// <c>excludeRoutine</c> leaves out the rows <see cref="AuditRoutine"/> calls routine, and the
+    /// answer's <c>routineHidden</c> says how many of the matching rows that was (null when the
+    /// filter is off). Paging and <c>total</c> count the rows returned.
     /// </summary>
     [HttpGet]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -108,10 +125,17 @@ public class AdminAuditController : ControllerBase
         [FromQuery] string? targetEntityType = null,
         [FromQuery] string? targetEntityId = null,
         [FromQuery] bool? success = null,
-        [FromQuery] string? revokedSerial = null)
+        [FromQuery] string? revokedSerial = null,
+        [FromQuery] string? actorContains = null,
+        [FromQuery] string? targetContains = null,
+        [FromQuery] bool excludeRoutine = false)
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
+        if (actorContains?.Length > AuditTextSearch.MaxLength)
+            return BadRequest(new { error = $"actorContains must be {AuditTextSearch.MaxLength} characters or fewer." });
+        if (targetContains?.Length > AuditTextSearch.MaxLength)
+            return BadRequest(new { error = $"targetContains must be {AuditTextSearch.MaxLength} characters or fewer." });
 
         var query = _auditDb.AuditLogs.AsQueryable();
 
@@ -184,6 +208,10 @@ public class AdminAuditController : ControllerBase
         }
         if (!string.IsNullOrWhiteSpace(actorUsername))
             query = query.Where(a => a.ActorUsername == actorUsername);
+        if (!string.IsNullOrWhiteSpace(actorContains))
+            query = query.WhereActorContains(actorContains);
+        if (!string.IsNullOrWhiteSpace(targetContains))
+            query = query.WhereTargetContains(targetContains);
 
         // Filter by specific CA if requested
         if (caId.HasValue)
@@ -200,6 +228,13 @@ public class AdminAuditController : ControllerBase
         {
             var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
             query = query.Where(a => a.CertificateAuthorityId != null && accessibleCaIds.Contains(a.CertificateAuthorityId.Value));
+        }
+
+        int? routineHidden = null;
+        if (excludeRoutine)
+        {
+            routineHidden = await query.Where(AuditRoutine.IsRoutine).CountAsync();
+            query = query.Where(AuditRoutine.IsNotRoutine);
         }
 
         var total = await query.CountAsync();
@@ -238,7 +273,7 @@ public class AdminAuditController : ControllerBase
             .ToListAsync();
 
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
-        return Ok(new { total, totalPages, page, pageSize, items });
+        return Ok(new { total, totalPages, page, pageSize, routineHidden, items });
     }
 
     /// <summary>

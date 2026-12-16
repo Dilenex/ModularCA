@@ -17,6 +17,7 @@ import {
 } from '../pages/sshLoginNames';
 import { certificateTypeFor, defaultSignFor, keySignsFor, profilesForCertificateType, type SshSignFor } from '../pages/sshProfileType';
 import { sshCaKeyPath } from '../pages/sshPlaces';
+import { sshSignBlocker } from '../pages/sshSignSubmit';
 
 /** What the Sign key form hands back: the API's answer and who the certificate is for. */
 export interface SshSignResult {
@@ -40,6 +41,7 @@ const STEP_UP_CANCELLED = 'Step-up MFA cancelled';
 /// identity with a label and typed login names, or a host, which takes hostnames. Only the
 /// request and certificate profiles of the matching type, or of no type, are then offered. The
 /// CA writes the name hosts log, so the form shows it and asks for none. Signing asks step-up MFA.
+/// While Sign is disabled, a line beside it names the first thing missing (`sshSignBlocker`).
 /// </summary>
 export const SshSignKeyForm: React.FC<{
     caKey: { id: string; name: string; isUserCa?: boolean; isHostCa?: boolean; maxValidityHours?: number };
@@ -169,8 +171,23 @@ export const SshSignKeyForm: React.FC<{
         if (v) problems.push(v);
         if (certType === 'user' && subject === 'service' && serviceLabel && serviceLabelError(serviceLabel)) problems.push(serviceLabelError(serviceLabel)!);
     }
-    const subjectChosen = certType === 'host' || (subject === 'user' ? !!subjectUserId && heldState === 'idle' && !!held && mayRequest : !!serviceLabel);
-    const ready = profilesChosen && subjectChosen && names.length > 0 && publicKey.trim() !== '' && problems.length === 0 && !signBlocked;
+    // The first thing missing, named beside the button; the button is disabled by the same answer.
+    const blocker = sshSignBlocker({
+        signBlocked: !!signBlocked,
+        signFor,
+        userChosen: !!subjectUserId,
+        userState: heldState,
+        loginNamesRead: !!held,
+        mayRequest,
+        serviceLabel: !!serviceLabel,
+        requestProfileChosen: !!requestProfile,
+        signingProfileChosen: !!signingProfile,
+        certProfileChosen: !!certProfile,
+        publicKey: publicKey.trim() !== '',
+        names: names.length,
+        problems: problems.length,
+    });
+    const ready = blocker === null;
 
     const subjectUser = users.find((u) => u.id === subjectUserId);
     const loggedAs = certType === 'host' ? (typed[0] || '')
@@ -205,7 +222,7 @@ export const SshSignKeyForm: React.FC<{
     const limitText = forUser ? validityLimitText(limit) : null;
 
     return (
-        <form onSubmit={submit} className="bg-raised border border-line rounded-lg p-4 space-y-4">
+        <form onSubmit={submit} className="max-w-3xl bg-raised border border-line rounded-lg p-4 space-y-4">
             <h3 className="text-sm font-semibold text-ink">Sign a {certType === 'user' ? 'user' : 'host'} key</h3>
 
             <div className="space-y-2" role="radiogroup" aria-labelledby="ssh-sign-for">
@@ -266,7 +283,7 @@ export const SshSignKeyForm: React.FC<{
                     <label htmlFor="ssh-sign-request" className={labelClass}>Request profile</label>
                     <select id="ssh-sign-request" required value={requestProfile ? requestProfileId : ''} className={inputClass}
                         onChange={(e) => { setRequestProfileId(e.target.value); setSigningProfileId(''); setCertProfileId(''); }}>
-                        <option value="">Select request profile...</option>
+                        <option value="">Choose a request profile…</option>
                         {requestChoices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
                     {requestChoices.length === 0 && <FieldHint tone="warn">There is no request profile for {certType} certificates. One is set up under Profiles, on the SSH Request tab.</FieldHint>}
@@ -275,7 +292,7 @@ export const SshSignKeyForm: React.FC<{
                     <label htmlFor="ssh-sign-signing" className={labelClass}>Signing profile</label>
                     <select id="ssh-sign-signing" required disabled={!requestProfileId} value={signingProfileId} className={inputClass}
                         onChange={(e) => setSigningProfileId(e.target.value)}>
-                        <option value="">Select signing profile...</option>
+                        <option value="">Choose a signing profile…</option>
                         {signingChoices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
                     {requestProfileId && signingChoices.length === 0 && (
@@ -283,10 +300,10 @@ export const SshSignKeyForm: React.FC<{
                     )}
                 </div>
                 <div>
-                    <label htmlFor="ssh-sign-cert" className={labelClass}>Cert profile</label>
+                    <label htmlFor="ssh-sign-cert" className={labelClass}>Certificate profile</label>
                     <select id="ssh-sign-cert" required disabled={!requestProfileId} value={certProfileId} className={inputClass}
                         onChange={(e) => setCertProfileId(e.target.value)}>
-                        <option value="">Select cert profile...</option>
+                        <option value="">Choose a certificate profile…</option>
                         {certChoices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
                     {requestProfileId && certChoices.length === 0 && <FieldHint tone="warn">This request profile allows no certificate profile.</FieldHint>}
@@ -381,9 +398,10 @@ export const SshSignKeyForm: React.FC<{
             )}
             <InlineNotice notice={error} onDismiss={() => setError(null)} />
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap items-center gap-2">
                 <button type="submit" disabled={signing || !ready} className={actionButtonPrimary}>{signing ? 'Signing…' : 'Sign'}</button>
                 <button type="button" onClick={onCancel} className={actionButton}>Clear</button>
+                {blocker && !signing && <p className="text-xs text-ink-muted">{blocker}</p>}
             </div>
         </form>
     );

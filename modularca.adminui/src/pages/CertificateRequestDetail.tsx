@@ -254,7 +254,7 @@ const CertificateRequestDetail: React.FC = () => {
     if (!csr) return (
         <div className="p-6 space-y-3">
             <p className="text-sm text-ink-muted">Certificate request not found.</p>
-            <button onClick={() => navigate('/certificates/requests')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Certificate Requests</button>
+            <button onClick={() => navigate('/certificates/requests')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Pending Requests</button>
         </div>
     );
 
@@ -267,7 +267,7 @@ const CertificateRequestDetail: React.FC = () => {
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Certificate Requests', to: '/certificates/requests' }, { label: title }]}
+            breadcrumbs={[{ label: 'Pending Requests', to: '/certificates/requests' }, { label: title }]}
             title={title}
             status={<StatusBadge status={csrStatus(csr)} label={csrStatusLabel(csr)} />}
             backTo="/certificates/requests"

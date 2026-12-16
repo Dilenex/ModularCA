@@ -19,7 +19,25 @@ public interface IWebhookService
     /// <param name="eventType">The event type identifier (e.g. "CertificateIssued").</param>
     /// <param name="payload">The event data to include in the webhook body.</param>
     Task PostEventAsync(string eventType, object payload);
+
+    /// <summary>
+    /// Posts one event to one endpoint, once, whatever events the endpoint subscribes to, and
+    /// says what happened: for the console's test of an endpoint. The destination is checked
+    /// as a delivery checks it (<see cref="WebhookService.IsUrlSafeForSsrfAsync"/>) before
+    /// anything is sent.
+    /// </summary>
+    /// <param name="endpoint">The endpoint, with its signing secret if it has one.</param>
+    /// <param name="eventType">The event type named in the envelope.</param>
+    /// <param name="payload">The event data.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task<WebhookTestResult> TestEndpointAsync(WebhookEndpoint endpoint, string eventType, object payload, CancellationToken cancellationToken = default);
 }
+
+/// <summary>What a single test delivery to one webhook endpoint found.</summary>
+/// <param name="Delivered">True when the endpoint answered with a 2xx status.</param>
+/// <param name="StatusCode">The HTTP status the endpoint answered with; null when nothing was sent or no answer came.</param>
+/// <param name="Problem">Why it was not delivered, in words fit for an administrator; null when it was. Never holds the signing secret.</param>
+public sealed record WebhookTestResult(bool Delivered, int? StatusCode, string? Problem);
 
 /// <summary>
 /// Default implementation of <see cref="IWebhookService"/> that delivers webhook
@@ -83,6 +101,80 @@ public class WebhookService : IWebhookService
             || endpoint.Events.Contains(eventType, StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <inheritdoc />
+    public async Task<WebhookTestResult> TestEndpointAsync(WebhookEndpoint endpoint, string eventType, object payload, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        var (isSafe, reason) = await IsUrlSafeForSsrfAsync(endpoint.Url);
+        if (!isSafe)
+            return new WebhookTestResult(false, null, $"Not sent: {reason}.");
+
+        var json = JsonSerializer.Serialize(new { @event = eventType, timestamp = DateTime.UtcNow.ToString("o"), data = payload }, JsonOptions);
+        try
+        {
+            using var request = BuildRequest(endpoint, json);
+            using var response = await _httpClientFactory.CreateClient("Webhook").SendAsync(request, cancellationToken);
+            var status = (int)response.StatusCode;
+            return response.IsSuccessStatusCode
+                ? new WebhookTestResult(true, status, null)
+                : new WebhookTestResult(false, status, $"The endpoint answered {status}.");
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new WebhookTestResult(false, null, "No answer within the time allowed.");
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "Test webhook delivery to {Host} failed", SafeHost(endpoint.Url));
+            return new WebhookTestResult(false, null, ex.HttpRequestError == HttpRequestError.Unknown
+                ? "The connection failed."
+                : $"The connection failed ({ex.HttpRequestError}).");
+        }
+    }
+
+    /// <summary>The host of a webhook URL, for a log line or a result: the path and query can carry a token.</summary>
+    public static string SafeHost(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : "(not a URL)";
+
+    /// <summary>
+    /// Why a URL cannot be saved as a webhook endpoint, or null when it can. It is checked
+    /// without looking it up: an absolute https URL with a host, not <c>localhost</c>, and not
+    /// an address in the ranges a delivery refuses. A host name is resolved, and refused if it
+    /// resolves into those ranges, at each delivery (<see cref="IsUrlSafeForSsrfAsync"/>).
+    /// </summary>
+    public static string? EndpointUrlProblem(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return "A URL is required.";
+        if (url.Length > 2048)
+            return "The URL is longer than 2048 characters.";
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+            return "The URL is not an absolute URL.";
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            return "Only https URLs are delivered to.";
+        if (string.IsNullOrWhiteSpace(uri.Host))
+            return "The URL has no host.";
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+            return "Put credentials in the signing secret, not in the URL.";
+        if (string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+            return "localhost is not allowed as a webhook target.";
+        if (IPAddress.TryParse(uri.Host.Trim('[', ']'), out var address) && IsPrivateOrLoopback(address))
+            return $"{address} is a private, loopback or link-local address, which deliveries refuse.";
+        return null;
+    }
+
+    /// <summary>The POST of one payload to one endpoint, signed when the endpoint has a secret.</summary>
+    private static HttpRequestMessage BuildRequest(WebhookEndpoint endpoint, string json)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, endpoint.Url)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+        if (!string.IsNullOrEmpty(endpoint.Secret))
+            request.Headers.Add("X-Webhook-Signature", ComputeHmacSha256(json, endpoint.Secret));
+        return request;
+    }
+
     /// <summary>
     /// Delivers the JSON payload to a single endpoint with retry and exponential backoff.
     /// </summary>
@@ -103,15 +195,7 @@ public class WebhookService : IWebhookService
         {
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint.Url);
-                request.Content = new StringContent(json, Encoding.UTF8, "application/json");
-
-                if (!string.IsNullOrEmpty(endpoint.Secret))
-                {
-                    var signature = ComputeHmacSha256(json, endpoint.Secret);
-                    request.Headers.Add("X-Webhook-Signature", signature);
-                }
-
+                using var request = BuildRequest(endpoint, json);
                 var response = await client.SendAsync(request);
 
                 if (response.IsSuccessStatusCode)

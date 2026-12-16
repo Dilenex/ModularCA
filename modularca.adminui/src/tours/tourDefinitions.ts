@@ -116,7 +116,7 @@ export const TOURS: Tour[] = [
                 path: '/health',
                 target: 'health-checks',
                 title: 'System Health',
-                text: 'System Health shows whether the database, the keystore and the signer are working, checked again every 30 seconds. The cards under it cover OCSP, the enrollment protocols, the security baseline and disaster recovery.',
+                text: 'System Health opens with the instance mode, then shows whether the database, the keystore and the signer are working, checked every 30 seconds. The cards below cover OCSP, the enrollment protocols, the security baseline and disaster recovery.',
             },
             {
                 target: null,
@@ -253,6 +253,11 @@ export const TOURS: Tour[] = [
         label: 'System Health walkthrough',
         stops: [
             {
+                target: 'health-mode',
+                title: 'Instance mode',
+                text: 'Instance mode says what this instance may do right now, who set the mode, when and why. Change mode sets it by hand with a reason and a step-up; a hub can set it too.',
+            },
+            {
                 target: 'health-checks',
                 title: 'Health Checks',
                 text: 'Health Checks reports on the parts the instance cannot run without, among them the database, the keystore and the signer. It checks again every 30 seconds, and Refresh checks at once without changing anything.',
@@ -271,6 +276,39 @@ export const TOURS: Tour[] = [
                 target: 'health-dr',
                 title: 'Disaster Recovery',
                 text: 'Disaster Recovery shows how ready the instance is to be restored: when the last backup was made, how old it is, and how many there are. A backup can also be started from this card.',
+            },
+        ],
+    },
+    {
+        id: 'admin-ip-access',
+        portal: 'admin',
+        kind: 'page',
+        label: 'IP Access Lists walkthrough',
+        stops: [
+            {
+                target: 'ip-access-precedence',
+                title: 'Which rule decides',
+                text: 'For each request one rule decides alone: the most specific enabled rule for the CA, the protocol and the area of the path. When no enabled rule covers a request, it is let in.',
+            },
+            {
+                target: 'ip-access-banner',
+                title: 'Enforcement and your address',
+                text: 'The banner says whether the rules are enforced at all. Below it is your own address as the server sees it, after any trusted reverse proxy, and whether the rules let it into this console.',
+            },
+            {
+                target: 'ip-access-switch',
+                title: 'Master switch and exempt paths',
+                text: 'The master switch turns every rule on or off at once, and exempt paths always pass whatever the rules say. A change that would refuse your own address asks you to confirm first.',
+            },
+            {
+                target: 'ip-access-rules',
+                title: 'Rules',
+                text: 'Each rule lists the addresses allowed into what it applies to. A row opens to show its full description and every address; tick rows to enable, disable or delete many at once.',
+            },
+            {
+                target: 'ip-access-test',
+                title: 'Test an address',
+                text: 'Test an address runs the live rules for one address and one path, the way a request is checked, and says which rule decided and why. It changes nothing and is not audited.',
             },
         ],
     },

@@ -15,7 +15,7 @@ import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { COMPOSITE_EXPERIMENTAL_LABEL, algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import { DetailPage, DetailSection } from '../components/DetailPage';
-import { ocspStatus } from './ocspReadiness';
+import { OCSP_DIRECT_SIGNING, OCSP_NOT_SERVED_REASON, ocspStatus } from './ocspReadiness';
 import { advisoriesOf, openEnrollmentNotice } from './protocolAdvisories';
 import { keyAdvisoriesOf } from './tighterDefaults';
 import { advisoryNoticeSeverity, advisoryTitle, cryptoperiodRows } from './caLifecycle';
@@ -173,7 +173,7 @@ const CaDetail: React.FC = () => {
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'CA Management', to: '/authorities/manage' }, { label: ca.name || ca.subjectDN }]}
+            breadcrumbs={[{ label: 'Authorities', to: '/authorities/manage' }, { label: ca.name || ca.subjectDN }]}
             title={ca.name || ca.subjectDN}
             status={<span className="flex items-center gap-2"><Tag label={typeBadge.label} /><StatusBadge status={enabled ? 'enabled' : 'disabled'} label={enabled ? 'Enabled' : 'Disabled'} /></span>}
             subtitle={ca.label ? <span className="font-mono">{ca.label}</span> : undefined}
@@ -234,7 +234,7 @@ const CaDetail: React.FC = () => {
                             ))}
                         </div>
                         <p className="mt-2 text-xs text-ink-muted max-w-3xl">
-                            When these raise a notice is set under <Link to="/settings?tab=Security" className="text-accent-ink underline">CA Lifecycle Notices in Settings</Link>. A notice is information: it stops nothing.
+                            When these raise a notice is set under <Link to="/settings?tab=Certificates" className="text-accent-ink underline">CA Lifecycle Notices in Settings</Link>. A notice is information: it stops nothing.
                         </p>
                     </DetailSection>
                     </div>
@@ -343,10 +343,10 @@ const CaDetail: React.FC = () => {
                         <DetailField label="Status" value={<StatusBadge status={ocsp.status} label={ocsp.label} />} />
                         {ca.ocspResponder.problem && <DetailField label="Reason" value={ca.ocspResponder.problem} />}
                         {ca.ocspResponder.mode === 'off' && (
-                            <DetailField label="Reason" value="OCSP is switched off for this CA or for the instance, or the CA certificate is revoked or expired." />
+                            <DetailField label="Reason" value={OCSP_NOT_SERVED_REASON} />
                         )}
                         {ca.ocspResponder.mode === 'direct' && (
-                            <DetailField label="Signed by" value="The CA's own key. No responder certificate is set, and the security policy allows it." />
+                            <DetailField label="Signed by" value={OCSP_DIRECT_SIGNING} />
                         )}
                         <DetailField label="Signed by" value={ca.ocspResponder.responderSubject} />
                         {ca.ocspResponder.responderSerial && (

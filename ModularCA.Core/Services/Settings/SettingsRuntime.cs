@@ -391,6 +391,14 @@ public static class SettingsRuntime
 
         var supplied = SettingsCatalog.Definitions.Where(d => environmentPaths.Contains(d.Path)).Select(d => d.Key).ToHashSet(StringComparer.Ordinal);
         problems.AddRange(await store.ApplySecretsAsync(snapshot, config, cancellationToken, supplied));
+
+        // A secret typed back into the file after it was stored is not used. Said, not dropped in
+        // silence: the copy of the file kept at a rewrite leaves stored secrets out.
+        foreach (var definition in secrets.Where(d => !moved.Contains(d.Key) && snapshot.Secrets.ContainsKey(d.Key)))
+        {
+            if (fromFile[definition.Key] != HeldSecret(defaults, definition) && fromFile[definition.Key] != HeldSecret(config, definition))
+                problems.Add($"config.yaml sets {definition.Path}, which differs from the value stored in the database. The stored value is in force and the file's is not used; change it in the console instead.");
+        }
         return new SecretsOutcome(snapshot, moved, problems, fileSetsStoredSecrets, SecretBaseline(config, environmentPaths));
     }
 

@@ -19,7 +19,7 @@ import { useNarrowScreen } from '@shared/hooks/useNarrowScreen';
 import type { InstanceModeStatus } from '@shared/generated';
 import { apiGet } from '../api/client';
 import { SYSTEM_ADMIN } from '../gates';
-import { INSTANCE_MODE_CHANGED_EVENT, instanceModeBanner } from '../pages/instanceMode';
+import { INSTANCE_MODE_CHANGED_EVENT, INSTANCE_MODE_PATH, instanceModeBanner } from '../pages/instanceMode';
 
 import { navSections } from '../nav';
 
@@ -69,7 +69,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
     // The instance mode: a standing banner whenever it is not full. It cannot be dismissed; it
     // goes when the mode is full again. Read at load, again every minute (the hub can change the
-    // mode at any time), and at once when the settings card changes it.
+    // mode at any time), and at once when the mode panel changes it.
     const [instanceMode, setInstanceMode] = useState<InstanceModeStatus | null>(null);
     useEffect(() => {
         let cancelled = false;
@@ -268,7 +268,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                             <span className="font-semibold">{modeBanner.title}</span>{' '}{modeBanner.text}
                         </span>
                         {PORTAL === 'admin' && allows(SYSTEM_ADMIN) && (
-                            <Link to="/settings" className="font-semibold underline hover:no-underline flex-shrink-0">
+                            <Link to={INSTANCE_MODE_PATH} className="font-semibold underline hover:no-underline flex-shrink-0">
                                 Instance mode
                             </Link>
                         )}

@@ -8,16 +8,19 @@ export const adminAudit: ApiEndpoint[] = [
         auth: 'Authorize (CaAuditor); rows are limited to the CAs where the caller holds audit.view, and a caller with audit.view for the instance sees every row',
         category: 'Admin Audit',
         queryParams: [
-            { name: 'from', type: 'datetime', required: false, description: 'Earliest timestamp to include' },
-            { name: 'to', type: 'datetime', required: false, description: 'Latest timestamp to include' },
+            { name: 'from', type: 'datetime', required: false, description: 'Earliest timestamp to include. An ISO 8601 time with Z or an offset is that instant; one without is read as UTC' },
+            { name: 'to', type: 'datetime', required: false, description: 'Latest timestamp to include (inclusive). A date alone is midnight UTC at its start, so it leaves out the rest of that day; the console sends the end of the minute or day it means' },
             { name: 'actionType', type: 'string', required: false, description: 'Action type. A retired name of the same action matches too, whichever of the two is given: the names space events had before 0.4.0, and KeyCeremonyCancelled, which KeyCeremonyCanceled was called before 0.4.6' },
             { name: 'actorUsername', type: 'string', required: false, description: 'Exact actor username' },
+            { name: 'actorContains', type: 'string', required: false, description: 'Part of the actor username, in any case. % and _ match only themselves. At most 255 characters, else 400. Since 0.4.7' },
             { name: 'caId', type: 'guid', required: false, description: 'Records about one CA' },
             { name: 'spaceId', type: 'guid', required: false, description: 'Records about one space: its CAs, the space itself and its groups, or records stamped with it before 0.4.0. Replaces tenantId, which is refused with 400' },
             { name: 'targetEntityType', type: 'string', required: false, description: 'Target type of one entity\'s activity' },
             { name: 'targetEntityId', type: 'string', required: false, description: 'Target id of one entity\'s activity' },
+            { name: 'targetContains', type: 'string', required: false, description: 'Part of the target id or the target type, in any case. A hex serial is also found with separators, in either case or with a leading zero. % and _ match only themselves. At most 255 characters, else 400. Since 0.4.7' },
             { name: 'success', type: 'bool', required: false, description: 'Only records of actions that succeeded (true) or failed (false)' },
             { name: 'revokedSerial', type: 'string', required: false, description: 'A serial in hexadecimal (separators, case and leading zeros are ignored). Only the records that name it among those that restored revocations from the signer\'s journal (RevocationMergedFromJournal, RevocationsMergedFromJournalBatch) or recorded serials with no certificate (RevokedSerialRecorded, RevokedSerialsRecordedBatch). A batch record carries up to 500 serials in its details and has the CA as its target, so targetEntityId does not find it; this does. 400 when it is not a serial.' },
+            { name: 'excludeRoutine', type: 'bool', required: false, description: 'Leave out the successful rows that GET /api/v1/admin/audit/routine lists (default false). A failed row is never left out. The response says how many matched in routineHidden. Since 0.4.7' },
             { name: 'sort', type: 'string', required: false, description: 'Sort column and direction' },
             { name: 'page', type: 'int', required: false, description: 'Page number (default 1)' },
             { name: 'pageSize', type: 'int', required: false, description: 'Page size (default 50)' },
@@ -25,8 +28,8 @@ export const adminAudit: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Paginated array of audit log entries. Each carries the action name it was recorded with, so a canceled ceremony is KeyCeremonyCancelled in records from before 0.4.6 and KeyCeremonyCanceled after.',
-        notes: 'A caller with audit.view on some CAs only sees the records of those CAs. In a record\'s details, the value of a property whose name contains password, secret, token, key, hmac, otp, seed, pin, passphrase, credential or keytab is stored as "***"; true and false are kept. Since 0.4.6 the properties that only describe a key are kept as well: keyAlgorithm, keySize, keyType, keyAlgorithms, keySizes, keyUsage, keyUsages, extendedKeyUsage, extendedKeyUsages, allowedKeyAlgorithms and allowedKeySizes. Records written before 0.4.6 keep "***" there.',
+        responseDescription: 'An object with total, totalPages, page, pageSize, routineHidden and items. routineHidden is the number of routine rows the other filters matched and excludeRoutine left out, and null without excludeRoutine. Each item carries the action name it was recorded with, so a canceled ceremony is KeyCeremonyCancelled in records from before 0.4.6 and KeyCeremonyCanceled after.',
+        notes: 'actorContains and targetContains match anywhere in the text, so PostgreSQL cannot use an index for them and reads every row the other filters leave; narrow the time range on a large log. A caller with audit.view on some CAs only sees the records of those CAs. In a record\'s details, the value of a property whose name contains password, secret, token, key, hmac, otp, seed, pin, passphrase, credential or keytab is stored as "***"; true and false are kept. Since 0.4.6 the properties that only describe a key are kept as well: keyAlgorithm, keySize, keyType, keyAlgorithms, keySizes, keyUsage, keyUsages, extendedKeyUsage, extendedKeyUsages, allowedKeyAlgorithms and allowedKeySizes. Records written before 0.4.6 keep "***" there.',
     },
     {
         method: 'GET',
@@ -38,6 +41,18 @@ export const adminAudit: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'A sorted array of action names, as the actionType filter takes them. KeyCeremonyCancelled, the spelling before 0.4.6, is not listed; the filter still takes it.',
+    },
+    {
+        method: 'GET',
+        path: '/api/v1/admin/audit/routine',
+        summary: 'The rows the audit list counts as routine, which excludeRoutine leaves out. Since 0.4.7.',
+        auth: 'Authorize (CaAuditor)',
+        category: 'Admin Audit',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'An array of rules: actionType, actorUsername (null for any actor), targetEntityId (null for any target) and description. A row is routine when it succeeded and matches a rule: CrlGenerated, CrlExported and AcmeCleanupCompleted by the scheduler, HubRequestServed by the hub with the target "reads", and SessionRefreshNotice and BackupListed by anyone.',
+        notes: 'The rules are fixed in the build. They only change what the list shows: every row stays recorded, exported by a request without excludeRoutine, and in the hash chain.',
     },
     {
         method: 'GET',
@@ -53,7 +68,7 @@ export const adminAudit: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'The chain\'s report: chain ("instance" or "retired"), chainId, spaceName, sealed, tailState, tailIssue, recordsVerified, unverifiableRecords, totalRecords, truncated, recordsNotExamined, epochs, pruned, breakCount, breaks and integrity ("Valid", "PartiallyVerifiable", "PartiallyChecked" or "TAMPERED").',
-        notes: 'A run that stops at limit before the end of the chain reports PartiallyChecked, never Valid.',
+        notes: 'A run that stops at limit before the end of the chain reports PartiallyChecked, never Valid. The walk starts at the oldest record, so a limit below the chain\'s length leaves the newest records unexamined. Every examined record is read and its hash recomputed; on a large log this is a heavy request.',
     },
     {
         method: 'GET',
@@ -62,13 +77,13 @@ export const adminAudit: ApiEndpoint[] = [
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Audit',
         queryParams: [
-            { name: 'limit', type: 'int', required: false, description: 'Most records to examine per chain (default 10000)' },
+            { name: 'limit', type: 'int', required: false, description: 'Most records to examine per chain (default 10000, at most 100000)' },
         ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Array of chain reports, the instance chain first, each shaped as GET /api/v1/admin/audit/verify returns.',
-        notes: 'A retired chain is listed when it has records or the instance chain\'s succession record names it, so a chain deleted outright still reports, as broken.',
+        notes: 'A retired chain is listed when it has records or the instance chain\'s succession record names it, so a chain deleted outright still reports, as broken. The Audit Logs page calls this with limit=100000 only when a system administrator asks it to verify, never on load.',
     },
     {
         method: 'GET',

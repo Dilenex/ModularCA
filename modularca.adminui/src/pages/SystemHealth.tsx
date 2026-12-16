@@ -4,12 +4,10 @@ import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { Chevron } from '@shared/components/Chevron';
-import { apiGet, apiPost, apiPut, apiDelete, apiPostWithMfa, getToken } from '../api/client';
-import { useStepUp } from '../components/StepUpMfaContext';
+import { apiGet, apiPost, apiPut, apiDelete, getToken } from '../api/client';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { APP_VERSION } from '../version';
-import { StepUpOps } from '@shared/generated';
 import type { CertificateLifecycleSummaryModel } from '@shared/generated';
 import { Link } from 'react-router-dom';
 import { OCSP_REFUSED_CONSEQUENCE, ocspRows, ocspStatus, type CaOcspRow } from './ocspReadiness';
@@ -19,6 +17,8 @@ import { sshCaKeyPath } from './sshPlaces';
 import { caKeyFindings, sessionMaximumAdvice, type CaKeyFinding, type PasswordPolicyGuidance } from './tighterDefaults';
 import { advisoryBadgeStatus, advisoryTitle } from './caLifecycle';
 import { journalBadge, journalRefusedLinks, journalRestored, journalSummary, type JournalTone } from './journalHealth';
+import { InstanceModeCard } from '../components/InstanceModeCard';
+import { useScrollToHash } from '../hooks/useScrollToHash';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -106,21 +106,21 @@ const HealthCheckCard: React.FC = () => {
                 <span className="text-sm text-ink min-w-[140px]">{label}</span>
                 <StatusBadge status={healthBadgeStatus(status)} label={status} />
                 {check.responseTimeMs !== undefined && (
-                    <span className="text-xs text-ink-muted ml-auto">{check.responseTimeMs}ms</span>
+                    <span className="text-xs text-ink-muted">{check.responseTimeMs}ms</span>
                 )}
                 {check.daysRemaining !== undefined && (
-                    <span className={`text-xs ml-auto ${check.daysRemaining <= 30 ? 'text-warn' : 'text-ink-muted'}`}>
+                    <span className={`text-xs ${check.daysRemaining <= 30 ? 'text-warn' : 'text-ink-muted'}`}>
                         {check.daysRemaining}d remaining
                     </span>
                 )}
                 {check.freeSpaceGb !== undefined && (
-                    <span className="text-xs text-ink-muted ml-auto">{check.freeSpaceGb} GB free</span>
+                    <span className="text-xs text-ink-muted">{check.freeSpaceGb} GB free</span>
                 )}
                 {check.error && (
-                    <span className="text-xs text-crit ml-auto truncate max-w-[200px]" title={check.error}>{check.error}</span>
+                    <span className="text-xs text-crit truncate max-w-md" title={check.error}>{check.error}</span>
                 )}
                 {check.warning && (
-                    <span className="text-xs text-warn ml-auto truncate max-w-[200px]" title={check.warning}>{check.warning}</span>
+                    <span className="text-xs text-warn truncate max-w-md" title={check.warning}>{check.warning}</span>
                 )}
             </div>
         );
@@ -158,7 +158,7 @@ const HealthCheckCard: React.FC = () => {
                             <span className={`inline-block w-2.5 h-2.5 rounded-full ${journalDot[journalState.tone]}`} />
                             <span className="text-sm text-ink min-w-[140px]">Signer Journal</span>
                             <StatusBadge status={journalState.status} label={journalState.label} />
-                            {journalState.hint && <span className="text-xs text-ink-muted ml-auto">{journalState.hint}</span>}
+                            {journalState.hint && <span className="text-xs text-ink-muted">{journalState.hint}</span>}
                         </div>
                     )}
                     {health.checks?.tlsCertificate && renderCheckRow('TLS Certificate', health.checks.tlsCertificate)}
@@ -279,6 +279,9 @@ const SystemStatusCard: React.FC = () => {
     );
 };
 
+/** A count tile is plain; amber is kept for a count that asks for action. */
+const countTone = (attention: boolean) => attention ? 'bg-warn-soft text-warn border-warn/40' : 'bg-sunken text-ink border-line';
+
 /* ─── Certificate Statistics Card ─── */
 const CertStatsCard: React.FC = () => {
     const [stats, setStats] = useState<{ total: number; active: number; revoked: number; expired: number; expiring: number } | null>(null);
@@ -295,16 +298,17 @@ const CertStatsCard: React.FC = () => {
     }, []);
 
     const statItems = stats ? [
-        { label: 'Total', value: stats.total, color: 'bg-info-soft text-info border-info/40' },
-        { label: 'Active', value: stats.active, color: 'bg-ok-soft text-ok border-ok/40' },
-        { label: 'Revoked', value: stats.revoked, color: 'bg-crit-soft text-crit border-crit/40' },
-        { label: 'Expired', value: stats.expired, color: 'bg-warn-soft text-warn border-warn/40' },
-        { label: 'In expiry warning', value: stats.expiring, color: 'bg-warn-soft text-warn border-warn/40' },
+        { label: 'Total', value: stats.total, color: countTone(false) },
+        { label: 'Active', value: stats.active, color: countTone(false) },
+        { label: 'Revoked', value: stats.revoked, color: countTone(false) },
+        { label: 'Expired', value: stats.expired, color: countTone(false) },
+        { label: 'In expiry warning', value: stats.expiring, color: countTone(stats.expiring > 0) },
     ] : [];
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
-            <h2 className="text-sm font-semibold text-ink mb-3">Certificate Statistics</h2>
+            <h2 className="text-sm font-semibold text-ink mb-1">Certificate Statistics</h2>
+            <p className="text-xs text-ink-muted mb-3">End-entity certificates this instance issued. <Link to="/intel/inventory" className="text-accent-ink hover:underline">Certificate Inventory</Link> breaks them down.</p>
             {loading && <div className="text-sm text-ink-muted">Loading...</div>}
             {error && <InlineNotice notice={error} />}
             {stats && (
@@ -356,41 +360,37 @@ const SchedulerStatusCard: React.FC = () => {
     const enabledCount = featureList.filter((f) => f.enabled).length;
     const disabledCount = featureList.filter((f) => !f.enabled).length;
 
+    const crl = schedules?.ok ? schedules.value : [];
+    const crlOn = crl.filter((c) => c.enabled).length;
+    // The enabled schedule that has waited longest: the newest run would hide a CRL that stopped being generated.
+    const enabledRuns = crl.filter((c) => c.enabled).map((c) => (c.lastGenerated || c.lastRun || '') as string);
+    const neverRun = enabledRuns.filter((r) => !r).length;
+    const oldestCrl = enabledRuns.filter(Boolean).sort()[0] as string | undefined;
+
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
-            <h2 className="text-sm font-semibold text-ink mb-3">Scheduler Status</h2>
+            <h2 className="text-sm font-semibold text-ink mb-3">Schedules and Features</h2>
             {loading && <div className="text-sm text-ink-muted">Loading...</div>}
             {!loading && (
-                <div className="space-y-3">
-                    <div>
-                        <span className="text-xs text-ink-muted">CRL Schedules</span>
-                        {!schedules || !schedules.ok ? (
-                            <div className="mt-1"><Unavailable what="CRL schedules" error={schedules?.error || 'no response'} /></div>
-                        ) : schedules.value.length === 0 ? (
-                            <div className="text-sm text-ink-muted mt-1">No CRL schedules</div>
-                        ) : (
-                            <div className="mt-1 space-y-1">
-                                {schedules.value.map((s, i) => (
-                                    <div key={i} className="flex items-center gap-2 text-xs">
-                                        <StatusBadge status={s.enabled ? 'enabled' : 'disabled'} />
-                                        <span className="text-ink">{s.name}</span>
-                                        <span className="text-ink-muted ml-auto">Last: {formatDate(s.lastGenerated || s.lastRun)}</span>
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </div>
-                    <div className="border-t border-line pt-3">
-                        <span className="text-xs text-ink-muted">Feature Flags Summary</span>
-                        {!features || !features.ok ? (
-                            <div className="mt-1"><Unavailable what="feature flags" error={features?.error || 'no response'} /></div>
-                        ) : (
-                            <div className="flex gap-3 mt-1">
-                                <StatusBadge status="enabled" label={`${enabledCount} Enabled`} />
-                                <StatusBadge status="disabled" label={`${disabledCount} Disabled`} />
-                            </div>
-                        )}
-                    </div>
+                <div className="space-y-2 text-xs">
+                    {!schedules || !schedules.ok ? (
+                        <Unavailable what="CRL schedules" error={schedules?.error || 'no response'} />
+                    ) : (
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-ink">{crl.length === 0 ? 'No CRL schedule is set.' : `${crlOn} of ${crl.length} CRL schedules on.`}</span>
+                            {oldestCrl && <span className="text-ink-muted">{crlOn > 1 ? 'Oldest last CRL' : 'Last CRL'} {formatDate(oldestCrl)}.</span>}
+                            {neverRun > 0 && <span className="text-warn">{neverRun} {neverRun === 1 ? 'has' : 'have'} not generated a CRL yet.</span>}
+                            <Link to="/schedules" className="text-accent-ink hover:underline">Schedules</Link>
+                        </div>
+                    )}
+                    {!features || !features.ok ? (
+                        <Unavailable what="feature flags" error={features?.error || 'no response'} />
+                    ) : (
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-ink">{enabledCount} features on, {disabledCount} off.</span>
+                            <Link to="/settings?tab=Features" className="text-accent-ink hover:underline">Settings</Link>
+                        </div>
+                    )}
                 </div>
             )}
         </div>
@@ -439,7 +439,7 @@ const ProtocolFindingsCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ 
             {findings?.ok && findings.value.length === 0 && <div className={`text-sm text-ink-muted ${systemProfiles.length > 0 ? 'mb-3' : ''}`}>Every enabled protocol can run on its CA.</div>}
             {findings?.ok && findings.value.length > 0 && (
                 <div className="space-y-2">
-                    <p className="text-xs text-crit max-w-3xl">
+                    <p className="text-xs text-crit bg-crit-soft border border-crit/40 rounded px-3 py-2 max-w-3xl">
                         These protocols are switched on for a CA but cannot serve a request there, so every client is refused. Each line says why; fix it under <Link to="/authorities/protocols" className="underline hover:no-underline">Protocol Configuration</Link>, or turn the protocol off.
                     </p>
                     {findings.value.map((f) => (
@@ -498,11 +498,11 @@ const ProtocolActivityCard: React.FC = () => {
     }, []);
 
     const protocols = counts ? [
-        { label: 'EST', value: counts.est, color: 'bg-series-2/10 text-series-2 border-series-2/40' },
-        { label: 'SCEP', value: counts.scep, color: 'bg-series-4/10 text-series-4 border-series-4/40' },
-        { label: 'CMP', value: counts.cmp, color: 'bg-series-1/10 text-series-1 border-series-1/40' },
-        { label: 'ACME', value: counts.acme, color: 'bg-series-3/10 text-series-3 border-series-3/40' },
-        { label: 'MSAE', value: counts.msae, color: 'bg-series-5/10 text-series-5 border-series-5/40' },
+        { label: 'EST', value: counts.est, color: countTone(false) },
+        { label: 'SCEP', value: counts.scep, color: countTone(false) },
+        { label: 'CMP', value: counts.cmp, color: countTone(false) },
+        { label: 'ACME', value: counts.acme, color: countTone(false) },
+        { label: 'MSAE', value: counts.msae, color: countTone(false) },
     ] : [];
     const failed = protocols.filter((p) => !p.value.ok);
 
@@ -511,7 +511,7 @@ const ProtocolActivityCard: React.FC = () => {
             <h2 className="text-sm font-semibold text-ink mb-3">Protocol Activity</h2>
             {loading && <div className="text-sm text-ink-muted">Loading...</div>}
             {counts && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                     {protocols.map((p) => (
                         p.value.ok ? (
                             <div key={p.label} className={`rounded border p-3 text-center ${p.color}`}>
@@ -538,129 +538,53 @@ const ProtocolActivityCard: React.FC = () => {
 
 /* ─── Disaster Recovery Status Card ─── */
 const DrStatusCard: React.FC = () => {
-    const { requireStepUp } = useStepUp();
     const [drStatus, setDrStatus] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
-    const [creatingBackup, setCreatingBackup] = useState(false);
-    const [backupMsg, setBackupMsg] = useState<string | null>(null);
-
-    const fetchDrStatus = () => {
-        setLoading(true);
-        apiGet<any>('/api/v1/admin/backup/dr-status')
-            .then((data) => {
-                setDrStatus(data);
-                setError(null);
-                setLastRefresh(new Date());
-            })
-            .catch((err) => setError(errorNotice(err, 'The request failed.')))
-            .finally(() => setLoading(false));
-    };
 
     useEffect(() => {
+        const fetchDrStatus = () => {
+            apiGet<any>('/api/v1/admin/backup/dr-status')
+                .then((data) => { setDrStatus(data); setError(null); })
+                .catch((err) => setError(errorNotice(err, 'The request failed.')))
+                .finally(() => setLoading(false));
+        };
         fetchDrStatus();
         const interval = setInterval(fetchDrStatus, 30000);
         return () => clearInterval(interval);
     }, []);
 
-    const handleCreateBackup = async () => {
-        setCreatingBackup(true);
-        setBackupMsg(null);
-        try {
-            const result = await apiPostWithMfa('/api/v1/admin/backup', {}, requireStepUp, StepUpOps.CreateBackup);
-            setBackupMsg(result.message || 'Backup created successfully');
-            fetchDrStatus();
-        } catch (err: any) {
-            if (err.message !== 'Step-up MFA cancelled') setBackupMsg(err.message || 'Failed to create backup');
-        } finally {
-            setCreatingBackup(false);
-        }
-    };
-
-    const readinessBadge = (readiness: string): { status: 'active' | 'expired' | 'revoked'; color: string } => {
-        if (readiness === 'Ready') return { status: 'active', color: 'bg-ok-soft text-ok border-ok/40' };
-        if (readiness === 'Warning') return { status: 'expired', color: 'bg-warn-soft text-warn border-warn/40' };
-        return { status: 'revoked', color: 'bg-crit-soft text-crit border-crit/40' };
-    };
+    const readiness: string = drStatus?.readiness || drStatus?.drReadiness || 'Unknown';
+    const badge: 'active' | 'expired' | 'revoked' = readiness === 'Ready' ? 'active' : readiness === 'Warning' ? 'expired' : 'revoked';
+    const age = drStatus?.lastBackupAgeHours;
+    const count = drStatus?.backupCount;
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
-            <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-semibold text-ink">Disaster Recovery</h2>
-                <div className="flex items-center gap-3">
-                    <span className="text-xs text-ink-muted">Auto-refresh 30s</span>
-                    <button onClick={fetchDrStatus} className="text-xs text-accent-ink hover:underline transition-colors">Refresh</button>
-                </div>
-            </div>
+            <h2 className="text-sm font-semibold text-ink mb-3">Disaster Recovery</h2>
 
             {loading && !drStatus && <div className="text-sm text-ink-muted">Checking DR status...</div>}
             {error && !drStatus && <InlineNotice notice={error} />}
 
             {drStatus && (
                 <div className="space-y-3">
-                    {/* Readiness Badge */}
-                    <div className="flex items-center gap-3">
-                        <span className="text-xs text-ink-muted">DR Readiness:</span>
-                        <div className={`px-2.5 py-1 rounded border text-xs font-semibold ${readinessBadge(drStatus.readiness || drStatus.drReadiness || 'Unknown').color}`}>
-                            {drStatus.readiness || drStatus.drReadiness || 'Unknown'}
-                        </div>
+                    <div className="flex items-center gap-2 flex-wrap text-xs">
+                        <StatusBadge status={badge} label={readiness} />
+                        <span className="text-ink">
+                            {drStatus.lastBackupTimestamp ? `Last backup ${formatDate(drStatus.lastBackupTimestamp)}` : 'No backup has been made'}
+                        </span>
+                        {typeof age === 'number' && <span className={age > 24 ? 'text-warn' : 'text-ink-muted'}>{age} hours ago</span>}
+                        {typeof count === 'number' && <span className="text-ink-muted">· {count} {count === 1 ? 'archive' : 'archives'} kept</span>}
+                        <Link to="/backup" className="text-accent-ink hover:underline">Backup &amp; Restore</Link>
                     </div>
 
-                    {/* Backup Stats */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="bg-sunken rounded p-3">
-                            <div className="text-xs text-ink-muted">Last Backup</div>
-                            <div className="text-sm text-ink mt-1">
-                                {drStatus.lastBackupTimestamp ? formatDate(drStatus.lastBackupTimestamp) : 'Never'}
-                            </div>
-                        </div>
-                        <div className="bg-sunken rounded p-3">
-                            <div className="text-xs text-ink-muted">Backup Age</div>
-                            <div className={`text-sm mt-1 ${drStatus.lastBackupAgeHours > 24 ? 'text-warn' : 'text-ink'}`}>
-                                {typeof drStatus.lastBackupAgeHours === 'number' ? `${drStatus.lastBackupAgeHours}h` : '-'}
-                            </div>
-                        </div>
-                        <div className="bg-sunken rounded p-3">
-                            <div className="text-xs text-ink-muted">Backup Count</div>
-                            <div className="text-sm text-ink mt-1">{drStatus.backupCount ?? '-'}</div>
-                        </div>
-                    </div>
-
-                    {/* Issues List */}
                     {drStatus.issues && drStatus.issues.length > 0 && (
-                        <div className="bg-crit-soft border border-crit/40 rounded p-3">
-                            <div className="text-xs font-semibold text-crit mb-1">Issues</div>
-                            <ul className="space-y-1">
-                                {drStatus.issues.map((issue: string, i: number) => (
-                                    <li key={i} className="text-xs text-crit flex items-start gap-1.5">
-                                        <span className="text-crit mt-0.5">--</span>
-                                        {issue}
-                                    </li>
-                                ))}
-                            </ul>
-                        </div>
+                        <ul className="bg-crit-soft border border-crit/40 rounded px-3 py-2 space-y-1 max-w-3xl">
+                            {drStatus.issues.map((issue: string, i: number) => (
+                                <li key={i} className="text-xs text-crit">{issue}</li>
+                            ))}
+                        </ul>
                     )}
-
-                    {/* Create Backup Button */}
-                    <div className="flex items-center gap-3">
-                        <button
-                            onClick={handleCreateBackup}
-                            disabled={creatingBackup}
-                            className="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors"
-                        >
-                            {creatingBackup ? 'Creating...' : 'Create Backup Now'}
-                        </button>
-                        {backupMsg && (
-                            <span className={`text-xs ${backupMsg.includes('Failed') || backupMsg.includes('fail') ? 'text-crit' : 'text-ok'}`}>
-                                {backupMsg}
-                            </span>
-                        )}
-                    </div>
-
-                    <div className="text-xs text-ink-muted">
-                        Last checked: {lastRefresh.toLocaleTimeString()}
-                    </div>
                 </div>
             )}
         </div>
@@ -708,7 +632,7 @@ const SecurityBaselineCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ 
                     {sessionAdvice && (
                         <div>
                             <div className="text-ink font-semibold">Session lifetime</div>
-                            <div className="text-ink-muted">{sessionAdvice} <Link to="/settings?tab=Security" className="text-ink underline hover:no-underline">Security Policy in Settings</Link></div>
+                            <div className="text-ink-muted">{sessionAdvice} <Link to="/settings?tab=Security" className="text-ink underline hover:no-underline">Sessions in Settings</Link></div>
                         </div>
                     )}
                     {(passwordDifferences.length > 0 || blocklistMissing) && (
@@ -749,11 +673,14 @@ const SystemHealth: React.FC = () => {
     useEffect(() => {
         fetched(apiGet<any[]>('/api/v1/admin/authorities/hierarchy').then((d) => (Array.isArray(d) ? d : []))).then(setHierarchy);
     }, []);
+    // The mode banner links to the mode panel (#instance-mode).
+    useScrollToHash(true);
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <TourHeading title="System Health" tourId="admin-health" />
             {/* The plain wrappers are what the page's walkthrough points at. */}
+            <div data-tour="health-mode"><InstanceModeCard /></div>
             <div data-tour="health-checks"><HealthCheckCard /></div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
                 <div data-tour="health-ocsp"><OcspRespondersCard hierarchy={hierarchy} /></div>

@@ -15,7 +15,9 @@ namespace ModularCA.Core.Services;
 /// the <c>Whitelists</c> table (plus a label -&gt; Guid map for CAs, needed
 /// for <c>Ca</c> / <c>Protocol</c> scope lookups from short-URL paths) and
 /// serves <see cref="Evaluate(string, IPAddress?)"/> from that snapshot
-/// without touching the database. The snapshot is built once at construction
+/// without touching the database. <see cref="Explain(string, IPAddress?)"/> and
+/// <see cref="ExplainAgainst"/> run the same matcher and also report the steps and the deciding
+/// rule, the second against a hypothetical set of rows (the lock-out check). The snapshot is built once at construction
 /// time, re-built at the end of bootstrap after the seeder runs, and
 /// re-built again after every admin CRUD mutation via
 /// <see cref="ReloadAsync(CancellationToken)"/>. Pre-bootstrap failures to
@@ -72,18 +74,7 @@ public class WhitelistService : IWhitelistService
         {
             var rows = await db.Whitelists.AsNoTracking().ToListAsync(ct);
 
-            var newSnapshot = new List<WhitelistRule>(rows.Count);
-            foreach (var row in rows)
-            {
-                var networks = CidrMatcher.ParseNetworks(row.CidrList);
-                newSnapshot.Add(new WhitelistRule(
-                    row.Id,
-                    row.Scope,
-                    row.CertificateAuthorityId,
-                    row.Protocol,
-                    row.IsEnabled,
-                    networks));
-            }
+            var newSnapshot = ToRules(rows);
 
             // Load the CA label -> Guid map at the same time so short-URL
             // paths (e.g. /acme/my-ca/directory) can resolve to a Guid for
@@ -130,9 +121,37 @@ public class WhitelistService : IWhitelistService
 
     /// <inheritdoc />
     public WhitelistDecision Evaluate(string path, IPAddress? remoteIp)
+        => Walk(_snapshot, path, remoteIp, trace: null).Decision;
+
+    /// <inheritdoc />
+    public WhitelistEvaluation Explain(string path, IPAddress? remoteIp)
+        => Explain(_snapshot, path, remoteIp);
+
+    /// <inheritdoc />
+    public WhitelistEvaluation ExplainAgainst(IReadOnlyList<WhitelistEntity> rules, string path, IPAddress? remoteIp)
+        => Explain(ToRules(rules), path, remoteIp);
+
+    /// <summary>
+    /// Runs the walk over <paramref name="rules"/> with a trace, and packages the steps.
+    /// </summary>
+    private WhitelistEvaluation Explain(IReadOnlyList<WhitelistRule> rules, string path, IPAddress? remoteIp)
+    {
+        var trace = new List<WhitelistStep>();
+        var (decision, bucket, decidedBy) = Walk(rules, path, remoteIp, trace);
+        return new WhitelistEvaluation(decision, bucket?.Scope, bucket?.CaId, bucket?.Protocol, decidedBy, trace);
+    }
+
+    /// <summary>
+    /// The matcher. Derives the path's bucket, walks the lookup chain from most specific to most
+    /// general over <paramref name="rules"/>, and returns the first enabled rule's verdict. Every
+    /// verdict the service gives, live or hypothetical, comes from here. <paramref name="trace"/>,
+    /// when given, receives each step probed.
+    /// </summary>
+    private (WhitelistDecision Decision, PathBucket? Bucket, WhitelistStep? DecidedBy) Walk(
+        IReadOnlyList<WhitelistRule> rules, string path, IPAddress? remoteIp, List<WhitelistStep>? trace)
     {
         if (remoteIp == null)
-            return WhitelistDecision.Deny;
+            return (WhitelistDecision.Deny, null, null);
 
         // Normalize IPv4-mapped IPv6 to real IPv4 so rules written as
         // 127.0.0.0/8 still match a client that Kestrel surfaces as
@@ -141,7 +160,7 @@ public class WhitelistService : IWhitelistService
             remoteIp = remoteIp.MapToIPv4();
 
         if (string.IsNullOrEmpty(path))
-            return WhitelistDecision.NotCovered;
+            return (WhitelistDecision.NotCovered, null, null);
 
         // Derive the scope bucket (and, where applicable, the CA label /
         // protocol triple) from the path. Unknown paths return NotCovered
@@ -149,23 +168,47 @@ public class WhitelistService : IWhitelistService
         // through with zero overhead.
         var bucket = DerivePathBucket(path);
         if (bucket == null)
-            return WhitelistDecision.NotCovered;
+            return (WhitelistDecision.NotCovered, null, null);
 
         // Walk the candidate chain from most specific (Protocol) to most
         // general (System), returning the first enabled rule's verdict.
-        var chain = BuildLookupChain(bucket);
-        foreach (var candidate in chain)
+        foreach (var candidate in BuildLookupChain(bucket))
         {
-            var rule = FindRule(candidate.Scope, candidate.CaId, candidate.Protocol);
+            var rule = FindRule(rules, candidate.Scope, candidate.CaId, candidate.Protocol);
+            var step = trace == null && rule == null
+                ? null
+                : new WhitelistStep(candidate.Scope, candidate.CaId, candidate.Protocol, rule?.Id, rule?.Name);
+            if (step != null) trace?.Add(step);
             if (rule != null)
             {
-                return CidrMatcher.IsAllowed(remoteIp, rule.ParsedNetworks)
+                var decision = CidrMatcher.IsAllowed(remoteIp, rule.ParsedNetworks)
                     ? WhitelistDecision.Allow
                     : WhitelistDecision.Deny;
+                return (decision, bucket, step);
             }
         }
 
-        return WhitelistDecision.NotCovered;
+        return (WhitelistDecision.NotCovered, bucket, null);
+    }
+
+    /// <summary>
+    /// Parses table rows into the matcher's rule shape, CIDR strings pre-parsed.
+    /// </summary>
+    private static List<WhitelistRule> ToRules(IReadOnlyList<WhitelistEntity> rows)
+    {
+        var rules = new List<WhitelistRule>(rows.Count);
+        foreach (var row in rows)
+        {
+            rules.Add(new WhitelistRule(
+                row.Id,
+                row.Name,
+                row.Scope,
+                row.CertificateAuthorityId,
+                row.Protocol,
+                row.IsEnabled,
+                CidrMatcher.ParseNetworks(row.CidrList)));
+        }
+        return rules;
     }
 
     /// <inheritdoc />
@@ -277,15 +320,14 @@ public class WhitelistService : IWhitelistService
     // --------------------------------------------------------------
 
     /// <summary>
-    /// Scans the snapshot for the first enabled rule matching the given
-    /// scope triple. Returns null when no match exists at this specificity.
+    /// Scans <paramref name="rules"/> (the snapshot, or a hypothetical set) for the first enabled
+    /// rule matching the given scope triple. Returns null when no match exists at this specificity.
     /// </summary>
-    private WhitelistRule? FindRule(WhitelistScope scope, Guid? caId, string? protocol)
+    private static WhitelistRule? FindRule(IReadOnlyList<WhitelistRule> rules, WhitelistScope scope, Guid? caId, string? protocol)
     {
-        var snapshot = _snapshot;
-        for (int i = 0; i < snapshot.Count; i++)
+        for (int i = 0; i < rules.Count; i++)
         {
-            var rule = snapshot[i];
+            var rule = rules[i];
             if (!rule.IsEnabled) continue;
             if (rule.Scope != scope) continue;
             if (rule.CertificateAuthorityId != caId) continue;
@@ -589,6 +631,7 @@ public class WhitelistService : IWhitelistService
     /// </summary>
     private sealed record WhitelistRule(
         Guid Id,
+        string Name,
         WhitelistScope Scope,
         Guid? CertificateAuthorityId,
         string? Protocol,

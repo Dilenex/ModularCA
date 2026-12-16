@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http.Features;
+using ModularCA.Core.Services;
 using ModularCA.Core.Services.Ingress;
 using ModularCA.Core.Services.Updates;
 using ModularCA.Shared.Models.Config;
@@ -19,10 +20,16 @@ namespace ModularCA.API.Ingress;
 public static class IngressHosting
 {
     /// <summary>
-    /// The one proxied path whose body may pass the listener's 10 MB cap: the console's software
+    /// A proxied path whose body may pass the listener's 10 MB cap: the console's software
     /// update upload, which the node itself caps at <see cref="SoftwareUpdateService.MaxUploadRequestBytes"/>.
     /// </summary>
     public const string UpdateUploadPath = "/api/v1/admin/update/upload";
+
+    /// <summary>
+    /// The other proxied path whose body may pass the listener's cap: the console's backup archive
+    /// upload, which the node itself caps at <see cref="BackupArchiveFiles.MaxUploadRequestBytes"/>.
+    /// </summary>
+    public const string BackupUploadPath = "/api/v1/admin/backup/upload";
 
     /// <summary>
     /// Registers the route table, the provider, the trust policy and YARP.
@@ -77,21 +84,25 @@ public static class IngressHosting
     }
 
     /// <summary>
-    /// Raises the body cap of a proxied software update upload, a POST to
-    /// <see cref="UpdateUploadPath"/> that did not arrive on the plain-HTTP listener, to the
-    /// node's own cap, so the node and not the ingress decides. Every other request keeps the
-    /// listener's cap; the node still authenticates the upload before it reads the body.
+    /// Raises the body cap of a proxied upload, a POST to <see cref="UpdateUploadPath"/> or
+    /// <see cref="BackupUploadPath"/> that did not arrive on the plain-HTTP listener, to the
+    /// node's own cap for that path, so the node and not the ingress decides. Every other request
+    /// keeps the listener's cap; the node still authenticates the upload before it reads the body.
     /// </summary>
     /// <param name="context">The request, before its body is read.</param>
     /// <param name="plainHttpPort"><c>Http.Port</c>; 0 when off.</param>
     public static void RaiseUploadLimit(HttpContext context, int plainHttpPort)
     {
         if (!HttpMethods.IsPost(context.Request.Method)
-            || !string.Equals(context.Request.Path.Value, UpdateUploadPath, StringComparison.OrdinalIgnoreCase)
             || IngressListenerMiddleware.ArrivedOnPlainHttp(context, plainHttpPort))
+            return;
+        long? cap = string.Equals(context.Request.Path.Value, UpdateUploadPath, StringComparison.OrdinalIgnoreCase) ? SoftwareUpdateService.MaxUploadRequestBytes
+            : string.Equals(context.Request.Path.Value, BackupUploadPath, StringComparison.OrdinalIgnoreCase) ? BackupArchiveFiles.MaxUploadRequestBytes
+            : null;
+        if (cap == null)
             return;
         var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
         if (feature is { IsReadOnly: false })
-            feature.MaxRequestBodySize = SoftwareUpdateService.MaxUploadRequestBytes;
+            feature.MaxRequestBodySize = cap;
     }
 }

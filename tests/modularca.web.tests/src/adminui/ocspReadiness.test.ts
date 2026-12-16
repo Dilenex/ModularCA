@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ocspRows, ocspStatus } from '@adminui/pages/ocspReadiness';
+import { OCSP_NOT_SERVED_REASON, OCSP_NOT_SERVED_SYSTEM_CA, ocspBadgeTitle, ocspRows, ocspStatus } from '@adminui/pages/ocspReadiness';
 
 describe('the badge a CA\'s OCSP state gets', () => {
     it('says Answering for a usable responder, whatever else the feed sends', () => {
@@ -19,6 +19,31 @@ describe('the badge a CA\'s OCSP state gets', () => {
     it('is null when the feed reports nothing', () => {
         expect(ocspStatus(null)).toBeNull();
         expect(ocspStatus(undefined)).toBeNull();
+    });
+});
+
+describe('the hover text on a CA\'s OCSP badge', () => {
+    it('gives the refusal reason first', () => {
+        expect(ocspBadgeTitle({ label: 'sub', ocspResponder: { mode: 'delegated', problem: 'The responder certificate is revoked.' } }))
+            .toBe('The responder certificate is revoked.');
+    });
+
+    it('says why OCSP is not served, the server\'s reasons only', () => {
+        expect(ocspBadgeTitle({ label: 'issuing', ocspResponder: { mode: 'off', problem: null } })).toBe(OCSP_NOT_SERVED_REASON);
+        expect(OCSP_NOT_SERVED_REASON).toMatch(/switched off for this CA or for the instance/);
+        expect(OCSP_NOT_SERVED_REASON).toMatch(/revoked or expired/);
+    });
+
+    it('says the system signing CA serves no protocol', () => {
+        expect(ocspBadgeTitle({ label: 'system-signing-ca', ocspResponder: { mode: 'off', problem: null } })).toBe(OCSP_NOT_SERVED_SYSTEM_CA);
+        expect(ocspBadgeTitle({ label: 'System-Signing-CA', ocspResponder: { mode: 'off', problem: null } })).toBe(OCSP_NOT_SERVED_SYSTEM_CA);
+    });
+
+    it('says the CA key signs in direct mode, and nothing for a working responder or no report', () => {
+        expect(ocspBadgeTitle({ ocspResponder: { mode: 'direct', problem: null } })).toContain("The CA's own key");
+        expect(ocspBadgeTitle({ ocspResponder: { mode: 'delegated', problem: null } })).toBeNull();
+        expect(ocspBadgeTitle({ ocspResponder: null })).toBeNull();
+        expect(ocspBadgeTitle({})).toBeNull();
     });
 });
 

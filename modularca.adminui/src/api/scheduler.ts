@@ -32,7 +32,8 @@ export interface SchedulerHealth {
     consecutiveFailureAlertThreshold: number;
 }
 
-export type JobResult = 'success' | 'failed' | 'cancelled' | null;
+/** SchedulerJobStateEntity.LastResult; the runner writes the first three, the entity also allows 'skipped'. */
+export type JobResult = 'success' | 'failed' | 'cancelled' | 'skipped' | null;
 
 export interface SchedulerJob {
     name: string;

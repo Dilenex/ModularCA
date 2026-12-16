@@ -13,7 +13,7 @@ import { DetailPage, DetailSection } from '../components/DetailPage';
 import { SpaceUserQuorumSection, SpaceQ, QuorumData } from '../components/UserQuorumPanel';
 import KerberosRealmsPanel from '../components/KerberosRealmsPanel';
 import { PqcOnlyCard } from '../components/PqcOnlyCard';
-import { Space, CaQuotaRow, formatDate, numInput } from './SpacesAndQuotas';
+import { Space, CaQuotaHeader, CaQuotaRow, formatDate, numInput } from './SpacesAndQuotas';
 import { labelClass as labelCls, FieldHint } from '@shared/components/forms';
 import { StepUpOps } from '@shared/generated';
 import type { ValidityCeilingBehavior } from '@shared/generated';
@@ -262,7 +262,7 @@ const SpaceDetail: React.FC = () => {
                             <p className="text-xs text-ink-muted">
                                 A key ceremony makes other administrators approve before a CA of this space is created or revoked.
                                 Whoever starts one can never approve it, so it needs at least one other administrator who can approve.
-                                The instance&apos;s own CAs have a separate switch in <Link to={INSTANCE_CEREMONY_SETTINGS_PATH} className="underline">Settings</Link>.
+                                The instance&apos;s own CAs have a separate switch on <Link to={INSTANCE_CEREMONY_SETTINGS_PATH} className="underline">Spaces Policy</Link>.
                             </p>
                             {mode === 'edit' ? (
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -313,9 +313,7 @@ const SpaceDetail: React.FC = () => {
                         <div className="py-3 text-xs text-ink-muted text-center border border-line rounded-lg">No CAs in this space</div>
                     ) : (
                         <div className="border border-line rounded-lg overflow-x-auto">
-                            <div className="px-3 py-2 max-md:min-w-[700px] border-b border-line grid grid-cols-[1fr_70px_70px_70px_150px_70px_70px] gap-2 text-[10px] text-ink-muted font-semibold uppercase tracking-wide bg-sunken">
-                                <span>CA</span><span>Max</span><span>Issued</span><span>Left</span><span>Usage</span><span>Pend</span><span>Max Pend</span>
-                            </div>
+                            <CaQuotaHeader />
                             {cas.map((ca) => (
                                 <CaQuotaRow key={ca.id} ca={ca} readOnly={mode === 'view'}
                                     value={ca.quota?.groupId ? quotaEdits[ca.quota.groupId] : undefined}

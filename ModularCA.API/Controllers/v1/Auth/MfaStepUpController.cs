@@ -122,7 +122,7 @@ public class MfaStepUpController : ControllerBase
     /// valid for the configured <c>SecurityPolicyEntity.StepUpTokenTtlSeconds</c> window (default 90 s).
     /// The code's time step is claimed through <see cref="ModularCA.Auth.Utils.MfaSingleUse.TryClaimTotpStepAsync"/>,
     /// so one code issues one step-up token even when presented by concurrent requests, and a code
-    /// already used to sign in is refused.
+    /// already used to sign in is refused. Success and failure are audited with the client's address.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-stepup/totp")]
@@ -189,6 +189,7 @@ public class MfaStepUpController : ControllerBase
             AuditActionType.MfaStepUpVerified,
             userId.Value,
             ActorUsername,
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
             details: new { Method = "TOTP", request.Operation, request.TargetId, request.TargetIds });
 
         return Ok(new { mfaToken = stepUpToken, expiresInSeconds = ttl, operation = request.Operation, targetId = request.TargetId, targetCount = request.TargetIds?.Count });
@@ -241,7 +242,8 @@ public class MfaStepUpController : ControllerBase
     /// step-up token valid for the configured <c>SecurityPolicyEntity.StepUpTokenTtlSeconds</c>
     /// window (default 90 s). The challenge is claimed through
     /// <see cref="ModularCA.Auth.Utils.MfaSingleUse.TryClaimWebAuthnChallengeAsync"/> once the
-    /// assertion verifies, so one signed assertion issues one token under concurrency.
+    /// assertion verifies, so one signed assertion issues one token under concurrency. Success and
+    /// failure are audited with the client's address.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-stepup/webauthn")]
@@ -371,6 +373,7 @@ public class MfaStepUpController : ControllerBase
             AuditActionType.MfaStepUpVerified,
             userId.Value,
             ActorUsername,
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
             details: new { Method = "WebAuthn", request.Operation, request.TargetId, request.TargetIds });
 
         return Ok(new { mfaToken = stepUpToken, expiresInSeconds = ttl, operation = request.Operation, targetId = request.TargetId, targetCount = request.TargetIds?.Count });

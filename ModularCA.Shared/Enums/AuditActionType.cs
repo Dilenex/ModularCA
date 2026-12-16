@@ -420,6 +420,10 @@ public static class AuditActionType
     public const string BackupCreated = "BackupCreated";
     public const string BackupRestored = "BackupRestored";
     public const string BackupListed = "BackupListed";
+    /// <summary>An encrypted backup archive was downloaded from the console; the details give its name and size.</summary>
+    public const string BackupDownloaded = "BackupDownloaded";
+    /// <summary>A backup archive was uploaded into the backup directory from the console, or an upload was refused (success false, with the reason).</summary>
+    public const string BackupUploaded = "BackupUploaded";
     /// <summary>Old backup archives were deleted from the backup directory at the hub's request; the details list them.</summary>
     public const string BackupsPruned = "BackupsPruned";
     /// <summary>A restore raised the CRL number counters so no number already published is reused (RFC 5280 §5.2.3).</summary>

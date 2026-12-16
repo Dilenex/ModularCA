@@ -11,11 +11,11 @@ export const CEREMONY_NO_APPROVER = 'MCA-CFG-020';
 /** Some can approve, but fewer than the ceremony needs. */
 export const CEREMONY_QUORUM_UNREACHABLE = 'MCA-CFG-021';
 
-/** The id of the key-ceremony controls on the Settings page and on a space's page. */
+/** The id of the key-ceremony controls on Spaces Policy (the instance's) and on a space's page. */
 export const KEY_CEREMONIES_ANCHOR = 'key-ceremonies';
 
-/** Where the instance's key-ceremony switch is: the Security tab of Settings. */
-export const INSTANCE_CEREMONY_SETTINGS_PATH = `/settings?tab=Security#${KEY_CEREMONIES_ANCHOR}`;
+/** Where the instance's key-ceremony switch is: the Instance card of Spaces Policy. */
+export const INSTANCE_CEREMONY_SETTINGS_PATH = `/spaces#${KEY_CEREMONIES_ANCHOR}`;
 
 /** Where a space's key-ceremony switch is: its own page. */
 export function spaceCeremonySettingsPath(spaceId: string): string {
@@ -74,7 +74,7 @@ export function readCeremonyRefusal(err: unknown): CeremonyRefusal | null {
 
 /** What the person looking at the refusal may open. */
 export interface RefusalViewer {
-    /** Holds system.manage at system scope: Settings and the space pages admit them. */
+    /** Holds system.manage at system scope: Spaces Policy and the space pages admit them. */
     isSystemAdmin: boolean;
     /** Holds user.manage at system scope: the Users page admits them. */
     canManageUsers: boolean;

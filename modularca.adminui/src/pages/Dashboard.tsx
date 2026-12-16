@@ -37,6 +37,7 @@ import { periodText } from '@shared/periodText';
 import { TourHeading } from '../components/tour/WalkthroughButton';
 import { CrashCourseButton, CrashCourseOffer } from '../components/tour/TourOffer';
 import { ADMIN_CRASH_COURSE } from '../tours/tourDefinitions';
+import { INSTANCE_CEREMONY_SETTINGS_PATH } from './ceremonyRefusal';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -393,7 +394,12 @@ const Dashboard: React.FC = () => {
                     {administrators.selfApprovalAllowed ? ' requesters in system-super may approve their own certificate requests' : ''}
                     {administrators.selfApprovalAllowed && !administrators.keyCeremonyRequired ? ', and' : ''}
                     {!administrators.keyCeremonyRequired ? ' key ceremonies are off' : ''}.
-                    {' '}<button type="button" onClick={() => navigate('/settings')} className="underline font-semibold hover:text-ink">Review in Settings</button>
+                    {administrators.selfApprovalAllowed && (
+                        <>{' '}<button type="button" onClick={() => navigate('/settings?tab=Security')} className="underline font-semibold hover:text-ink">Review in Settings</button></>
+                    )}
+                    {!administrators.keyCeremonyRequired && (
+                        <>{' '}<button type="button" onClick={() => navigate(INSTANCE_CEREMONY_SETTINGS_PATH)} className="underline font-semibold hover:text-ink">Review on Spaces Policy</button></>
+                    )}
                 </div>
             )}
 

@@ -68,6 +68,9 @@ public class AdminWebTlsController(
     /// held by <see cref="ApiCertificateProvider"/>; when a matching <see cref="CertificateEntity"/>
     /// row exists in the database the <c>SubjectAlternativeNamesJson</c> column is preferred over
     /// the X509 SAN extension so the response stays in sync with the canonical issuance record.
+    /// It also carries the certificate's SHA-256 fingerprint, its whole days to expiry, and whether
+    /// and when the scheduled renewal renews it, as <see cref="ModularCA.Core.Services.SchedulerJobs.TlsRenewalJob.Outlook"/>
+    /// reads the HTTPS settings and the record.
     /// No step-up MFA is required because this endpoint is strictly read-only.
     /// </summary>
     /// <returns>200 OK with a <see cref="WebTlsCertStatusResponse"/>, or 404 if no Web TLS cert
@@ -94,7 +97,9 @@ public class AdminWebTlsController(
 
         var nowUtc = DateTime.UtcNow;
         var notAfterUtc = current.NotAfter.ToUniversalTime();
-        var daysUntilExpiry = Math.Round((notAfterUtc - nowUtc).TotalDays, 1);
+        var daysUntilExpiry = (int)Math.Floor((notAfterUtc - nowUtc).TotalDays);
+        var https = _config.Https ?? new HttpsConfig();
+        var renewal = ModularCA.Core.Services.SchedulerJobs.TlsRenewalJob.Outlook(https, notAfterUtc, dbCert, nowUtc);
 
         // Resolve signing profile + key params from the CSR record
         Guid? signingProfileId = null;
@@ -130,11 +135,19 @@ public class AdminWebTlsController(
             NotAfter = notAfterUtc,
             DaysUntilExpiry = daysUntilExpiry,
             IsExpired = notAfterUtc < nowUtc,
-            HttpsPort = _config.Https?.Port ?? 8443,
+            HttpsPort = https.Port,
             SigningProfileId = signingProfileId,
             SigningProfileName = signingProfileName,
             KeyAlgorithm = keyAlgorithm,
-            KeySize = keySize
+            KeySize = keySize,
+            CertificateId = dbCert?.CertificateId,
+            Sha256Fingerprint = current.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256),
+            HttpsMode = https.Mode,
+            RenewalWindow = https.RenewalWindow,
+            RenewalCheckSchedule = https.RenewalCheckSchedule,
+            RenewalState = renewal.State,
+            RenewalDueAt = renewal.DueAtUtc,
+            RenewalNextCheckAt = renewal.NextCheckUtc,
         };
 
         return Ok(response);
@@ -606,8 +619,8 @@ public class WebTlsCertStatusResponse
     /// <summary>Certificate validity end (UTC).</summary>
     public DateTime NotAfter { get; set; }
 
-    /// <summary>Days remaining until expiry, rounded to one decimal place. Negative if expired.</summary>
-    public double DaysUntilExpiry { get; set; }
+    /// <summary>Whole days remaining until expiry, rounded down: 0 in the last day, negative once expired.</summary>
+    public int DaysUntilExpiry { get; set; }
 
     /// <summary>True when the certificate's <c>NotAfter</c> is in the past.</summary>
     public bool IsExpired { get; set; }
@@ -626,6 +639,30 @@ public class WebTlsCertStatusResponse
 
     /// <summary>The key size or curve label (e.g., "2048", "P-384") used for the current cert.</summary>
     public string? KeySize { get; set; }
+
+    /// <summary>The certificate's database id, or null when it has no record (then it cannot be downloaded by serial, reissued or renewed).</summary>
+    public Guid? CertificateId { get; set; }
+
+    /// <summary>SHA-256 of the certificate's DER encoding, upper-case hex with no separators.</summary>
+    public string Sha256Fingerprint { get; set; } = string.Empty;
+
+    /// <summary>The configured HTTPS mode (<see cref="HttpsConfig.Mode"/>): <c>SelfIssued</c>, <c>Custom</c> or <c>Pending</c>.</summary>
+    public string HttpsMode { get; set; } = string.Empty;
+
+    /// <summary>The renewal window, an ISO 8601 duration (<see cref="HttpsConfig.RenewalWindow"/>).</summary>
+    public string RenewalWindow { get; set; } = string.Empty;
+
+    /// <summary>The cron expression of the renewal check (<see cref="HttpsConfig.RenewalCheckSchedule"/>).</summary>
+    public string RenewalCheckSchedule { get; set; } = string.Empty;
+
+    /// <summary>Whether the scheduled renewal renews this certificate, or why not (<see cref="ModularCA.Core.Services.SchedulerJobs.TlsRenewalJob.Outlook"/>).</summary>
+    public ModularCA.Core.Services.SchedulerJobs.WebTlsRenewalState RenewalState { get; set; }
+
+    /// <summary>For <c>Scheduled</c> and <c>Due</c>: <c>notAfter</c> minus the renewal window, from when a check renews it (UTC).</summary>
+    public DateTime? RenewalDueAt { get; set; }
+
+    /// <summary>For <c>Scheduled</c> and <c>Due</c>: the first scheduled check at or after <see cref="RenewalDueAt"/>, or after now once that has passed (UTC).</summary>
+    public DateTime? RenewalNextCheckAt { get; set; }
 }
 
 /// <summary>

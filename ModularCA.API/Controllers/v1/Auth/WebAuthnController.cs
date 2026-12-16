@@ -247,11 +247,13 @@ public class WebAuthnController : ControllerBase
         // Clean up the registration session
         await _cache.RemoveAsync(cacheKey);
 
+        await _currentUser.EnsureLoadedAsync();
         await _audit.LogAsync(
             Shared.Enums.AuditActionType.UserUpdated,
             userId.Value,
             _currentUser.User?.Username,
-            details: new { Action = "WebAuthnCredentialRegistered", DeviceName = deviceName, CredentialId = credential.Id });
+            details: new { Action = "WebAuthnCredentialRegistered", DeviceName = deviceName, CredentialId = credential.Id },
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
 
         return Ok(new { credentialId = credential.Id, message = "Security key registered successfully" });
     }
@@ -674,6 +676,7 @@ public class WebAuthnController : ControllerBase
         // Emit the dedicated MfaWebAuthnRemoved action type
         // with the source IP so MFA removal detection rules can key off the action
         // enum instead of parsing DetailsJson.
+        await _currentUser.EnsureLoadedAsync();
         await _audit.LogAsync(
             Shared.Enums.AuditActionType.MfaWebAuthnRemoved,
             userId.Value,

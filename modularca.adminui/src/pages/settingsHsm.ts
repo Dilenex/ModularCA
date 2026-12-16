@@ -41,6 +41,14 @@ export interface HsmCardView {
 }
 
 /**
+ * Whether the General tab leaves the HSM card out: only when the HSM is known to be off. A server
+ * that did not report, or a remote signer that did not say, still gets the card that says so.
+ */
+export function hsmCardHidden(hsm: HsmSummary | null | undefined): boolean {
+    return !!hsm && (hsm.heldBy === 'node' || hsm.heldBy === 'signer') && hsm.enabled === false;
+}
+
+/**
  * The HSM card for a `hsm` section, or for none: a server that predates the section sends
  * nothing, and the card says it cannot tell rather than report the HSM off.
  */

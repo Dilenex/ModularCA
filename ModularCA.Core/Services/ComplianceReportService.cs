@@ -54,41 +54,17 @@ public class ComplianceReportService : IComplianceReportService
             CaId = request.CaId
         };
 
-        // Build the base query for all certificates, optionally filtered by CA
-        var certQuery = _db.Certificates.AsNoTracking().AsQueryable();
+        var allCerts = await (await ScopedCertificatesAsync(_db, request.CaId, request.SpaceId)).ToListAsync();
+        // The counts, the algorithm distribution and the expiry forecast are of end-entity
+        // certificates, as on Certificate Inventory and System Health. CA certificates are counted
+        // apart, and stay in the findings, the history and the rows of the export.
+        var endEntity = allCerts.Where(c => !c.IsCA).ToList();
 
-        // By the CA's own certificates, never its subject DN alone: a CA in another space can share
-        // the DN. A legacy row without an issuer link matches by DN only when the DN is this CA's
-        // alone. A CA that cannot be resolved reports nothing rather than everything.
-        if (request.CaId.HasValue)
-        {
-            var caCertIds = await IssuerChainResolver.CaCertificateIdsAsync(_db, request.CaId.Value);
-            if (caCertIds.Count == 0)
-            {
-                certQuery = certQuery.Where(c => false);
-            }
-            else
-            {
-                var legacyIssuerDn = await IssuerChainResolver.UnambiguousIssuerDnAsync(_db, caCertIds[0]);
-                certQuery = certQuery.Where(c =>
-                    (c.IssuerCertificateId != null && caCertIds.Contains(c.IssuerCertificateId.Value))
-                    || (c.IssuerCertificateId == null && legacyIssuerDn != null && c.Issuer == legacyIssuerDn));
-            }
-        }
-
-        var allCerts = await certQuery.ToListAsync();
-
-        // --- Certificate Inventory ---
-        report.Inventory = new CertificateInventory
-        {
-            Total = allCerts.Count,
-            Active = allCerts.Count(c => !c.Revoked && c.NotAfter >= now),
-            Expired = allCerts.Count(c => c.NotAfter < now),
-            Revoked = allCerts.Count(c => c.Revoked)
-        };
+        report.Inventory = InventoryOf(endEntity, now);
+        report.CaCertificates = InventoryOf(allCerts.Where(c => c.IsCA).ToList(), now);
 
         // --- Algorithm Distribution ---
-        report.AlgorithmDistribution = BuildAlgorithmDistribution(allCerts);
+        report.AlgorithmDistribution = BuildAlgorithmDistribution(endEntity);
 
         // --- Vulnerability Summary ---
         var certIds = allCerts.Select(c => c.CertificateId).ToList();
@@ -132,8 +108,8 @@ public class ComplianceReportService : IComplianceReportService
             };
         }).ToList();
 
-        // --- Expiry Forecast (from now, active non-revoked certs only) ---
-        var activeCerts = allCerts.Where(c => !c.Revoked && c.NotAfter >= now).ToList();
+        // --- Expiry Forecast (from now, active end-entity certs only) ---
+        var activeCerts = endEntity.Where(c => !c.Revoked && c.NotAfter >= now).ToList();
         report.ExpiryForecast = new ExpiryForecast
         {
             Within30Days = activeCerts.Count(c => c.NotAfter <= now.AddDays(30)),
@@ -155,7 +131,8 @@ public class ComplianceReportService : IComplianceReportService
                 SubjectDN = c.SubjectDN,
                 Issuer = c.Issuer,
                 RevocationDate = c.RevocationDate,
-                RevocationReason = c.RevocationReason ?? string.Empty
+                RevocationReason = c.RevocationReason ?? string.Empty,
+                IsCA = c.IsCA
             })
             .OrderByDescending(r => r.RevocationDate)
             .ToList();
@@ -169,7 +146,8 @@ public class ComplianceReportService : IComplianceReportService
                 SubjectDN = c.SubjectDN,
                 Issuer = c.Issuer,
                 NotBefore = c.NotBefore,
-                NotAfter = c.NotAfter
+                NotAfter = c.NotAfter,
+                IsCA = c.IsCA
             })
             .OrderByDescending(i => i.NotBefore)
             .ToList();
@@ -182,6 +160,8 @@ public class ComplianceReportService : IComplianceReportService
 
         if (request.CaId.HasValue)
             caQuery = caQuery.Where(ca => ca.Id == request.CaId.Value);
+        if (request.SpaceId.HasValue)
+            caQuery = caQuery.Where(ca => ca.SpaceId == request.SpaceId.Value);
 
         var cas = await caQuery.ToListAsync();
         report.CaHierarchy = cas.Select(ca => new CaHierarchyEntry
@@ -199,14 +179,14 @@ public class ComplianceReportService : IComplianceReportService
             .GroupBy(v => v.CertificateId)
             .ToDictionary(g => g.Key, g => g.Count());
 
-        // Compute health scores in bulk
+        // Compute health scores in bulk; a certificate that is not graded (revoked) has none.
         var healthScores = new Dictionary<Guid, int>();
         if (certIds.Count > 0)
         {
             try
             {
                 var scores = await _healthScoreService.CalculateBulkScoresAsync(certIds);
-                foreach (var s in scores)
+                foreach (var s in scores.Where(s => s.Graded))
                     healthScores[s.CertificateId] = s.Score;
             }
             catch (Exception ex)
@@ -219,15 +199,6 @@ public class ComplianceReportService : IComplianceReportService
         {
             var (algo, keySize) = ExtractAlgorithmInfo(c);
             vulnCountByCert.TryGetValue(c.CertificateId, out var vulnCount);
-            healthScores.TryGetValue(c.CertificateId, out var health);
-
-            string status;
-            if (c.Revoked)
-                status = "Revoked";
-            else if (c.NotAfter < now)
-                status = "Expired";
-            else
-                status = "Active";
 
             return new CertificateReportRow
             {
@@ -238,22 +209,85 @@ public class ComplianceReportService : IComplianceReportService
                 KeySize = keySize,
                 NotBefore = c.NotBefore,
                 NotAfter = c.NotAfter,
-                Status = status,
-                HealthScore = health,
-                VulnerabilityCount = vulnCount
+                Status = StatusOf(c, now),
+                HealthScore = healthScores.TryGetValue(c.CertificateId, out var health) ? health : null,
+                VulnerabilityCount = vulnCount,
+                IsCA = c.IsCA
             };
         }).ToList();
 
         return report;
     }
 
+    /// <summary>
+    /// The certificates a report covers: every certificate, or with <paramref name="caId"/> those the
+    /// CA issued, and with <paramref name="spaceId"/> those a CA of the space issued. CA certificates
+    /// are included. Shared with the findings endpoints so the page and its findings cover one scope.
+    /// </summary>
+    /// <param name="db">Database context.</param>
+    /// <param name="caId">Optional issuing CA.</param>
+    /// <param name="spaceId">Optional space.</param>
+    /// <returns>An untracked query over the certificates in scope.</returns>
+    public static async Task<IQueryable<CertificateEntity>> ScopedCertificatesAsync(ModularCADbContext db, Guid? caId, Guid? spaceId)
+    {
+        var certQuery = db.Certificates.AsNoTracking().AsQueryable();
+
+        // By the CA's own certificates, never its subject DN alone: a CA in another space can share
+        // the DN. A legacy row without an issuer link matches by DN only when the DN is this CA's
+        // alone. A CA that cannot be resolved reports nothing rather than everything.
+        if (caId.HasValue)
+        {
+            var caCertIds = await IssuerChainResolver.CaCertificateIdsAsync(db, caId.Value);
+            if (caCertIds.Count == 0)
+            {
+                certQuery = certQuery.Where(c => false);
+            }
+            else
+            {
+                var legacyIssuerDn = await IssuerChainResolver.UnambiguousIssuerDnAsync(db, caCertIds[0]);
+                certQuery = certQuery.Where(c =>
+                    (c.IssuerCertificateId != null && caCertIds.Contains(c.IssuerCertificateId.Value))
+                    || (c.IssuerCertificateId == null && legacyIssuerDn != null && c.Issuer == legacyIssuerDn));
+            }
+        }
+
+        // A space by the issuer link alone: a legacy row with none is left out of a space's report.
+        if (spaceId.HasValue)
+        {
+            var owners = await IssuerChainResolver.ResolveCaCertificateOwnersAsync(db);
+            var spaceIssuerIds = owners.Where(o => o.Value.SpaceId == spaceId.Value).Select(o => o.Key).ToList();
+            certQuery = certQuery.Where(c => c.IssuerCertificateId != null && spaceIssuerIds.Contains(c.IssuerCertificateId.Value));
+        }
+
+        return certQuery;
+    }
+
+    /// <summary>
+    /// Counts <paramref name="certs"/> by state, each in exactly one: revoked, then expired (not
+    /// revoked, past its NotAfter), then active.
+    /// </summary>
+    /// <param name="certs">The certificates to count.</param>
+    /// <param name="now">The instant the states are taken at.</param>
+    /// <returns>The counts.</returns>
+    internal static CertificateInventory InventoryOf(IReadOnlyCollection<CertificateEntity> certs, DateTime now) => new()
+    {
+        Total = certs.Count,
+        Active = certs.Count(c => StatusOf(c, now) == "Active"),
+        Expired = certs.Count(c => StatusOf(c, now) == "Expired"),
+        Revoked = certs.Count(c => c.Revoked)
+    };
+
+    /// <summary>A certificate's state: Revoked, else Expired, else Active.</summary>
+    private static string StatusOf(CertificateEntity c, DateTime now)
+        => c.Revoked ? "Revoked" : c.NotAfter < now ? "Expired" : "Active";
+
     /// <inheritdoc />
     public Task<byte[]> ExportCsvAsync(ComplianceReport report)
     {
         var sb = new StringBuilder();
 
-        // Header row
-        sb.AppendLine("Serial,Subject,Issuer,Algorithm,KeySize,NotBefore,NotAfter,Status,HealthScore,Findings");
+        // Header row. Type is last so a reader of the earlier columns by position is unaffected.
+        sb.AppendLine("Serial,Subject,Issuer,Algorithm,KeySize,NotBefore,NotAfter,Status,HealthScore,Findings,Type");
 
         foreach (var row in report.CertificateRows)
         {
@@ -265,8 +299,9 @@ public class ComplianceReportService : IComplianceReportService
             sb.Append(row.NotBefore.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append(',');
             sb.Append(row.NotAfter.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append(',');
             sb.Append(CsvEscape(row.Status)).Append(',');
-            sb.Append(row.HealthScore).Append(',');
-            sb.AppendLine(row.VulnerabilityCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(row.HealthScore?.ToString(CultureInfo.InvariantCulture) ?? string.Empty).Append(',');
+            sb.Append(row.VulnerabilityCount.ToString(CultureInfo.InvariantCulture)).Append(',');
+            sb.AppendLine(row.IsCA ? "CA" : "End entity");
         }
 
         return Task.FromResult(Encoding.UTF8.GetBytes(sb.ToString()));
@@ -300,7 +335,7 @@ public class ComplianceReportService : IComplianceReportService
 
     /// <summary>
     /// Extracts algorithm name and key size from a certificate entity by parsing
-    /// its raw certificate or PEM data via BouncyCastle.
+    /// its raw certificate or PEM data via BouncyCastle (<see cref="KeyAlgorithmOf"/>).
     /// </summary>
     private (string Algorithm, string KeySize) ExtractAlgorithmInfo(CertificateEntity cert)
     {
@@ -313,35 +348,39 @@ public class ComplianceReportService : IComplianceReportService
             else if (!string.IsNullOrWhiteSpace(cert.Pem))
                 x509 = ModularCA.Shared.Utils.CertificateUtil.ParseFromPem(cert.Pem);
 
-            if (x509 == null)
-                return ("Unknown", "Unknown");
-
-            var pubKey = KeyCodec.PublicKeyOf(x509);
-
-            if (pubKey is RsaKeyParameters rsa)
-                return ("RSA", rsa.Modulus.BitLength.ToString(CultureInfo.InvariantCulture));
-
-            if (pubKey is ECPublicKeyParameters ec)
-            {
-                return ("ECDSA", MapEcCurveOidToFriendlyName(ec));
-            }
-
-            if (pubKey is Org.BouncyCastle.Crypto.Parameters.Ed25519PublicKeyParameters)
-                return ("Ed25519", "256");
-
-            if (pubKey is Org.BouncyCastle.Crypto.Parameters.Ed448PublicKeyParameters)
-                return ("Ed448", "456");
-
-            if (pubKey is ModularCA.Shared.Signing.Composite.CompositeMlDsaPublicKey composite)
-                return (composite.Algorithm.ProductName, "Unknown");
-
-            return (x509.SigAlgName, "Unknown");
+            return x509 == null ? ("Unknown", string.Empty) : KeyAlgorithmOf(x509);
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Failed to extract algorithm info for certificate {Serial}", cert.SerialNumber);
-            return ("Unknown", "Unknown");
+            return ("Unknown", string.Empty);
         }
+    }
+
+    /// <summary>
+    /// The algorithm of a certificate's own key and its size: bits for RSA and DSA, the curve for
+    /// ECDSA. An algorithm whose strength is its parameter set (ML-DSA, SLH-DSA, ML-KEM, Ed25519,
+    /// Ed448, Composite ML-DSA) is named by that set and has no size: the size is empty. Any other
+    /// key is named by its algorithm OID.
+    /// </summary>
+    /// <param name="x509">The certificate.</param>
+    /// <returns>The algorithm and the size, empty when the algorithm has none.</returns>
+    public static (string Algorithm, string KeySize) KeyAlgorithmOf(X509Certificate x509)
+    {
+        var pubKey = KeyCodec.PublicKeyOf(x509);
+        return pubKey switch
+        {
+            RsaKeyParameters rsa => ("RSA", rsa.Modulus.BitLength.ToString(CultureInfo.InvariantCulture)),
+            ECPublicKeyParameters ec => ("ECDSA", MapEcCurveOidToFriendlyName(ec)),
+            DsaPublicKeyParameters dsa => ("DSA", dsa.Parameters?.P?.BitLength.ToString(CultureInfo.InvariantCulture) ?? string.Empty),
+            Ed25519PublicKeyParameters => ("Ed25519", string.Empty),
+            Ed448PublicKeyParameters => ("Ed448", string.Empty),
+            MLDsaPublicKeyParameters mlDsa => (mlDsa.Parameters.Name, string.Empty),
+            SlhDsaPublicKeyParameters slhDsa => (slhDsa.Parameters.Name, string.Empty),
+            MLKemPublicKeyParameters mlKem => (ModularCA.Shared.Signing.Kem.MlKem.NameOf(mlKem), string.Empty),
+            ModularCA.Shared.Signing.Composite.CompositeMlDsaPublicKey composite => (composite.Algorithm.ProductName, string.Empty),
+            _ => (x509.CertificateStructure.SubjectPublicKeyInfo.Algorithm.Algorithm.Id, string.Empty),
+        };
     }
 
     /// <summary>

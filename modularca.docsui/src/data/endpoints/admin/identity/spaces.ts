@@ -85,7 +85,7 @@ export const adminSpaces: ApiEndpoint[] = [
     {
         method: 'GET',
         path: '/api/v1/admin/quotas/by-space',
-        summary: 'Every space with its CAs and each CA\'s issuance quota and usage, plus the instance\'s own CAs, for the Spaces & Quotas page.',
+        summary: 'Every space with its CAs and each CA\'s issuance quota and usage, plus the instance\'s own CAs, for the Spaces Policy page.',
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Spaces',
         headers: auth,

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace ModularCA.Core.Services;
 
 /// <summary>
@@ -7,16 +9,19 @@ namespace ModularCA.Core.Services;
 public interface IComplianceReportService
 {
     /// <summary>
-    /// Generates a comprehensive compliance report for the specified time period and optional CA filter.
+    /// Generates a compliance report for the specified time period and optional CA or space scope.
+    /// The inventory counts, algorithm distribution and expiry forecast cover end-entity
+    /// certificates; CA certificates are counted in <see cref="ComplianceReport.CaCertificates"/>
+    /// and are included in the findings, the history and the certificate rows.
     /// </summary>
     /// <param name="request">Report parameters including date range and optional CA filter.</param>
     /// <returns>A populated <see cref="ComplianceReport"/> containing all report sections.</returns>
     Task<ComplianceReport> GenerateReportAsync(ComplianceReportRequest request);
 
     /// <summary>
-    /// Exports a compliance report as a CSV file with one row per certificate.
-    /// Columns include serial, subject, issuer, algorithm, key size, validity dates,
-    /// status, health score, and vulnerability count.
+    /// Exports a compliance report as a CSV file with one row per certificate in scope, CA
+    /// certificates included. Columns: serial, subject, issuer, algorithm, key size, validity dates,
+    /// status, health score (empty when not graded), findings count, and type ("CA" or "End entity").
     /// </summary>
     /// <param name="report">The compliance report to export.</param>
     /// <returns>UTF-8 encoded CSV bytes including a header row.</returns>
@@ -24,8 +29,10 @@ public interface IComplianceReportService
 }
 
 /// <summary>
-/// Parameters for generating a compliance report.
+/// Parameters for generating a compliance report. An unknown member is refused, so a scope key
+/// from before 0.4.0 cannot read as no scope and widen the report to the whole instance.
 /// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public class ComplianceReportRequest
 {
     /// <summary>Start of the reporting period (UTC). Applies to issuance and revocation history.</summary>
@@ -36,6 +43,9 @@ public class ComplianceReportRequest
 
     /// <summary>Optional CA identifier to restrict the report to a single certificate authority.</summary>
     public Guid? CaId { get; set; }
+
+    /// <summary>Optional space identifier to restrict the report to the certificates its CAs issued.</summary>
+    public Guid? SpaceId { get; set; }
 }
 
 /// <summary>
@@ -55,46 +65,50 @@ public class ComplianceReport
     /// <summary>CA identifier if the report was scoped to a single CA, otherwise null.</summary>
     public Guid? CaId { get; set; }
 
-    /// <summary>Certificate inventory counts (total, active, expired, revoked).</summary>
+    /// <summary>End-entity certificate counts (total, active, expired, revoked); CA certificates are not in them.</summary>
     public CertificateInventory Inventory { get; set; } = new();
 
-    /// <summary>Distribution of certificates by algorithm and key size.</summary>
+    /// <summary>CA certificate counts, kept apart from <see cref="Inventory"/>.</summary>
+    public CertificateInventory CaCertificates { get; set; } = new();
+
+    /// <summary>Distribution of end-entity certificates by algorithm and key size.</summary>
     public List<AlgorithmDistributionEntry> AlgorithmDistribution { get; set; } = new();
 
     /// <summary>Vulnerability counts grouped by severity and type.</summary>
     public VulnerabilitySummary VulnerabilitySummary { get; set; } = new();
 
-    /// <summary>Active policy violations detected across certificates.</summary>
+    /// <summary>Active policy violations detected across certificates, CA certificates included.</summary>
     public List<PolicyViolationEntry> PolicyViolations { get; set; } = new();
 
-    /// <summary>Counts of certificates expiring within various forecast windows.</summary>
+    /// <summary>Counts of active end-entity certificates expiring within various forecast windows.</summary>
     public ExpiryForecast ExpiryForecast { get; set; } = new();
 
-    /// <summary>Certificates revoked during the reporting period.</summary>
+    /// <summary>Certificates revoked during the reporting period, CA certificates included.</summary>
     public List<RevocationHistoryEntry> RevocationHistory { get; set; } = new();
 
-    /// <summary>Certificates issued during the reporting period.</summary>
+    /// <summary>Certificates issued during the reporting period, CA certificates included.</summary>
     public List<IssuanceHistoryEntry> IssuanceHistory { get; set; } = new();
 
     /// <summary>Certificate authorities and their current status.</summary>
     public List<CaHierarchyEntry> CaHierarchy { get; set; } = new();
 
-    /// <summary>Flat list of all certificates included in the report, used for CSV export.</summary>
+    /// <summary>Flat list of all certificates in scope, CA certificates included, used for CSV export.</summary>
     public List<CertificateReportRow> CertificateRows { get; set; } = new();
 }
 
 /// <summary>
-/// Certificate inventory totals.
+/// Certificate counts by state. Each certificate is in exactly one of Active, Expired and Revoked,
+/// so they add up to Total.
 /// </summary>
 public class CertificateInventory
 {
-    /// <summary>Total number of certificates in scope.</summary>
+    /// <summary>Number of certificates counted.</summary>
     public int Total { get; set; }
 
     /// <summary>Certificates that are not revoked and have not expired.</summary>
     public int Active { get; set; }
 
-    /// <summary>Certificates whose NotAfter date has passed.</summary>
+    /// <summary>Certificates that are not revoked and whose NotAfter date has passed.</summary>
     public int Expired { get; set; }
 
     /// <summary>Certificates that have been revoked.</summary>
@@ -109,7 +123,7 @@ public class AlgorithmDistributionEntry
     /// <summary>Algorithm name (e.g. RSA, ECDSA, Ed25519).</summary>
     public string Algorithm { get; set; } = string.Empty;
 
-    /// <summary>Key size or curve name (e.g. 2048, 4096, P-256).</summary>
+    /// <summary>Key size or curve name (e.g. 2048, 4096, P-256); empty for an algorithm named by its parameter set, such as ML-DSA-65 or Ed25519.</summary>
     public string KeySize { get; set; } = string.Empty;
 
     /// <summary>Number of certificates using this combination.</summary>
@@ -192,6 +206,9 @@ public class RevocationHistoryEntry
 
     /// <summary>Reason for revocation.</summary>
     public string RevocationReason { get; set; } = string.Empty;
+
+    /// <summary>Whether the certificate is a CA certificate.</summary>
+    public bool IsCA { get; set; }
 }
 
 /// <summary>
@@ -213,6 +230,9 @@ public class IssuanceHistoryEntry
 
     /// <summary>Date the certificate expires.</summary>
     public DateTime NotAfter { get; set; }
+
+    /// <summary>Whether the certificate is a CA certificate.</summary>
+    public bool IsCA { get; set; }
 }
 
 /// <summary>
@@ -256,7 +276,7 @@ public class CertificateReportRow
     /// <summary>Key algorithm (e.g. RSA, ECDSA).</summary>
     public string Algorithm { get; set; } = string.Empty;
 
-    /// <summary>Key size or curve name.</summary>
+    /// <summary>Key size or curve name; empty for an algorithm named by its parameter set.</summary>
     public string KeySize { get; set; } = string.Empty;
 
     /// <summary>Certificate validity start date.</summary>
@@ -268,9 +288,12 @@ public class CertificateReportRow
     /// <summary>Current status: Active, Expired, or Revoked.</summary>
     public string Status { get; set; } = string.Empty;
 
-    /// <summary>Health score from 0 to 100.</summary>
-    public int HealthScore { get; set; }
+    /// <summary>Health score from 0 to 100; null when the certificate is not graded (revoked) or its score could not be computed.</summary>
+    public int? HealthScore { get; set; }
 
     /// <summary>Number of unresolved vulnerabilities.</summary>
     public int VulnerabilityCount { get; set; }
+
+    /// <summary>Whether the certificate is a CA certificate.</summary>
+    public bool IsCA { get; set; }
 }

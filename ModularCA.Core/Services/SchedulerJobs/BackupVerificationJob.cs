@@ -11,8 +11,9 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// <summary>
 /// Scheduled job that verifies the integrity and recency of backup archives.
 /// Checks that a recent backup exists within the configured maximum age,
-/// validates that the backup manifest is readable, and performs basic structural
-/// integrity checks (file size, valid ZIP). Raises security alerts when issues are detected.
+/// and performs structural integrity checks on the newest archives: for an encrypted archive its
+/// header only, since the job holds no key and decrypts nothing; for a plain ZIP its structure and
+/// manifest. Raises security alerts when issues are detected.
 /// Gated on the <see cref="BackupConfig.Enabled"/> master flag (Audit Item #11): when
 /// that flag is <c>false</c> the verifier returns immediately so a deployment that has
 /// scheduled backups disabled doesn't drown operators in <c>BackupMissing</c> /
@@ -84,15 +85,17 @@ public class BackupVerificationJob : SingletonCronJob
     /// <summary>
     /// Executes the backup verification check. Scans the configured backup directory
     /// for existing archives, validates recency against MaxBackupAgeDays, and checks
-    /// the latest backup for structural integrity (valid ZIP with a readable manifest).
-    /// Returns immediately when <see cref="BackupConfig.Enabled"/> (master gate, Audit
+    /// the <see cref="BackupConfig.VerifyCount"/> newest for structural integrity
+    /// (<see cref="ValidateBackupIntegrity"/>). Returns immediately when <see cref="BackupConfig.Enabled"/> (master gate, Audit
     /// Item #11) or <see cref="BackupConfig.VerifyOnSchedule"/> (per-cadence flag) is
     /// <c>false</c>. The master flag is checked first to avoid emitting any
     /// <c>BackupMissing</c> / <c>BackupStale</c> alerts on deployments that have
     /// disabled scheduled backups outright. The CronExpression short-circuit handles
     /// the TickAsync path; the duplicate check below protects the manual-run RunAsync
     /// path which bypasses cron evaluation in the base class. A run that checks archives
-    /// leaves what it found in the backup directory (<see cref="BackupVerificationRecord"/>).
+    /// leaves what it found in the backup directory (<see cref="BackupVerificationRecord"/>):
+    /// each archive's result, when it was checked and why it failed, with what earlier runs found
+    /// for archives still present that this run did not check (<see cref="CarryForward"/>).
     /// </summary>
     /// <param name="cancellationToken">Token to signal cancellation of the operation.</param>
     protected override async Task ExecuteAsync(CancellationToken cancellationToken)
@@ -193,12 +196,13 @@ public class BackupVerificationJob : SingletonCronJob
         var verifyCount = Math.Max(1, _config.Backup.VerifyCount);
         var toVerify = backupFiles.Take(verifyCount).ToList();
         int ok = 0;
+        var checkedAt = TimeProvider.GetUtcNow().UtcDateTime;
         var found = new List<BackupVerificationRecord.Archive>(toVerify.Count);
         foreach (var archive in toVerify)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var (isValid, issues) = ValidateBackupIntegrity(archive);
-            found.Add(new BackupVerificationRecord.Archive(archive.Name, isValid));
+            found.Add(new BackupVerificationRecord.Archive(archive.Name, isValid, checkedAt, isValid ? null : issues));
             if (!isValid)
             {
                 _logger.LogError("Backup verification: backup {FileName} is corrupted. Issues: {Issues}",
@@ -223,7 +227,8 @@ public class BackupVerificationJob : SingletonCronJob
         // the alerts above have already said what matters.
         try
         {
-            BackupVerificationRecord.Write(backupDir, new BackupVerificationRecord(TimeProvider.GetUtcNow().UtcDateTime, found));
+            BackupVerificationRecord.Write(backupDir, new BackupVerificationRecord(checkedAt,
+                CarryForward(found, BackupVerificationRecord.TryRead(backupDir), backupFiles)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -233,9 +238,36 @@ public class BackupVerificationJob : SingletonCronJob
     }
 
     /// <summary>
+    /// Merges what a run checked (<paramref name="found"/>) with what the record before it held:
+    /// an archive the run did not check, still among <paramref name="present"/>, keeps the result
+    /// and time an earlier run recorded for it. Ordered as <paramref name="present"/> is, newest first.
+    /// </summary>
+    /// <param name="found">What this run found.</param>
+    /// <param name="previous">The record before this run, or null.</param>
+    /// <param name="present">The archives in the directory now, newest first.</param>
+    internal static IReadOnlyList<BackupVerificationRecord.Archive> CarryForward(
+        IReadOnlyList<BackupVerificationRecord.Archive> found, BackupVerificationRecord? previous, IReadOnlyList<FileInfo> present)
+    {
+        var byName = found.ToDictionary(a => a.FileName, StringComparer.Ordinal);
+        if (previous != null)
+        {
+            foreach (var earlier in previous.Archives)
+            {
+                if (earlier?.FileName == null || byName.ContainsKey(earlier.FileName))
+                    continue;
+                if (present.Any(f => string.Equals(f.Name, earlier.FileName, StringComparison.Ordinal)))
+                    byName[earlier.FileName] = earlier with { CheckedAtUtc = earlier.CheckedAtUtc ?? previous.VerifiedAtUtc };
+            }
+        }
+        return present.Where(f => byName.ContainsKey(f.Name)).Select(f => byName[f.Name]).ToList();
+    }
+
+    /// <summary>
     /// Validates the structural integrity of a backup archive without restoring it.
-    /// Checks that the file is non-empty, has a valid ZIP structure, and contains
-    /// a readable manifest.json entry.
+    /// Checks that the file is non-empty and, for an encrypted archive, that its header is well
+    /// formed (<see cref="ValidateEncryptedHeader"/>; nothing is decrypted, so the archive's
+    /// contents and its authentication tag are not checked); for a plain ZIP, that it has a valid
+    /// ZIP structure, a readable manifest.json entry and the expected content directories.
     /// </summary>
     /// <param name="backupFile">The backup archive file to validate.</param>
     /// <returns>A tuple of (isValid, issues) where issues contains descriptions of any problems found.</returns>
@@ -250,66 +282,8 @@ public class BackupVerificationJob : SingletonCronJob
             return (false, issues);
         }
 
-        // Parse the new-format encrypted backup header and verify field structure
-        // and a minimum ciphertext length proportional to the manifest contents. The full
-        // 66-byte header layout (defined in BackupKeyManager) is:
-        //   [4 magic "MCAB"][1 version][1 mode][16 salt][8 N][4 r][4 p][12 nonce][16 tag][ciphertext]
-        // Legacy files are accepted with a 28-byte minimum (12 nonce + 16 tag).
         if (backupFile.Extension == ".enc")
-        {
-            try
-            {
-                using var fs = backupFile.OpenRead();
-                Span<byte> header = stackalloc byte[66];
-                var read = fs.Read(header);
-                if (read < 4)
-                {
-                    issues.Add("Encrypted backup file is too small to contain a valid header");
-                    return (false, issues);
-                }
-
-                bool isNew = header[0] == 0x4D && header[1] == 0x43 && header[2] == 0x41 && header[3] == 0x42; // "MCAB"
-                if (!isNew)
-                {
-                    if (backupFile.Length < 28)
-                        issues.Add("Legacy encrypted backup file is too small to contain a valid header");
-                    return (issues.Count == 0, issues);
-                }
-
-                if (read < 66)
-                {
-                    issues.Add("New-format encrypted backup header is truncated");
-                    return (false, issues);
-                }
-
-                var version = header[4];
-                if (version != 0x01)
-                    issues.Add($"Unsupported encrypted backup format version: {version}");
-
-                var mode = header[5];
-                if (mode != 0 && mode != 1)
-                    issues.Add($"Unknown backup encryption mode byte: {mode}");
-
-                // Scrypt params are only meaningful for StoredPassword mode (mode=1).
-                // RandomKey mode (mode=0) writes zeroes — skip the bounds check in that case.
-                if (mode == 1)
-                {
-                    var n = BinaryPrimitives.ReadInt64LittleEndian(header.Slice(22, 8));
-                    var r = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(30, 4));
-                    var p = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(34, 4));
-                    if (n <= 0 || r <= 0 || p <= 0 || n > (1L << 24))
-                        issues.Add($"Encrypted backup scrypt parameters out of range (N={n}, r={r}, p={p})");
-                }
-
-                if (backupFile.Length < 66 + 16) // header + at least 16 bytes of ciphertext
-                    issues.Add("Encrypted backup contains no ciphertext payload after the header");
-            }
-            catch (IOException ex)
-            {
-                issues.Add($"Unable to read encrypted backup header: {ex.Message}");
-            }
-            return (issues.Count == 0, issues);
-        }
+            return ValidateEncryptedHeader(backupFile, requireCurrentFormat: false);
 
         // Check valid ZIP structure
         try
@@ -367,6 +341,78 @@ public class BackupVerificationJob : SingletonCronJob
             issues.Add($"Unable to read backup file: {ex.Message}");
         }
 
+        return (issues.Count == 0, issues);
+    }
+
+    /// <summary>
+    /// Checks the header of an encrypted backup archive without its key: the 66-byte layout
+    /// defined in <c>BackupKeyManager</c>,
+    /// <c>[4 magic "MCAB"][1 version][1 mode][16 salt][8 N][4 r][4 p][12 nonce][16 tag][ciphertext]</c>,
+    /// a known version and mode, scrypt parameters in range for a password-mode archive, and at
+    /// least 16 bytes of ciphertext after the header. A file without the magic is a legacy archive:
+    /// accepted with a 28-byte minimum (12 nonce + 16 tag) unless
+    /// <paramref name="requireCurrentFormat"/>, which refuses it, since any file passes that check.
+    /// The file's extension is not looked at.
+    /// </summary>
+    /// <param name="backupFile">The file to check.</param>
+    /// <param name="requireCurrentFormat">Whether a file without the <c>MCAB</c> header is refused.</param>
+    /// <returns>A tuple of (isValid, issues) where issues contains descriptions of any problems found.</returns>
+    public static (bool isValid, List<string> issues) ValidateEncryptedHeader(FileInfo backupFile, bool requireCurrentFormat)
+    {
+        var issues = new List<string>();
+        try
+        {
+            using var fs = backupFile.OpenRead();
+            Span<byte> header = stackalloc byte[66];
+            var read = fs.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+            if (read < 4)
+            {
+                issues.Add("Encrypted backup file is too small to contain a valid header");
+                return (false, issues);
+            }
+
+            bool isNew = header[0] == 0x4D && header[1] == 0x43 && header[2] == 0x41 && header[3] == 0x42; // "MCAB"
+            if (!isNew)
+            {
+                if (requireCurrentFormat)
+                    issues.Add("The file does not start with the header of a ModularCA encrypted backup archive");
+                else if (backupFile.Length < 28)
+                    issues.Add("Legacy encrypted backup file is too small to contain a valid header");
+                return (issues.Count == 0, issues);
+            }
+
+            if (read < 66)
+            {
+                issues.Add("New-format encrypted backup header is truncated");
+                return (false, issues);
+            }
+
+            var version = header[4];
+            if (version != 0x01)
+                issues.Add($"Unsupported encrypted backup format version: {version}");
+
+            var mode = header[5];
+            if (mode != 0 && mode != 1)
+                issues.Add($"Unknown backup encryption mode byte: {mode}");
+
+            // Scrypt params are only meaningful for StoredPassword mode (mode=1).
+            // RandomKey mode (mode=0) writes zeroes — skip the bounds check in that case.
+            if (mode == 1)
+            {
+                var n = BinaryPrimitives.ReadInt64LittleEndian(header.Slice(22, 8));
+                var r = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(30, 4));
+                var p = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(34, 4));
+                if (n <= 0 || r <= 0 || p <= 0 || n > (1L << 24))
+                    issues.Add($"Encrypted backup scrypt parameters out of range (N={n}, r={r}, p={p})");
+            }
+
+            if (backupFile.Length < 66 + 16) // header + at least 16 bytes of ciphertext
+                issues.Add("Encrypted backup contains no ciphertext payload after the header");
+        }
+        catch (IOException ex)
+        {
+            issues.Add($"Unable to read encrypted backup header: {ex.Message}");
+        }
         return (issues.Count == 0, issues);
     }
 

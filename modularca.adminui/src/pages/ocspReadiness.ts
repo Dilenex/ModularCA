@@ -41,6 +41,36 @@ export function ocspStatus(state: { mode?: string; problem?: string | null } | n
     return { status: 'active', label: 'Answering' };
 }
 
+/**
+ * Why a CA reported as `off` is not served (OcspResponderReadiness): OCSP is switched off for the
+ * instance or for the CA, or the CA certificate is revoked or expired.
+ */
+export const OCSP_NOT_SERVED_REASON =
+    'OCSP is switched off for this CA or for the instance, or the CA certificate is revoked or expired.';
+
+/** Why the system signing CA is not served: setup switches every protocol off for it (SeedSystemCaProtocolConfigs). */
+export const OCSP_NOT_SERVED_SYSTEM_CA =
+    'The system signing CA signs the keystore files and issues no certificates, so no protocol is served for it, OCSP included.';
+
+/** How a CA in `direct` mode answers. */
+export const OCSP_DIRECT_SIGNING =
+    "The CA's own key. No responder certificate is set, and the security policy allows it.";
+
+/**
+ * The hover text for a CA's OCSP badge in a list: why every request is refused, why OCSP is not
+ * served, or that the CA key signs. Null for a CA that answers through its responder, or that the
+ * feed reports nothing for.
+ */
+export function ocspBadgeTitle(ca: { label?: string | null; ocspResponder?: { mode?: string; problem?: string | null } | null }): string | null {
+    const state = ca.ocspResponder;
+    if (!state) return null;
+    if (state.problem) return state.problem;
+    if (state.mode === 'off')
+        return (ca.label ?? '').toLowerCase() === 'system-signing-ca' ? OCSP_NOT_SERVED_SYSTEM_CA : OCSP_NOT_SERVED_REASON;
+    if (state.mode === 'direct') return `Signed by: ${OCSP_DIRECT_SIGNING}`;
+    return null;
+}
+
 /** The sentence under a refusing CA: what it means for clients, and what to do. */
 export const OCSP_REFUSED_CONSEQUENCE =
     'Every OCSP request for a certificate this CA issued is answered "unauthorized". Reissue the OCSP responder under Infrastructure Certificates on the CA\'s page.';

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ValidityCeilingPreflight } from '@shared/generated';
 import {
-    describeCeiling, exceedsCeiling, formatIso8601Duration, toDatetimeLocalValue,
+    describeCeiling, exceedsCeiling, formatIso8601Duration, isoDurationMs, suggestedNotAfter, toDatetimeLocalValue,
 } from '@adminui/pages/validityCeiling';
 
 /**
@@ -113,7 +113,7 @@ describe('describeCeiling', () => {
         const hours = describeCeiling(preflight({ resolution: { effectiveMaxDays: 0, boundBy: 'CertProfile' }, certProfileValidityPeriodMax: 'PT10H' }));
         expect(hours.text).toContain('Max less than a day');
         expect(hours.text).not.toContain('0 days');
-        expect(describeCeiling(preflight({ resolution: { effectiveMaxDays: 1 } })).text).toContain('Max 1 day —');
+        expect(describeCeiling(preflight({ resolution: { effectiveMaxDays: 1 } })).text).toContain('Max 1 day,');
     });
 
     it('names the issuing CA and its expiry when the CA binds', () => {
@@ -227,5 +227,90 @@ describe('exceedsCeiling', () => {
     it('reports nothing for an empty or unparseable value', () => {
         expect(exceedsCeiling('', p)).toBe(false);
         expect(exceedsCeiling('not-a-date', p)).toBe(false);
+    });
+});
+
+describe('isoDurationMs', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+
+    it('measures years and months on the calendar from the given instant, in UTC', () => {
+        expect(isoDurationMs('P1Y', new Date('2027-03-10T00:00:00Z'))).toBe(366 * DAY);
+        expect(isoDurationMs('P1Y', new Date('2028-03-10T00:00:00Z'))).toBe(365 * DAY);
+        expect(isoDurationMs('P1M', new Date('2027-01-31T00:00:00Z'))).toBe(28 * DAY);
+        expect(isoDurationMs('P90D', new Date('2027-01-31T00:00:00Z'))).toBe(90 * DAY);
+        expect(isoDurationMs('PT30M', new Date('2027-01-31T00:00:00Z'))).toBe(30 * 60 * 1000);
+        expect(isoDurationMs('P1W', new Date('2027-01-31T00:00:00Z'))).toBe(7 * DAY);
+    });
+
+    it('clamps years and then months, as the server does: Feb 29 plus P1Y1M is Mar 28', () => {
+        const from = new Date('2028-02-29T12:00:00Z');
+        expect(isoDurationMs('P1Y1M', from)).toBe(Date.UTC(2029, 2, 28, 12) - from.getTime());
+    });
+
+    it('refuses what the server refuses', () => {
+        for (const bad of ['P', 'PT', 'PT0.5H', 'nonsense', '1Y']) expect(isoDurationMs(bad, new Date()), bad).toBeNull();
+    });
+});
+
+describe('suggestedNotAfter', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    // Built from local components, like the field's own value, so the suite holds in any timezone.
+    const start = new Date(2026, 5, 15, 9, 30);
+    const notBefore = toDatetimeLocalValue(start);
+    const now = new Date('2026-06-15T08:00:00Z');
+    const after = (ms: number) => toDatetimeLocalValue(new Date(start.getTime() + ms));
+    const far = preflight({
+        resolution: { effectiveNotAfter: '2040-01-01T00:00:00Z' },
+        issuingCaNotAfter: '2040-01-01T00:00:00Z',
+        spaceMaxValidityDays: 0,
+    });
+
+    it('waits while the profile maximum is unknown, or Not Before is empty or unreadable', () => {
+        expect(suggestedNotAfter(notBefore, undefined, null, now)).toBeNull();
+        expect(suggestedNotAfter('', 'P90D', null, now)).toBeNull();
+        expect(suggestedNotAfter('not-a-date', 'P90D', null, now)).toBeNull();
+    });
+
+    it('is Not Before plus the profile maximum', () => {
+        expect(suggestedNotAfter(notBefore, 'P90D', null, now)).toBe(after(90 * DAY));
+        expect(suggestedNotAfter(notBefore, 'P90D', far, now)).toBe(after(90 * DAY));
+    });
+
+    it('is one year when the profile sets no maximum, as issuance applies', () => {
+        expect(suggestedNotAfter(notBefore, null, null, now)).toBe(after(365 * DAY));
+    });
+
+    it('takes the shortest the duration can be over the coming month, so issuance after approval does not refuse it', () => {
+        // From Jan 31, P1M is 28 days; issued on Jan 15 it would be 31.
+        expect(suggestedNotAfter(notBefore, 'P1M', null, new Date('2027-01-15T00:00:00Z'))).toBe(after(28 * DAY));
+        // A year from Feb 19, 2028 is 366 days, but from Mar 1 it is 365.
+        expect(suggestedNotAfter(notBefore, 'P1Y', null, new Date('2028-02-20T00:00:00Z'))).toBe(after(365 * DAY));
+        expect(suggestedNotAfter(notBefore, 'P1Y', null, new Date('2027-03-10T00:00:00Z'))).toBe(after(366 * DAY));
+    });
+
+    it('keeps to the space ceiling, measured from Not Before, where it applies', () => {
+        const space = { ...far, spaceMaxValidityDays: 730, spaceCeilingApplies: true };
+        expect(suggestedNotAfter(notBefore, 'P3Y', space, now)).toBe(after(730 * DAY));
+        expect(suggestedNotAfter(notBefore, 'P3Y', { ...space, spaceCeilingApplies: false }, now)).toBe(after(3 * 365 * DAY + DAY));
+    });
+
+    it('ends five minutes before the issuing CA expires', () => {
+        const caEnd = new Date(start.getTime() + 100 * DAY + 2 * 60 * 1000);
+        const ca = { ...far, issuingCaNotAfter: caEnd.toISOString() };
+        expect(suggestedNotAfter(notBefore, 'P1Y', ca, now)).toBe(toDatetimeLocalValue(new Date(caEnd.getTime() - 5 * 60 * 1000)));
+    });
+
+    it('is never past the pre-flight ceiling, so the form does not flag its own value', () => {
+        const effective = new Date(start.getTime() + 200 * DAY);
+        const p = { ...far, resolution: { ...far.resolution, effectiveNotAfter: effective.toISOString() } };
+        const value = suggestedNotAfter(notBefore, 'P1Y', p, now)!;
+        expect(value).toBe(toDatetimeLocalValue(effective));
+        expect(exceedsCeiling(value, p)).toBe(false);
+    });
+
+    it('gives nothing when no end is later than Not Before', () => {
+        const expired = { ...far, issuingCaNotAfter: new Date(start.getTime() - DAY).toISOString() };
+        expect(suggestedNotAfter(notBefore, 'P1Y', expired, now)).toBeNull();
+        expect(suggestedNotAfter(notBefore, 'PT0.5H', null, now)).toBeNull();
     });
 });

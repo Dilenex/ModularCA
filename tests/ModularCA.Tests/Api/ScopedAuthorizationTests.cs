@@ -505,11 +505,16 @@ public sealed class ScopedAuthorizationTests
         config.Email.SmtpHost = "smtp.example";
         config.Email.Password = "smtp-secret";
         config.Email.OAuth2ClientSecret = "oauth-secret";
+        config.Webhook.Endpoints = [new WebhookEndpoint { Url = "https://hooks.example/private-path?t=1", Secret = "whsec-value", Events = ["CertRevoked"] }];
         var controller = New(Ns + "AdminNotificationController", w.Operator, w.Db, null, null, config);
         var ok = Assert.IsType<OkObjectResult>(controller.GetType().GetMethod("GetDelivery")!.Invoke(controller, null));
         var json = JsonSerializer.Serialize(ok.Value);
         Assert.Contains("smtp.example", json);
         Assert.DoesNotContain("secret", json);
+        // The events each endpoint takes, for the page's per-event state; never the URL or its secret.
+        Assert.Contains("CertRevoked", json);
+        Assert.DoesNotContain("hooks.example", json);
+        Assert.DoesNotContain("whsec", json);
     }
 
     /// <summary>The password policy needs a system admin to read or write.</summary>

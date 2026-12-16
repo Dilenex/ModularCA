@@ -1520,12 +1520,13 @@ public class AdminCertificateController(
 
     /// <summary>
     /// Returns an aggregate health summary across the non-CA certificates the caller may view,
-    /// with the same access control and caId/space scope as the certificate list.
-    /// Includes the grade distribution (count of A/B/C/D/F) and the average score.
+    /// with the same access control and caId/space scope as the certificate list
+    /// (<see cref="CertHealthSummary"/>). A revoked certificate is not graded: it is counted in
+    /// <c>notGraded</c> and left out of the average and the grade distribution. Expired certificates are graded.
     /// </summary>
     /// <param name="caId">Optional issuing-CA filter (same semantics as the certificate list).</param>
     /// <param name="spaceId">Optional space filter (same semantics as the certificate list).</param>
-    /// <returns>An object with grade distribution counts and the average health score.</returns>
+    /// <returns>total (graded), notGraded, averageScore (one decimal) and the grade distribution.</returns>
     [HttpGet("health/summary")]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetHealthSummary([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
@@ -1540,33 +1541,8 @@ public class AdminCertificateController(
             .Select(c => c.CertificateId)
             .ToListAsync();
 
-        if (certIds.Count == 0)
-            return Ok(new
-            {
-                total = 0,
-                averageScore = 0,
-                distribution = new { A = 0, B = 0, C = 0, D = 0, F = 0 }
-            });
-
-        var scores = await _healthScoreService.CalculateBulkScoresAsync(certIds);
-
-        var avg = scores.Count > 0 ? (int)Math.Round(scores.Average(s => s.Score)) : 0;
-
-        var distribution = new
-        {
-            A = scores.Count(s => s.Grade == "A"),
-            B = scores.Count(s => s.Grade == "B"),
-            C = scores.Count(s => s.Grade == "C"),
-            D = scores.Count(s => s.Grade == "D"),
-            F = scores.Count(s => s.Grade == "F")
-        };
-
-        return Ok(new
-        {
-            total = scores.Count,
-            averageScore = avg,
-            distribution
-        });
+        List<CertHealthScore> scores = certIds.Count == 0 ? [] : await _healthScoreService.CalculateBulkScoresAsync(certIds);
+        return Ok(CertHealthSummary.Of(scores));
     }
 
 }

@@ -7,9 +7,11 @@ name: Release
 # than one built by hand; and the dist scripts already produce the exact artifacts, so CI only has
 # to run them and attach the result.
 #
-# Fires on a version tag (0.1.0, 0.2.0-rc1, and the v-prefixed forms). workflow_dispatch builds the
-# same artifacts on demand and uploads them to the run for inspection, without cutting a release —
-# useful for dry-running the pipeline on a branch before tagging.
+# Fires on a version tag (0.1.0, 0.2.0-rc1, and the v-prefixed forms). On GitHub, workflow_dispatch
+# builds the same artifacts on demand and uploads them to the run for inspection, without cutting
+# a release — useful for dry-running the pipeline on a branch before tagging. On another host
+# (Forgejo) a manual run is how a build is cut: it tags the built commit with VERSION and
+# publishes a release there, unless its publish input is off.
 
 on:
   push:
@@ -19,6 +21,11 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Not on GitHub: tag the built commit with the version and publish a release'
+        type: boolean
+        default: true
 
 permissions:
   contents: write        # create the release and upload assets
@@ -252,8 +259,8 @@ jobs:
           retention-days: 14
 
   # The same tests, artifacts, checksums and signature on a host that is not GitHub (Forgejo), by
-  # hand only: no image, no attestation and no release, and the artifacts stay on the run. Keep
-  # its build steps the same as the job above.
+  # hand only: no image and no attestation. The artifacts stay on the run, and the last step
+  # publishes them as a release of that host. Keep its build steps the same as the job above.
   build-elsewhere:
     name: Build distribution (not GitHub)
     if: github.server_url != 'https://github.com' && github.event_name == 'workflow_dispatch'
@@ -402,3 +409,15 @@ jobs:
             dist/SHA256SUMS
             dist/SHA256SUMS.sig
           retention-days: 14
+
+      # A release of this host, like the one the job above makes on GitHub: the built commit is
+      # tagged with the version, and the four files and this version's changelog section are
+      # attached. Only whole and signed, and never over a release or a tag that exists.
+      - name: Publish release
+        if: ${{ github.event.inputs.publish != 'false' }}
+        env:
+          FORGEJO_SERVER_URL: ${{ github.server_url }}
+          FORGEJO_REPOSITORY: ${{ github.repository }}
+          FORGEJO_SHA: ${{ github.sha }}
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: bash scripts/forgejo-release.sh

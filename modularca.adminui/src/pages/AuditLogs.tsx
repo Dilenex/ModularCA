@@ -1,7 +1,15 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { apiGet } from '../api/client';
+import { useToast } from '@shared/context/ToastContext';
+import { useTablePrefs } from '@shared/context/TablePrefsContext';
+import { USER_MANAGE } from '../gates';
+import { ActionPicker, IntegrityLine } from './auditLogParts';
+import {
+    QUICK_RANGES, activeQuickRange, actorView, formatTimestamp, generalCsv, hidesRoutine, quickRangeFrom, rangeParam,
+    routineActions, targetDisplay, targetText, toInputValue, utcTitle, type RoutineRule,
+} from './auditLogModel';
 import { useScope } from '../context/ScopeContext';
 import { FilterBar, FilterField, filterControlClass } from '@shared/components/FilterBar';
 import { scopeLabel } from '../scope';
@@ -13,16 +21,17 @@ import { useTableQuery } from '@shared/hooks/useTableQuery';
 import { formatSort, parseSort, viewQuery, type TableQueryValues } from '@shared/tableQuery';
 import { SavedViews } from '@shared/components/SavedViews';
 import { InlineNotice } from '@shared/components/InlineNotice';
+import { FieldHint } from '@shared/components/forms';
 import { Link } from 'react-router-dom';
 import { explainMsaeFailure, type MsaeAuditRow } from './msaeRefusals';
 import { currentActionName } from './auditActionNames';
 import { useAuth } from '../context/AuthContext';
 import { Capabilities } from '@shared/generated';
 
-function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
+/** A timestamp in the browser's time zone to the second, with UTC on hover. */
+export const Timestamp: React.FC<{ value: string | null | undefined; className?: string }> = ({ value, className = '' }) => (
+    <span className={className} title={utcTitle(value)}>{formatTimestamp(value)}</span>
+);
 
 /// Renders the ACME `identifiers` field, which arrives either as a JSON array of
 /// {type,value} objects (order/issuance events) or a plain domain string (challenge events).
@@ -44,8 +53,13 @@ function formatIdentifiers(raw: any): string {
 const TABS = ['General', 'EST', 'SCEP', 'CMP', 'ACME', 'MSAE', 'Network'] as const;
 export type Tab = typeof TABS[number];
 
+/** The tab as the page names it; the URL keeps `tab=Network` so older links still open it. */
+export const tabLabel = (tab: Tab): string => (tab === 'Network' ? 'Request audit' : tab);
+
 /** What the audit list keeps in the URL. Defaults stay out of the link. */
-const QUERY_DEFAULTS: TableQueryValues = { page: '1', pageSize: '25', sort: '-timestamp', tab: 'General', from: '', to: '', caId: '', actionType: '', user: '', outcome: '', serial: '' };
+const QUERY_DEFAULTS: TableQueryValues = { page: '1', pageSize: '25', sort: '-timestamp', tab: 'General', from: '', to: '', caId: '', actionType: '', user: '', outcome: '', serial: '', target: '' };
+const EXPORT_PAGE_SIZE = 500;
+const EXPORT_MAX_ROWS = 50000;
 const PAGE_SIZES = [25, 50, 100];
 
 type Category = 'general' | 'protocol' | 'network';
@@ -61,13 +75,23 @@ const networkBadge = (log: any) =>
         : log.statusCode >= 400 ? <StatusBadge status="expired" label={`${log.statusCode}`} />
             : <StatusBadge status="active" label={`${log.statusCode ?? 'OK'}`} />;
 
+/** The actor of a General row: a link to the account for a reader who can open it, plain text otherwise; the system never links. */
+const ActorCell: React.FC<{ log: any; canOpenUsers?: boolean }> = ({ log, canOpenUsers }) => {
+    const actor = actorView(log);
+    if (actor.userId && canOpenUsers) {
+        return <Link to={`/users/${actor.userId}`} onClick={(e) => e.stopPropagation()} className="text-xs text-accent-ink hover:underline truncate">{actor.label}</Link>;
+    }
+    return <span className="text-xs text-ink truncate" title={actor.userId ?? undefined}>{actor.label}</span>;
+};
+
 /// <summary>
 /// Builds the DataTable columns for the active audit tab. General (app), protocol (EST/SCEP/CMP/ACME)
-/// and network entries have distinct shapes, so each gets a tailored column set.
+/// and network entries have distinct shapes, so each gets a tailored column set. `canOpenUsers`
+/// makes a General row's actor a link to the account's page.
 /// </summary>
-export function buildColumns(tab: Tab): DataTableColumn<any>[] {
+export function buildColumns(tab: Tab, opts: { canOpenUsers?: boolean } = {}): DataTableColumn<any>[] {
     const cat = tabCategory(tab);
-    const timeCol: DataTableColumn<any> = { key: 'timestamp', header: 'Timestamp', card: 'fact', defaultWidth: 170, minWidth: 140, sortable: tab === 'General', sortValue: (l) => (l.timestamp ? new Date(l.timestamp) : null), exportValue: (l) => formatDate(l.timestamp), render: (l) => <span className="text-xs text-ink-muted">{formatDate(l.timestamp)}</span> };
+    const timeCol: DataTableColumn<any> = { key: 'timestamp', header: 'Timestamp', card: 'fact', defaultWidth: 190, minWidth: 160, sortable: tab === 'General', sortValue: (l) => (l.timestamp ? new Date(l.timestamp) : null), exportValue: (l) => (l.timestamp ? new Date(l.timestamp).toISOString() : ''), render: (l) => <Timestamp value={l.timestamp} className="text-xs text-ink-muted" /> };
 
     if (cat === 'network') {
         return [
@@ -113,9 +137,9 @@ export function buildColumns(tab: Tab): DataTableColumn<any>[] {
     return [
         timeCol,
         { key: 'success', header: 'Status', card: 'status', defaultWidth: 90, truncate: false, sortable: true, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
-        { key: 'actorUsername', header: 'Actor', card: 'fact', defaultWidth: 150, sortable: true, exportValue: (l) => l.actorUsername || 'system', render: (l) => <span className="text-xs text-accent-ink truncate">{l.actorUsername || 'system'}</span> },
+        { key: 'actorUsername', header: 'Actor', card: 'fact', defaultWidth: 150, sortable: true, exportValue: (l) => actorView(l).label, render: (l) => <ActorCell log={l} canOpenUsers={opts.canOpenUsers} /> },
         { key: 'actionType', header: 'Action', card: 'title', defaultWidth: 190, sortable: true, exportValue: (l) => l.actionType || '', render: (l) => <span className="text-xs text-ink truncate">{l.actionType}</span> },
-        { key: 'target', header: 'Target', defaultWidth: 180, exportValue: (l) => `${l.targetEntityType || ''}${l.targetEntityId ? ` #${l.targetEntityId}` : ''}`, render: (l) => <span className="text-xs text-ink-muted truncate">{l.targetEntityType} {l.targetEntityId ? `#${String(l.targetEntityId).substring(0, 8)}` : ''}</span> },
+        { key: 'target', header: 'Target', defaultWidth: 200, exportValue: (l) => targetText(l), render: (l) => <span className="text-xs text-ink-muted truncate" title={targetText(l) || undefined}>{targetDisplay(l)}</span> },
         { key: 'sourceIp', header: 'Source IP', defaultWidth: 130, exportValue: (l) => l.sourceIp || '', render: (l) => <span className="data-mono text-ink-muted">{l.sourceIp || '-'}</span> },
     ];
 }
@@ -147,16 +171,36 @@ function isMsaeRow(log: any, tab?: Tab): boolean {
     return tab ? tab === 'MSAE' : (log != null && typeof log === 'object' && ('authMethod' in log || 'callerPrincipal' in log));
 }
 
-const TIMESTAMP_ONLY: ReadonlySet<string> = new Set(['timestamp']);
+const DRAWER_OWN: ReadonlySet<string> = new Set(['timestamp', 'success', 'actorusername']);
+
+/** The Outcome field of a row that has one: an OK or Failed badge. */
+export const OutcomeField: React.FC<{ log: any }> = ({ log }) =>
+    typeof log?.success === 'boolean' ? <DetailField label="Outcome" value={okFailBadge(log)} /> : null;
+
+/** The Actor field of a General row: the account linked when the reader can open it, "system" never linked. */
+const ActorField: React.FC<{ log: any }> = ({ log }) => {
+    const { allows } = useScope();
+    if (!('actorUsername' in log) && !('actorUserId' in log)) return null;
+    return <DetailField label="Actor" value={<ActorCell log={log} canOpenUsers={allows(USER_MANAGE)} />} />;
+};
 
 /* read-only drawer — every populated field, JSON details as nested rows; an MSAE refusal is explained first */
 export const AuditDrawer: React.FC<{ log: any; tab?: Tab }> = ({ log, tab }) => (
     <div className="text-sm">
         {isMsaeRow(log, tab) && <MsaeWhyNotice log={log} className="mb-3" />}
-        <DetailField label="Timestamp" value={formatDate(log.timestamp)} />
-        <AuditFields log={log} omit={TIMESTAMP_ONLY} />
+        <DetailField label="Timestamp" value={<Timestamp value={log.timestamp} />} />
+        <OutcomeField log={log} />
+        <ActorField log={log} />
+        <AuditFields log={log} omit={'actorUsername' in log || 'actorUserId' in log ? DRAWER_OWN : new Set(['timestamp', 'success'])} />
     </div>
 );
+
+function downloadText(text: string, filename: string) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8;' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = filename; a.click();
+    URL.revokeObjectURL(url);
+}
 
 const AuditLogs: React.FC = () => {
     // Tab, page, sort and filters live in the URL (see useTableQuery).
@@ -168,12 +212,15 @@ const AuditLogs: React.FC = () => {
     const { from: dateFrom, to: dateTo } = q;
     // A bookmark may carry a retired spelling of an action; the list offers the current one.
     const filterActionType = currentActionName(q.actionType);
+    const { can } = useAuth();
+    const { showToast } = useToast();
     const [logs, setLogs] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [totalPages, setTotalPages] = useState(1);
     const [totalCount, setTotalCount] = useState(0);
-    // The username filter is typed; it reaches the URL after a pause.
+    const [routineHidden, setRoutineHidden] = useState<number | null>(null);
+    // Typed filters reach the URL after a pause.
     const [filterUser, setFilterUser] = useState(q.user);
     useEffect(() => {
         const t = setTimeout(() => { if (filterUser !== q.user) setQ({ user: filterUser }); }, 700);
@@ -181,6 +228,13 @@ const AuditLogs: React.FC = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [filterUser]);
     useEffect(() => { setFilterUser(q.user); }, [q.user]);
+    const [filterTarget, setFilterTarget] = useState(q.target);
+    useEffect(() => {
+        const t = setTimeout(() => { if (filterTarget !== q.target) setQ({ target: filterTarget }); }, 700);
+        return () => clearTimeout(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [filterTarget]);
+    useEffect(() => { setFilterTarget(q.target); }, [q.target]);
     // A revoked serial, looked for among the records that carry serials, also inside a batch record.
     const [filterSerial, setFilterSerial] = useState(q.serial);
     useEffect(() => {
@@ -190,7 +244,7 @@ const AuditLogs: React.FC = () => {
     }, [filterSerial]);
     useEffect(() => { setFilterSerial(q.serial); }, [q.serial]);
     // The sidebar scope pins the CA filter; the select below is locked while it does.
-    const { caId: scopeCaId, caQuery, scope } = useScope();
+    const { caId: scopeCaId, caQuery, scope, allows } = useScope();
     const scopeLocked = !!scopeCaId;
     const filterCaId = q.caId;
     // Only a change of scope clears the pin, so a deep link with ?caId= survives the first render.
@@ -203,12 +257,24 @@ const AuditLogs: React.FC = () => {
     }, [scopeLocked, scopeCaId]);
     const [authorities, setAuthorities] = useState<any[]>([]);
     const [knownActionTypes, setKnownActionTypes] = useState<string[]>([]);
+    // "Hide routine" is a view choice kept per browser, like the table's columns; on by default.
+    const [viewPrefs, setViewPrefs] = useTablePrefs('audit:view', { hideRoutine: true });
+    const [routineRules, setRoutineRules] = useState<RoutineRule[]>([]);
+    const leaveOutRoutine = activeTab === 'General' && hidesRoutine(viewPrefs.hideRoutine, filterActionType, routineRules);
+    const askedForRoutineAction = activeTab === 'General' && viewPrefs.hideRoutine && !!filterActionType && routineActions(routineRules).has(filterActionType);
 
     // Every action the server can record, for the Action filter.
     useEffect(() => {
         apiGet<string[]>('/api/v1/admin/audit/action-types')
             .then((names) => setKnownActionTypes(Array.isArray(names) ? names : []))
             .catch(() => { /* the filter then offers only "Any" */ });
+    }, []);
+
+    // The rows the server counts as routine, for the toggle's wording.
+    useEffect(() => {
+        apiGet<RoutineRule[]>('/api/v1/admin/audit/routine')
+            .then((rules) => setRoutineRules(Array.isArray(rules) ? rules : []))
+            .catch(() => { /* the toggle still works; the server applies its own rules */ });
     }, []);
 
     // Fetch CAs for the filter dropdown
@@ -234,24 +300,37 @@ const AuditLogs: React.FC = () => {
     // Raised by the table's Refresh button and its auto-refresh: the same load, asked for again.
     const [refreshTick, setRefreshTick] = useState(0);
 
+    /** The query of the current view; `everything` keeps only the scope, for an export of every General row. */
+    const buildParams = (everything = false): URLSearchParams => {
+        const params = new URLSearchParams();
+        const caId = everything && !scopeLocked ? '' : filterCaId;
+        if (caId) params.set('caId', caId);
+        else { const scoped = caQuery(); if (scoped.startsWith('?spaceId=')) params.set('spaceId', decodeURIComponent(scoped.slice('?spaceId='.length))); }
+        if (everything) return params;
+        const from = rangeParam(dateFrom, 'from');
+        const to = rangeParam(dateTo, 'to');
+        if (from) params.set('from', from);
+        if (to) params.set('to', to);
+        if (activeTab === 'General') {
+            if (filterActionType) params.set('actionType', filterActionType);
+            if (q.user.trim()) params.set('actorContains', q.user.trim());
+            if (q.target.trim()) params.set('targetContains', q.target.trim());
+            if (q.outcome) params.set('success', q.outcome === 'ok' ? 'true' : 'false');
+            if (q.serial.trim()) params.set('revokedSerial', q.serial.trim());
+            if (leaveOutRoutine) params.set('excludeRoutine', 'true');
+            if (q.sort) params.set('sort', q.sort);
+        }
+        return params;
+    };
+
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         setError(null);
 
-        const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
-        if (dateFrom) params.set('from', dateFrom);
-        if (dateTo) params.set('to', dateTo);
-        if (filterCaId) params.set('caId', filterCaId);
-        else { const scoped = caQuery(); if (scoped.startsWith('?spaceId=')) params.set('spaceId', decodeURIComponent(scoped.slice('?spaceId='.length))); }
-        if (activeTab === 'General') {
-            if (filterActionType) params.set('actionType', filterActionType);
-            if (q.user) params.set('actorUsername', q.user);
-            if (q.outcome) params.set('success', q.outcome === 'ok' ? 'true' : 'false');
-            if (q.serial.trim()) params.set('revokedSerial', q.serial.trim());
-        }
-        if (activeTab === 'General' && q.sort) params.set('sort', q.sort);
-
+        const params = buildParams();
+        params.set('page', String(page));
+        params.set('pageSize', String(pageSize));
         const path = activeTab === 'General'
             ? `/api/v1/admin/audit?${params}`
             : `/api/v1/admin/audit/${activeTab.toLowerCase()}?${params}`;
@@ -264,8 +343,8 @@ const AuditLogs: React.FC = () => {
                 setLogs(items);
                 setTotalPages(total);
                 setTotalCount(data.total ?? data.totalCount ?? items.length);
+                setRoutineHidden(typeof data?.routineHidden === 'number' ? data.routineHidden : null);
                 setLoading(false);
-
             })
             .catch((err) => {
                 if (!cancelled) {
@@ -275,7 +354,36 @@ const AuditLogs: React.FC = () => {
             });
 
         return () => { cancelled = true; };
-    }, [activeTab, page, pageSize, dateFrom, dateTo, filterCaId, filterActionType, q.user, q.serial, q.sort, caQuery, refreshTick]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeTab, page, pageSize, dateFrom, dateTo, filterCaId, filterActionType, q.user, q.target, q.outcome, q.serial, q.sort, leaveOutRoutine, caQuery, refreshTick]);
+
+    // Export of the General log, page by page from the server, so it is not limited to the rows on screen.
+    const [exporting, setExporting] = useState<'view' | 'everything' | null>(null);
+    const exportGeneral = async (everything: boolean) => {
+        setExporting(everything ? 'everything' : 'view');
+        try {
+            const params = buildParams(everything);
+            params.set('pageSize', String(EXPORT_PAGE_SIZE));
+            const rows: any[] = [];
+            let pages = 1;
+            for (let n = 1; n <= pages && rows.length < EXPORT_MAX_ROWS; n++) {
+                params.set('page', String(n));
+                const data = await apiGet<any>(`/api/v1/admin/audit?${params}`);
+                rows.push(...(data.items ?? []));
+                pages = data.totalPages || 1;
+            }
+            const capped = rows.length >= EXPORT_MAX_ROWS;
+            const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+            downloadText(generalCsv(rows.slice(0, EXPORT_MAX_ROWS)), `audit-general-${everything ? 'everything' : 'view'}-${stamp}.csv`);
+            showToast(capped ? 'warning' : 'success', capped
+                ? `Exported the newest ${EXPORT_MAX_ROWS.toLocaleString('en-US')} rows; more match. Narrow the date range and export again for the rest.`
+                : `Exported ${rows.length.toLocaleString('en-US')} row(s)${everything ? ', every General row this scope can see' : ' of this view'}.`);
+        } catch (err) {
+            showToast('error', errorNotice(err, 'Export failed') ?? 'Export failed');
+        } finally {
+            setExporting(null);
+        }
+    };
 
     const handleTabChange = (tab: Tab) => setQ({ tab, sort: QUERY_DEFAULTS.sort });
 
@@ -288,11 +396,19 @@ const AuditLogs: React.FC = () => {
         setQ(next);
     };
 
-    const columns = buildColumns(activeTab);
+    const canOpenUsers = allows(USER_MANAGE);
+    const columns = useMemo(() => buildColumns(activeTab, { canOpenUsers }), [activeTab, canOpenUsers]);
+    const now = new Date();
+    const quick = activeQuickRange(dateFrom, dateTo, now);
+    const generalFilters = activeTab === 'General' && !!(filterActionType || q.user || q.target || q.serial || q.outcome);
+    const anyFilter = !!(dateFrom || dateTo || (!scopeLocked && filterCaId) || generalFilters);
+    const general = activeTab === 'General';
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <h1 className="text-xl font-semibold text-ink">Audit Logs</h1>
+
+            <IntegrityLine />
 
             {/* Tabs */}
             <div className="tab-strip">
@@ -305,13 +421,13 @@ const AuditLogs: React.FC = () => {
                             : 'text-ink-muted border-transparent hover:text-ink'
                             }`}
                     >
-                        {tab}
+                        {tabLabel(tab)}
                     </button>
                 ))}
             </div>
 
             {/* Filters. The CA is offered only while the scope does not already name one; the action,
-                outcome and user filters exist on the General log only. */}
+                outcome, user and target filters exist on the General log only. */}
             <FilterBar>
                 {!scopeLocked && (
                     <FilterField label="CA">
@@ -323,21 +439,29 @@ const AuditLogs: React.FC = () => {
                         </select>
                     </FilterField>
                 )}
+                <FilterField label="Range">
+                    <div className="flex items-center gap-1" role="group" aria-label="Quick ranges">
+                        {QUICK_RANGES.map((r) => (
+                            <button key={r.key} type="button" aria-pressed={quick === r.key}
+                                onClick={() => setQ({ from: quickRangeFrom(r.key, new Date()), to: '' })}
+                                className={`px-2 py-1.5 text-xs rounded border transition-colors ${quick === r.key ? 'border-accent text-accent-ink bg-raised' : 'border-line-strong text-ink-muted bg-raised hover:bg-hover hover:text-ink'}`}>
+                                {r.label}
+                            </button>
+                        ))}
+                    </div>
+                </FilterField>
                 <FilterField label="From">
-                    <input type="date" value={dateFrom} onChange={(e) => setQ({ from: e.target.value })} className={filterControlClass} />
+                    <input type="datetime-local" value={toInputValue(dateFrom, 'from')} onChange={(e) => setQ({ from: e.target.value })} className={filterControlClass}
+                        title="Your browser's time zone. A time to the minute includes that whole minute." />
                 </FilterField>
                 <FilterField label="To">
-                    <input type="date" value={dateTo} onChange={(e) => setQ({ to: e.target.value })} className={filterControlClass} />
+                    <input type="datetime-local" value={toInputValue(dateTo, 'to')} onChange={(e) => setQ({ to: e.target.value })} className={filterControlClass}
+                        title="Your browser's time zone. The minute shown is included; leave empty for up to now." />
                 </FilterField>
-                {activeTab === 'General' && (
+                {general && (
                     <>
                         <FilterField label="Action">
-                            <select value={filterActionType} onChange={(e) => setQ({ actionType: e.target.value })} className={filterControlClass}>
-                                <option value="">Any</option>
-                                {knownActionTypes.map((t) => (
-                                    <option key={t} value={t}>{t}</option>
-                                ))}
-                            </select>
+                            <ActionPicker value={filterActionType} names={knownActionTypes} onChange={(name) => setQ({ actionType: name })} />
                         </FilterField>
                         <FilterField label="Outcome">
                             <select value={q.outcome} onChange={(e) => setQ({ outcome: e.target.value })} className={filterControlClass}>
@@ -347,18 +471,32 @@ const AuditLogs: React.FC = () => {
                             </select>
                         </FilterField>
                         <FilterField label="User">
-                            <input type="text" value={filterUser} onChange={(e) => setFilterUser(e.target.value)} placeholder="Exact username" className={`${filterControlClass} w-40`} />
+                            <input type="text" value={filterUser} maxLength={255} onChange={(e) => setFilterUser(e.target.value)} placeholder="Part of a username"
+                                title="Matches part of the actor's username, in any case." className={`${filterControlClass} w-40`} />
+                        </FilterField>
+                        <FilterField label="Target contains">
+                            <input type="text" value={filterTarget} maxLength={255} onChange={(e) => setFilterTarget(e.target.value)} placeholder="Id, serial or type"
+                                title="Matches part of the target's id or type, in any case. A serial is found with or without separators."
+                                className={`${filterControlClass} w-44 data-mono`} />
                         </FilterField>
                         <FilterField label="Revoked serial">
                             <input type="text" value={filterSerial} onChange={(e) => setFilterSerial(e.target.value)} placeholder="Hex serial"
                                 title="Finds the records that restored a revocation from the signer's journal or recorded a serial without its certificate, also where one record carries many serials."
                                 className={`${filterControlClass} w-44 data-mono`} />
                         </FilterField>
+                        <FilterField label="View">
+                            <label className="inline-flex items-center gap-2 py-1.5 text-sm text-ink cursor-pointer select-none"
+                                title="Leaves out successful scheduler, hub, backup-list and session-refresh rows. A failure is never hidden, and nothing is removed from the log.">
+                                <input type="checkbox" checked={viewPrefs.hideRoutine} onChange={(e) => setViewPrefs({ ...viewPrefs, hideRoutine: e.target.checked })}
+                                    className="h-3.5 w-3.5 rounded border-line-strong accent-accent" />
+                                Hide routine
+                            </label>
+                        </FilterField>
                     </>
                 )}
-                {(dateFrom || dateTo || (!scopeLocked && filterCaId) || filterActionType || filterUser || filterSerial || q.outcome) && (
+                {anyFilter && (
                     <button
-                        onClick={() => { setFilterUser(''); setFilterSerial(''); setQ({ from: '', to: '', caId: scopeCaId ?? '', actionType: '', user: '', outcome: '', serial: '' }); }}
+                        onClick={() => { setFilterUser(''); setFilterSerial(''); setFilterTarget(''); setQ({ from: '', to: '', caId: scopeCaId ?? '', actionType: '', user: '', outcome: '', serial: '', target: '' }); }}
                         className="px-3 py-2 text-sm text-ink-muted hover:text-ink transition-colors"
                     >
                         Clear filters
@@ -366,12 +504,38 @@ const AuditLogs: React.FC = () => {
                 )}
             </FilterBar>
 
+            {general && (leaveOutRoutine || askedForRoutineAction || anyFilter) && (
+                <div className="space-y-1">
+                    {leaveOutRoutine && (
+                        <FieldHint tone="info">
+                            {routineHidden != null && routineHidden > 0
+                                ? `${routineHidden.toLocaleString('en-US')} routine row${routineHidden === 1 ? '' : 's'} hidden: successful scheduler, hub, backup-list and session-refresh rows. They stay recorded; Export everything includes them.`
+                                : 'Hide routine is on: successful scheduler, hub, backup-list and session-refresh rows are left out. None match these filters now.'}
+                            {' '}
+                            <button type="button" onClick={() => setViewPrefs({ ...viewPrefs, hideRoutine: false })} className="underline hover:text-ink">Show them</button>.
+                            {can(Capabilities.SystemManage) && (
+                                <>
+                                    {' '}View only; request recording is set in{' '}
+                                    <Link to="/settings?tab=Logging" className="underline hover:text-ink">Settings, Logging, Request audit</Link>.
+                                </>
+                            )}
+                        </FieldHint>
+                    )}
+                    {askedForRoutineAction && (
+                        <FieldHint tone="info">Routine rows are shown because the Action filter asks for {filterActionType}, which is one of the routine actions.</FieldHint>
+                    )}
+                    {anyFilter && (
+                        <FieldHint>Filters narrow this view and Export CSV. Export everything ignores them and takes every General row this scope can see.</FieldHint>
+                    )}
+                </div>
+            )}
+
             <SavedViews tableId="audit" current={currentView} onApply={applyView} />
 
             <DataTable<any>
                 key={activeTab}
                 tableId={`audit-${activeTab.toLowerCase()}`}
-                title={`${activeTab} Audit Logs`}
+                title={`${tabLabel(activeTab)} Audit Logs`}
                 rows={logs}
                 rowKey={(l) => l.id || `${l.timestamp}-${l.actionType || l.operation || l.messageType || ''}`}
                 loading={loading}
@@ -380,12 +544,26 @@ const AuditLogs: React.FC = () => {
                 columns={columns}
                 selectable
                 exportFileName={`audit-${activeTab.toLowerCase()}`}
+                onExport={general ? () => exportGeneral(false) : undefined}
+                exporting={general ? exporting === 'view' : undefined}
+                toolbarAction={general ? (<>
+                    {leaveOutRoutine && routineHidden != null && (
+                        <span className="text-xs text-info" title="Successful routine rows matching these filters, left out by Hide routine">
+                            {routineHidden.toLocaleString('en-US')} routine hidden
+                        </span>
+                    )}
+                    <button type="button" onClick={() => exportGeneral(true)} disabled={exporting != null}
+                        title="Every General row this scope can see, ignoring the filters and Hide routine (CSV)"
+                        className="px-2.5 py-1 text-xs rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors disabled:opacity-50">
+                        {exporting === 'everything' ? 'Exporting…' : 'Export everything'}
+                    </button>
+                </>) : undefined}
                 onRefresh={() => setRefreshTick((t) => t + 1)}
                 renderDrawer={(l) => <AuditDrawer log={l} tab={activeTab} />}
                 drawerTitle={(l) => l.actionType || l.operation || l.messageType || (l.requestPath ? `${l.httpMethod} ${l.requestPath}` : 'Audit entry')}
                 detailPath={(l) => `/audit/${activeTab.toLowerCase()}/${l.id}`}
-                sort={activeTab === 'General' ? sort : null}
-                onSortChange={activeTab === 'General' ? (next) => setQ({ sort: formatSort(next) || QUERY_DEFAULTS.sort }) : undefined}
+                sort={general ? sort : null}
+                onSortChange={general ? (next) => setQ({ sort: formatSort(next) || QUERY_DEFAULTS.sort }) : undefined}
                 page={page}
                 pageSize={pageSize}
                 totalPages={totalPages}

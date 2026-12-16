@@ -223,7 +223,7 @@ public sealed class WebTlsReissueKeyTests(ITestOutputHelper output)
         var source = File.ReadAllText(Path.Combine(dir!.FullName, "modularca.adminui", "src", "pages", "WebTlsManagement.tsx"));
 
         var options = System.Text.RegularExpressions.Regex.Matches(source, "<option value=\"([^\"]*)\"").Select(m => m.Groups[1].Value).ToList();
-        Assert.Equal(["ECDSA", "RSA", "ML-DSA", "2048", "3072", "4096", "7680", "8192", "44", "65", "87", "256", "384", "521", ""], options);
+        Assert.Equal(["ECDSA", "RSA", "ML-DSA", "2048", "3072", "4096", "7680", "8192", "44", "65", "87", "256", "384", "521"], options);
         Assert.DoesNotContain("value=\"SLH-DSA", source);
         Assert.DoesNotContain("value=\"Ed25519", source);
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(source, @"\{ML_DSA_CONSOLE_KEY_WARNING\}").Count);

@@ -13,7 +13,7 @@ import {
     longLivedClassical, policyRuleLabels, policySentence, pqcOnlyBeforeModeText, pqcOnlyBreachNotices, pqcOnlyBreachRows,
     pqcOnlyBreachScanSentence, pqcOnlyConsoleCertificateText, pqcOnlyScopeName, pqcOnlyScopeState, pqcOnlyStoppedReason, pqcOnlyStoppedRows,
     protocolState, readinessQuery, referenceHeader, referenceSentence, sealedSecretsSentence, storedKeyRows, summaryFigures, wholeDate,
-    type AlgorithmCounts, type CountRow, type InstanceKeyRow, type PolicyRule, type PqcOnlyBreachRow, type PqcOnlyScope, type PqcOnlyStoppedRow,
+    type AlgorithmCounts, type CountRow, type FigurePart, type InstanceKeyRow, type PolicyRule, type PqcOnlyBreachRow, type PqcOnlyScope, type PqcOnlyStoppedRow,
     type ReadinessCa, type ReadinessProtocol, type ReadinessReport, type SshKeyType,
 } from './postQuantumReadinessModel';
 
@@ -27,10 +27,22 @@ const Section: React.FC<{ title: string; says: string; children: React.ReactNode
     </div>
 );
 
-const StatCard: React.FC<{ label: string; value: string; sub: string; color: string }> = ({ label, value, sub, color }) => (
+/** A figure; one of several counts names each count beside it, so the order of a title is not needed to read it. */
+const StatCard: React.FC<{ label: string; value: string; parts?: FigurePart[]; sub: string; color: string }> = ({ label, value, parts, sub, color }) => (
     <div className="bg-raised border border-line rounded-lg p-4 flex flex-col">
         <span className="text-xs font-semibold text-ink-muted uppercase tracking-wide">{label}</span>
-        <span className={`text-2xl font-bold mt-1 ${color}`}>{value}</span>
+        {parts ? (
+            <span className="mt-1 flex flex-wrap items-baseline gap-x-3">
+                {parts.map((p) => (
+                    <span key={p.label} className="whitespace-nowrap">
+                        <span className={`text-2xl font-bold ${color}`}>{p.count}</span>
+                        <span className="text-xs text-ink-muted ml-1">{p.label}</span>
+                    </span>
+                ))}
+            </span>
+        ) : (
+            <span className={`text-2xl font-bold mt-1 ${color}`}>{value}</span>
+        )}
         {sub && <span className="text-[10px] text-ink-muted mt-0.5">{sub}</span>}
     </div>
 );
@@ -45,12 +57,12 @@ function certificateColumns(first: string, reference: string | null): DataTableC
         { key: 'algorithm', header: first, card: 'title', defaultWidth: 280, minWidth: 160, sortable: true, exportValue: (r) => algorithmLabel(r.algorithm, r), render: (r) => <span className="text-ink truncate" title={r.algorithm}>{algorithmLabel(r.algorithm, r)}</span> },
         { key: 'family', header: 'Family', card: 'status', defaultWidth: 130, truncate: false, sortable: true, exportValue: (r) => familyLabel(r.family), render: (r) => <Tag label={familyLabel(r.family)} /> },
         { key: 'total', header: 'Live', card: 'fact', defaultWidth: 100, align: 'right', sortable: true, sortValue: (r) => r.total, exportValue: (r) => r.total, render: (r) => count(r.total) },
-        { key: 'within1', header: 'Within 1 year', defaultWidth: 130, align: 'right', sortable: true, sortValue: (r) => r.within1Year, exportValue: (r) => r.within1Year, render: (r) => count(r.within1Year) },
-        { key: 'oneToThree', header: '1 to 3 years', defaultWidth: 130, align: 'right', sortable: true, sortValue: (r) => r.oneToThreeYears, exportValue: (r) => r.oneToThreeYears, render: (r) => count(r.oneToThreeYears) },
-        { key: 'beyond3', header: 'Beyond 3 years', card: 'fact', defaultWidth: 140, align: 'right', sortable: true, sortValue: (r) => r.beyond3Years, exportValue: (r) => r.beyond3Years, render: (r) => count(r.beyond3Years, longLivedClassical(r)) },
+        { key: 'within1', header: 'Within 1 year', defaultWidth: 150, align: 'right', sortable: true, sortValue: (r) => r.within1Year, exportValue: (r) => r.within1Year, render: (r) => count(r.within1Year) },
+        { key: 'oneToThree', header: '1 to 3 years', defaultWidth: 150, align: 'right', sortable: true, sortValue: (r) => r.oneToThreeYears, exportValue: (r) => r.oneToThreeYears, render: (r) => count(r.oneToThreeYears) },
+        { key: 'beyond3', header: 'Beyond 3 years', card: 'fact', defaultWidth: 160, align: 'right', sortable: true, sortValue: (r) => r.beyond3Years, exportValue: (r) => r.beyond3Years, render: (r) => count(r.beyond3Years, longLivedClassical(r)) },
     ];
     if (reference)
-        columns.push({ key: 'afterReference', header: reference, defaultWidth: 190, align: 'right', sortable: true, sortValue: (r) => r.afterReferenceDate ?? 0, exportValue: (r) => r.afterReferenceDate, render: (r) => count(r.afterReferenceDate) });
+        columns.push({ key: 'afterReference', header: reference, defaultWidth: 240, align: 'right', sortable: true, sortValue: (r) => r.afterReferenceDate ?? 0, exportValue: (r) => r.afterReferenceDate, render: (r) => count(r.afterReferenceDate) });
     return columns;
 }
 
@@ -110,7 +122,7 @@ const PostQuantumReadiness: React.FC = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     {summaryFigures(report).map((f) => (
-                        <StatCard key={f.key} label={f.label} value={f.value} sub={f.sub} color={f.tone === 'warn' ? 'text-warn' : 'text-ink'} />
+                        <StatCard key={f.key} label={f.label} value={f.value} parts={f.parts} sub={f.sub} color={f.tone === 'warn' ? 'text-warn' : 'text-ink'} />
                     ))}
                 </div>
 
@@ -127,9 +139,9 @@ const PostQuantumReadiness: React.FC = () => {
                                 columns={[
                                     { key: 'scope', header: 'Scope', card: 'title', defaultWidth: 240, minWidth: 160, sortable: true, exportValue: (sc) => pqcOnlyScopeName(sc), render: (sc) => <span className="text-ink truncate">{pqcOnlyScopeName(sc)}</span> },
                                     { key: 'state', header: 'PQC Only', card: 'status', defaultWidth: 260, truncate: false, exportValue: (sc) => pqcOnlyScopeState(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyScopeState(sc)}</span> },
-                                    { key: 'stopped', header: 'Stopped CAs', card: 'fact', defaultWidth: 130, align: 'right', sortable: true, sortValue: (sc) => sc.stoppedCaCount, exportValue: (sc) => sc.stoppedCaCount, render: (sc) => count(sc.on ? sc.stoppedCaCount : null) },
+                                    { key: 'stopped', header: 'Stopped CAs', card: 'fact', defaultWidth: 150, align: 'right', sortable: true, sortValue: (sc) => sc.stoppedCaCount, exportValue: (sc) => sc.stoppedCaCount, render: (sc) => count(sc.on ? sc.stoppedCaCount : null) },
                                     { key: 'before', header: 'Classical Issued Before', defaultWidth: 280, truncate: false, exportValue: (sc) => pqcOnlyBeforeModeText(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyBeforeModeText(sc)}</span> },
-                                    { key: 'breaches', header: 'Breaches', card: 'fact', defaultWidth: 110, align: 'right', sortable: true, sortValue: (sc) => sc.breaches, exportValue: (sc) => sc.breaches, render: (sc) => <span className={`tabular-nums ${sc.breaches > 0 ? 'text-crit font-semibold' : 'text-ink'}`}>{sc.on ? formatCount(sc.breaches) : '—'}</span> },
+                                    { key: 'breaches', header: 'Breaches', card: 'fact', defaultWidth: 120, align: 'right', sortable: true, sortValue: (sc) => sc.breaches, exportValue: (sc) => sc.breaches, render: (sc) => <span className={`tabular-nums ${sc.breaches > 0 ? 'text-crit font-semibold' : 'text-ink'}`}>{sc.on ? formatCount(sc.breaches) : '—'}</span> },
                                 ] as DataTableColumn<PqcOnlyScope>[]}
                             />
                             {report.pqcOnly.anyOn && (<>
@@ -150,9 +162,9 @@ const PostQuantumReadiness: React.FC = () => {
                                         { key: 'scope', header: 'Scope', defaultWidth: 160, sortable: true, exportValue: (ca) => ca.scope, render: (ca) => <span className="text-ink-muted truncate">{ca.scope}</span> },
                                         { key: 'why', header: 'Why It Stops', card: 'status', defaultWidth: 300, truncate: false, exportValue: (ca) => pqcOnlyStoppedReason(ca), render: (ca) => <span className="text-ink-muted whitespace-normal">{pqcOnlyStoppedReason(ca)}</span> },
                                         { key: 'key', header: 'Key', defaultWidth: 180, exportValue: (ca) => ca.key, render: (ca) => <span className="text-ink truncate">{ca.key}</span> },
-                                        { key: 'live', header: 'Live Certificates', card: 'fact', defaultWidth: 150, align: 'right', sortable: true, sortValue: (ca) => ca.liveCertificates, exportValue: (ca) => ca.liveCertificates, render: (ca) => count(ca.liveCertificates) },
+                                        { key: 'live', header: 'Live Certificates', card: 'fact', defaultWidth: 190, align: 'right', sortable: true, sortValue: (ca) => ca.liveCertificates, exportValue: (ca) => ca.liveCertificates, render: (ca) => count(ca.liveCertificates) },
                                         { key: 'last', header: 'Last Expiry', defaultWidth: 140, sortable: true, sortValue: (ca) => (ca.lastExpiry ? new Date(ca.lastExpiry) : null), exportValue: (ca) => formatDay(ca.lastExpiry), render: (ca) => <span className="text-ink-muted whitespace-nowrap">{formatDay(ca.lastExpiry)}</span> },
-                                        { key: 'responder', header: 'OCSP Responder Expires', defaultWidth: 190, sortable: true, sortValue: (ca) => (ca.ocspResponderNotAfter ? new Date(ca.ocspResponderNotAfter) : null), exportValue: (ca) => formatDay(ca.ocspResponderNotAfter), render: (ca) => <span className="text-ink-muted whitespace-nowrap">{formatDay(ca.ocspResponderNotAfter)}</span> },
+                                        { key: 'responder', header: 'OCSP Responder Expires', defaultWidth: 220, sortable: true, sortValue: (ca) => (ca.ocspResponderNotAfter ? new Date(ca.ocspResponderNotAfter) : null), exportValue: (ca) => formatDay(ca.ocspResponderNotAfter), render: (ca) => <span className="text-ink-muted whitespace-nowrap">{formatDay(ca.ocspResponderNotAfter)}</span> },
                                     ] as DataTableColumn<PqcOnlyStoppedRow>[]}
                                 />
                                 <h4 className="text-xs font-semibold text-ink">{TEXT.pqcOnly.breachTitle}</h4>
@@ -170,10 +182,10 @@ const PostQuantumReadiness: React.FC = () => {
                                     ] as DataTableColumn<PqcOnlyBreachRow>[]}
                                 />
                                 <p className="text-xs text-ink-muted">{pqcOnlyBreachScanSentence(report.pqcOnly.breachScan)}</p>
-                                {report.pqcOnly.consoleCertificate && (<>
-                                    <InlineNotice notice={TEXT.pqcOnly.n11} severity="info" />
-                                    <p className="text-xs text-ink-muted">{pqcOnlyConsoleCertificateText(report.pqcOnly.consoleCertificate)}</p>
-                                </>)}
+                                {/* One notice to a card: N13 above is it, so N11 is a plain sentence here. */}
+                                {report.pqcOnly.consoleCertificate && (
+                                    <p className="text-xs text-ink-muted">{TEXT.pqcOnly.n11} {pqcOnlyConsoleCertificateText(report.pqcOnly.consoleCertificate)}</p>
+                                )}
                             </>)}
                         </div>
                     </Section>
@@ -197,7 +209,7 @@ const PostQuantumReadiness: React.FC = () => {
                             { key: 'family', header: 'Family', card: 'status', defaultWidth: 130, truncate: false, sortable: true, exportValue: (ca) => familyLabel(ca.family), render: (ca) => <Tag label={familyLabel(ca.family)} /> },
                             { key: 'signedBy', header: 'Signed With', defaultWidth: 220, sortable: true, exportValue: (ca) => algorithmLabel(ca.signedByAlgorithm), render: (ca) => <span className="text-ink-muted truncate" title={familyLabel(ca.signedByFamily)}>{algorithmLabel(ca.signedByAlgorithm)}</span> },
                             { key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 140, sortable: true, sortValue: (ca) => (ca.notAfter ? new Date(ca.notAfter) : null), exportValue: (ca) => formatDay(ca.notAfter), render: (ca) => <span className={`whitespace-nowrap ${caLongLivedClassical(ca, threeYearsFrom) ? 'text-warn font-semibold' : 'text-ink-muted'}`}>{formatDay(ca.notAfter)}</span> },
-                            { key: 'live', header: 'Live Certificates', defaultWidth: 160, align: 'right', sortable: true, sortValue: (ca) => ca.liveCertificates, exportValue: (ca) => ca.liveCertificates, render: (ca) => count(ca.liveCertificates) },
+                            { key: 'live', header: 'Live Certificates', defaultWidth: 190, align: 'right', sortable: true, sortValue: (ca) => ca.liveCertificates, exportValue: (ca) => ca.liveCertificates, render: (ca) => count(ca.liveCertificates) },
                         ] as DataTableColumn<ReadinessCa>[]}
                     />
                 </Section>
@@ -236,8 +248,8 @@ const PostQuantumReadiness: React.FC = () => {
                             { key: 'algorithm', header: 'Algorithm', card: 'title', defaultWidth: 280, minWidth: 160, sortable: true, exportValue: (r) => r.algorithm, render: (r) => <span className="data-mono text-ink truncate" title={r.algorithm}>{r.algorithm}</span> },
                             { key: 'family', header: 'Family', card: 'status', defaultWidth: 130, truncate: false, sortable: true, exportValue: (r) => familyLabel(r.family), render: (r) => <Tag label={familyLabel(r.family)} /> },
                             { key: 'date', header: 'From', card: 'fact', defaultWidth: 140, sortable: true, sortValue: (r) => (r.date ? new Date(r.date) : null), exportValue: (r) => policyRuleLabels(r).date, render: (r) => <span className="text-ink-muted whitespace-nowrap">{policyRuleLabels(r).date}</span> },
-                            { key: 'inEffect', header: 'Refused Now', defaultWidth: 130, sortable: true, exportValue: (r) => policyRuleLabels(r).inEffect, render: (r) => <span className="text-ink-muted">{policyRuleLabels(r).inEffect}</span> },
-                            { key: 'after', header: 'Live Certificates After', defaultWidth: 200, align: 'right', sortable: true, sortValue: (r) => r.liveCertificatesAfter ?? 0, exportValue: (r) => r.liveCertificatesAfter, render: (r) => count(r.liveCertificatesAfter, (r.liveCertificatesAfter ?? 0) > 0) },
+                            { key: 'inEffect', header: 'Refused Now', defaultWidth: 140, sortable: true, exportValue: (r) => policyRuleLabels(r).inEffect, render: (r) => <span className="text-ink-muted">{policyRuleLabels(r).inEffect}</span> },
+                            { key: 'after', header: 'Live Certificates After', defaultWidth: 240, align: 'right', sortable: true, sortValue: (r) => r.liveCertificatesAfter ?? 0, exportValue: (r) => r.liveCertificatesAfter, render: (r) => count(r.liveCertificatesAfter, (r.liveCertificatesAfter ?? 0) > 0) },
                         ] as DataTableColumn<PolicyRule>[]}
                     />
                     <p className="text-xs text-ink-muted mt-3">{policySentence(report.algorithmPolicy)}</p>

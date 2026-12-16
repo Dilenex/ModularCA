@@ -7,6 +7,7 @@ using ModularCA.Database;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
 using ModularCA.API.Startup;
+using ModularCA.API.Filters;
 
 namespace ModularCA.API.Controllers.v1.Admin;
 
@@ -48,9 +49,11 @@ public class AdminComplianceController : ControllerBase
     /// <summary>
     /// Generates a compliance report as JSON covering certificate inventory, algorithm distribution,
     /// compliance findings summary, policy violations, expiry forecast, revocation and issuance history,
-    /// and CA hierarchy. Accepts an optional CA filter and date range for history sections.
+    /// and CA hierarchy. Accepts an optional CA or space scope and a date range for history sections.
+    /// The inventory, algorithm distribution and expiry forecast count end-entity certificates;
+    /// CA certificates are counted in <c>caCertificates</c>.
     /// </summary>
-    /// <param name="request">Report parameters including date range and optional CA filter.</param>
+    /// <param name="request">Report parameters including date range and optional CA or space scope.</param>
     /// <returns>A JSON compliance report.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("report")]
@@ -69,10 +72,11 @@ public class AdminComplianceController : ControllerBase
 
     /// <summary>
     /// Generates a compliance report and exports it as a CSV file download.
-    /// Each row represents a single certificate with serial, subject, issuer, algorithm,
-    /// key size, validity dates, status, health score, and findings count.
+    /// Each row represents a single certificate in scope, CA certificates included, with serial,
+    /// subject, issuer, algorithm, key size, validity dates, status, health score, findings count
+    /// and type. The date range does not narrow the rows.
     /// </summary>
-    /// <param name="request">Report parameters including date range and optional CA filter.</param>
+    /// <param name="request">Report parameters including date range and optional CA or space scope.</param>
     /// <returns>A CSV file download containing the certificate inventory.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("export/csv")]
@@ -94,7 +98,7 @@ public class AdminComplianceController : ControllerBase
 
     /// <summary>
     /// Returns a paginated list of active (unresolved) compliance findings,
-    /// optionally filtered by severity and/or type.
+    /// optionally filtered by severity and/or type, and scoped like the report.
     /// </summary>
     /// <param name="severity">Optional filter by severity (Critical, Warning, Info).</param>
     /// <param name="type">Optional filter by finding type (WeakKey, DeprecatedAlgorithm, etc.).</param>
@@ -102,20 +106,25 @@ public class AdminComplianceController : ControllerBase
     /// <param name="page">Page number (1-based). Default 1.</param>
     /// <param name="pageSize">Number of items per page. Default 50, max 200.</param>
     /// <param name="sort">Order: <c>detectedAt</c> (the default, newest first), <c>severity</c> or <c>type</c>, with a leading <c>-</c> for descending.</param>
+    /// <param name="caId">Optional: only findings on certificates this CA issued.</param>
+    /// <param name="spaceId">Optional: only findings on certificates the CAs of this space issued.</param>
     [HttpGet]
+    [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetFindings(
         [FromQuery] string? severity,
         [FromQuery] string? type,
         [FromQuery] bool includeResolved = false,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50,
-        [FromQuery] string? sort = null)
+        [FromQuery] string? sort = null,
+        [FromQuery] Guid? caId = null,
+        [FromQuery] Guid? spaceId = null)
     {
         if (page < 1) page = 1;
         if (pageSize < 1) pageSize = 1;
         if (pageSize > 200) pageSize = 200;
 
-        var query = _db.CertComplianceFindings.AsQueryable();
+        var query = await ScopedFindingsAsync(caId, spaceId);
 
         if (!includeResolved)
             query = query.Where(v => !v.IsResolved);
@@ -176,13 +185,17 @@ public class AdminComplianceController : ControllerBase
     }
 
     /// <summary>
-    /// Returns aggregated counts of active (unresolved) compliance findings
-    /// grouped by severity and by finding type.
+    /// Returns counts of active (unresolved) compliance findings by severity, and the
+    /// count of resolved ones, scoped like the report.
     /// </summary>
+    /// <param name="caId">Optional: only findings on certificates this CA issued.</param>
+    /// <param name="spaceId">Optional: only findings on certificates the CAs of this space issued.</param>
     [HttpGet("summary")]
-    public async Task<IActionResult> GetSummary()
+    [RefuseQueryKey("tenantId", "spaceId")]
+    public async Task<IActionResult> GetSummary([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
-        var activeFindings = _db.CertComplianceFindings.Where(v => !v.IsResolved);
+        var findings = await ScopedFindingsAsync(caId, spaceId);
+        var activeFindings = findings.Where(v => !v.IsResolved);
 
         // Shape matches the admin Compliance page summary cards
         // ({ critical, warning, info, resolved }). Counts are of active (unresolved)
@@ -190,7 +203,7 @@ public class AdminComplianceController : ControllerBase
         var critical = await activeFindings.CountAsync(v => v.Severity == "Critical");
         var warning = await activeFindings.CountAsync(v => v.Severity == "Warning");
         var info = await activeFindings.CountAsync(v => v.Severity == "Info");
-        var resolved = await _db.CertComplianceFindings.CountAsync(v => v.IsResolved);
+        var resolved = await findings.CountAsync(v => v.IsResolved);
 
         return Ok(new
         {
@@ -199,6 +212,19 @@ public class AdminComplianceController : ControllerBase
             info,
             resolved
         });
+    }
+
+    /// <summary>
+    /// The compliance findings on the certificates of <see cref="ComplianceReportService.ScopedCertificatesAsync"/>:
+    /// every finding when neither <paramref name="caId"/> nor <paramref name="spaceId"/> is given.
+    /// </summary>
+    private async Task<IQueryable<Shared.Entities.CertComplianceFindingEntity>> ScopedFindingsAsync(Guid? caId, Guid? spaceId)
+    {
+        var query = _db.CertComplianceFindings.AsQueryable();
+        if (!caId.HasValue && !spaceId.HasValue)
+            return query;
+        var certIds = (await ComplianceReportService.ScopedCertificatesAsync(_db, caId, spaceId)).Select(c => c.CertificateId);
+        return query.Where(v => certIds.Contains(v.CertificateId));
     }
 
     /// <summary>

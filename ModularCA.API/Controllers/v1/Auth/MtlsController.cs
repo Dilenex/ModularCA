@@ -376,7 +376,8 @@ public class MtlsController : ControllerBase
             Shared.Enums.AuditActionType.UserUpdated,
             userId.Value,
             user.Username,
-            details: new { Action = "MtlsEnrolled", DeviceName = request.DeviceName, CaId = request.CaId, SerialNumber = formattedSerial });
+            details: new { Action = "MtlsEnrolled", DeviceName = request.DeviceName, CaId = request.CaId, SerialNumber = formattedSerial },
+            sourceIp: HttpContext?.Connection.RemoteIpAddress?.ToString());
 
         // Build PKCS#12
         var pkcs12Password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
@@ -469,6 +470,7 @@ public class MtlsController : ControllerBase
         // Emit the dedicated MfaMtlsRemoved action type instead of
         // the generic UserUpdated, and capture the source IP. Keeps MFA revocation
         // detection queries consistent across TOTP/WebAuthn/mTLS.
+        await _currentUser.EnsureLoadedAsync();
         await _audit.LogAsync(
             Shared.Enums.AuditActionType.MfaMtlsRemoved,
             userId.Value,

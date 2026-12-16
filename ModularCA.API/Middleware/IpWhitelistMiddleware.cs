@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using ModularCA.Core.Services;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Config;
 using ModularCA.Shared.Utils;
@@ -56,6 +57,22 @@ public class IpWhitelistMiddleware
     }
 
     /// <summary>
+    /// The client address this middleware evaluates for <paramref name="context"/>: the
+    /// connection's remote address after the forwarded-headers step (which replaces it with the
+    /// <c>X-Forwarded-For</c> client only for a peer in <c>Http.TrustedProxyCidrs</c> or loopback)
+    /// or the PROXY protocol listener, with an IPv4-mapped IPv6 address unwrapped to IPv4. The
+    /// admin endpoints that show the caller's address and check for self-lock-out call this, so
+    /// they see exactly what enforcement sees.
+    /// </summary>
+    /// <param name="context">The request.</param>
+    /// <returns>The address, or null when the connection has none.</returns>
+    public static IPAddress? ClientAddress(HttpContext context)
+    {
+        var remoteIp = context.Connection.RemoteIpAddress;
+        return remoteIp != null && remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp;
+    }
+
+    /// <summary>
     /// Evaluates the incoming request against the whitelist snapshot (or
     /// the pre-bootstrap fallback if the service has not yet warmed) and
     /// either passes the request to the next middleware or returns 403.
@@ -72,20 +89,13 @@ public class IpWhitelistMiddleware
         var path = context.Request.Path.Value ?? "";
 
         // YAML exempt paths — path exclusion layer, bypasses IP checks entirely.
-        foreach (var exempt in _config.IpWhitelist.ExemptPaths)
+        if (WhitelistLockout.IsExempt(_config.IpWhitelist.ExemptPaths, path))
         {
-            if (path.StartsWith(exempt, StringComparison.OrdinalIgnoreCase))
-            {
-                await _next(context);
-                return;
-            }
+            await _next(context);
+            return;
         }
 
-        var remoteIp = context.Connection.RemoteIpAddress;
-        if (remoteIp != null && remoteIp.IsIPv4MappedToIPv6)
-        {
-            remoteIp = remoteIp.MapToIPv4();
-        }
+        var remoteIp = ClientAddress(context);
 
         // Cold snapshot handling. "Not warm" covers three different situations, and they
         // used to get one answer (gate setup and admin against RFC 1918, pass everything

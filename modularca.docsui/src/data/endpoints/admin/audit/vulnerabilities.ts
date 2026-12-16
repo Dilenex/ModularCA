@@ -7,6 +7,10 @@ export const adminVulnerabilities: ApiEndpoint[] = [
         summary: 'List all detected compliance findings with filtering.',
         auth: 'Authorize (SystemAuditor)',
         category: 'Admin Compliance',
+        queryParams: [
+            { name: 'caId', type: 'Guid', required: false, description: 'From 0.4.7: only findings on certificates this CA issued.' },
+            { name: 'spaceId', type: 'Guid', required: false, description: 'From 0.4.7: only findings on certificates the CAs of this space issued.' },
+        ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
@@ -18,6 +22,10 @@ export const adminVulnerabilities: ApiEndpoint[] = [
         summary: 'Get an aggregate compliance findings summary.',
         auth: 'Authorize (SystemAuditor)',
         category: 'Admin Compliance',
+        queryParams: [
+            { name: 'caId', type: 'Guid', required: false, description: 'From 0.4.7: only findings on certificates this CA issued.' },
+            { name: 'spaceId', type: 'Guid', required: false, description: 'From 0.4.7: only findings on certificates the CAs of this space issued.' },
+        ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],

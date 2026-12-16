@@ -61,7 +61,7 @@ export default function SpaceModelDiagram() {
                     <li>The System Signing CA and SSH CAs are instance CAs: they have no space</li>
                     <li>The system groups (system-super, system-admin, system-operator, system-auditor) have no space</li>
                     <li>Instance CA policy lives on the <code className={code}>SecurityPolicy</code> row
-                        (Settings, Security Policy): RequireKeyCeremony, CeremonyRequiredApprovals, MaxValidityDays and ValidityCeilingBehavior</li>
+                        (the Instance card of Spaces Policy): RequireKeyCeremony, CeremonyRequiredApprovals, MaxValidityDays and ValidityCeilingBehavior</li>
                     <li>Scopes are independent: the instance's policy governs instance CAs only, and a space's policy governs its own CAs only; nothing merges</li>
                     <li>Members of a system group, or of an instance CA's group, see the instance CAs</li>
                 </ul>
@@ -82,7 +82,7 @@ export default function SpaceModelDiagram() {
                     audit trail and instance administrators. For a separate customer, create a separate instance.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Created by system administrators on the Spaces &amp; Quotas page, or with POST /api/v1/admin/spaces</li>
+                    <li>Created by system administrators on the Spaces Policy page, or with POST /api/v1/admin/spaces</li>
                     <li>Own their CA hierarchy, profiles and ceilings; their administrators see only what the space holds</li>
                     <li>Are not counted, limited or licensed: one instance may have any number of spaces</li>
                     <li>Can be enabled or disabled without affecting other spaces (disabled spaces cannot issue certificates)</li>
@@ -261,7 +261,7 @@ export default function SpaceModelDiagram() {
                     <li>Renewing a CA's certificate takes the larger of those two numbers</li>
                     <li>The number is never less than 1, each person approves once, and nothing approves a ceremony automatically</li>
                     <li>A ceremony that could never get its approvals is refused when it is started: there must be at least as many people who could approve it, other than the one starting it, as it needs</li>
-                    <li>Ceremonies are started, approved and executed on the Ceremonies page; the space's numbers are set on its page under Spaces &amp; Quotas, the instance's under Settings</li>
+                    <li>Ceremonies are started, approved and executed on the Ceremonies page; the space's numbers are set on its page under Spaces Policy, the instance's in the Instance card of Spaces Policy</li>
                 </ul>
                 <Diagram
                     label="A ceremony from start to execution: refused at once when too few other people could approve it, pending until it has its approvals, then approved and executed."

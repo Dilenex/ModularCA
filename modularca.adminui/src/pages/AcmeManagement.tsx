@@ -13,6 +13,8 @@ import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/compone
 import { NewButton } from '@shared/components/NewButton';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
+import { AcmePoliciesCard } from '../components/AcmePoliciesCard';
+import { SYSTEM_ADMIN } from '../gates';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -427,9 +429,12 @@ const AcmeAuditSection: React.FC = () => {
 
 /* ─── ACME Management Page ─── */
 const AcmeManagement: React.FC = () => {
+    // The ACME policies are the instance's settings, which only a system administrator reads and saves.
+    const { allows } = useScope();
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <h1 className="text-xl font-semibold text-ink">ACME Management</h1>
+            {allows(SYSTEM_ADMIN) && <AcmePoliciesCard />}
             <AcmeEndpointsSection />
             <EabKeyManagementSection />
             <AcmeAuditSection />

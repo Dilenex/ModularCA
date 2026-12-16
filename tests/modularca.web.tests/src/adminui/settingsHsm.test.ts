@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hsmCardView, type HsmSummary } from '@adminui/pages/settingsHsm';
+import { hsmCardHidden, hsmCardView, type HsmSummary } from '@adminui/pages/settingsHsm';
 
 // Bug hunt 2026-11: the Settings page's HSM card read config.hsm, which GET /admin/config never
 // returned, so it said Disabled on every install, HSM or not. The API now sends a read-only
@@ -86,5 +86,17 @@ describe('Settings HSM card', () => {
             expect(view.description).toBe('Not reported');
             expect(view.rows).toEqual([]);
         }
+    });
+});
+
+describe('the General tab leaves the HSM card out', () => {
+    it('only while the HSM is known to be off', () => {
+        expect(hsmCardHidden(inProcess({ enabled: false }))).toBe(true);
+        expect(hsmCardHidden(inProcess({ heldBy: 'signer', signerEndpoint: 'https://signer:9443', enabled: false }))).toBe(true);
+        expect(hsmCardHidden(inProcess())).toBe(false);
+        // A remote signer that did not say, and a server that did not report, keep the card that says so.
+        expect(hsmCardHidden(inProcess({ heldBy: 'signer', signerEndpoint: 'https://signer:9443', enabled: null }))).toBe(false);
+        expect(hsmCardHidden(null)).toBe(false);
+        expect(hsmCardHidden(undefined)).toBe(false);
     });
 });

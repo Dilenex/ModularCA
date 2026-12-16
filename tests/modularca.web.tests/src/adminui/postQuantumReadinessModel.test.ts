@@ -43,8 +43,11 @@ describe('the figures at the top of the readiness page', () => {
     it('are the four of the roadmap, with a composite counted as post-quantum and named beside it', () => {
         const figures = summaryFigures(report());
         expect(figures.map((f) => f.key)).toEqual(['cas', 'certificates', 'longLived', 'storedKeys']);
-        expect(figures[0]).toMatchObject({ label: 'CAs: classical / post-quantum', value: '3 / 2', sub: 'post-quantum includes composite: 1; not read: 1', tone: 'neutral' });
-        expect(figures[1]).toMatchObject({ label: 'Live certificates: classical / post-quantum', value: '1,200 / 2', sub: 'not known: 2', tone: 'neutral' });
+        expect(figures[0]).toMatchObject({ label: 'CAs', value: '3 classical · 2 post-quantum', sub: 'post-quantum includes composite: 1; not read: 1', tone: 'neutral' });
+        expect(figures[1]).toMatchObject({ label: 'Live certificates', value: '1,200 classical · 2 post-quantum', sub: 'not known: 2', tone: 'neutral' });
+        // Each count carries its own word, so the figure reads without the order of a title.
+        expect(figures[1].parts).toEqual([{ count: '1,200', label: 'classical' }, { count: '2', label: 'post-quantum' }]);
+        expect(figures[2].parts).toBeUndefined();
         expect(figures[2]).toMatchObject({ label: 'Classical certificates beyond 3 years', value: '3', tone: 'warn' });
         expect(figures[3]).toMatchObject({ label: 'Stored keys still RSA-wrapped', value: '1', tone: 'warn' });
     });
@@ -317,7 +320,10 @@ describe('the PQC Only group of the readiness page', () => {
         expect(TEXT.pqcOnly.n11).toBe(PQC_ONLY_N11);
         const page = source('pages/PostQuantumReadiness.tsx');
         expect(page).toContain('<InlineNotice notice={TEXT.pqcOnly.n13} severity="info" />');
-        expect(page).toContain('<InlineNotice notice={TEXT.pqcOnly.n11} severity="info" />');
+        // One notice to the PQC Only card: N11 is said there as a plain sentence beside the console certificate.
+        expect(page).not.toContain('<InlineNotice notice={TEXT.pqcOnly.n11}');
+        expect(page).toContain('<p className="text-xs text-ink-muted">{TEXT.pqcOnly.n11} {pqcOnlyConsoleCertificateText(report.pqcOnly.consoleCertificate)}</p>');
+        expect(page.split('<InlineNotice notice={TEXT.pqcOnly.').length - 1).toBe(1);
         expect(page).toContain('<InlineNotice key={n.key} notice={n.text} severity="error" />');
     });
 

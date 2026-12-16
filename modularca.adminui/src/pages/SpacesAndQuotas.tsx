@@ -6,6 +6,7 @@ import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { SystemQuorumCard } from '../components/UserQuorumPanel';
+import { InstancePolicyEditor } from '../components/InstancePolicyEditor';
 import KerberosRealmsPanel from '../components/KerberosRealmsPanel';
 import { DataTable, DataTableColumn } from '@shared/components/DataTable';
 import { NewButton } from '@shared/components/NewButton';
@@ -79,7 +80,14 @@ export interface InstanceSummary {
     certificateAuthorities: Ca[];
 }
 
-/* ── per-CA quota row (used in the space detail Per-CA Issuance Quotas table) ──
+/** Column headings for CaQuotaRow, on the same grid. */
+export const CaQuotaHeader: React.FC = () => (
+    <div className="px-3 py-2 max-md:min-w-[700px] border-b border-line grid grid-cols-[1fr_70px_70px_70px_150px_70px_70px] gap-2 text-[10px] text-ink-muted font-semibold uppercase tracking-wide bg-sunken">
+        <span>CA</span><span>Max</span><span>Issued</span><span>Left</span><span>Usage</span><span>Pend</span><span>Max Pend</span>
+    </div>
+);
+
+/* ── per-CA quota row (used in the space detail Per-CA Issuance Quotas table and the Instance card) ──
    Fully controlled: the parent owns the edited values and the (page-level) save. `readOnly` shows
    values; otherwise the maxCerts/maxPending inputs are bound to `value`/`onChange`. */
 export const CaQuotaRow: React.FC<{
@@ -142,7 +150,8 @@ export const CaQuotaRow: React.FC<{
     );
 };
 
-/* ── page: spaces list (DataTable) + create + quorum panel ────────────────── */
+/* ── page (Spaces Policy): spaces list (DataTable) + create, the instance CAs' policy, instance
+   Kerberos realms, and the system user quorum ── */
 const SpacesAndQuotas: React.FC = () => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
@@ -230,8 +239,8 @@ const SpacesAndQuotas: React.FC = () => {
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <div className="flex items-start justify-between flex-wrap gap-3">
                 <div>
-                    <h1 className="text-xl font-semibold text-ink">Spaces &amp; Quotas</h1>
-                    <p className="text-sm text-ink-muted mt-1">A space groups CAs for delegated administration and carries their ceilings. Open a space to edit its ceilings and set per-CA issuance quotas.</p>
+                    <h1 className="text-xl font-semibold text-ink">Spaces Policy</h1>
+                    <p className="text-sm text-ink-muted mt-1">A space groups CAs for delegated administration and carries their ceilings. Open a space to edit its ceilings and set per-CA issuance quotas. The instance&apos;s own CAs have their policy in the Instance card below.</p>
                 </div>
             </div>
 
@@ -308,21 +317,39 @@ const SpacesAndQuotas: React.FC = () => {
                     <div className="px-4 py-3 border-b border-line">
                         <h3 className="text-sm font-semibold text-ink">Instance</h3>
                         <p className="text-xs text-ink-muted mt-1">
-                            The instance's own CAs belong to no space. Their policy is the instance's (Settings → Security Policy), independent of every space's.
+                            The instance&apos;s own CAs (the system signing CA and SSH CAs) belong to no space. Their policy is set here and is
+                            independent of every space&apos;s: nothing merges. System administrators only.
                         </p>
                     </div>
-                    <div className="px-4 py-2 grid grid-cols-2 md:grid-cols-4 gap-x-4 text-sm">
-                        <DetailField label="Key Ceremony" value={instance.requireKeyCeremony ? `Yes (${instance.ceremonyRequiredApprovals} approval${instance.ceremonyRequiredApprovals === 1 ? '' : 's'} from others)` : 'No'} />
-                        <DetailField label="Max Cert Validity" value={instance.maxValidityDays > 0 ? `${instance.maxValidityDays} days (${instance.validityCeilingBehavior === 'Refuse' ? 'refuse' : 'shorten'})` : 'Unlimited'} />
+                    <InstancePolicyEditor instance={instance} onSaved={load} />
+                    <div className="px-4 py-2 border-t border-line grid grid-cols-2 md:grid-cols-4 gap-x-4 text-sm">
                         <DetailField label="Users" value={String(instance.userCount)} />
                         <DetailField label="Active Certs" value={String(instance.issuedCertificates)} />
                     </div>
                     {instance.certificateAuthorities.length === 0 ? (
                         <div className="px-4 py-2 text-xs text-ink-muted">No instance CAs.</div>
-                    ) : <div className="overflow-x-auto">{instance.certificateAuthorities.map((ca) => <CaQuotaRow key={ca.id} ca={ca} readOnly />)}</div>}
-                    <div id={INSTANCE_REALMS_ANCHOR} className="scroll-mt-4 px-4 py-3 border-t border-line">
-                        <KerberosRealmsPanel spaceId={null} spaceName="Instance" caLabels={instance.certificateAuthorities.filter((c) => !c.isSshCa && c.label).map((c) => c.label!)} />
+                    ) : (
+                        <div className="overflow-x-auto border-t border-line">
+                            <CaQuotaHeader />
+                            {instance.certificateAuthorities.map((ca) => <CaQuotaRow key={ca.id} ca={ca} readOnly />)}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* The instance's Kerberos realms (GET /admin/instance/kerberos-realms): Windows autoenrollment
+                for the instance CAs. Each space binds its own forests on its page. */}
+            {instance && (
+                <div id={INSTANCE_REALMS_ANCHOR} className="scroll-mt-4 bg-raised border border-line rounded-lg px-4 py-3 space-y-2">
+                    <div>
+                        <h3 className="text-sm font-semibold text-ink">Kerberos realms for instance CAs</h3>
+                        <p className="text-xs text-ink-muted mt-1">
+                            Active Directory forests whose machines and users enroll with the instance&apos;s own CAs through Windows autoenrollment.
+                            A space&apos;s CAs use the forests bound on that space&apos;s page. Each forest holds a service account with the
+                            enrollment SPN; its key is imported here and never shown again.
+                        </p>
                     </div>
+                    <KerberosRealmsPanel spaceId={null} spaceName="Instance" caLabels={instance.certificateAuthorities.filter((c) => !c.isSshCa && c.label).map((c) => c.label!)} />
                 </div>
             )}
 

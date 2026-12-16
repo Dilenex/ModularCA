@@ -54,7 +54,7 @@ public class AdminQuotaController(
 
     /// <summary>
     /// Returns all spaces with their certificate authorities and each CA's certificate-issuance
-    /// quota nested underneath, for the combined Spaces &amp; Quotas view, with per-CA issued and
+    /// quota nested underneath, for the Spaces Policy page, with per-CA issued and
     /// pending usage. Space quotas were removed in 0.4.0; quotas are per CA, on its admin group.
     /// Gated to SystemAdmin (space configuration is admin-only).
     /// <c>instance</c> carries the instance's own CA policy and its CAs (those with no space: the system signing CA, SSH CAs).

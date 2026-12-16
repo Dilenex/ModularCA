@@ -31,7 +31,7 @@ export const adminNavSections: NavSection[] = [
         title: 'Overview',
         items: [
             { name: 'Dashboard', path: '/dashboard', icon: '⌂', keywords: ['home', 'overview'] },
-            { name: 'System Health', path: '/health', icon: '♥', gate: SYSTEM_ADMIN, keywords: ['status', 'disaster recovery', 'features'] },
+            { name: 'System Health', path: '/health', icon: '♥', gate: SYSTEM_ADMIN, keywords: ['status', 'disaster recovery', 'features', 'instance mode', 'dr mode', 'maintenance'] },
         ]
     },
     {
@@ -41,7 +41,7 @@ export const adminNavSections: NavSection[] = [
             { name: 'All Certificates', path: '/certificates', icon: '⎇', gate: CERTIFICATES, keywords: ['certs', 'revoke', 'search', 'ssh certificates'] },
             { name: 'Request Certificate', path: '/certificates/request', icon: '+', gate: CERTIFICATE_REQUEST, keywords: ['issue', 'csr', 'new certificate', 'ssh', 'sign key'] },
             { name: 'Pending Requests', path: '/certificates/requests', icon: '✉', gate: CERT_VIEW, keywords: ['csr', 'approve', 'approval'] },
-            { name: 'Cert Inventory', path: '/intel/inventory', icon: '⚐', gate: CERT_VIEW, keywords: ['health summary'] },
+            { name: 'Certificate Inventory', path: '/intel/inventory', icon: '⚐', gate: CERT_VIEW, keywords: ['health summary'] },
             { name: 'Compliance', path: '/intel/compliance', icon: '☑', gate: CA_MANAGE, keywords: ['findings', 'vulnerabilities'] },
             { name: 'Post-Quantum Readiness', path: '/intel/post-quantum', icon: '⚛', gate: CERT_VIEW, keywords: ['pqc', 'quantum', 'classical', 'ml-dsa', 'composite', 'sunset', 'readiness report'] },
             { name: 'Expiry Calendar', path: '/certificates/expiry', icon: '☒', gate: CERT_VIEW, keywords: ['renewal', 'expiring'] },
@@ -68,7 +68,7 @@ export const adminNavSections: NavSection[] = [
             { name: 'Groups', path: '/groups', icon: '⚇', gate: GROUP_MANAGE, keywords: ['membership'] },
             { name: 'Roles', path: '/roles', icon: '☆', gate: SYSTEM_ADMIN, keywords: ['capabilities', 'permissions'] },
             { name: 'Enrollment', path: '/enrollment', icon: '⚷', gate: TOKEN_MANAGE, keywords: ['tokens', 'credentials', 'cmp credential'] },
-            { name: 'ACME', path: '/acme', icon: 'A', gate: CA_MANAGE, keywords: ['eab', 'directory'] },
+            { name: 'ACME', path: '/acme', icon: 'A', gate: CA_MANAGE, keywords: ['eab', 'directory', 'caa', 'terms of service'] },
         ]
     },
     {
@@ -76,15 +76,15 @@ export const adminNavSections: NavSection[] = [
         items: [
             // Ceremonies covers both key ceremonies (CA key ops) and controlled-user approvals
             // (promote/demote/delete of privileged users), so it lives with governance/oversight
-            // here rather than CA Management; its quorum config is in Settings, also Administration.
+            // here rather than CA Management; its quorum config is on Spaces Policy, also Administration.
             // Placed at the top of this group as it's used more often than the rest.
             { name: 'Ceremonies', path: '/ceremonies', icon: '☸', gate: CA_MANAGE_SPACE, keywords: ['quorum', 'approvals', 'key ceremony'] },
-            { name: 'Spaces & Quotas', path: '/spaces', icon: '☖', gate: SYSTEM_ADMIN, keywords: ['space', 'quota', 'delegation'] },
+            { name: 'Spaces Policy', path: '/spaces', icon: '☖', gate: SYSTEM_ADMIN, keywords: ['space', 'quota', 'quotas', 'delegation', 'key ceremony', 'user quorum', 'validity ceiling', 'kerberos'] },
             { name: 'Settings', path: '/settings', icon: '⚙', gate: SYSTEM_ADMIN, keywords: ['configuration', 'security policy', 'password policy', 'feature flags'] },
             { name: 'Audit Logs', path: '/audit', icon: '≣', gate: CA_AUDIT, keywords: ['audit trail', 'events', 'history'] },
-            { name: 'Notifications', path: '/notifications', icon: '♪', gate: SYSTEM_OPERATOR, keywords: ['email', 'webhooks', 'alerts'] },
-            { name: 'Whitelists', path: '/whitelists', icon: '⛨', gate: SYSTEM_ADMIN, keywords: ['allow list', 'ip', 'network'] },
-            { name: 'Backup & Restore', path: '/backup', icon: '⬇', gate: SYSTEM_ADMIN, keywords: ['disaster recovery', 'export'] },
+            { name: 'Notifications', path: '/notifications', icon: '♪', gate: SYSTEM_OPERATOR, keywords: ['email', 'smtp', 'webhooks', 'endpoints', 'security alerts', 'test email'] },
+            { name: 'IP Access Lists', path: '/whitelists', icon: '⛨', gate: SYSTEM_ADMIN, keywords: ['whitelist', 'whitelists', 'allow list', 'ip', 'network', 'cidr', 'master switch', 'exempt paths'] },
+            { name: 'Backup & Restore', path: '/backup', icon: '⬇', gate: SYSTEM_ADMIN, keywords: ['disaster recovery', 'export', 'retention'] },
             { name: 'Schedules', path: '/schedules', icon: '⧖', gate: SYSTEM_ADMIN, keywords: ['jobs', 'scheduler', 'cron'] },
             { name: 'Web TLS Certificate', path: '/webtls', icon: '⛉', gate: SYSTEM_ADMIN, keywords: ['https', 'server certificate'] },
             { name: 'Software Update', path: '/update', icon: '⇪', gate: SYSTEM_ADMIN, keywords: ['upgrade', 'release', 'version', 'install'] },

@@ -35,13 +35,18 @@ import { candidateSetKey, reconcileParent } from './caParent';
 import { CeremonyRefusalNotice } from '../components/CeremonyRefusalNotice';
 import { NameConstraintsEditor, type NameConstraintsValue } from '@shared/components/NameConstraintsEditor';
 import { nameConstraintRowsInvalid, nameConstraintRowsToList } from '@shared/generalNames';
-import { ocspStatus } from './ocspReadiness';
+import { ocspBadgeTitle, ocspStatus } from './ocspReadiness';
+import { listDate } from './listDisplay';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { isInPqcOnly, pqcChainClassical, pqcOnlyN5, pqcOnlyW6 } from './pqcOnly';
 import { isPqcOnlyCaKey } from '@shared/pqcOnly';
 
 /** The CA list's space column was keyed 'tenant' before 0.4.0; a stored layout carries over. Remove in 0.5. */
 const RENAMED_CA_COLUMNS = { tenant: 'space' };
+
+/** What the Space column and the drawer show for a CA that belongs to no space. */
+const INSTANCE_CA_LABEL = 'Instance';
+const INSTANCE_CA_TITLE = 'This CA belongs to the instance, not to a space.';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -75,7 +80,7 @@ const CaDrawer: React.FC<{ ca: any }> = ({ ca }) => {
             <DetailField label="Label" value={ca.label} mono />
             <DetailField label="Type" value={caTypeBadge(ca).label} />
             <DetailField label="Status" value={ca.isEnabled ? 'Enabled' : 'Disabled'} />
-            {ca.spaceName && <DetailField label="Space" value={ca.spaceName} />}
+            <DetailField label="Space" value={ca.spaceId ? ca.spaceName : INSTANCE_CA_LABEL} />
             <DetailField label="Default" value={ca.isDefault ? 'Yes' : 'No'} />
             {ca.keyAlgorithm && <DetailField label="Key Algorithm" value={isCompositeMlDsa(ca.keyAlgorithm) ? `${algorithmDisplay(ca.keyAlgorithm)}, experimental` : algorithmDisplay(ca.keyAlgorithm)} />}
             {cert && <DetailField label="Serial" value={displaySerial(cert.serialNumber)} mono />}
@@ -383,7 +388,10 @@ const X509Authorities: React.FC = () => {
     const caColumns: DataTableColumn<any>[] = [
         { key: 'type', header: 'Type', card: 'fact', defaultWidth: 130, truncate: false, exportValue: (ca) => caTypeBadge(ca).label, render: (ca) => { const b = caTypeBadge(ca); return <Tag label={b.label} />; } },
         { key: 'name', header: 'Name', card: 'title', defaultWidth: 240, minWidth: 160, truncate: false, exportValue: (ca) => ca.name || ca.subjectDN, render: (ca) => <span className="text-ink truncate">{ca.name || ca.subjectDN}</span> },
-        { key: 'space', header: 'Space', defaultWidth: 140, exportValue: (ca) => ca.spaceName || '', render: (ca) => <span className="text-xs text-ink-muted truncate">{ca.spaceName || '-'}</span> },
+        { key: 'space', header: 'Space', defaultWidth: 140, exportValue: (ca) => (ca.spaceId ? ca.spaceName || '' : INSTANCE_CA_LABEL),
+            render: (ca) => (ca.spaceId
+                ? <span className="text-xs text-ink-muted truncate">{ca.spaceName || '-'}</span>
+                : <span className="text-xs text-ink-faint truncate" title={INSTANCE_CA_TITLE}>{INSTANCE_CA_LABEL}</span>) },
         // Wire name is `isEnabled` (AdminCaController projects ca.IsEnabled). Reading `ca.enabled`
         // meant `undefined !== false` — every CA, including disabled ones, rendered as Enabled.
         { key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false, exportValue: (ca) => (ca.isEnabled ? 'Enabled' : 'Disabled'), render: (ca) => <StatusBadge status={ca.isEnabled ? 'enabled' : 'disabled'} label={ca.isEnabled ? 'Enabled' : 'Disabled'} /> },
@@ -392,11 +400,12 @@ const X509Authorities: React.FC = () => {
             render: (ca) => {
                 const s = ocspStatus(ca.ocspResponder);
                 return s
-                    ? <span title={ca.ocspResponder.problem || undefined}><StatusBadge status={s.status} label={s.label} /></span>
+                    ? <span title={ocspBadgeTitle(ca) ?? undefined}><StatusBadge status={s.status} label={s.label} /></span>
                     : <span className="text-xs text-ink-muted">-</span>;
             } },
         { key: 'children', header: 'Children', defaultWidth: 90, exportValue: (ca) => (ca.children?.length || 0), render: (ca) => <span className="text-xs text-ink-muted">{ca.children?.length || 0}</span> },
-        { key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 160, exportValue: (ca) => formatDate(ca.certificate?.notAfter || ca.notAfter), render: (ca) => <span className="text-xs text-ink-muted">{formatDate(ca.certificate?.notAfter || ca.notAfter)}</span> },
+        { key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 160, exportValue: (ca) => formatDate(ca.certificate?.notAfter || ca.notAfter),
+            render: (ca) => <span className="text-xs text-ink-muted" title={formatDate(ca.certificate?.notAfter || ca.notAfter)}>{listDate(ca.certificate?.notAfter || ca.notAfter)}</span> },
     ];
 
     return (
@@ -500,7 +509,7 @@ const X509Authorities: React.FC = () => {
                                 {formKeyAlg === 'RSA' && <FieldHint>{CA_RSA_FLOOR_HINT}</FieldHint>}
                                 {formKeyAlg === 'RSA' && (formKeySize === '7680' || formKeySize === '8192') && (
                                     <p className="text-xs text-warn mt-1">
-                                        ⚠ High-compute RSA — key generation may take 30+ seconds.
+                                        ⚠ High-compute RSA: key generation may take 30 seconds or more.
                                     </p>
                                 )}
                             </InfoField>
@@ -650,7 +659,7 @@ const CaManagement: React.FC = () => {
     const { tabs, active, setActive } = useKindTabs({ x509: allows(CA_MANAGE_SPACE), ssh: canUseSshTab(capabilities, 'keys') });
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">CA Management</h1>
+            <h1 className="text-xl font-semibold text-ink">Authorities</h1>
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
             {active === 'X.509' && <X509Authorities />}
             {active === 'SSH' && <SshCaKeysTab scope={scope} />}

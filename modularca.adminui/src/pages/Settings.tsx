@@ -2,40 +2,47 @@ import React, { useState, useEffect, useRef } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { Chevron } from '@shared/components/Chevron';
 import { Link, useSearchParams } from 'react-router-dom';
-import { apiGet, apiPost, apiPutWithMfa, apiPostWithMfa, getToken, forceRefresh, API_BASE } from '../api/client';
+import { apiGet, apiPutWithMfa, apiPostWithMfa, getToken, forceRefresh, API_BASE } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '@shared/context/ToastContext';
-import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { StepUpOps } from '@shared/generated';
 import ConfirmModal from '../components/ConfirmModal';
 import { ceremonyLink } from './ceremonyLinks';
-import { KEY_CEREMONIES_ANCHOR, USERS_PATH, requirementWarning } from './ceremonyRefusal';
 import { inputClass, labelClass, FieldHint } from '@shared/components/forms';
-import { ChipListInput, type ChipSuggestion } from '@shared/components/ChipListInput';
-import { invalidItems, listFromValue, listToCsv } from '@shared/components/chipList';
+import type { ChipSuggestion } from '@shared/components/ChipListInput';
+import { listFromValue, listToCsv } from '@shared/components/chipList';
 import {
-    type Validator, validateAbsoluteFilePath, validateEmail, validateOrigin, validatePathPrefix, validatePositiveInteger,
+    type Validator, validateAbsoluteFilePath, validateOrigin, validatePathPrefix, validatePositiveInteger,
 } from '@shared/validators';
+import {
+    AppliesTag, ConfigChips, ConfigInput, ConfigNumber, ConfigSelect, ConfigTextarea, ConfigToggle, FieldBadges, GroupHeading, LiveTag, MovedPointer,
+    RestartTag, SaveButton, ScheduleMovedNote, SectionHeader, SettingsMetaContext, badgeTone, cardClass, listBlocked,
+} from '../components/SettingsFields';
+import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { isInPqcOnly } from './pqcOnly';
+import {
+    FEATURE_FLAGS_INTRO, autoRenewalApprovalWarning, certPolicySummary, complianceScanSummary, featureFlagTitle, httpsModeLabel,
+} from './settingsText';
 import {
     DEPRECATED_ALGORITHM_SUGGESTIONS, FORBIDDEN_ALGORITHMS_HINT, POLICY_SIGNATURE_ALGORITHMS, certExpiryNotificationBody, jwtIpBindingMode,
     policyAlgorithmLabel, validateForbiddenAlgorithm, warningDaysFromConfig,
 } from './settingsLists';
 import {
     DEFAULT_KEY_FAMILY_OPTIONS, POLICY_PRESETS, POLICY_PRESET_HINT, type PolicyPresetId, type PolicyPresetText, type PresetPreviewCounts,
-    applyPolicyPreset, findServerPreset, otherServerPresets, presetBlockedReason, presetPreviewCounts, presetRemovalNote, presetRemovals, presetWarning,
+    applyPolicyPreset, findServerPreset, otherServerPresets, presetBlockedReason, presetEnforcedReason, presetPreviewCounts, presetRemovalNote, presetRemovals,
+    presetWarning,
 } from './policyPresets';
 import { DEFAULT_KEY_FAMILY_HINT, POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf } from '@shared/keyFamily';
 import { LdapMappingsEditor, SunsetRulesEditor } from './SettingsTables';
 import { ApiKeysPanel } from '../components/ApiKeysPanel';
-import { CARD_FIELDS, type SettingsIndex, describeField, fieldBadges, fieldLocked, fieldsApply, indexSettings, secretState } from './settingsMeta';
+import { CARD_FIELDS, type SettingsIndex, describeField, indexSettings, secretState } from './settingsMeta';
 import { actionButton } from '@shared/components/actionButtons';
-import { hsmCardView } from './settingsHsm';
+import { hsmCardHidden, hsmCardView } from './settingsHsm';
 import { caLifecycleBody, caLifecycleProblem, caLifecycleSummary } from './caLifecycle';
-import { InstanceModeCard } from '../components/InstanceModeCard';
+import { InstanceModeLine } from '../components/InstanceModeCard';
 import { PqcOnlyCard } from '../components/PqcOnlyCard';
 import {
     NIST_PASSWORD_PRESET, NIST_PRESET_SUMMARY, RECOMMENDED_SESSION_HOURS, hoursPhrase, refreshTokenRule, sessionMaximumAdvice,
@@ -59,131 +66,6 @@ type Tab = typeof TABS[number];
     so that page does not pull this lazy chunk in). */
 const RESTART_ANCHOR = 'restart-application';
 
-/* --- Shared Form Helpers --- */
-const cardClass = 'bg-raised border border-line rounded-lg overflow-hidden';
-
-/* Where each setting is kept and when a change to it takes effect, as the server describes it
-   (GET /api/v1/admin/settings). A field names its setting with `path`, and says beside its label
-   whether a saved change is live or waits for a restart. Empty until loaded, and for a field the
-   server does not describe: such a field shows nothing, which is better than a guess. */
-const SettingsMetaContext = React.createContext<SettingsIndex>(new Map());
-
-const badgeTone = {
-    ok: 'bg-ok-soft text-ok border-ok/40',
-    warn: 'bg-warn-soft text-warn border-warn/40',
-    neutral: 'bg-sunken text-ink-muted border-line-strong',
-} as const;
-
-const FieldBadges: React.FC<{ path?: string }> = ({ path }) => {
-    const badges = fieldBadges(describeField(React.useContext(SettingsMetaContext), path));
-    if (badges.length === 0) return null;
-    return (
-        <span className="inline-flex items-center gap-1 ml-2 align-middle normal-case tracking-normal">
-            {badges.map((b) => (
-                <span key={b.label} title={b.title} className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border ${badgeTone[b.tone]}`}>{b.label}</span>
-            ))}
-        </span>
-    );
-};
-
-/** Whether the field's setting is decided by an environment variable, so it cannot be changed here. */
-const useLocked = (path?: string) => fieldLocked(describeField(React.useContext(SettingsMetaContext), path));
-
-/* Every primitive takes `hint`: what the value does, or what saving it causes, shown under the
-   control. The label names the setting; the hint says what happens when you change it.
-   A password-type field here is always a service secret (bind password, SMTP, API keys), never
-   the operator's own sign-in, so the browser is told not to fill in the saved console password. */
-const ConfigInput: React.FC<{ label: string; value: any; onChange: (v: string) => void; type?: string; placeholder?: string; hint?: React.ReactNode; disabled?: boolean; path?: string }> = ({ label, value, onChange, type = 'text', placeholder, hint, disabled, path }) => {
-    const locked = useLocked(path);
-    return (
-        <div>
-            <label className={labelClass}>{label}<FieldBadges path={path} /></label>
-            <input type={type} value={value ?? ''} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className={inputClass} disabled={disabled || locked}
-                autoComplete={type === 'password' ? 'new-password' : undefined} />
-            {hint && <FieldHint>{hint}</FieldHint>}
-        </div>
-    );
-};
-
-const ConfigTextarea: React.FC<{ label: string; value: any; onChange: (v: string) => void; placeholder?: string; rows?: number; hint?: React.ReactNode; path?: string }> = ({ label, value, onChange, placeholder, rows = 6, hint, path }) => (
-    <div>
-        <label className={labelClass}>{label}<FieldBadges path={path} /></label>
-        <textarea
-            value={value ?? ''}
-            onChange={(e) => onChange(e.target.value)}
-            placeholder={placeholder}
-            rows={rows}
-            className={`${inputClass} data-mono resize-y`}
-        />
-        {hint && <FieldHint>{hint}</FieldHint>}
-    </div>
-);
-
-const ConfigNumber: React.FC<{ label: string; value: any; onChange: (v: number | string) => void; fallback?: number; hint?: React.ReactNode; disabled?: boolean; path?: string }> = ({ label, value, onChange, fallback = 0, hint, disabled, path }) => {
-    const locked = useLocked(path);
-    return (
-        <div>
-            <label className={labelClass}>{label}<FieldBadges path={path} /></label>
-            <input type="text" inputMode="numeric" value={value ?? ''} onChange={(e) => { const v = e.target.value.replace(/\D/g, ''); onChange(v === '' ? '' : parseInt(v)); }} onBlur={() => { if (!value && value !== 0) onChange(fallback); }} className={inputClass} disabled={disabled || locked} />
-            {hint && <FieldHint>{hint}</FieldHint>}
-        </div>
-    );
-};
-
-const ConfigToggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void; hint?: React.ReactNode; hintTone?: 'muted' | 'warn'; disabled?: boolean; path?: string }> = ({ label, checked, onChange, hint, hintTone, disabled: disabledProp, path }) => {
-    const disabled = useLocked(path) || disabledProp;
-    return (
-    <div>
-        <div className="flex items-center justify-between">
-            <label className="text-xs text-ink-muted">{label}<FieldBadges path={path} /></label>
-            <button type="button" role="switch" aria-checked={checked} disabled={disabled} onClick={() => onChange(!checked)} className={`relative w-11 h-6 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${checked ? 'bg-accent' : 'bg-ink-faint'}`}>
-                <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${checked ? 'translate-x-5' : 'translate-x-0'}`} />
-            </button>
-        </div>
-        {hint && <FieldHint tone={hintTone}>{hint}</FieldHint>}
-    </div>
-    );
-};
-
-const ConfigSelect: React.FC<{ label: string; value: string; options: string[]; onChange: (v: string) => void; hint?: React.ReactNode; path?: string }> = ({ label, value, options, onChange, hint, path }) => (
-    <div>
-        <label className={labelClass}>{label}<FieldBadges path={path} /></label>
-        <select value={value} onChange={(e) => onChange(e.target.value)} className={inputClass}>
-            {options.map((o) => <option key={o} value={o}>{o}</option>)}
-        </select>
-        {hint && <FieldHint>{hint}</FieldHint>}
-    </div>
-);
-
-/* `blockedReason` disables the button and says why underneath it. */
-const SaveButton: React.FC<{ saving: boolean; onClick: () => void; label?: string; disabled?: boolean; blockedReason?: string | null }> = ({ saving, onClick, label, disabled, blockedReason }) => (
-    <div>
-        <button onClick={onClick} disabled={saving || disabled || !!blockedReason} className="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors">
-            {saving ? 'Saving...' : (label || 'Save')}
-        </button>
-        {blockedReason && <FieldHint tone="warn">{blockedReason}</FieldHint>}
-    </div>
-);
-
-/* A list setting edited as chips. Invalid entries stay visible and marked; the card's Save is
-   blocked on them through `listBlocked`. */
-const ConfigChips: React.FC<{ label: string; value: string[]; onChange: (v: string[]) => void; validate?: Validator; suggestions?: ChipSuggestion[]; placeholder?: string; hint?: React.ReactNode; numeric?: boolean; sort?: 'asc' | 'desc'; mono?: boolean; caseInsensitive?: boolean; path?: string }> = ({ label, hint, path, ...chip }) => {
-    const id = React.useId();
-    return (
-        <div>
-            <label htmlFor={id} className={labelClass}>{label}<FieldBadges path={path} /></label>
-            <ChipListInput id={id} aria-describedby={hint ? `${id}-hint` : undefined} {...chip} />
-            {hint && <FieldHint id={`${id}-hint`}>{hint}</FieldHint>}
-        </div>
-    );
-};
-
-/* Why a card's Save is blocked: the labels of its list fields that hold invalid entries. */
-const listBlocked = (fields: [string, unknown, Validator][]): string | null => {
-    const bad = fields.filter(([, value, validate]) => invalidItems(listFromValue(value), validate).length > 0).map(([label]) => label);
-    return bad.length ? `Fix the entries marked invalid in ${bad.join(' and ')} before saving.` : null;
-};
-
 // A composite name is shown with what it is made of; every other suggestion is its own label.
 const FORBIDDEN_ALGORITHM_SUGGESTIONS: ChipSuggestion[] = POLICY_SIGNATURE_ALGORITHMS.map((value) => ({ value, label: policyAlgorithmLabel(value) }));
 const DEPRECATED_SUGGESTIONS: ChipSuggestion[] = DEPRECATED_ALGORITHM_SUGGESTIONS.map((value) => ({ value }));
@@ -191,92 +73,6 @@ const DEPRECATED_SUGGESTIONS: ChipSuggestion[] = DEPRECATED_ALGORITHM_SUGGESTION
 /** TsaConfig.DefaultPolicyOid on the server: the TSA policy under Dilenex's arc (docs/oid-allocation.md). */
 const TSA_DEFAULT_POLICY_OID = '1.3.6.1.4.1.66874.1.5.1';
 const validateWarningDay: Validator = (v) => validatePositiveInteger(v, 3650);
-
-/* Note shown on cards whose cron schedule is owned by the scheduler job's detail page. The card's
-   Save deliberately sends an empty `schedule`, which the backend patch-guards
-   (`if (!IsNullOrEmpty) ...`) so a stale Settings tab can't clobber a cron edited there. */
-const ScheduleMovedNote: React.FC<{ job: string }> = ({ job }) => (
-    <p className="text-[11px] text-ink-muted">
-        The run schedule (cron) is edited on the{' '}
-        <Link to={`/schedules/jobs/${encodeURIComponent(job)}`} className="underline hover:text-ink">{job} job page</Link>
-        {' '}(Schedules → open the job → Edit).
-    </p>
-);
-
-const LiveTag = () => <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-ok-soft text-ok border border-ok/40">Live</span>;
-const RestartTag = () => <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-warn-soft text-warn border border-warn/40">Restart</span>;
-
-const ReadOnlyTag = () => <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-sunken text-ink-muted border border-line-strong">Read-only</span>;
-
-const MixedTag = () => <span title="Some of these settings take effect at once and some at the next start. Each field says which." className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-sunken text-ink-muted border border-line-strong">Live and restart</span>;
-
-const tagFor = (applies: 'live' | 'restart' | 'mixed' | 'read-only' | null | undefined) =>
-    applies === 'live' ? <LiveTag /> : applies === 'restart' ? <RestartTag /> : applies === 'mixed' ? <MixedTag /> : applies === 'read-only' ? <ReadOnlyTag /> : null;
-
-/* The tag for a group of fields: what the server says of those settings, so a heading cannot
-   disagree with the fields under it. */
-const AppliesTag: React.FC<{ fields: readonly string[] }> = ({ fields }) => tagFor(fieldsApply(React.useContext(SettingsMetaContext), fields));
-
-/* `fields` are the settings the card edits (CARD_FIELDS). With them the tag is what those
-   settings say; `tag` is what is shown for a card that edits none the server describes. */
-const SectionHeader: React.FC<{ title: string; expanded: boolean; onToggle: () => void; description?: string; tag?: 'live' | 'restart' | 'read-only'; fields?: readonly string[] }> = ({ title, expanded, onToggle, description, tag, fields }) => {
-    const described = fieldsApply(React.useContext(SettingsMetaContext), fields);
-    const shown = tag === 'read-only' ? tag : described ?? tag;
-    return (
-        <button onClick={onToggle} className="w-full px-4 py-3 flex items-center gap-2 text-left hover:bg-hover bg-sunken transition-colors">
-            <span className="text-ink-muted text-xs"><Chevron open={expanded} className="w-3 h-3" /></span>
-            <span className="text-sm font-semibold text-ink">{title}</span>
-            {description && <span className="text-xs text-ink-muted ml-2">{description}</span>}
-            <span className="ml-auto">{tagFor(shown)}</span>
-        </button>
-    );
-};
-
-/* --- Webhook Test Card --- */
-const WebhookTestCard: React.FC = () => {
-    const [sending, setSending] = useState(false);
-    const [result, setResult] = useState<{ success: boolean; message: string } | null>(null);
-
-    const handleTestWebhook = async () => {
-        setSending(true);
-        setResult(null);
-        try {
-            const data = await apiPost<any>('/api/v1/admin/notifications/test-webhook', {});
-            setResult({ success: true, message: data.message || `Test webhook sent to ${data.endpointCount} endpoint(s)` });
-        } catch (err: any) {
-            setResult({ success: false, message: err.message || 'Failed to send test webhook' });
-        } finally {
-            setSending(false);
-        }
-    };
-
-    return (
-        <div className={cardClass}>
-            <div className="p-4">
-                <div className="flex items-center justify-between">
-                    <div>
-                        <h3 className="text-sm font-semibold text-ink">Webhook Test</h3>
-                        <p className="text-xs text-ink-muted mt-1">
-                            Send a test event to all configured webhook endpoints to verify connectivity.
-                        </p>
-                    </div>
-                    <button
-                        onClick={handleTestWebhook}
-                        disabled={sending}
-                        className="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors flex-shrink-0"
-                    >
-                        {sending ? 'Sending...' : 'Send Test Webhook'}
-                    </button>
-                </div>
-                {result && (
-                    <div className={`mt-3 p-2 rounded text-xs ${result.success ? 'bg-ok-soft border border-ok/40 text-ok' : 'bg-crit-soft border border-crit/40 text-crit'}`}>
-                        {result.message}
-                    </div>
-                )}
-            </div>
-        </div>
-    );
-};
 
 /* --- Password policy field metadata: human labels + what each value does --- */
 const POLICY_FIELDS: Record<string, { label: string; hint: string }> = {
@@ -430,19 +226,21 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     const [confirmPreset, setConfirmPreset] = useState(false);
     const [presetApplying, setPresetApplying] = useState(false);
 
-    /* Security Policy (DB) state — runtime-tunable session/lockout/MFA/OCSP knobs.
-       Loaded from /admin/security-policy; saved with step-up MFA. Distinct from the
-       yaml-backed middleware Security section which uses saveSection('security', ...). */
+    /* Security Policy (DB) state — runtime-tunable session/lockout/MFA/OCSP knobs, shown on the
+       Security and Certificates tabs. Loaded from /admin/security-policy; saved with step-up MFA.
+       Distinct from the yaml-backed middleware Security section which uses saveSection('security', ...).
+       The instance's key ceremony, validity ceiling and user quorum on the same row are edited on
+       Spaces Policy. */
     const [securityPolicy, setSecurityPolicy] = useState<any>(null);
     const [securityPolicyLoading, setSecurityPolicyLoading] = useState(false);
     const [securityPolicyError, setSecurityPolicyError] = useState<NoticeInput | null>(null);
     const [securityPolicySaving, setSecurityPolicySaving] = useState(false);
-    /* How many accounts other than this one could approve a key ceremony on an instance CA;
-       null until known. Read to warn before the requirement is saved where nobody could. */
-    const [instanceApprovers, setInstanceApprovers] = useState<number | null>(null);
     /* How many system super-administrators exist, to suggest leaving single-administrator
        settings once there are several; null until known. */
     const [systemSuperCount, setSystemSuperCount] = useState<number | null>(null);
+    /* Whether PQC Only is on for the instance, for the Certificates tab's summaries and presets. */
+    const { state: pqcOnlyState } = usePqcOnlyState();
+    const pqcOnly = isInPqcOnly(pqcOnlyState, null);
 
     /* Snapshots of what the server last returned, for the unsaved-changes guard. Each loader
        stamps its own key; `dirty` is true when any live buffer differs from its snapshot. */
@@ -508,9 +306,6 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             .then((s) => { setSecurityPolicy(s); snap('securityPolicy', s); })
             .catch((err) => setSecurityPolicyError(errorNotice(err, 'The request failed.')))
             .finally(() => setSecurityPolicyLoading(false));
-        apiGet<any>('/api/v1/admin/ceremonies/approvers', { toast: false })
-            .then((a) => setInstanceApprovers(typeof a?.eligibleApprovers === 'number' ? a.eligibleApprovers : null))
-            .catch(() => setInstanceApprovers(null));
         apiGet<any>('/api/v1/admin/security-policy/administrators', { toast: false })
             .then((a) => setSystemSuperCount(typeof a?.systemSuperCount === 'number' ? a.systemSuperCount : null))
             .catch(() => setSystemSuperCount(null));
@@ -537,6 +332,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             loadSecurityPolicy();
             loadRateLimits();
         }
+        if (tab === 'Certificates') loadSecurityPolicy();
     }, [tab]);
 
     // Unsaved-changes guard: the browser asks before a reload / tab close while any field on
@@ -554,13 +350,6 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     useEffect(() => {
         if (loading || tab !== 'General' || window.location.hash !== `#${RESTART_ANCHOR}`) return;
         document.getElementById(RESTART_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, [loading, tab]);
-
-    // Other pages link to /settings?tab=Security#key-ceremonies: open that card and scroll to it.
-    useEffect(() => {
-        if (loading || tab !== 'Security' || window.location.hash !== `#${KEY_CEREMONIES_ANCHOR}`) return;
-        setExpanded('keyCeremonies');
-        document.getElementById(KEY_CEREMONIES_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, [loading, tab]);
 
     /** Saves one section; true when the server accepted it, false when it failed or the step-up was cancelled. */
@@ -706,13 +495,9 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
         }
     };
     const updateSecurityPolicyField = (key: string, value: any) => setSecurityPolicy({ ...securityPolicy, [key]: value });
-    const instanceCeremonyWarning = securityPolicy ? requirementWarning({
-        required: securityPolicy.requireKeyCeremony !== false,
-        wasRequired: saved.current.securityPolicy ? JSON.parse(saved.current.securityPolicy).requireKeyCeremony !== false : true,
-        approvals: Number(securityPolicy.ceremonyRequiredApprovals) || 1,
-        eligibleApprovers: instanceApprovers,
-        scope: 'the instance',
-    }) : null;
+    /* Each card that saves the security policy sends the whole row, as it always has; the
+       endpoint applies a partial update, so values sent back unchanged change nothing. */
+    const wholeRowNote = 'This Save writes every security-policy field on this tab, including unsaved edits in other cards.';
 
     /* --- Rate Limits helpers --- */
     const updateRateLimitField = (protocol: string, key: 'maxRequests' | 'windowMinutes', value: any) => {
@@ -745,10 +530,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
         ['Required Paths', config.mtls?.requiredPaths, validatePathPrefix],
         ['Trusted CA Cert Paths', config.mtls?.trustedCaCertPaths, validateAbsoluteFilePath],
     ]);
-    const ipWhitelistBlocked = listBlocked([['Exempt Paths', config.ipWhitelist?.exemptPaths, validatePathPrefix]]);
     const warningDays = warningDaysFromConfig(config.certExpiryNotification);
     const expiryBlocked = listBlocked([['Warning Days', warningDays, validateWarningDay]]);
-    const emailBlocked = listBlocked([['Admin Recipients', config.email?.adminRecipients, validateEmail]]);
     const networkAuditBlocked = listBlocked([['Exclude Paths', config.networkAudit?.excludePaths, validatePathPrefix]]);
 
     return (
@@ -770,8 +553,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             {/* ================================================================ */}
             {tab === 'General' && (
                 <>
-                    {/* Instance mode: full, restricted or DR mode. Set by the hub, or here by hand. */}
-                    <InstanceModeCard />
+                    {/* Instance mode: shown and set on System Health; one line here. */}
+                    <InstanceModeLine />
 
                     {/* Public Domain */}
                     <div className={cardClass}>
@@ -829,14 +612,17 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                     {/* HTTPS (read-only) */}
                     <div className={cardClass}>
                         <SectionHeader title="HTTPS" expanded={expanded === 'https'} onToggle={() => toggle('https')}
-                            description={`${config.https?.mode} — Port ${config.https?.port}`} tag="read-only" />
+                            description={`${httpsModeLabel(config.https?.mode)} — Port ${config.https?.port}`} tag="read-only" />
                         {expanded === 'https' && (
                             <div className="p-4 border-t border-line space-y-2">
-                                <DetailField label="Mode" value={config.https.mode} />
+                                <DetailField label="Mode" value={httpsModeLabel(config.https.mode)} />
                                 <DetailField label="Listen Address" value={config.https.listenAddress} />
                                 <DetailField label="Port" value={String(config.https.port)} />
                                 <DetailField label="Renewal Window" value={config.https.renewalWindow} />
-                                <div className="text-xs text-ink-muted mt-2">HTTPS settings are managed via bootstrap and require a restart to change.</div>
+                                <div className="text-xs text-ink-muted mt-2">
+                                    These are set in this host&apos;s config.yaml and take effect when the node restarts. The certificate itself is
+                                    managed on the <Link to="/webtls" className="underline hover:text-ink">Web TLS Certificate</Link> page.
+                                </div>
                             </div>
                         )}
                     </div>
@@ -849,7 +635,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                     <ConfigToggle label="Enabled" checked={config.metrics.enabled} path="metrics.enabled" onChange={(v) => update('metrics', 'enabled', v)}
-                                        hint="Serves Prometheus metrics at the path below. Anyone who can reach the port can scrape them; restrict at the network or whitelist level." />
+                                        hint="Serves Prometheus metrics at the path below. Anyone who can reach the port can scrape them; restrict at the network or with an IP access list." />
                                     <ConfigInput label="Path" value={config.metrics.path} path="metrics.path" onChange={(v) => update('metrics', 'path', v)}
                                         hint="Route the scrape endpoint is mounted on. Prometheus defaults to /metrics." />
                                 </div>
@@ -858,9 +644,9 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         )}
                     </div>
 
-                    {/* HSM (read-only). Signer-local: with a remote signer this node does not hold
-                        the settings, and the card says so rather than show blanks (settingsHsm.ts). */}
-                    {(() => {
+                    {/* HSM (read-only), left out while the HSM is known to be off. Signer-local: with a remote
+                        signer this node does not hold the settings, and the card says so rather than show blanks (settingsHsm.ts). */}
+                    {!hsmCardHidden(config.hsm) && (() => {
                         const hsm = hsmCardView(config.hsm);
                         return (
                             <div className={cardClass}>
@@ -876,29 +662,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         );
                     })()}
 
-                    {/* Backup */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.backup} title="Backup" expanded={expanded === 'backup'} onToggle={() => toggle('backup')}
-                            description={`Retain ${config.backup?.retentionCount ?? 0} · ${config.backup?.outputPath || 'default path'}`} tag="restart" />
-                        {expanded === 'backup' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <ConfigInput label="Output Path" value={config.backup?.outputPath} path="backup.outputPath" onChange={(v) => update('backup', 'outputPath', v)}
-                                        hint="Directory archives are written to. A relative path resolves from the application directory, so it lives on the same disk as the data it protects." />
-                                    <ConfigNumber label="Retention Count" value={config.backup?.retentionCount} path="backup.retentionCount" onChange={(v) => update('backup', 'retentionCount', v)}
-                                        hint="Archives kept on disk. When a new one is written, the oldest beyond this count are deleted." />
-                                    <ConfigNumber label="Max Backup Age Days" value={config.backup?.maxBackupAgeDays} path="backup.maxBackupAgeDays" onChange={(v) => update('backup', 'maxBackupAgeDays', v)}
-                                        hint="If the newest archive is older than this when the verification job runs, it raises a Critical BackupStale alert." />
-                                    <ConfigToggle label="Verify on Schedule" checked={config.backup?.verifyOnSchedule ?? true} path="backup.verifyOnSchedule" onChange={(v) => update('backup', 'verifyOnSchedule', v)}
-                                        hint="Each scheduled run also opens recent archives and checks them for corruption. Off means a bad archive is found only when you need it." />
-                                    <ConfigNumber label="Verify Count" value={config.backup?.verifyCount} path="backup.verifyCount" onChange={(v) => update('backup', 'verifyCount', v)}
-                                        hint="How many of the newest archives each verification run checks. 1 checks only the latest, so corruption in the one before it goes unnoticed." />
-                                </div>
-                                <ScheduleMovedNote job="BackupCreation" />
-                                <SaveButton saving={saving === 'backup'} onClick={() => saveSection('backup', { ...config.backup, schedule: '' }, 'backup')} />
-                            </div>
-                        )}
-                    </div>
+                    {/* Backup settings are edited on Backup & Restore. */}
+                    <MovedPointer>Backup settings (output path, retention and verification) are on <Link to="/backup" className="underline hover:text-ink">Backup &amp; Restore</Link>.</MovedPointer>
 
                     {/* Restart */}
                     <div id={RESTART_ANCHOR} className="bg-raised border border-warn/40 rounded-lg p-4 scroll-mt-4">
@@ -937,6 +702,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             {/* ================================================================ */}
             {tab === 'Security' && (
                 <>
+                    <GroupHeading title="Sign-in" />
+
                     {/* Login Protection — unifies the two anti-password-guessing layers
                         (account lockout in the DB policy + per-username rate limit in the
                         yaml middleware). Each layer saves to its own endpoint. */}
@@ -948,7 +715,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                 <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
                                     Two independent layers defend against password guessing. <strong>Account lockout</strong> disables an
                                     account after repeated failures. The <strong>per-username rate limit</strong> throttles attempts in the
-                                    request pipeline. Each has its own Save, and each Save writes only the fields in its own group.
+                                    request pipeline. Each has its own Save. The lockout Save writes every security-policy field on this tab.
                                 </div>
 
                                 {/* Account Lockout — the security policy, read on every login */}
@@ -978,265 +745,6 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                         hint="Length of the sliding window the failed attempts are counted over." />
                                 </div>
                                 <SaveButton saving={saving === 'securityRateLimit'} onClick={() => saveSecurityFields(['maxPerUsernameLoginFailures', 'perUsernameLoginFailureWindowMinutes'], 'securityRateLimit')} label="Save Per-Username Limit" />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Token Binding & Lifetime — refresh token lifetime (tokens) + JWT/refresh
-                        binding (security middleware), previously split across two cards. */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.tokenBinding} title="Token Binding & Lifetime" expanded={expanded === 'tokenBinding'} onToggle={() => toggle('tokenBinding')}
-                            description={`Refresh ${config.tokens?.refreshTokenDays || 7}d, session maximum ${securityPolicy ? hoursPhrase(securityPolicy.maxSessionLifetimeHours) : '...'} — JWT IP binding: ${jwtIpBindingMode(config.security?.bindJwtToIp)}`} />
-                        {expanded === 'tokenBinding' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
-                                    How long a session can be renewed, and the rules that tie it to where it was issued. Each group has
-                                    its own Save, and each writes only its own fields.
-                                </div>
-                                {/* Refresh Token Lifetime */}
-                                <div className="flex items-center gap-2"><h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide">Refresh Token Lifetime</h4><AppliesTag fields={['tokens.refreshTokenDays']} /></div>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <ConfigNumber label="Refresh Token Lifetime (days, 1-30)" value={config.tokens.refreshTokenDays} path="tokens.refreshTokenDays" onChange={(v) => update('tokens', 'refreshTokenDays', v)} fallback={7}
-                                        hint="Days one refresh token stays usable when the session is not refreshed in the meantime. A stolen refresh token stays usable for the same period, subject to the bindings below and the session limits in Security Policy." />
-                                </div>
-                                <FieldHint>{refreshTokenRule(config.tokens.refreshTokenDays, securityPolicy?.maxSessionLifetimeHours)}</FieldHint>
-                                <SaveButton saving={saving === 'tokens'} onClick={() => saveSection('tokens', config.tokens, 'tokens')} label="Save Lifetime" />
-
-                                {/* JWT & Refresh Binding */}
-                                <div className="flex items-center gap-2 pt-2"><h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide">JWT &amp; Refresh Binding</h4><AppliesTag fields={['security.bindJwtToIp', 'security.bindRefreshTokenToIp', 'security.bindRefreshTokenToFingerprint', 'security.allowRefreshTokenMismatch']} /></div>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <div>
-                                        <label className="block text-xs text-ink-muted mb-1">JWT IP Binding<FieldBadges path="security.bindJwtToIp" /></label>
-                                        <select value={jwtIpBindingMode(config.security.bindJwtToIp)} onChange={(e) => update('security', 'bindJwtToIp', e.target.value)} className={inputClass}>
-                                            <option value="Off">Off (no IP binding)</option>
-                                            <option value="Exact">Exact (must match issue-time IP)</option>
-                                            <option value="Subnet24">Subnet /24 (tolerant of NAT)</option>
-                                        </select>
-                                        <FieldHint>Ties every access token to the address it was issued to. Exact logs users out whenever their IP changes (mobile, VPN reconnects); Subnet /24 tolerates movement within one IPv4 /24 or IPv6 /64.</FieldHint>
-                                    </div>
-                                    <ConfigToggle label="Bind Refresh Token to IP" checked={config.security.bindRefreshTokenToIp ?? true} path="security.bindRefreshTokenToIp" onChange={(v) => update('security', 'bindRefreshTokenToIp', v)}
-                                        hint="Audit only: a refresh from a different IP than the one the token was issued to is written to the audit log and still succeeds. Nothing is refused, so roaming and dual-stack clients keep working." />
-                                    <ConfigToggle label="Bind Refresh Token to Fingerprint" checked={config.security.bindRefreshTokenToFingerprint ?? true} path="security.bindRefreshTokenToFingerprint" onChange={(v) => update('security', 'bindRefreshTokenToFingerprint', v)}
-                                        hint="A refresh from a different browser or User-Agent than the issuing one is refused." />
-                                    <ConfigToggle label="Allow Refresh Token Mismatch (forensic)" checked={config.security.allowRefreshTokenMismatch ?? false} path="security.allowRefreshTokenMismatch" onChange={(v) => update('security', 'allowRefreshTokenMismatch', v)}
-                                        hintTone={config.security.allowRefreshTokenMismatch ? 'warn' : 'muted'}
-                                        hint="Fingerprint mismatches are written to the audit log but the refresh still succeeds. While on, the fingerprint binding above protects nothing; use it to observe before enforcing. The IP setting is audit only either way." />
-                                </div>
-                                <SaveButton saving={saving === 'securityBinding'} onClick={() => saveSecurityFields(['bindJwtToIp', 'bindRefreshTokenToIp', 'bindRefreshTokenToFingerprint', 'allowRefreshTokenMismatch'], 'securityBinding')} label="Save Binding Rules" />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Reverse Proxy — proxy mode (security) + trusted CIDRs (http), previously
-                        split across the Security and HTTP cards. */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.reverseProxy} title="Reverse Proxy" expanded={expanded === 'reverseProxy'} onToggle={() => toggle('reverseProxy')}
-                            description={config.security?.behindReverseProxy ? 'Behind proxy' : 'Direct'} tag="restart" />
-                        {expanded === 'reverseProxy' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
-                                    Settings for running behind a load balancer or reverse proxy. The proxy mode flag lives in the
-                                    <strong> security</strong> section and its Save writes only that flag. The trusted CIDRs live in the
-                                    <strong> http</strong> section, so that Save writes the whole HTTP section, including any unsaved edits
-                                    on the General → HTTP card.
-                                </div>
-                                <ConfigToggle label="Behind Reverse Proxy" checked={config.security.behindReverseProxy ?? false} path="security.behindReverseProxy" onChange={(v) => update('security', 'behindReverseProxy', v)}
-                                    hintTone={config.security.behindReverseProxy && !config.http.trustedProxyCidrs ? 'warn' : 'muted'}
-                                    hint={config.security.behindReverseProxy && !config.http.trustedProxyCidrs
-                                        ? 'On, but no trusted CIDRs are listed. This is refused on save and at startup, because every client would appear to come from the proxy. Save the proxy\'s CIDR below first.'
-                                        : 'Rate limiting and IP binding use the client address from X-Forwarded-For sent by a proxy in the ranges below. If on with no proxy in front, any client can forge its address.'} />
-                                <SaveButton saving={saving === 'securityProxy'} onClick={() => saveSecurityFields(['behindReverseProxy'], 'securityProxy')} label="Save Proxy Mode" />
-                                <ConfigInput label="Trusted Proxy CIDRs" value={config.http.trustedProxyCidrs} path="http.trustedProxyCidrs" onChange={(v) => update('http', 'trustedProxyCidrs', v)} placeholder="10.0.0.0/8, 172.16.0.0/12"
-                                    hint="Only proxies in these ranges may set forwarded headers. Empty means loopback only, and is refused while Behind Reverse Proxy is on. Each entry is address/prefix, e.g. 10.0.1.5/32. Name the actual proxy subnet, not RFC1918 wholesale." />
-                                <SaveButton saving={saving === 'http'} onClick={() => saveSection('http', config.http, 'http')} label="Save HTTP Section" blockedReason={httpBlocked} />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Key ceremonies: the instance's requirement, stored on the SecurityPolicy row and
-                        edited in its own card so it can be found and linked to. */}
-                    <div className={`${cardClass} scroll-mt-4`} id={KEY_CEREMONIES_ANCHOR}>
-                        <SectionHeader title="Key Ceremonies" expanded={expanded === 'keyCeremonies'} onToggle={() => toggle('keyCeremonies')}
-                            description={securityPolicy
-                                ? (securityPolicy.requireKeyCeremony === false ? 'Off for instance CAs' : 'Required for instance CAs')
-                                : 'Loading...'} tag="live" />
-                        {expanded === 'keyCeremonies' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                {securityPolicyLoading && <div className="text-sm text-ink-muted">Loading...</div>}
-                                {securityPolicyError && <InlineNotice notice={securityPolicyError} />}
-                                {securityPolicy && (
-                                    <>
-                                        <p className="text-xs text-ink-muted">
-                                            A key ceremony makes other administrators approve before a CA is created, revoked or deleted.
-                                            Whoever starts one can never approve it, so it needs at least one other administrator. This
-                                            switch covers the instance&apos;s own CAs (the system signing CA and SSH CAs). Each space has
-                                            its own switch, on its page under <Link to="/spaces" className="underline">Spaces</Link>.
-                                        </p>
-                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <ConfigToggle label="Require key ceremonies for instance CAs" checked={securityPolicy.requireKeyCeremony ?? true} onChange={(v) => updateSecurityPolicyField('requireKeyCeremony', v)}
-                                                hintTone={securityPolicy.requireKeyCeremony === false ? 'warn' : 'muted'}
-                                                hint="Creating, revoking or deleting an instance CA needs a key ceremony. Off lets an administrator do it directly." />
-                                            <ConfigNumber label="Approvals required (min 1)" value={securityPolicy.ceremonyRequiredApprovals} onChange={(v) => updateSecurityPolicyField('ceremonyRequiredApprovals', v)} fallback={2}
-                                                hint="Approvals from other people for a key ceremony on an instance CA. The initiator is never counted." />
-                                        </div>
-                                        {instanceCeremonyWarning && (
-                                            <div role="alert" className="bg-warn-soft border border-warn/40 rounded p-3 text-xs text-warn">
-                                                {instanceCeremonyWarning}{' '}
-                                                <Link to={USERS_PATH} className="underline font-medium">Add an administrator</Link>
-                                            </div>
-                                        )}
-                                        {!user?.isSuper && (
-                                            <p className="text-[11px] text-ink-muted">
-                                                Only a system super-administrator changes these directly. Saving a change opens a ceremony
-                                                that another system administrator approves.
-                                            </p>
-                                        )}
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Key Ceremony Policy" />
-                                    </>
-                                )}
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Security Policy (DB) — runtime-tunable session/MFA/OCSP/approval.
-                        Login lockout moved to the Login Protection card above. */}
-                    <div className={cardClass}>
-                        <SectionHeader title="Security Policy" expanded={expanded === 'securityPolicy'} onToggle={() => toggle('securityPolicy')}
-                            description={securityPolicy ? `Session, MFA & OCSP policy` : 'Loading...'} tag="live" />
-                        {expanded === 'securityPolicy' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                {securityPolicyLoading && <div className="text-sm text-ink-muted">Loading...</div>}
-                                {securityPolicyError && <InlineNotice notice={securityPolicyError} />}
-                                {securityPolicy && (
-                                    <>
-                                        <div className="bg-ok-soft border border-ok/40 rounded p-3 text-xs text-ok">
-                                            Stored in the DB-backed <code className="bg-sunken px-1 rounded">SecurityPolicy</code> table.
-                                            Changes take effect on the next request scope after save (step-up MFA required).
-                                        </div>
-                                        <div className="text-[11px] text-ink-muted">Login lockout moved to the <strong>Login Protection</strong> card above.</div>
-                                        <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide">Session</h4>
-                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <ConfigNumber label="Session Idle Timeout (min, 0 = none)" value={securityPolicy.sessionIdleTimeoutMinutes} onChange={(v) => updateSecurityPolicyField('sessionIdleTimeoutMinutes', v)}
-                                                hint="Minutes without any request before the session ends and the user must log in again. 0 means a session never ends from inactivity. NIST SP 800-63B allows at most 30 at AAL2 and 15 at AAL3." />
-                                            <ConfigNumber label="Max Concurrent Sessions (0 = unlimited)" value={securityPolicy.maxConcurrentSessions} onChange={(v) => updateSecurityPolicyField('maxConcurrentSessions', v)}
-                                                hint="Devices or browsers one user may be logged in from at once. Logging in beyond this ends the oldest session." />
-                                            <div>
-                                                <ConfigNumber label="Max Session Lifetime (hours, 0 = unlimited)" value={securityPolicy.maxSessionLifetimeHours} onChange={(v) => updateSecurityPolicyField('maxSessionLifetimeHours', v)}
-                                                    hint={`Hours from sign-in, however active the user is; after this a fresh sign-in is required. Now ${hoursPhrase(securityPolicy.maxSessionLifetimeHours)}. It wins over the refresh token lifetime: no refresh token and no access token is valid past it. Lowering it ends sessions already older than the new value at their next refresh. 0 removes the maximum.`} />
-                                                {sessionMaximumAdvice(securityPolicy.maxSessionLifetimeHours) && (
-                                                    <FieldHint>
-                                                        {sessionMaximumAdvice(securityPolicy.maxSessionLifetimeHours)}{' '}
-                                                        <button type="button" onClick={() => updateSecurityPolicyField('maxSessionLifetimeHours', RECOMMENDED_SESSION_HOURS)}
-                                                            className="underline font-semibold text-ink hover:text-accent-ink">
-                                                            Set to {RECOMMENDED_SESSION_HOURS} hours
-                                                        </button>
-                                                        {' '}(applies when you save this card).
-                                                    </FieldHint>
-                                                )}
-                                            </div>
-                                        </div>
-                                        <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide pt-2">Approval &amp; mTLS</h4>
-                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <ConfigToggle label="Allow System Super Self-Approval" checked={securityPolicy.allowSystemSuperSelfApproval ?? false} onChange={(v) => updateSecurityPolicyField('allowSystemSuperSelfApproval', v)}
-                                                disabled={!user?.isSuper}
-                                                hintTone={securityPolicy.allowSystemSuperSelfApproval ? 'warn' : 'muted'}
-                                                hint={`Members of system-super may approve certificate requests they submitted themselves, and that approval completes the request whatever its profile's count; it is recorded as self-approved. Keeps a single-administrator install working, and removes the two-person check for those accounts. Setup turns it on when you answer that you alone will administer the CA.${(securityPolicy.allowSystemSuperSelfApproval && (systemSuperCount ?? 0) > 1) ? ` There are now ${systemSuperCount} system super-administrators: consider turning this off so requests need someone else's approval.` : ''}${user?.isSuper ? '' : ' Only a system super-administrator can change this.'}`} />
-                                            <ConfigToggle label="Require mTLS OCSP Check" checked={securityPolicy.requireMtlsOcspCheck ?? false} onChange={(v) => updateSecurityPolicyField('requireMtlsOcspCheck', v)}
-                                                hint="Client certificates presented for mTLS login are checked for revocation against the issuing CA. Off means a revoked certificate still logs in until it expires." />
-                                        </div>
-                                        <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide pt-2">MFA / Step-Up</h4>
-                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <ConfigNumber label="Step-Up Token TTL (sec, 30-300)" value={securityPolicy.stepUpTokenTtlSeconds} onChange={(v) => updateSecurityPolicyField('stepUpTokenTtlSeconds', v)}
-                                                hint="How long a completed step-up MFA proof stays valid for the sensitive operation it was requested for. Values outside 30–300 are clamped on save." />
-                                            <ConfigNumber label="MFA Session TTL (sec, 60-900)" value={securityPolicy.mfaSessionTtlSeconds} onChange={(v) => updateSecurityPolicyField('mfaSessionTtlSeconds', v)}
-                                                hint="Time allowed between a correct password and completing the MFA step; after that the login starts over. Clamped to 60–900." />
-                                            <ConfigNumber label="WebAuthn Challenge TTL (sec, 30-600)" value={securityPolicy.webAuthnChallengeTtlSeconds} onChange={(v) => updateSecurityPolicyField('webAuthnChallengeTtlSeconds', v)}
-                                                hint="How long a security-key prompt stays answerable before it must be requested again. Clamped to 30–600." />
-                                            <ConfigToggle label="Require WebAuthn User Verification" checked={securityPolicy.requireWebAuthnUserVerification ?? true} onChange={(v) => updateSecurityPolicyField('requireWebAuthnUserVerification', v)}
-                                                hint="Security keys must verify the person (PIN or biometric), not just presence. Off lets anyone holding the key authenticate with a touch." />
-                                            <ConfigNumber label="Step-Up Failure Threshold" value={securityPolicy.stepUpFailureThreshold} onChange={(v) => updateSecurityPolicyField('stepUpFailureThreshold', v)}
-                                                hint="Failed step-up attempts by one user within the window before step-up is locked for that user." />
-                                            <ConfigNumber label="Step-Up Failure Window (sec)" value={securityPolicy.stepUpFailureWindowSeconds} onChange={(v) => updateSecurityPolicyField('stepUpFailureWindowSeconds', v)}
-                                                hint="Sliding window, in seconds, over which those failures are counted." />
-                                        </div>
-                                        <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide pt-2">OCSP Responder</h4>
-                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <ConfigToggle label="Allow CA Direct Signing" checked={securityPolicy.allowCaDirectSigning ?? false} onChange={(v) => updateSecurityPolicyField('allowCaDirectSigning', v)}
-                                                hint="A CA with no delegated OCSP responder certificate signs responses with its own key. Off means such a CA answers Unauthorized until a responder certificate is issued." />
-                                            <ConfigToggle label="Require NoCheck Extension" checked={securityPolicy.requireNoCheckExtension ?? false} onChange={(v) => updateSecurityPolicyField('requireNoCheckExtension', v)}
-                                                hint="Refuse to use a delegated responder certificate that lacks id-pkix-ocsp-nocheck. Without it clients try to check the responder's own status, which can loop. Off only logs a warning." />
-                                            <ConfigToggle label="Require Signed OCSP Requests" checked={securityPolicy.requireSignedRequests ?? false} onChange={(v) => updateSecurityPolicyField('requireSignedRequests', v)}
-                                                hintTone={securityPolicy.requireSignedRequests ? 'warn' : 'muted'}
-                                                hint="Unsigned requests are rejected with SigRequired. Browsers, OpenSSL and most TLS stacks do not sign OCSP requests, so this breaks ordinary revocation checking." />
-                                            <ConfigNumber label="Default Good Response TTL (min)" value={securityPolicy.defaultGoodResponseTtlMinutes} onChange={(v) => updateSecurityPolicyField('defaultGoodResponseTtlMinutes', v)}
-                                                hint={`For "good" answers. ${ocspTtlHint}`} />
-                                            <ConfigNumber label="Default Revoked Response TTL (min)" value={securityPolicy.defaultRevokedResponseTtlMinutes} onChange={(v) => updateSecurityPolicyField('defaultRevokedResponseTtlMinutes', v)}
-                                                hint={`For "revoked" answers. ${ocspTtlHint}`} />
-                                            <ConfigNumber label="Max Single-Requests per OCSPRequest" value={securityPolicy.maxSingleRequestsPerRequest} onChange={(v) => updateSecurityPolicyField('maxSingleRequestsPerRequest', v)}
-                                                hint="Certificates one OCSP request may ask about at once; larger requests are rejected. Limits the work a single request can demand." />
-                                        </div>
-                                        <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide pt-2">Controlled-User Ceremonies</h4>
-                                        <p className="text-[11px] text-ink-muted">
-                                            <strong>User quorum</strong> = approvals required to promote / demote / delete a controlled user (admin / operator / CA-admin)
-                                            when initiated by a non-super. Distinct from the <strong>key quorum</strong> (CA-ceremony approvals, set per space in Spaces and for the instance in the Key Ceremonies card above).
-                                            The initiator is always excluded, so the effective minimum is 1 other approver.
-                                        </p>
-                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <ConfigNumber label="User Quorum (min 1)" value={securityPolicy.userQuorum} onChange={(v) => updateSecurityPolicyField('userQuorum', v)} fallback={1} disabled={!user?.isSuper}
-                                                hint="Approvals from other people. The initiator is always excluded, so the effective minimum is 1 other approver. Spaces and CAs may set a lower figure, never a higher one." />
-                                        </div>
-                                        <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide pt-2">Instance CA Policy</h4>
-                                        <p className="text-[11px] text-ink-muted">
-                                            Governs the instance's own CAs only (no space: the system signing CA, SSH CAs). Each space keeps its own
-                                            policy, set in Spaces; the two are independent and nothing merges. System administrators only. The key
-                                            ceremony requirement and its approvals are in the <strong>Key Ceremonies</strong> card above.
-                                        </p>
-                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <ConfigNumber label="Max Cert Validity (days, 0 = unlimited)" value={securityPolicy.maxValidityDays} onChange={(v) => updateSecurityPolicyField('maxValidityDays', v)}
-                                                hint="Longest validity a leaf issued by an instance CA may carry." />
-                                            <ConfigSelect label="Over the ceiling" value={securityPolicy.validityCeilingBehavior || 'Shorten'} options={['Shorten', 'Refuse']} onChange={(v) => updateSecurityPolicyField('validityCeilingBehavior', v)}
-                                                hint="Refuse applies to admin issuance only; enrollment protocols and automatic renewals always shorten." />
-                                        </div>
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Security Policy" />
-                                    </>
-                                )}
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Login Banner — stored on the SecurityPolicy row, edited in its own card */}
-                    <div className={cardClass}>
-                        <SectionHeader title="Login Banner" expanded={expanded === 'loginBanner'} onToggle={() => toggle('loginBanner')}
-                            description={securityPolicy?.loginBanner ? 'Configured' : 'Not configured'} tag="live" />
-                        {expanded === 'loginBanner' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                {securityPolicyLoading && <div className="text-sm text-ink-muted">Loading...</div>}
-                                {securityPolicyError && <InlineNotice notice={securityPolicyError} />}
-                                {securityPolicy && (
-                                    <>
-                                        <div className="bg-warn-soft border border-warn/40 rounded p-3 text-xs text-warn">
-                                            Users must acknowledge this banner before reaching the login page. Stored on the
-                                            <code className="bg-sunken px-1 rounded mx-1">SecurityPolicy</code>row; step-up MFA required to save.
-                                            Leave empty to skip the banner step entirely. This Save writes the whole Security Policy row,
-                                            including any unsaved edits in the Security Policy card above.
-                                        </div>
-                                        <ConfigInput
-                                            label="Banner Title"
-                                            value={securityPolicy.loginBannerTitle}
-                                            onChange={(v) => updateSecurityPolicyField('loginBannerTitle', v)}
-                                            placeholder="System Use Notification"
-                                        />
-                                        <ConfigTextarea
-                                            label="Banner Body"
-                                            value={securityPolicy.loginBanner}
-                                            onChange={(v) => updateSecurityPolicyField('loginBanner', v)}
-                                            placeholder={"You are accessing a restricted system...\n\nLine breaks are preserved."}
-                                            rows={8}
-                                            hint="Newlines render verbatim on the acknowledgment page. Leave title blank to use the default 'System Use Notification' heading."
-                                        />
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Login Banner" />
-                                    </>
-                                )}
                             </div>
                         )}
                     </div>
@@ -1341,134 +849,36 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         )}
                     </div>
 
-                    {/* JWT (read-only) */}
+                    {/* Login Banner — stored on the SecurityPolicy row, edited in its own card */}
                     <div className={cardClass}>
-                        <SectionHeader title="JWT" expanded={expanded === 'jwt'} onToggle={() => toggle('jwt')}
-                            description={`Expiry: ${config.jwt?.expirationMinutes || 15}m`} tag="restart" />
-                        {expanded === 'jwt' && (
-                            <div className="p-4 border-t border-line space-y-2">
-                                <DetailField label="Expiration (minutes)" value={String(config.jwt.expirationMinutes)} />
-                                <DetailField label="Issuer" value={config.jwt.issuer} />
-                                <DetailField label="Audience" value={config.jwt.audience} />
-                                <DetailField label="Secret" value={jwtSecretLine} />
-                                <div className="text-xs text-ink-muted mt-2">Expiration, issuer and audience are changed on the host with the <code className="mono">--settings</code> command, and a change takes effect when the node next starts. The secret is never shown.</div>
-                                {jwtSecretState === 'waiting' && (
-                                    <div className="bg-warn-soft border border-warn/40 rounded p-3 text-xs text-warn">
-                                        A new secret is stored and waits for a restart. This node signs and accepts sessions with the previous
-                                        one until it restarts (Restart Server, on the General tab).
-                                    </div>
-                                )}
-                                {rotateJwtError && (
-                                    <div className="px-4 py-2 bg-crit-soft border border-crit/40 rounded text-crit text-sm">{rotateJwtError}</div>
-                                )}
-                                <div className="flex items-center gap-3 pt-2 flex-wrap">
-                                    <button type="button" onClick={() => setConfirmRotateJwt(true)} disabled={rotatingJwt || !!jwtRotateBlocked} className={actionButton}>
-                                        {rotatingJwt ? 'Rotating...' : 'Rotate secret'}
-                                    </button>
-                                    <span className="text-xs text-ink-muted">
-                                        {jwtRotateBlocked || 'Generates a new secret and stores it wrapped by the signer. Each node uses it from its next start.'}
-                                    </span>
-                                </div>
-                                <ConfirmModal
-                                    isOpen={confirmRotateJwt}
-                                    title="Rotate JWT secret"
-                                    message="Generate a new JWT secret? It is stored now and used from each node's next start. From then on, access tokens signed with the old secret are refused, so everyone signed in has to sign in again. Until every node has restarted, a node on the old secret and one on the new do not accept each other's sessions. This cannot be undone."
-                                    confirmLabel="Rotate"
-                                    tone="warn"
-                                    loading={rotatingJwt}
-                                    onConfirm={rotateJwtSecret}
-                                    onCancel={() => setConfirmRotateJwt(false)}
-                                />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* mTLS */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.mtls} title="mTLS" expanded={expanded === 'mtls'} onToggle={() => toggle('mtls')}
-                            description={config.mtls?.enabled ? (config.mtls.authSubdomain || 'AuthSubdomain not set') : 'Disabled'} tag="restart" />
-                        {expanded === 'mtls' && (
+                        <SectionHeader title="Login Banner" expanded={expanded === 'loginBanner'} onToggle={() => toggle('loginBanner')}
+                            description={securityPolicy?.loginBanner ? 'Configured' : 'Not configured'} tag="live" />
+                        {expanded === 'loginBanner' && (
                             <div className="p-4 border-t border-line space-y-4">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <ConfigToggle label="Enabled" checked={config.mtls?.enabled ?? false} path="mtls.enabled" onChange={(v) => update('mtls', 'enabled', v)}
-                                        hint="Offers certificate-based login: connections to the auth subdomain are asked for a client certificate; every other hostname gets a normal handshake." />
-                                    <ConfigInput label="Auth Subdomain" value={config.mtls?.authSubdomain} path="mtls.authSubdomain" onChange={(v) => update('mtls', 'authSubdomain', v)} placeholder="mtls.ca.example.com"
-                                        hint="Hostname whose TLS handshake requests a client certificate. Needs DNS pointing here and the Web TLS certificate's SANs must include it, or clients fail before login." />
-                                    <ConfigChips label="Required Paths" value={listFromValue(config.mtls?.requiredPaths)} path="mtls.requiredPaths" onChange={(v) => update('mtls', 'requiredPaths', v)}
-                                        validate={validatePathPrefix} mono placeholder="/api/v1/admin"
-                                        hint="Path prefixes that refuse any request not carrying a valid client certificate, regardless of hostname." />
-                                    <div className="md:col-span-2">
-                                        <ConfigChips label="Trusted CA Cert Paths" value={listFromValue(config.mtls?.trustedCaCertPaths)} path="mtls.trustedCaCertPaths" onChange={(v) => update('mtls', 'trustedCaCertPaths', v)}
-                                            validate={validateAbsoluteFilePath} mono placeholder="/etc/modularca/client-ca.pem"
-                                            hint="Absolute paths of PEM files on the server, for the CAs whose certificates count as a login. A certificate from any other issuer is rejected at the handshake. Each file is checked when you save." />
-                                    </div>
-                                </div>
-                                <SaveButton saving={saving === 'mtls'} onClick={() => saveSection('mtls', config.mtls, 'mtls')} blockedReason={mtlsBlocked} />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* IP Whitelist */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.ipwhitelist} title="IP Whitelist" expanded={expanded === 'ipwhitelist'} onToggle={() => toggle('ipwhitelist')}
-                            description={config.ipWhitelist?.enabled ? 'Enabled — managed at /admin/whitelists' : 'Disabled (master kill switch)'} tag="live" />
-                        {expanded === 'ipwhitelist' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
-                                    CIDR allow-list rules now live in the centralized <code className="mono">Whitelists</code> table and
-                                    are managed at <Link to="/whitelists" className="underline hover:text-accent-hover">/admin/whitelists</Link>.
-                                    This card only exposes the master kill switch and the path-based exempt list — both of which stay in
-                                    <code className="mono"> config.yaml</code>.
-                                </div>
-                                <ConfigToggle label="Enabled (master kill switch)" checked={config.ipWhitelist?.enabled ?? true} path="ipWhitelist.enabled" onChange={(v) => update('ipWhitelist', 'enabled', v)}
-                                    hintTone={config.ipWhitelist?.enabled === false ? 'warn' : 'muted'}
-                                    hint={config.ipWhitelist?.enabled === false
-                                        ? 'Off: every rule on the Whitelists page is ignored and all addresses reach every endpoint.'
-                                        : 'On: each request is matched against the Whitelists rules. Turning this off bypasses all of them at once.'} />
-                                <ConfigChips label="Exempt Paths" value={listFromValue(config.ipWhitelist?.exemptPaths)}
-                                    path="ipWhitelist.exemptPaths" onChange={(v) => update('ipWhitelist', 'exemptPaths', v)}
-                                    validate={validatePathPrefix} mono placeholder="/api/v1/public/ca"
-                                    hint="Path prefixes that always pass, whatever the rules say. A prefix covers every path that starts with it, and undoes any tightening of those paths on the Whitelists page." />
-                                <div className="text-xs text-ink-muted">
-                                    When the master switch is off, <code className="mono">IpWhitelistMiddleware</code> short-circuits to pass-through
-                                    and no rule lookup happens. When on, the middleware consults the <code className="mono">Whitelists</code> table
-                                    per request via the cached <code className="mono">IWhitelistService</code>. Exempt paths always pass through
-                                    regardless of the master switch — they're the path-based exclusions that bypass rule evaluation entirely.
-                                </div>
-                                <SaveButton saving={saving === 'ipwhitelist'} onClick={() => saveSection('ip-whitelist', config.ipWhitelist, 'ipwhitelist')} blockedReason={ipWhitelistBlocked} />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Rate Limiting (DB) — per-protocol policy rows */}
-                    <div className={cardClass}>
-                        <SectionHeader title="Rate Limiting" expanded={expanded === 'rateLimiting'} onToggle={() => toggle('rateLimiting')}
-                            description={rateLimits.length ? `${rateLimits.length} protocol rows` : 'Defaults (no overrides)'} tag="live" />
-                        {expanded === 'rateLimiting' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <div className="bg-ok-soft border border-ok/40 rounded p-3 text-xs text-ok">
-                                    Per-protocol, per-IP limits stored in the DB-backed
-                                    <code className="bg-sunken px-1 mx-1 rounded">ProtocolRateLimits</code> table.
-                                    Protocols without a row fall back to middleware defaults. Step-up MFA required on save.
-                                    Each row means: one client IP may make at most <em>Max Requests</em> to that protocol within
-                                    <em> Window Min</em> minutes; further requests get 429 until the window passes.
-                                </div>
-                                {rateLimitsLoading && <div className="text-sm text-ink-muted">Loading...</div>}
-                                {rateLimitsError && <InlineNotice notice={rateLimitsError} />}
-                                {rateLimits.length > 0 && (
+                                {securityPolicyLoading && <div className="text-sm text-ink-muted">Loading...</div>}
+                                {securityPolicyError && <InlineNotice notice={securityPolicyError} />}
+                                {securityPolicy && (
                                     <>
-                                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-                                            {rateLimits.map((row) => (
-                                                <div key={row.protocol} className="space-y-2">
-                                                    <h4 className="text-xs font-semibold text-ink uppercase tracking-wide">{row.protocol}</h4>
-                                                    <ConfigNumber label="Max Requests" value={row.maxRequests}
-                                                        onChange={(v) => updateRateLimitField(row.protocol, 'maxRequests', v)} fallback={100} />
-                                                    <ConfigNumber label="Window Min" value={row.windowMinutes}
-                                                        onChange={(v) => updateRateLimitField(row.protocol, 'windowMinutes', v)} fallback={1} />
-                                                </div>
-                                            ))}
+                                        <div className="bg-warn-soft border border-warn/40 rounded p-3 text-xs text-warn">
+                                            Users must acknowledge this banner before reaching the login page. Stored on the
+                                            <code className="bg-sunken px-1 rounded mx-1">SecurityPolicy</code>row; step-up MFA required to save.
+                                            Leave empty to skip the banner step entirely. {wholeRowNote}
                                         </div>
-                                        <SaveButton saving={rateLimitsSaving} onClick={handleSaveRateLimits} label="Save Rate Limits" />
+                                        <ConfigInput
+                                            label="Banner Title"
+                                            value={securityPolicy.loginBannerTitle}
+                                            onChange={(v) => updateSecurityPolicyField('loginBannerTitle', v)}
+                                            placeholder="System Use Notification"
+                                        />
+                                        <ConfigTextarea
+                                            label="Banner Body"
+                                            value={securityPolicy.loginBanner}
+                                            onChange={(v) => updateSecurityPolicyField('loginBanner', v)}
+                                            placeholder={"You are accessing a restricted system...\n\nLine breaks are preserved."}
+                                            rows={8}
+                                            hint="Newlines render verbatim on the acknowledgment page. Leave title blank to use the default 'System Use Notification' heading."
+                                        />
+                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Login Banner" />
                                     </>
                                 )}
                             </div>
@@ -1530,28 +940,297 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         )}
                     </div>
 
-                    {/* CA lifecycle notices: when a CA's certificate and key raise a notice. They change nothing a CA does. */}
+                    {/* mTLS */}
                     <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.caLifecycle} title="CA Lifecycle Notices" expanded={expanded === 'caLifecycle'} onToggle={() => toggle('caLifecycle')}
-                            description={caLifecycleSummary(config.caLifecycle)} tag="live" />
-                        {expanded === 'caLifecycle' && (
+                        <SectionHeader fields={CARD_FIELDS.mtls} title="mTLS" expanded={expanded === 'mtls'} onToggle={() => toggle('mtls')}
+                            description={config.mtls?.enabled ? (config.mtls.authSubdomain || 'AuthSubdomain not set') : 'Disabled'} tag="restart" />
+                        {expanded === 'mtls' && (
                             <div className="p-4 border-t border-line space-y-4">
-                                <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
-                                    These settings decide when a notice about a CA appears on its page, on System Health and, once pressing, on the dashboard.
-                                    They change nothing a CA does: no CA stops issuing and no node becomes not ready because of a notice.
-                                </div>
+                                <InlineNotice severity="info" notice="mTLS never counts as step-up, and a client certificate alone does not sign anyone in: the account still completes its usual sign-in." />
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <ConfigNumber label="Root CA Expiry Notice (days)" value={config.caLifecycle?.rootExpiryNoticeDays} path="caLifecycle.rootExpiryNoticeDays" onChange={(v) => update('caLifecycle', 'rootExpiryNoticeDays', v)} fallback={0}
-                                        hint="A root CA certificate raises a notice this many days before it expires. The default is 730 (two years): a renewed root certificate has to reach everyone who trusts the old one. 0 gives no early notice; the certificate's own expiry warning still appears." />
-                                    <ConfigNumber label="Intermediate CA Expiry Notice (days)" value={config.caLifecycle?.intermediateExpiryNoticeDays} path="caLifecycle.intermediateExpiryNoticeDays" onChange={(v) => update('caLifecycle', 'intermediateExpiryNoticeDays', v)} fallback={0}
-                                        hint="The same for a CA certificate that another CA issued. The default is 365. 0 gives no early notice." />
-                                    <ConfigNumber label="CA Key Usage Period (days, 0 = off)" value={config.caLifecycle?.keyUsagePeriodDays} path="caLifecycle.keyUsagePeriodDays" onChange={(v) => update('caLifecycle', 'keyUsagePeriodDays', v)} fallback={0}
-                                        hint="A CA whose key has been signing longer than this raises a notice. Off by default: NIST SP 800-57 Part 1 suggests a usage period for a signing key and leaves the number to your organization's policy, so write that policy's number here (for example 3650 for ten years). The key keeps working either way." />
+                                    <ConfigToggle label="Enabled" checked={config.mtls?.enabled ?? false} path="mtls.enabled" onChange={(v) => update('mtls', 'enabled', v)}
+                                        hint="Offers certificate-based login: connections to the auth subdomain are asked for a client certificate; every other hostname gets a normal handshake." />
+                                    <ConfigInput label="Auth Subdomain" value={config.mtls?.authSubdomain} path="mtls.authSubdomain" onChange={(v) => update('mtls', 'authSubdomain', v)} placeholder="mtls.ca.example.com"
+                                        hint="Hostname whose TLS handshake requests a client certificate. Needs DNS pointing here and the Web TLS certificate's SANs must include it, or clients fail before login." />
+                                    <ConfigChips label="Required Paths" value={listFromValue(config.mtls?.requiredPaths)} path="mtls.requiredPaths" onChange={(v) => update('mtls', 'requiredPaths', v)}
+                                        validate={validatePathPrefix} mono placeholder="/api/v1/admin"
+                                        hint="Path prefixes that refuse any request not carrying a valid client certificate, regardless of hostname." />
+                                    <div className="md:col-span-2">
+                                        <ConfigChips label="Trusted CA Cert Paths" value={listFromValue(config.mtls?.trustedCaCertPaths)} path="mtls.trustedCaCertPaths" onChange={(v) => update('mtls', 'trustedCaCertPaths', v)}
+                                            validate={validateAbsoluteFilePath} mono placeholder="/etc/modularca/client-ca.pem"
+                                            hint="Absolute paths of PEM files on the server, for the CAs whose certificates count as a login. A certificate from any other issuer is rejected at the handshake. Each file is checked when you save." />
+                                    </div>
                                 </div>
-                                <SaveButton saving={saving === 'caLifecycle'} onClick={() => saveSection('ca-lifecycle', caLifecycleBody(config.caLifecycle), 'caLifecycle')} blockedReason={caLifecycleProblem(config.caLifecycle)} />
+                                <SaveButton saving={saving === 'mtls'} onClick={() => saveSection('mtls', config.mtls, 'mtls')} label="Save mTLS" blockedReason={mtlsBlocked} />
+
+                                {/* Revocation check — on the security policy row, with its own Save */}
+                                <div className="flex items-center gap-2 pt-2"><h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide">Revocation Check</h4><LiveTag /></div>
+                                {securityPolicyError && <InlineNotice notice={securityPolicyError} />}
+                                {securityPolicy && (
+                                    <>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            <ConfigToggle label="Require mTLS OCSP Check" checked={securityPolicy.requireMtlsOcspCheck ?? false} onChange={(v) => updateSecurityPolicyField('requireMtlsOcspCheck', v)}
+                                                hint="Client certificates presented for mTLS login are checked for revocation against the issuing CA. Off means a revoked certificate still logs in until it expires." />
+                                        </div>
+                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Revocation Check" />
+                                        <FieldHint>{wholeRowNote}</FieldHint>
+                                    </>
+                                )}
                             </div>
                         )}
                     </div>
+
+                    <GroupHeading title="Sessions & step-up" />
+
+                    {/* Sessions: how long a sign-in lasts. Session limits (security policy), refresh token lifetime
+                        (tokens) and JWT/refresh binding (security middleware), each group with its own Save. */}
+                    <div className={cardClass}>
+                        <SectionHeader fields={CARD_FIELDS.tokenBinding} title="Sessions" expanded={expanded === 'tokenBinding'} onToggle={() => toggle('tokenBinding')}
+                            description={`Session maximum ${securityPolicy ? hoursPhrase(securityPolicy.maxSessionLifetimeHours) : '...'}, refresh ${config.tokens?.refreshTokenDays || 7}d, access token ${config.jwt?.expirationMinutes || 15}m — JWT IP binding: ${jwtIpBindingMode(config.security?.bindJwtToIp)}`} />
+                        {expanded === 'tokenBinding' && (
+                            <div className="p-4 border-t border-line space-y-4">
+                                <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
+                                    How long a sign-in lasts, and the rules that tie it to where it was issued. Each group has its own Save.
+                                    Session Limits writes every security-policy field on this tab; the other two write only their own fields.
+                                </div>
+                                {/* Session limits — the security policy row */}
+                                <div className="flex items-center gap-2"><h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide">Session Limits</h4><LiveTag /></div>
+                                {securityPolicyLoading && <div className="text-sm text-ink-muted">Loading...</div>}
+                                {securityPolicyError && <InlineNotice notice={securityPolicyError} />}
+                                {securityPolicy && (
+                                    <>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            <ConfigNumber label="Session Idle Timeout (min, 0 = none)" value={securityPolicy.sessionIdleTimeoutMinutes} onChange={(v) => updateSecurityPolicyField('sessionIdleTimeoutMinutes', v)}
+                                                hint="Minutes without any request before the session ends and the user must log in again. 0 means a session never ends from inactivity. NIST SP 800-63B allows at most 30 at AAL2 and 15 at AAL3." />
+                                            <ConfigNumber label="Max Concurrent Sessions (0 = unlimited)" value={securityPolicy.maxConcurrentSessions} onChange={(v) => updateSecurityPolicyField('maxConcurrentSessions', v)}
+                                                hint="Devices or browsers one user may be logged in from at once. Logging in beyond this ends the oldest session." />
+                                            <div>
+                                                <ConfigNumber label="Max Session Lifetime (hours, 0 = unlimited)" value={securityPolicy.maxSessionLifetimeHours} onChange={(v) => updateSecurityPolicyField('maxSessionLifetimeHours', v)}
+                                                    hint={`Hours from sign-in, however active the user is; after this a fresh sign-in is required. Now ${hoursPhrase(securityPolicy.maxSessionLifetimeHours)}. It wins over the refresh token lifetime: no refresh token and no access token is valid past it. Lowering it ends sessions already older than the new value at their next refresh. 0 removes the maximum.`} />
+                                                {sessionMaximumAdvice(securityPolicy.maxSessionLifetimeHours) && (
+                                                    <FieldHint>
+                                                        {sessionMaximumAdvice(securityPolicy.maxSessionLifetimeHours)}{' '}
+                                                        <button type="button" onClick={() => updateSecurityPolicyField('maxSessionLifetimeHours', RECOMMENDED_SESSION_HOURS)}
+                                                            className="underline font-semibold text-ink hover:text-accent-ink">
+                                                            Set to {RECOMMENDED_SESSION_HOURS} hours
+                                                        </button>
+                                                        {' '}(applies when you save this group).
+                                                    </FieldHint>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Session Limits" />
+                                    </>
+                                )}
+
+                                {/* Refresh Token Lifetime */}
+                                <div className="flex items-center gap-2 pt-2"><h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide">Refresh Token Lifetime</h4><AppliesTag fields={['tokens.refreshTokenDays']} /></div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <ConfigNumber label="Refresh Token Lifetime (days, 1-30)" value={config.tokens.refreshTokenDays} path="tokens.refreshTokenDays" onChange={(v) => update('tokens', 'refreshTokenDays', v)} fallback={7}
+                                        hint="Days one refresh token stays usable when the session is not refreshed in the meantime. A stolen refresh token stays usable for the same period, subject to the bindings below and the session limits above." />
+                                </div>
+                                <FieldHint>{refreshTokenRule(config.tokens.refreshTokenDays, securityPolicy?.maxSessionLifetimeHours)}</FieldHint>
+                                <SaveButton saving={saving === 'tokens'} onClick={() => saveSection('tokens', config.tokens, 'tokens')} label="Save Lifetime" />
+
+                                {/* JWT & Refresh Binding */}
+                                <div className="flex items-center gap-2 pt-2"><h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide">JWT &amp; Refresh Binding</h4><AppliesTag fields={['security.bindJwtToIp', 'security.bindRefreshTokenToIp', 'security.bindRefreshTokenToFingerprint', 'security.allowRefreshTokenMismatch']} /></div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-xs text-ink-muted mb-1">JWT IP Binding<FieldBadges path="security.bindJwtToIp" /></label>
+                                        <select value={jwtIpBindingMode(config.security.bindJwtToIp)} onChange={(e) => update('security', 'bindJwtToIp', e.target.value)} className={inputClass}>
+                                            <option value="Off">Off (no IP binding)</option>
+                                            <option value="Exact">Exact (must match issue-time IP)</option>
+                                            <option value="Subnet24">Subnet /24 (tolerant of NAT)</option>
+                                        </select>
+                                        <FieldHint>Ties every access token to the address it was issued to. Exact logs users out whenever their IP changes (mobile, VPN reconnects); Subnet /24 tolerates movement within one IPv4 /24 or IPv6 /64.</FieldHint>
+                                    </div>
+                                    <ConfigToggle label="Bind Refresh Token to IP" checked={config.security.bindRefreshTokenToIp ?? true} path="security.bindRefreshTokenToIp" onChange={(v) => update('security', 'bindRefreshTokenToIp', v)}
+                                        hint="Audit only: a refresh from a different IP than the one the token was issued to is written to the audit log and still succeeds. Nothing is refused, so roaming and dual-stack clients keep working." />
+                                    <ConfigToggle label="Bind Refresh Token to Fingerprint" checked={config.security.bindRefreshTokenToFingerprint ?? true} path="security.bindRefreshTokenToFingerprint" onChange={(v) => update('security', 'bindRefreshTokenToFingerprint', v)}
+                                        hint="A refresh from a different browser or User-Agent than the issuing one is refused." />
+                                    <ConfigToggle label="Allow Refresh Token Mismatch (forensic)" checked={config.security.allowRefreshTokenMismatch ?? false} path="security.allowRefreshTokenMismatch" onChange={(v) => update('security', 'allowRefreshTokenMismatch', v)}
+                                        hintTone={config.security.allowRefreshTokenMismatch ? 'warn' : 'muted'}
+                                        hint="Fingerprint mismatches are written to the audit log but the refresh still succeeds. While on, the fingerprint binding above protects nothing; use it to observe before enforcing. The IP setting is audit only either way." />
+                                </div>
+                                <SaveButton saving={saving === 'securityBinding'} onClick={() => saveSecurityFields(['bindJwtToIp', 'bindRefreshTokenToIp', 'bindRefreshTokenToFingerprint', 'allowRefreshTokenMismatch'], 'securityBinding')} label="Save Binding Rules" />
+                                <p className="text-[11px] text-ink-muted pt-2">
+                                    Access tokens (JWT) expire after {config.jwt?.expirationMinutes || 15} minutes and are renewed with the refresh token. That
+                                    expiry is set on the host; see the JWT card below.
+                                </p>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* JWT (read-only) */}
+                    <div className={cardClass}>
+                        <SectionHeader title="JWT" expanded={expanded === 'jwt'} onToggle={() => toggle('jwt')}
+                            description={`Expiry: ${config.jwt?.expirationMinutes || 15}m`} tag="restart" />
+                        {expanded === 'jwt' && (
+                            <div className="p-4 border-t border-line space-y-2">
+                                <DetailField label="Expiration (minutes)" value={String(config.jwt.expirationMinutes)} />
+                                <DetailField label="Issuer" value={config.jwt.issuer} />
+                                <DetailField label="Audience" value={config.jwt.audience} />
+                                <DetailField label="Secret" value={jwtSecretLine} />
+                                <div className="text-xs text-ink-muted mt-2">Expiration, issuer and audience are changed on the host with the <code className="mono">--settings</code> command, and a change takes effect when the node next starts. The secret is never shown.</div>
+                                {jwtSecretState === 'waiting' && (
+                                    <div className="bg-warn-soft border border-warn/40 rounded p-3 text-xs text-warn">
+                                        A new secret is stored and waits for a restart. This node signs and accepts sessions with the previous
+                                        one until it restarts (Restart Server, on the General tab).
+                                    </div>
+                                )}
+                                {rotateJwtError && (
+                                    <div className="px-4 py-2 bg-crit-soft border border-crit/40 rounded text-crit text-sm">{rotateJwtError}</div>
+                                )}
+                                <div className="flex items-center gap-3 pt-2 flex-wrap">
+                                    <button type="button" onClick={() => setConfirmRotateJwt(true)} disabled={rotatingJwt || !!jwtRotateBlocked} className={actionButton}>
+                                        {rotatingJwt ? 'Rotating...' : 'Rotate secret'}
+                                    </button>
+                                    <span className="text-xs text-ink-muted">
+                                        {jwtRotateBlocked || 'Generates a new secret and stores it wrapped by the signer. Each node uses it from its next start.'}
+                                    </span>
+                                </div>
+                                <ConfirmModal
+                                    isOpen={confirmRotateJwt}
+                                    title="Rotate JWT secret"
+                                    message="Generate a new JWT secret? It is stored now and used from each node's next start. From then on, access tokens signed with the old secret are refused, so everyone signed in has to sign in again. Until every node has restarted, a node on the old secret and one on the new do not accept each other's sessions. This cannot be undone."
+                                    confirmLabel="Rotate"
+                                    tone="warn"
+                                    loading={rotatingJwt}
+                                    onConfirm={rotateJwtSecret}
+                                    onCancel={() => setConfirmRotateJwt(false)}
+                                />
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Step-up and MFA — timings on the security policy row */}
+                    <div className={cardClass}>
+                        <SectionHeader title="Step-up and MFA" expanded={expanded === 'stepUp'} onToggle={() => toggle('stepUp')}
+                            description={securityPolicy ? `Step-up proof ${securityPolicy.stepUpTokenTtlSeconds}s, MFA step ${securityPolicy.mfaSessionTtlSeconds}s` : 'Loading...'} tag="live" />
+                        {expanded === 'stepUp' && (
+                            <div className="p-4 border-t border-line space-y-4">
+                                {securityPolicyLoading && <div className="text-sm text-ink-muted">Loading...</div>}
+                                {securityPolicyError && <InlineNotice notice={securityPolicyError} />}
+                                {securityPolicy && (
+                                    <>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            <ConfigNumber label="Step-Up Token TTL (sec, 30-300)" value={securityPolicy.stepUpTokenTtlSeconds} onChange={(v) => updateSecurityPolicyField('stepUpTokenTtlSeconds', v)}
+                                                hint="How long a completed step-up MFA proof stays valid for the sensitive operation it was requested for. Values outside 30–300 are clamped on save." />
+                                            <ConfigNumber label="MFA Session TTL (sec, 60-900)" value={securityPolicy.mfaSessionTtlSeconds} onChange={(v) => updateSecurityPolicyField('mfaSessionTtlSeconds', v)}
+                                                hint="Time allowed between a correct password and completing the MFA step; after that the login starts over. Clamped to 60–900." />
+                                            <ConfigNumber label="WebAuthn Challenge TTL (sec, 30-600)" value={securityPolicy.webAuthnChallengeTtlSeconds} onChange={(v) => updateSecurityPolicyField('webAuthnChallengeTtlSeconds', v)}
+                                                hint="How long a security-key prompt stays answerable before it must be requested again. Clamped to 30–600." />
+                                            <ConfigToggle label="Require WebAuthn User Verification" checked={securityPolicy.requireWebAuthnUserVerification ?? true} onChange={(v) => updateSecurityPolicyField('requireWebAuthnUserVerification', v)}
+                                                hint="Security keys must verify the person (PIN or biometric), not just presence. Off lets anyone holding the key authenticate with a touch." />
+                                            <ConfigNumber label="Step-Up Failure Threshold" value={securityPolicy.stepUpFailureThreshold} onChange={(v) => updateSecurityPolicyField('stepUpFailureThreshold', v)}
+                                                hint="Failed step-up attempts by one user within the window before step-up is locked for that user." />
+                                            <ConfigNumber label="Step-Up Failure Window (sec)" value={securityPolicy.stepUpFailureWindowSeconds} onChange={(v) => updateSecurityPolicyField('stepUpFailureWindowSeconds', v)}
+                                                hint="Sliding window, in seconds, over which those failures are counted." />
+                                        </div>
+                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Step-up and MFA" />
+                                        <FieldHint>{wholeRowNote}</FieldHint>
+                                    </>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    <GroupHeading title="Network access" />
+
+                    {/* Reverse Proxy — proxy mode (security) + trusted CIDRs (http), previously
+                        split across the Security and HTTP cards. */}
+                    <div className={cardClass}>
+                        <SectionHeader fields={CARD_FIELDS.reverseProxy} title="Reverse Proxy" expanded={expanded === 'reverseProxy'} onToggle={() => toggle('reverseProxy')}
+                            description={config.security?.behindReverseProxy ? 'Behind proxy' : 'Direct'} tag="restart" />
+                        {expanded === 'reverseProxy' && (
+                            <div className="p-4 border-t border-line space-y-4">
+                                <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
+                                    Settings for running behind a load balancer or reverse proxy. The proxy mode flag lives in the
+                                    <strong> security</strong> section and its Save writes only that flag. The trusted CIDRs live in the
+                                    <strong> http</strong> section, so that Save writes the whole HTTP section, including any unsaved edits
+                                    on the General → HTTP card.
+                                </div>
+                                <ConfigToggle label="Behind Reverse Proxy" checked={config.security.behindReverseProxy ?? false} path="security.behindReverseProxy" onChange={(v) => update('security', 'behindReverseProxy', v)}
+                                    hintTone={config.security.behindReverseProxy && !config.http.trustedProxyCidrs ? 'warn' : 'muted'}
+                                    hint={config.security.behindReverseProxy && !config.http.trustedProxyCidrs
+                                        ? 'On, but no trusted CIDRs are listed. This is refused on save and at startup, because every client would appear to come from the proxy. Save the proxy\'s CIDR below first.'
+                                        : 'Rate limiting and IP binding use the client address from X-Forwarded-For sent by a proxy in the ranges below. If on with no proxy in front, any client can forge its address.'} />
+                                <SaveButton saving={saving === 'securityProxy'} onClick={() => saveSecurityFields(['behindReverseProxy'], 'securityProxy')} label="Save Proxy Mode" />
+                                <ConfigInput label="Trusted Proxy CIDRs" value={config.http.trustedProxyCidrs} path="http.trustedProxyCidrs" onChange={(v) => update('http', 'trustedProxyCidrs', v)} placeholder="10.0.0.0/8, 172.16.0.0/12"
+                                    hint="Only proxies in these ranges may set forwarded headers. Empty means loopback only, and is refused while Behind Reverse Proxy is on. Each entry is address/prefix, e.g. 10.0.1.5/32. Name the actual proxy subnet, not RFC1918 wholesale." />
+                                <SaveButton saving={saving === 'http'} onClick={() => saveSection('http', config.http, 'http')} label="Save Trusted Proxy CIDRs" blockedReason={httpBlocked} />
+                            </div>
+                        )}
+                    </div>
+
+                    {/* IP access: the master switch and exempt paths are on IP Access Lists */}
+                    <MovedPointer>The IP access master switch and the exempt paths are on <Link to="/whitelists" className="underline hover:text-ink">IP Access Lists</Link>, with the rules they govern.</MovedPointer>
+
+                    {/* Rate Limiting (DB) — per-protocol policy rows */}
+                    <div className={cardClass}>
+                        <SectionHeader title="Rate Limiting" expanded={expanded === 'rateLimiting'} onToggle={() => toggle('rateLimiting')}
+                            description={rateLimits.length ? `${rateLimits.length} protocol rows` : 'Defaults (no overrides)'} tag="live" />
+                        {expanded === 'rateLimiting' && (
+                            <div className="p-4 border-t border-line space-y-4">
+                                <div className="bg-ok-soft border border-ok/40 rounded p-3 text-xs text-ok">
+                                    Per-protocol, per-IP limits stored in the DB-backed
+                                    <code className="bg-sunken px-1 mx-1 rounded">ProtocolRateLimits</code> table.
+                                    Protocols without a row fall back to middleware defaults. Step-up MFA required on save.
+                                    Each row means: one client IP may make at most <em>Max Requests</em> to that protocol within
+                                    <em> Window Min</em> minutes; further requests get 429 until the window passes.
+                                </div>
+                                {rateLimitsLoading && <div className="text-sm text-ink-muted">Loading...</div>}
+                                {rateLimitsError && <InlineNotice notice={rateLimitsError} />}
+                                {rateLimits.length > 0 && (
+                                    <>
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                                            {rateLimits.map((row) => (
+                                                <div key={row.protocol} className="space-y-2">
+                                                    <h4 className="text-xs font-semibold text-ink uppercase tracking-wide">{row.protocol}</h4>
+                                                    <ConfigNumber label="Max Requests" value={row.maxRequests}
+                                                        onChange={(v) => updateRateLimitField(row.protocol, 'maxRequests', v)} fallback={100} />
+                                                    <ConfigNumber label="Window Min" value={row.windowMinutes}
+                                                        onChange={(v) => updateRateLimitField(row.protocol, 'windowMinutes', v)} fallback={1} />
+                                                </div>
+                                            ))}
+                                        </div>
+                                        <SaveButton saving={rateLimitsSaving} onClick={handleSaveRateLimits} label="Save Rate Limits" />
+                                    </>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    <GroupHeading title="Approvals" />
+
+                    {/* Self-approval — on the security policy row */}
+                    <div className={cardClass}>
+                        <SectionHeader title="Self-approval" expanded={expanded === 'selfApproval'} onToggle={() => toggle('selfApproval')}
+                            description={securityPolicy ? (securityPolicy.allowSystemSuperSelfApproval ? 'System supers may approve their own requests' : 'Off') : 'Loading...'} tag="live" />
+                        {expanded === 'selfApproval' && (
+                            <div className="p-4 border-t border-line space-y-4">
+                                {securityPolicyLoading && <div className="text-sm text-ink-muted">Loading...</div>}
+                                {securityPolicyError && <InlineNotice notice={securityPolicyError} />}
+                                {securityPolicy && (
+                                    <>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            <ConfigToggle label="Allow System Super Self-Approval" checked={securityPolicy.allowSystemSuperSelfApproval ?? false} onChange={(v) => updateSecurityPolicyField('allowSystemSuperSelfApproval', v)}
+                                                disabled={!user?.isSuper}
+                                                hint={`Members of system-super may approve certificate requests they submitted themselves, and that approval completes the request whatever its profile's count; it is recorded as self-approved. Keeps a single-administrator install working, and removes the two-person check for those accounts. Setup turns it on when you answer that you alone will administer the CA.${(securityPolicy.allowSystemSuperSelfApproval && (systemSuperCount ?? 0) > 1) ? ` There are now ${systemSuperCount} system super-administrators: consider turning this off so requests need someone else's approval.` : ''}${user?.isSuper ? '' : ' Only a system super-administrator can change this.'}`} />
+                                        </div>
+                                        {securityPolicy.allowSystemSuperSelfApproval && (
+                                            <InlineNotice severity="warning" notice="While on, a system super-administrator can approve a certificate request they submitted themselves, and that one approval completes it whatever the profile asks. Nobody else checks the request." />
+                                        )}
+                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Self-approval" />
+                                        <FieldHint>{wholeRowNote}</FieldHint>
+                                    </>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* The instance CAs' key ceremonies, validity ceiling and the user approval quorum are edited on Spaces Policy. */}
+                    <MovedPointer>Key ceremonies, the maximum certificate validity of instance CAs and the user approval quorum are edited on <Link to="/spaces" className="underline hover:text-ink">Spaces Policy</Link>.</MovedPointer>
                 </>
             )}
 
@@ -1566,7 +1245,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                     {/* Certificate Policy */}
                     <div className={cardClass}>
                         <SectionHeader fields={CARD_FIELDS.certPolicy} title="Certificate Policy" expanded={expanded === 'certPolicy'} onToggle={() => toggle('certPolicy')}
-                            description={config.certPolicy?.enabled ? `Min RSA ${config.certPolicy.minRsaKeySize || 2048}` : 'Disabled'} tag="live" />
+                            description={certPolicySummary(config.certPolicy, pqcOnly)} tag="live" />
                         {expanded === 'certPolicy' && (
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1590,11 +1269,12 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                         <legend className={labelClass}>Post-Quantum Presets</legend>
                                         <FieldHint>{POLICY_PRESET_HINT}</FieldHint>
                                         {POLICY_PRESETS.map((preset) => {
+                                            const enforced = presetEnforcedReason(preset, pqcOnly);
                                             const blocked = presetBlockedReason(preset, presetDate);
                                             return (
                                                 <div key={preset.id} className="space-y-1">
                                                     <div className="flex flex-wrap items-center gap-2">
-                                                        <button type="button" className={actionButton} disabled={presetFilling !== null || !!blocked}
+                                                        <button type="button" className={actionButton} disabled={presetFilling !== null || !!blocked || !!enforced}
                                                             onClick={() => fillPolicyPreset(preset)}>
                                                             {presetFilling === preset.id ? 'Filling in...' : preset.label}
                                                         </button>
@@ -1604,6 +1284,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                                         )}
                                                     </div>
                                                     <FieldHint>{preset.description}</FieldHint>
+                                                    {enforced && <FieldHint>{enforced}</FieldHint>}
                                                     {preset.needsDate && blocked && <FieldHint>{blocked}</FieldHint>}
                                                 </div>
                                             );
@@ -1662,6 +1343,9 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     <ConfigToggle label="Auto Approve" checked={config.autoRenewal?.autoApprove ?? false} path="autoRenewal.autoApprove" onChange={(v) => update('autoRenewal', 'autoApprove', v)}
                                         hint="Renewals are issued without an administrator approving each one, unless the profile itself demands approval. Off means every renewal waits in the approval queue and expires if nobody acts." />
                                 </div>
+                                {autoRenewalApprovalWarning(savedConfig()?.autoRenewal, config.autoRenewal) && (
+                                    <InlineNotice severity="warning" notice={autoRenewalApprovalWarning(savedConfig()?.autoRenewal, config.autoRenewal)} />
+                                )}
                                 <ScheduleMovedNote job="AutoRenewal" />
                                 <SaveButton saving={saving === 'autoRenewal'} onClick={() => saveSection('auto-renewal', { ...config.autoRenewal, schedule: '' }, 'autoRenewal')} />
                             </div>
@@ -1687,10 +1371,33 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         )}
                     </div>
 
+                    {/* CA lifecycle notices: when a CA's certificate and key raise a notice. They change nothing a CA does. */}
+                    <div className={cardClass}>
+                        <SectionHeader fields={CARD_FIELDS.caLifecycle} title="CA Lifecycle Notices" expanded={expanded === 'caLifecycle'} onToggle={() => toggle('caLifecycle')}
+                            description={caLifecycleSummary(config.caLifecycle)} tag="live" />
+                        {expanded === 'caLifecycle' && (
+                            <div className="p-4 border-t border-line space-y-4">
+                                <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
+                                    These settings decide when a notice about a CA appears on its page, on System Health and, once pressing, on the dashboard.
+                                    They change nothing a CA does: no CA stops issuing and no node becomes not ready because of a notice.
+                                </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <ConfigNumber label="Root CA Expiry Notice (days)" value={config.caLifecycle?.rootExpiryNoticeDays} path="caLifecycle.rootExpiryNoticeDays" onChange={(v) => update('caLifecycle', 'rootExpiryNoticeDays', v)} fallback={0}
+                                        hint="A root CA certificate raises a notice this many days before it expires. The default is 730 (two years): a renewed root certificate has to reach everyone who trusts the old one. 0 gives no early notice; the certificate's own expiry warning still appears." />
+                                    <ConfigNumber label="Intermediate CA Expiry Notice (days)" value={config.caLifecycle?.intermediateExpiryNoticeDays} path="caLifecycle.intermediateExpiryNoticeDays" onChange={(v) => update('caLifecycle', 'intermediateExpiryNoticeDays', v)} fallback={0}
+                                        hint="The same for a CA certificate that another CA issued. The default is 365. 0 gives no early notice." />
+                                    <ConfigNumber label="CA Key Usage Period (days, 0 = off)" value={config.caLifecycle?.keyUsagePeriodDays} path="caLifecycle.keyUsagePeriodDays" onChange={(v) => update('caLifecycle', 'keyUsagePeriodDays', v)} fallback={0}
+                                        hint="A CA whose key has been signing longer than this raises a notice. Off by default: NIST SP 800-57 Part 1 suggests a usage period for a signing key and leaves the number to your organization's policy, so write that policy's number here (for example 3650 for ten years). The key keeps working either way." />
+                                </div>
+                                <SaveButton saving={saving === 'caLifecycle'} onClick={() => saveSection('ca-lifecycle', caLifecycleBody(config.caLifecycle), 'caLifecycle')} blockedReason={caLifecycleProblem(config.caLifecycle)} />
+                            </div>
+                        )}
+                    </div>
+
                     {/* Compliance Scan */}
                     <div className={cardClass}>
                         <SectionHeader fields={CARD_FIELDS.complianceScan} title="Compliance Scan" expanded={expanded === 'complianceScan'} onToggle={() => toggle('complianceScan')}
-                            description={config.complianceScan?.enabled ? `Min RSA ${config.complianceScan.minRsaKeySize || 2048}` : 'Disabled'} tag="live" />
+                            description={complianceScanSummary(config.complianceScan, pqcOnly)} tag="live" />
                         {expanded === 'complianceScan' && (
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
@@ -1709,7 +1416,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     </div>
                                     <div>
                                         <ConfigNumber label="Warn Over Validity Days" value={config.complianceScan?.warnOverValidityDays} path="complianceScan.warnOverValidityDays" onChange={(v) => update('complianceScan', 'warnOverValidityDays', v)} fallback={0} />
-                                        <p className="text-[10px] text-ink-muted mt-1">Reports only — it never blocks issuance. The enforced ceiling is per space, under Spaces &amp; Quotas.</p>
+                                        <p className="text-[10px] text-ink-muted mt-1">Reports only — it never blocks issuance. The enforced ceiling is set for each space and for instance CAs on Spaces Policy.</p>
                                     </div>
                                     <div className="md:col-span-2">
                                         <ConfigToggle label="Score against public TLS validity" checked={config.complianceScan?.scorePublicTlsValidity ?? false} path="complianceScan.scorePublicTlsValidity" onChange={(v) => update('complianceScan', 'scorePublicTlsValidity', v)}
@@ -1724,6 +1431,41 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                 </div>
                                 <ScheduleMovedNote job="Compliance" />
                                 <SaveButton saving={saving === 'complianceScan'} onClick={() => saveSection('compliance-scan', { ...config.complianceScan, schedule: '' }, 'complianceScan')} />
+                            </div>
+                        )}
+                    </div>
+
+                    {/* OCSP responder — rules on the security policy row */}
+                    <div className={cardClass}>
+                        <SectionHeader title="OCSP responder" expanded={expanded === 'ocspResponder'} onToggle={() => toggle('ocspResponder')}
+                            description={securityPolicy ? `Good ${securityPolicy.defaultGoodResponseTtlMinutes}m, revoked ${securityPolicy.defaultRevokedResponseTtlMinutes}m${securityPolicy.allowCaDirectSigning ? ', CA direct signing allowed' : ''}` : 'Loading...'} tag="live" />
+                        {expanded === 'ocspResponder' && (
+                            <div className="p-4 border-t border-line space-y-4">
+                                {securityPolicyLoading && <div className="text-sm text-ink-muted">Loading...</div>}
+                                {securityPolicyError && <InlineNotice notice={securityPolicyError} />}
+                                {securityPolicy && (
+                                    <>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            <ConfigToggle label="Allow CA Direct Signing" checked={securityPolicy.allowCaDirectSigning ?? false} onChange={(v) => updateSecurityPolicyField('allowCaDirectSigning', v)}
+                                                hint="A CA with no delegated OCSP responder certificate signs responses with its own key. Off means such a CA answers Unauthorized until a responder certificate is issued." />
+                                            <ConfigToggle label="Require NoCheck Extension" checked={securityPolicy.requireNoCheckExtension ?? false} onChange={(v) => updateSecurityPolicyField('requireNoCheckExtension', v)}
+                                                hint="Refuse to use a delegated responder certificate that lacks id-pkix-ocsp-nocheck. Without it clients try to check the responder's own status, which can loop. Off only logs a warning." />
+                                            <ConfigToggle label="Require Signed OCSP Requests" checked={securityPolicy.requireSignedRequests ?? false} onChange={(v) => updateSecurityPolicyField('requireSignedRequests', v)}
+                                                hintTone={securityPolicy.requireSignedRequests ? 'warn' : 'muted'}
+                                                hint="Unsigned requests are rejected with SigRequired. Browsers, OpenSSL and most TLS stacks do not sign OCSP requests, so this breaks ordinary revocation checking." />
+                                            <ConfigNumber label="Default Good Response TTL (min)" value={securityPolicy.defaultGoodResponseTtlMinutes} onChange={(v) => updateSecurityPolicyField('defaultGoodResponseTtlMinutes', v)}
+                                                hint={`For "good" answers. ${ocspTtlHint}`} />
+                                            <ConfigNumber label="Default Revoked Response TTL (min)" value={securityPolicy.defaultRevokedResponseTtlMinutes} onChange={(v) => updateSecurityPolicyField('defaultRevokedResponseTtlMinutes', v)}
+                                                hint={`For "revoked" answers. ${ocspTtlHint}`} />
+                                            <ConfigNumber label="Max Single-Requests per OCSPRequest" value={securityPolicy.maxSingleRequestsPerRequest} onChange={(v) => updateSecurityPolicyField('maxSingleRequestsPerRequest', v)}
+                                                hint="Certificates one OCSP request may ask about at once; larger requests are rejected. Limits the work a single request can demand." />
+                                        </div>
+                                        {securityPolicy.allowCaDirectSigning && (
+                                            <InlineNotice severity="warning" notice="While on, a CA without a delegated responder certificate signs OCSP answers with its own CA key, so every status query uses the key that signs certificates. A delegated responder keeps the CA key out of that path." />
+                                        )}
+                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save OCSP Responder" />
+                                    </>
+                                )}
                             </div>
                         )}
                     </div>
@@ -1750,80 +1492,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             {/* ================================================================ */}
             {tab === 'Integrations' && (
                 <>
-                    {/* Email / SMTP */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.email} title="Email / SMTP" expanded={expanded === 'email'} onToggle={() => toggle('email')}
-                            description={config.email?.enabled ? `${config.email.authMethod} — ${config.email.smtpHost}` : 'Disabled'} tag="live" />
-                        {expanded === 'email' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <ConfigToggle label="Enabled" checked={config.email.enabled} path="email.enabled" onChange={(v) => update('email', 'enabled', v)}
-                                        hint="Expiry notices, alerts and approval mail go out over SMTP. Off means they are dropped silently." />
-                                    <ConfigInput label="SMTP Host" value={config.email.smtpHost} path="email.smtpHost" onChange={(v) => update('email', 'smtpHost', v)} placeholder="smtp.example.com" />
-                                    <ConfigNumber label="SMTP Port" value={config.email.smtpPort} path="email.smtpPort" onChange={(v) => update('email', 'smtpPort', v)} fallback={587}
-                                        hint="587 for submission with STARTTLS, 465 for implicit TLS, 25 for unauthenticated relay." />
-                                    <ConfigToggle label="Use TLS" checked={config.email.useTls} path="email.useTls" onChange={(v) => update('email', 'useTls', v)}
-                                        hintTone={config.email.useTls ? 'muted' : 'warn'}
-                                        hint="Encrypts the connection to the mail server. Off sends the credentials and every message in clear text." />
-                                    <ConfigSelect label="Auth Method" value={config.email.authMethod || 'Password'} options={['Password', 'OAuth2Token', 'OAuth2ClientCredentials']} path="email.authMethod" onChange={(v) => update('email', 'authMethod', v)}
-                                        hint="Password: username and password. OAuth2Token: a token you obtained elsewhere, which expires and must be replaced by hand. OAuth2ClientCredentials: tokens are fetched automatically from the token URL." />
-                                    <ConfigInput label="Username" value={config.email.username} path="email.username" onChange={(v) => update('email', 'username', v)} />
-
-                                    {(config.email.authMethod === 'Password' || !config.email.authMethod) && (
-                                        <ConfigInput label="Password" value={config.email.password} path="email.password" onChange={(v) => update('email', 'password', v)} type="password" />
-                                    )}
-
-                                    {config.email.authMethod === 'OAuth2Token' && (
-                                        <ConfigInput label="OAuth2 Access Token" value={config.email.oAuth2AccessToken} path="email.oAuth2AccessToken" onChange={(v) => update('email', 'oAuth2AccessToken', v)} type="password"
-                                            hint="Sent as-is with each message. Mail stops when it expires." />
-                                    )}
-
-                                    {config.email.authMethod === 'OAuth2ClientCredentials' && (
-                                        <>
-                                            <ConfigInput label="OAuth2 Client ID" value={config.email.oAuth2ClientId} path="email.oAuth2ClientId" onChange={(v) => update('email', 'oAuth2ClientId', v)} />
-                                            <ConfigInput label="OAuth2 Client Secret" value={config.email.oAuth2ClientSecret} path="email.oAuth2ClientSecret" onChange={(v) => update('email', 'oAuth2ClientSecret', v)} type="password" />
-                                            <ConfigInput label="OAuth2 Token URL" value={config.email.oAuth2TokenUrl} path="email.oAuth2TokenUrl" onChange={(v) => update('email', 'oAuth2TokenUrl', v)} placeholder="https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
-                                                hint="Token endpoint tokens are fetched from. Google: https://oauth2.googleapis.com/token" />
-                                            <ConfigInput label="OAuth2 Scopes" value={config.email.oAuth2Scopes} path="email.oAuth2Scopes" onChange={(v) => update('email', 'oAuth2Scopes', v)} placeholder="https://outlook.office365.com/.default"
-                                                hint="Space-separated. Empty defaults to the Microsoft 365 SMTP scope. Google: https://mail.google.com/" />
-                                        </>
-                                    )}
-
-                                    <ConfigInput label="From Address" value={config.email.fromAddress} path="email.fromAddress" onChange={(v) => update('email', 'fromAddress', v)} placeholder="ca@example.com"
-                                        hint="Must be an address the mail server allows this account to send as, or messages are rejected." />
-                                    <ConfigInput label="From Name" value={config.email.fromName} path="email.fromName" onChange={(v) => update('email', 'fromName', v)} />
-                                    <div className="md:col-span-2">
-                                        <ConfigChips label="Admin Recipients" value={listFromValue(config.email.adminRecipients)} path="email.adminRecipients" onChange={(v) => update('email', 'adminRecipients', listToCsv(v))}
-                                            validate={validateEmail} caseInsensitive placeholder="admin@example.com"
-                                            hint="Addresses that receive system alerts (backup failures, scheduler failures, security changes). Empty means alerts reach nobody by mail." />
-                                    </div>
-                                </div>
-                                <SaveButton saving={saving === 'email'} onClick={() => saveSection('email', config.email, 'email')} blockedReason={emailBlocked} />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Webhook */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.webhook} title="Webhook" expanded={expanded === 'webhook'} onToggle={() => toggle('webhook')}
-                            description={config.webhook?.enabled ? `Enabled, ${config.webhook.maxRetries || 3} retries` : 'Disabled'} tag="live" />
-                        {expanded === 'webhook' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <ConfigToggle label="Enabled" checked={config.webhook?.enabled ?? false} path="webhook.enabled" onChange={(v) => update('webhook', 'enabled', v)}
-                                        hint="Certificate lifecycle events are POSTed to the endpoints in config.yaml. Off means no deliveries are attempted." />
-                                    <ConfigNumber label="Max Retries" value={config.webhook?.maxRetries} path="webhook.maxRetries" onChange={(v) => update('webhook', 'maxRetries', v)} fallback={3}
-                                        hint="Further attempts after a failed delivery before the event is dropped." />
-                                    <ConfigNumber label="Retry Delay Seconds" value={config.webhook?.retryDelaySeconds} path="webhook.retryDelaySeconds" onChange={(v) => update('webhook', 'retryDelaySeconds', v)} fallback={10}
-                                        hint="Wait before the first retry; each later retry waits exponentially longer." />
-                                </div>
-                                <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
-                                    Webhook endpoints are configured in config.yaml. These settings control the global retry behavior for all endpoints.
-                                </div>
-                                <SaveButton saving={saving === 'webhook'} onClick={() => saveSection('webhook', config.webhook, 'webhook')} />
-                            </div>
-                        )}
-                    </div>
+                    {/* Email, webhooks and security alerts are edited on Notifications. */}
+                    <MovedPointer>Email, webhooks (with their endpoints) and security alerts are on <Link to="/notifications?tab=delivery" className="underline hover:text-ink">Notifications</Link>, with their tests.</MovedPointer>
 
                     {/* Cert-Manager Integration */}
                     <div className={cardClass}>
@@ -1869,29 +1539,6 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         )}
                     </div>
 
-                    {/* ACME Policies */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.acme} title="ACME Policies" expanded={expanded === 'acme'} onToggle={() => toggle('acme')}
-                            description={`EAB: ${config.acme?.externalAccountRequired ? 'Required' : 'Off'}, CAA: ${config.acme?.enforceCaa ? 'On' : 'Off'}, ToS: ${config.acme?.termsOfServiceUrl ? 'Published' : 'None'}`} tag="live" />
-                        {expanded === 'acme' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <ConfigToggle label="External Account Required" checked={config.acme?.externalAccountRequired ?? false} path="acme.externalAccountRequired" onChange={(v) => update('acme', 'externalAccountRequired', v)}
-                                        hint="New ACME accounts must carry an externalAccountBinding signed with a pre-shared key issued here. Clients without one cannot register, which is how you keep the directory from being open to anyone who can reach it." />
-                                    <ConfigToggle label="Enforce CAA" checked={config.acme?.enforceCaa ?? false} path="acme.enforceCaa" onChange={(v) => update('acme', 'enforceCaa', v)}
-                                        hint="Before issuing, the DNS CAA records for each requested name are checked; a record that does not name this CA blocks issuance. Needs working DNS resolution from this host." />
-                                </div>
-                                <ConfigInput label="Terms of Service URL" value={config.acme?.termsOfServiceUrl} path="acme.termsOfServiceUrl" onChange={(v) => update('acme', 'termsOfServiceUrl', v)} placeholder="https://ca.example.com/terms (leave empty to publish none)" />
-                                <p className="text-xs text-ink-muted">
-                                    Setting this advertises the URL in the ACME directory <em>and</em> makes account
-                                    registration require agreement. Leave it empty and clients register without agreeing —
-                                    per RFC 8555 a server may only demand agreement to terms it actually publishes.
-                                </p>
-                                <SaveButton saving={saving === 'acme'} onClick={() => saveSection('acme-policies', config.acme, 'acme')} />
-                            </div>
-                        )}
-                    </div>
-
                     {/* Policy Sync */}
                     <div className={cardClass}>
                         <SectionHeader fields={CARD_FIELDS.policySync} title="Policy Sync" expanded={expanded === 'policySync'} onToggle={() => toggle('policySync')}
@@ -1930,27 +1577,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         )}
                     </div>
 
-                    {/* Alert */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.alert} title="Alert" expanded={expanded === 'alert'} onToggle={() => toggle('alert')}
-                            description={config.alert?.enabled ? `Min severity: ${config.alert.minimumSeverity || 'Warning'}` : 'Disabled'} tag="live" />
-                        {expanded === 'alert' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <ConfigToggle label="Enabled" checked={config.alert?.enabled ?? false} path="alert.enabled" onChange={(v) => update('alert', 'enabled', v)}
-                                        hint="Security and operational alerts (stale backups, failing jobs, config changes) are sent to the admin recipients and webhooks. Off means they are only logged." />
-                                    <ConfigSelect label="Minimum Severity" value={config.alert?.minimumSeverity || 'Warning'} options={['Critical', 'Warning', 'Info']} path="alert.minimumSeverity" onChange={(v) => update('alert', 'minimumSeverity', v)}
-                                        hint="Alerts below this severity are not sent. Info includes routine events and is noisy; Critical alone would drop backup and scheduler warnings until they escalate." />
-                                    <ConfigNumber label="Cooldown Minutes" value={config.alert?.cooldownMinutes} path="alert.cooldownMinutes" onChange={(v) => update('alert', 'cooldownMinutes', v)}
-                                        hint="Repeat alerts of the same type within this window are suppressed, so a flapping condition sends one message rather than hundreds." />
-                                </div>
-                                <SaveButton saving={saving === 'alert'} onClick={() => saveSection('alert', config.alert, 'alert')} />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Webhook Test */}
-                    <WebhookTestCard />
+                    {/* ACME policies are edited on the ACME page. */}
+                    <MovedPointer>ACME policies (external account binding, CAA and the terms of service URL) are on the <Link to="/acme" className="underline hover:text-ink">ACME</Link> page.</MovedPointer>
                 </>
             )}
 
@@ -1959,41 +1587,26 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             {/* ================================================================ */}
             {tab === 'Logging' && (
                 <>
-                    {/* Logging (live) */}
+                    {/* Application log: level (live) and storage (restart), one Save for the whole section */}
                     <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.logging} title="Logging" expanded={expanded === 'logging'} onToggle={() => toggle('logging')}
-                            description={config.logging?.minLevel || 'Information'} tag="live" />
-                        {expanded === 'logging' && (
-                            <div className="p-4 border-t border-line space-y-4">
-                                <ConfigSelect label="Min Level" value={config.logging.minLevel || 'Information'} options={['Debug', 'Information', 'Warning', 'Error']} path="logging.minLevel" onChange={(v) => update('logging', 'minLevel', v)}
-                                    hint="Events below this level are discarded. Debug records every request in detail and fills the disk quickly; Warning hides normal operation, so a quiet log no longer means a healthy service." />
-                                <div className="text-xs text-ink-muted">
-                                    Log level changes take effect immediately — no restart needed. This Save writes only the level; the
-                                    storage fields below have their own Save.
-                                </div>
-                                <SaveButton saving={saving === 'logging'} onClick={() => saveSection('logging', { minLevel: config.logging.minLevel }, 'logging')} label="Save Level" />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Log Storage (restart) */}
-                    <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.logStorage} title="Log Storage" expanded={expanded === 'logStorage'} onToggle={() => toggle('logStorage')}
-                            description={`${config.logging?.retentionDays || 30}d retention, ${config.logging?.maxFileSizeMb || 100}MB max`} tag="restart" />
-                        {expanded === 'logStorage' && (
+                        <SectionHeader fields={CARD_FIELDS.appLog} title="Application log" expanded={expanded === 'appLog'} onToggle={() => toggle('appLog')}
+                            description={`${config.logging?.minLevel || 'Information'}, ${config.logging?.retentionDays || 30}d retention, ${config.logging?.maxFileSizeMb || 100}MB max`} />
+                        {expanded === 'appLog' && (
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <ConfigSelect label="Min Level" value={config.logging.minLevel || 'Information'} options={['Debug', 'Information', 'Warning', 'Error']} path="logging.minLevel" onChange={(v) => update('logging', 'minLevel', v)}
+                                        hint="Events below this level are discarded. Debug records every request in detail and fills the disk quickly; Warning hides normal operation, so a quiet log no longer means a healthy service." />
+                                    <ConfigSelect label="Console Format" value={config.logging.consoleFormat || 'Auto'} options={['Auto', 'Systemd', 'Json', 'Text']} path="logging.consoleFormat" onChange={(v) => update('logging', 'consoleFormat', v)} />
                                     <ConfigInput label="File Path" value={config.logging.filePath} path="logging.filePath" onChange={(v) => update('logging', 'filePath', v)}
                                         hint="Log file path; the date is inserted before the extension on each daily roll. A relative path resolves from the application directory." />
                                     <ConfigNumber label="Retention Days" value={config.logging.retentionDays} path="logging.retentionDays" onChange={(v) => update('logging', 'retentionDays', v)} fallback={30}
                                         hint="Log files older than this are deleted. The audit log is separate and is not affected." />
                                     <ConfigNumber label="Max File Size (MB)" value={config.logging.maxFileSizeMb ?? 100} path="logging.maxFileSizeMb" onChange={(v) => update('logging', 'maxFileSizeMb', v)} fallback={100}
                                         hint="A file that reaches this size rolls to a new one, in addition to the daily roll." />
-                                    <ConfigSelect label="Console Format" value={config.logging.consoleFormat || 'Auto'} options={['Auto', 'Systemd', 'Json', 'Text']} path="logging.consoleFormat" onChange={(v) => update('logging', 'consoleFormat', v)} />
                                 </div>
                                 <div className="text-xs text-ink-muted">
-                                    Log files roll daily and when they reach the max file size. Old files are deleted after the retention period.
-                                    This Save writes the whole logging section, including the level above.
+                                    Each field says when a change to it takes effect: the level at once, the storage fields when the node next starts.
+                                    Log files roll daily and when they reach the max file size, and old files are deleted after the retention period.
                                 </div>
                                 <div className="text-xs text-ink-muted">
                                     <span className="font-medium">Console Format</span> controls stdout only &mdash; the log file is always JSON.
@@ -2002,14 +1615,14 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     CLEF JSON for your log shipper; otherwise the readable template. Override only if something other than
                                     the obvious consumer is reading stdout.
                                 </div>
-                                <SaveButton saving={saving === 'logStorage'} onClick={() => saveSection('logging', config.logging, 'logStorage')} label="Save Logging Section" />
+                                <SaveButton saving={saving === 'appLog'} onClick={() => saveSection('logging', config.logging, 'appLog')} label="Save Application Log" />
                             </div>
                         )}
                     </div>
 
-                    {/* Network Audit */}
+                    {/* Request audit (networkAudit in config.yaml) */}
                     <div className={cardClass}>
-                        <SectionHeader fields={CARD_FIELDS.networkAudit} title="Network Audit" expanded={expanded === 'networkAudit'} onToggle={() => toggle('networkAudit')}
+                        <SectionHeader fields={CARD_FIELDS.networkAudit} title="Request audit" expanded={expanded === 'networkAudit'} onToggle={() => toggle('networkAudit')}
                             description={config.networkAudit?.enabled ? 'Enabled' : 'Disabled'} tag="restart" />
                         {expanded === 'networkAudit' && (
                             <div className="p-4 border-t border-line space-y-4">
@@ -2017,7 +1630,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     <ConfigToggle label="Enabled" checked={config.networkAudit?.enabled ?? false} path="networkAudit.enabled" onChange={(v) => update('networkAudit', 'enabled', v)}
                                         hint="Every protocol and admin request is recorded (who, what, from where). Off removes the request trail auditors expect." />
                                     <div>
-                                        <ConfigToggle label="Log All Requests" checked={config.networkAudit?.logAllRequests ?? false} path="networkAudit.logAllRequests" onChange={(v) => update('networkAudit', 'logAllRequests', v)}
+                                        <ConfigToggle label={<>Log All Requests <span className="text-warn font-semibold">(high volume)</span></>} checked={config.networkAudit?.logAllRequests ?? false} path="networkAudit.logAllRequests" onChange={(v) => update('networkAudit', 'logAllRequests', v)}
                                             hint="Off records protocol and admin endpoints only. On records everything, static files included." />
                                         {config.networkAudit?.logAllRequests && (
                                             <div className="bg-warn-soft border border-warn/40 rounded p-2 text-xs text-warn mt-2">
@@ -2036,7 +1649,6 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                             </div>
                         )}
                     </div>
-
                 </>
             )}
         </div>
@@ -2083,22 +1695,29 @@ const FeatureFlagsTab: React.FC = () => {
                 <h3 className="text-sm font-semibold text-ink">Feature Flags</h3>
             </div>
             <div className="px-4 py-3 border-b border-line bg-info-soft text-xs text-info">
-                Changes here apply <strong>live</strong> — toggling a feature takes effect immediately, no restart required.
-                Items marked <RestartTag /> need a service restart before the change takes effect.
+                {FEATURE_FLAGS_INTRO}
             </div>
             {features.length === 0 && (
                 <div className="p-4 text-sm text-ink-muted text-center">No feature flags configured</div>
             )}
             {features.map((f) => (
-                <div key={f.name} className="px-4 py-3 flex items-center justify-between border-b border-line last:border-b-0">
-                    <div className="flex items-center gap-2">
-                        <span className="text-sm text-ink">{f.name}</span>
-                        {f.description && <span className="text-xs text-ink-muted">{f.description}</span>}
-                        {f.requiresRestart && <RestartTag />}
+                <div key={f.name} className="px-4 py-3 flex items-center justify-between gap-3 border-b border-line last:border-b-0">
+                    <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                            <span className="text-sm text-ink">{featureFlagTitle(f.name)}</span>
+                            {f.requiresRestart && <RestartTag />}
+                        </div>
+                        <div className="text-[11px] text-ink-muted">
+                            <code className="mono">{f.name}</code>{f.description && <span> · {f.description}</span>}
+                        </div>
                     </div>
                     <button
+                        type="button"
+                        role="switch"
+                        aria-checked={!!f.enabled}
+                        aria-label={featureFlagTitle(f.name)}
                         onClick={() => handleToggle(f)}
-                        className={`relative w-11 h-6 rounded-full transition-colors ${f.enabled ? 'bg-accent' : 'bg-ink-faint'}`}
+                        className={`relative flex-shrink-0 w-11 h-6 rounded-full transition-colors ${f.enabled ? 'bg-accent' : 'bg-ink-faint'}`}
                     >
                         <span
                             className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${f.enabled ? 'translate-x-5' : 'translate-x-0'}`}

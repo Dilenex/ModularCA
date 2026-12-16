@@ -125,7 +125,7 @@ export const adminConfiguration: ApiEndpoint[] = [
     {
         method: 'PUT',
         path: '/api/v1/admin/config/ip-whitelist',
-        summary: 'Update IP whitelist configuration.',
+        summary: 'Update the IP access master switch and exempt paths (the IP Access Lists page).',
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Configuration',
         headers: [
@@ -134,9 +134,11 @@ export const adminConfiguration: ApiEndpoint[] = [
         ],
         requestBody: [
             { name: 'enabled', type: 'boolean', required: false, description: 'The master switch. Left out keeps the current setting; an explicit false turns the allow-list off.' },
-            { name: 'exemptPaths', type: 'string[]', required: false, description: 'Path prefixes exempt from IP whitelisting. Left out keeps the current list; empty clears it.' },
+            { name: 'exemptPaths', type: 'string[]', required: false, description: 'Path prefixes exempt from IP access rules. Left out keeps the current list; empty clears it.' },
+            { name: 'acknowledgeLockout', type: 'boolean', required: false, description: 'Save even though the change would refuse your own address on the admin console or sign-in' },
         ],
         responseDescription: 'Update confirmation.',
+        notes: 'Returns 409 { code: IP_ACCESS_SELF_LOCKOUT, requiresAcknowledgement, lockout } when turning the switch on or removing an exempt path would refuse your own address on the admin console or sign-in, unless acknowledgeLockout is true. That check runs after step-up here, so the console previews with POST /api/v1/admin/whitelists/lockout-check first.',
     },
     {
         method: 'POST',
@@ -327,14 +329,26 @@ export const adminConfiguration: ApiEndpoint[] = [
     {
         method: 'PUT',
         path: '/api/v1/admin/config/webhook',
-        summary: 'Update the webhook notification configuration (enable/disable, retry count, retry delay).',
+        summary: 'Update the webhook notification configuration: enable/disable, retry count, retry delay and, when endpoints is given, the endpoint list.',
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Configuration',
+        requestBody: [
+            { name: 'enabled', type: 'bool?', required: false, description: 'Whether events are posted to the endpoints; null or left out keeps the current value' },
+            { name: 'maxRetries', type: 'int', required: false, description: 'Further attempts after a failed delivery; zero or less keeps the current value' },
+            { name: 'retryDelaySeconds', type: 'int', required: false, description: 'Wait before the first retry, each later retry waiting twice as long; zero or less keeps the current value' },
+            { name: 'endpoints', type: 'array', required: false, description: 'The whole endpoint list, in order (at most 25). Omitted or null keeps the stored list; an empty array removes every endpoint.' },
+            { name: 'endpoints[].index', type: 'int?', required: false, description: 'Position of the stored endpoint this entry keeps or edits, as GET /api/v1/admin/config listed it; null for a new endpoint. A stored endpoint left out is removed.' },
+            { name: 'endpoints[].url', type: 'string', required: true, description: 'https URL; no credentials, not localhost or a private, loopback or link-local address; at most 2048 characters; once in the list' },
+            { name: 'endpoints[].secret', type: 'string?', required: false, description: 'A new signing secret (HMAC-SHA256, X-Webhook-Signature header). Null, empty or *** keeps the stored one; a changed URL needs it re-entered or cleared.' },
+            { name: 'endpoints[].clearSecret', type: 'bool', required: false, description: 'Remove the stored signing secret, so deliveries are unsigned' },
+            { name: 'endpoints[].events', type: 'string[]', required: false, description: 'Event types the endpoint takes, matched exactly ignoring case; empty takes every event' },
+        ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
         ],
         responseDescription: 'Update confirmation with the refreshed webhook config.',
+        notes: 'The endpoint list is stored in the database, wrapped by the signer, as one secret with the signing secrets; GET /api/v1/admin/config returns each endpoint with its url and events and a secret of *** when one is set, empty when not. The audit entry names each endpoint by host, its events and whether its signing secret was set, replaced, kept or cleared, never the secret or the URL path. Returns 400 with the endpoint at fault for a refused URL, a duplicate, an index out of range, or a changed URL whose secret was neither re-entered nor cleared.',
     },
     {
         method: 'PUT',
@@ -393,7 +407,8 @@ export const adminConfiguration: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'serialNumber, the subject parts (commonName, organization, organizationalUnit, locality, state, country), sans, notBefore, notAfter, daysUntilExpiry, isExpired, httpsPort, signingProfileId, signingProfileName, keyAlgorithm and keySize. 404 when no Web TLS certificate is loaded.',
+        responseDescription: 'serialNumber, the subject parts (commonName, organization, organizationalUnit, locality, state, country), sans, notBefore, notAfter, daysUntilExpiry (whole days, rounded down; negative once expired), isExpired, httpsPort, signingProfileId, signingProfileName, keyAlgorithm, keySize, certificateId (null when the certificate has no record), sha256Fingerprint (upper-case hex, no separators), httpsMode, renewalWindow, renewalCheckSchedule, renewalState, renewalDueAt and renewalNextCheckAt. 404 when no Web TLS certificate is loaded.',
+        notes: 'renewalState is how the scheduled renewal treats this certificate: Scheduled (renewalDueAt, notAfter less renewalWindow, is ahead), Due (inside the window: the next check renews it), NotSelfIssued (httpsMode is not SelfIssued, so it is never renewed), NoRecord (no record, or none naming a signing profile: the renewal skips it), ScheduleOff (renewalCheckSchedule is empty), ScheduleInvalid (not a cron expression) or WindowInvalid (renewalWindow is not an ISO 8601 duration). renewalDueAt and renewalNextCheckAt, the first scheduled check at or after it, are set for Scheduled and Due only. From 0.4.7 daysUntilExpiry is an integer; before, it was a number with one decimal place.',
     },
     {
         method: 'POST',

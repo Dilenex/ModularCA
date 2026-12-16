@@ -29,7 +29,7 @@ public sealed class SpaceFenceGuardTests
         "AdminCertProfileController.ValidateInheritance", "AdminRequestProfileController.ValidateInheritance",
         "AdminCertSignRequestController.ValidateAgainstProfile", "UserCertSignRequestController.ValidateAgainstProfile",
         "AdminCertSignRequestController.ParseCsr", "UserCertSignRequestController.ParseCsr",
-        "AdminPolicyController.CheckPolicy",
+        "AdminPolicyController.CheckPolicy", "AdminWhitelistController.LockoutCheck",
     ];
 
     /// <summary>Route values the policy handler always resolves to the CA it then checks.</summary>
@@ -83,6 +83,7 @@ public sealed class SpaceFenceGuardTests
         ["AdminAuditController.GetMsaeAuditById"] = "capability: CA ids (a legacy row's label) from GetAccessibleCaIdsAsync(audit.view)",
         ["AdminAuditController.GetNetworkAudit"] = "capability: CA ids (a legacy row's label) from GetAccessibleCaIdsAsync(audit.view)",
         ["AdminAuditController.GetNetworkAuditById"] = "capability: CA ids (a legacy row's label) from GetAccessibleCaIdsAsync(audit.view)",
+        ["AdminAuditController.GetRoutineRules"] = "no rows: the routine rules the build declares",
         ["AdminAuditController.GetScepAudit"] = "capability: CA ids (a legacy row's label) from GetAccessibleCaIdsAsync(audit.view)",
         ["AdminAuditController.GetScepAuditById"] = "capability: CA ids (a legacy row's label) from GetAccessibleCaIdsAsync(audit.view)",
         ["AdminCaController.GetAllCaCertificates"] = "SpaceFence.Predicate over the owning CA",
@@ -154,6 +155,9 @@ public sealed class SpaceFenceGuardTests
         ["AdminWhitelistController.GetAll"] = "SpaceFence.Allows on the CA; global rules need instance scope",
         ["AdminOidController.GetAll"] = "not scoped: the catalog of key usage OIDs is one list for the instance, public identifiers that belong to no CA or space",
         ["AdminWhitelistController.GetById"] = "SpaceFence.Allows on the CA; global rules need instance scope",
+        ["AdminWhitelistController.Caller"] = "the caller's own address and the master switch; a deciding rule is named only when SpaceFence.Allows on its CA (global rules need instance scope)",
+        ["AdminWhitelistController.LockoutCheck"] = "the caller's own lock-out for a proposed change; the deciding rules are named only with instance scope (SpaceFence.Allows(null))",
+        ["AdminWhitelistController.EvaluateAddress"] = "a verdict for an address the caller types; each rule is named only when SpaceFence.Allows on its CA (global rules need instance scope)",
         ["AdminProtocolDefaultsController.Get"] = "RefuseAsync: system administrator, or ca.manage in the space asked for; another space's defaults are a 403",
         ["AdminProtocolConfigController.GetSystemProtocols"] = "no rows: the names of the protocols switched on instance-wide by their feature flags",
         ["UserAcmeController.List"] = "SpaceFence.Predicate on the CA's space (cert.request)",

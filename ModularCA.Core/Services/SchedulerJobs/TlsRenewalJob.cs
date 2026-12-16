@@ -162,6 +162,48 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
     }
 
     /// <summary>
+    /// Whether, and when, this job renews a Web TLS certificate that ends at
+    /// <paramref name="notAfterUtc"/>, for the console's status page. It follows the job's own
+    /// checks in their order, without changing them: an empty <see cref="HttpsConfig.RenewalCheckSchedule"/>
+    /// turns the job off and one that does not parse never runs (<see cref="SingletonCronJob.TickAsync"/>);
+    /// a <see cref="HttpsConfig.Mode"/> other than <c>SelfIssued</c> is never renewed
+    /// (<see cref="RenewWebTlsIfDueAsync"/>); a <see cref="HttpsConfig.RenewalWindow"/> that does not
+    /// parse fails every run; and a certificate with no database row, or a row with no signing
+    /// profile, is skipped when due (<see cref="RenewCertificateAsync"/>). Otherwise the certificate
+    /// is renewed by the first check at or after <c>notAfter - RenewalWindow</c>.
+    /// </summary>
+    /// <param name="https">The HTTPS settings the job reads.</param>
+    /// <param name="notAfterUtc">The end of the certificate in service, UTC.</param>
+    /// <param name="record">The certificate's database row, or null when it has none.</param>
+    /// <param name="nowUtc">The present, UTC.</param>
+    public static WebTlsRenewalOutlook Outlook(HttpsConfig https, DateTime notAfterUtc, CertificateEntity? record, DateTime nowUtc)
+    {
+        var cron = https.RenewalCheckSchedule;
+        if (string.IsNullOrWhiteSpace(cron))
+            return new(WebTlsRenewalState.ScheduleOff, null, null);
+        NCrontab.CrontabSchedule? schedule;
+        try { schedule = NCrontab.CrontabSchedule.TryParse(cron); }
+        catch (Exception) { schedule = null; }
+        if (schedule == null)
+            return new(WebTlsRenewalState.ScheduleInvalid, null, null);
+        if (!string.Equals(https.Mode, "SelfIssued", StringComparison.OrdinalIgnoreCase))
+            return new(WebTlsRenewalState.NotSelfIssued, null, null);
+
+        TimeSpan window;
+        try { window = Iso8601ParserUtil.ParseIso8601(https.RenewalWindow); }
+        catch (FormatException) { return new(WebTlsRenewalState.WindowInvalid, null, null); }
+
+        if (record?.SigningProfileId == null)
+            return new(WebTlsRenewalState.NoRecord, null, null);
+
+        var dueAt = notAfterUtc - window;
+        var from = dueAt > nowUtc ? dueAt : nowUtc;
+        // NCrontab returns the first occurrence strictly after its argument, at minute granularity.
+        var nextCheck = schedule.GetNextOccurrence(from.AddTicks(-1));
+        return new(nowUtc >= dueAt ? WebTlsRenewalState.Due : WebTlsRenewalState.Scheduled, dueAt, nextCheck);
+    }
+
+    /// <summary>
     /// The DNS and IP names in <paramref name="cert"/>'s SAN extension, as <c>TYPE:value</c>
     /// entries, for a row whose stored SAN list is empty.
     /// </summary>
@@ -402,3 +444,35 @@ public class TlsRenewalJob : SingletonCronJob, ISignerDependentJob
         await _notifications.NotifyTlsCertRenewedAsync(newSerial, tlsCert.NotAfter);
     }
 }
+
+/// <summary>Whether <see cref="TlsRenewalJob"/> renews the Web TLS certificate in service (<see cref="TlsRenewalJob.Outlook"/>).</summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<WebTlsRenewalState>))]
+public enum WebTlsRenewalState
+{
+    /// <summary>Renewed by the first check at or after its renewal date, which is still ahead.</summary>
+    Scheduled,
+
+    /// <summary>Inside its renewal window: renewed by the next check, unless that renewal fails.</summary>
+    Due,
+
+    /// <summary>The HTTPS mode is not <c>SelfIssued</c>; the job renews only a certificate this CA issued.</summary>
+    NotSelfIssued,
+
+    /// <summary>No database row, or a row with no signing profile: the job skips it with a warning.</summary>
+    NoRecord,
+
+    /// <summary>The renewal check schedule is empty, which turns the job off.</summary>
+    ScheduleOff,
+
+    /// <summary>The renewal check schedule is not a cron expression, so the job never runs.</summary>
+    ScheduleInvalid,
+
+    /// <summary>The renewal window is not an ISO 8601 duration, so every run fails.</summary>
+    WindowInvalid,
+}
+
+/// <summary>What <see cref="TlsRenewalJob.Outlook"/> found.</summary>
+/// <param name="State">Whether the certificate is renewed, or why not.</param>
+/// <param name="DueAtUtc">For <see cref="WebTlsRenewalState.Scheduled"/> and <see cref="WebTlsRenewalState.Due"/>: <c>notAfter - RenewalWindow</c>, from when a check renews it.</param>
+/// <param name="NextCheckUtc">For those two: the first scheduled check at or after that date, or after now when it has passed.</param>
+public sealed record WebTlsRenewalOutlook(WebTlsRenewalState State, DateTime? DueAtUtc, DateTime? NextCheckUtc);

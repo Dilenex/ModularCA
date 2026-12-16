@@ -96,7 +96,7 @@ public sealed class AuditReadScopeTests : IDisposable
 
     /// <summary><c>GetAuditLogs</c> with no filter: the first page of fifty.</summary>
     private Task<IActionResult> ListAsync(Guid? caller)
-        => Call(Controller(caller), "GetAuditLogs", null, null, null, null, null, 1, 50, null, null, null, null, null, null);
+        => Call(Controller(caller), "GetAuditLogs", null, null, null, null, null, 1, 50, null, null, null, null, null, null, null, null, false);
 
     private Task<IActionResult> ByIdAsync(Guid? caller, Guid id) => Call(Controller(caller), "GetAuditLogById", id);
 

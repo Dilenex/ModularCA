@@ -256,7 +256,7 @@ const CertificateRequests: React.FC = () => {
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <div className="flex items-center justify-between flex-wrap gap-2">
-                <h1 className="text-xl font-semibold text-ink">Certificate Requests</h1>
+                <h1 className="text-xl font-semibold text-ink">Pending Requests</h1>
                 {/* The six filters are wider than a phone: they scroll within their own row there,
                     and the row wraps under the heading, so the page itself never scrolls sideways. */}
                 <div className="flex gap-2 items-center flex-wrap max-w-full min-w-0">
@@ -278,7 +278,7 @@ const CertificateRequests: React.FC = () => {
                 rows={filtered}
                 loading={loading}
                 error={error}
-                empty="No certificate requests found"
+                empty={statusFilter === 'Pending' ? 'Nothing is waiting for approval.' : 'No request has this status.'}
                 {...recordTableProps(record)}
                 selectable
                 bulkActions={[

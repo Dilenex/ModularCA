@@ -317,13 +317,27 @@ export function readinessQuery(scopeQuery: string, outlives: string): string {
     return date ? `${scopeQuery}${scopeQuery ? '&' : '?'}outlives=${date}` : scopeQuery;
 }
 
+/** One count of a figure that holds several, with the word that says what it counts. */
+export interface FigurePart {
+    count: string;
+    label: string;
+}
+
 export interface SummaryFigure {
     key: string;
     label: string;
+    /** The figure as one line of text: for a figure with parts, each count followed by its word. */
     value: string;
+    /** Set for a figure of several counts, so each is read with its own word. */
+    parts?: FigurePart[];
     sub: string;
     /** `warn` where the figure is something to act on; `neutral` otherwise. */
     tone: 'neutral' | 'warn';
+}
+
+/** A figure's parts and its one-line value: "0 classical · 3 post-quantum". */
+function split(parts: FigurePart[]): Pick<SummaryFigure, 'value' | 'parts'> {
+    return { parts, value: parts.map((p) => `${p.count} ${p.label}`).join(' · ') };
 }
 
 /** The figures at the top of the page. The stored-key figure is left out of a scoped view. */
@@ -336,12 +350,12 @@ export function summaryFigures(report: ReadinessReport): SummaryFigure[] {
     ].filter(Boolean);
     const figures: SummaryFigure[] = [
         {
-            key: 'cas', label: 'CAs: classical / post-quantum', value: `${formatCount(s.casClassical)} / ${formatCount(postQuantumCas)}`,
+            key: 'cas', label: 'CAs', ...split([{ count: formatCount(s.casClassical), label: 'classical' }, { count: formatCount(postQuantumCas), label: 'post-quantum' }]),
             sub: caNotes.join('; '), tone: 'neutral',
         },
         {
-            key: 'certificates', label: 'Live certificates: classical / post-quantum',
-            value: `${formatCount(s.liveCertificatesClassical)} / ${formatCount(s.liveCertificatesPostQuantum)}`,
+            key: 'certificates', label: 'Live certificates',
+            ...split([{ count: formatCount(s.liveCertificatesClassical), label: 'classical' }, { count: formatCount(s.liveCertificatesPostQuantum), label: 'post-quantum' }]),
             sub: s.liveCertificatesUnknown > 0 ? `not known: ${formatCount(s.liveCertificatesUnknown)}` : '', tone: 'neutral',
         },
         {

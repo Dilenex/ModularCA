@@ -109,6 +109,9 @@ public sealed class MfaSingleUseConcurrencyTests
         /// <summary>False for a request that has not loaded its user, as the step-up actions do not: the current-user service then holds only the id.</summary>
         public bool UserLoaded { get; init; } = true;
 
+        /// <summary>The client address every request comes from; none when null.</summary>
+        public System.Net.IPAddress? RemoteIp { get; init; }
+
         public World()
         {
             using var db = Db();
@@ -150,6 +153,7 @@ public sealed class MfaSingleUseConcurrencyTests
                 [new System.Security.Claims.Claim("sub", UserId.ToString()), new System.Security.Claims.Claim("jti", "session-1"),
                  new System.Security.Claims.Claim("username", "mira")], "test"));
             if (body != null) http.Request.Body = body;
+            if (RemoteIp != null) http.Connection.RemoteIpAddress = RemoteIp;
             type.GetProperty("ControllerContext", BindingFlags.Instance | BindingFlags.Public)!
                 .SetValue(controller, new ControllerContext { HttpContext = http });
             return (controller, type, db);
@@ -223,12 +227,16 @@ public sealed class MfaSingleUseConcurrencyTests
         /// <summary>The actor username each row was written with, by action.</summary>
         public System.Collections.Concurrent.ConcurrentQueue<(string Action, string? Username)> Actors { get; } = new();
 
+        /// <summary>The source address each row was written with, by action.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<(string Action, string? SourceIp)> Addresses { get; } = new();
+
         public Task LogAsync(string actionType, Guid? actorUserId, string? actorUsername, string? targetEntityType = null,
             string? targetEntityId = null, object? details = null, string? sourceIp = null, bool success = true,
             string? errorMessage = null, Guid? certificateAuthorityId = null, Guid? spaceId = null)
         {
             Entries.Enqueue((actionType, errorMessage));
             Actors.Enqueue((actionType, actorUsername));
+            Addresses.Enqueue((actionType, sourceIp));
             return Task.CompletedTask;
         }
     }
@@ -434,6 +442,24 @@ public sealed class MfaSingleUseConcurrencyTests
         Assert.Contains(rows, a => a.Action == ModularCA.Shared.Enums.AuditActionType.MfaStepUpVerified);
         Assert.Contains(rows, a => a.Action == ModularCA.Shared.Enums.AuditActionType.MfaStepUpFailed);
         Assert.All(rows, a => Assert.Equal("mira", a.Username));
+    }
+
+    /// <summary>
+    /// The rows of a step-up that succeeds and of one that fails carry the client's address, as
+    /// the sign-in rows beside them do. The success row was written without it.
+    /// </summary>
+    [Fact]
+    public async Task Step_up_audit_rows_carry_the_client_address()
+    {
+        var w = new World { RemoteIp = System.Net.IPAddress.Parse("198.51.100.23") };
+
+        Assert.IsType<OkObjectResult>(await w.StepUpTotpAsync(Code()));
+        Assert.IsType<UnauthorizedObjectResult>(await w.StepUpTotpAsync("000000"));
+
+        var rows = w.Audit.Addresses.Where(a => a.Action is ModularCA.Shared.Enums.AuditActionType.MfaStepUpVerified or ModularCA.Shared.Enums.AuditActionType.MfaStepUpFailed).ToList();
+        Assert.Contains(rows, a => a.Action == ModularCA.Shared.Enums.AuditActionType.MfaStepUpVerified);
+        Assert.Contains(rows, a => a.Action == ModularCA.Shared.Enums.AuditActionType.MfaStepUpFailed);
+        Assert.All(rows, a => Assert.Equal("198.51.100.23", a.SourceIp));
     }
 
     /// <summary>Parallel step-up requests with one TOTP code: exactly one step-up token is issued.</summary>

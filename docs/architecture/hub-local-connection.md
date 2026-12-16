@@ -596,7 +596,7 @@ In a small file on the host, never in the database, so it does not replicate to 
 
 - **The hub**, with `mode.set`. Recorded in the audit trail as `InstanceModeChanged` by `hub`,
   with the operator name it gave.
-- **An administrator**, under Settings, General, Instance mode, or
+- **An administrator**, under System Health, Change mode, or
   `PUT /api/v1/admin/instance-mode` with `{ mode, reason }`. It needs `system.manage` at system
   scope and a step-up (`set-instance-mode`), and a reason. Recorded as `InstanceModeChanged` by
   that administrator.

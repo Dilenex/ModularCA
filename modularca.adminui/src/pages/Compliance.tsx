@@ -1,13 +1,15 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { Chevron } from '@shared/components/Chevron';
+import { Link } from 'react-router-dom';
 import { apiGet, apiPost, apiBlob } from '../api/client';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
+import { actionButton } from '@shared/components/actionButtons';
 import { useToast } from '@shared/context/ToastContext';
-import { FieldHint } from '@shared/components/forms';
+import { useScope } from '../context/ScopeContext';
+import { DISTRIBUTION_BAR, caCertificatesSentence, complianceAlgorithmLabel } from './certReports';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -27,39 +29,23 @@ interface ExpiryForecast {
     within365Days: number;
 }
 
-interface IssuanceHistoryEntry {
-    serialNumber: string;
-    subjectDN: string;
-    issuer: string;
-    notBefore: string;
-    notAfter: string;
+interface Counts {
+    total: number;
+    active: number;
+    expired: number;
+    revoked: number;
 }
 
-interface RevocationHistoryEntry {
-    serialNumber: string;
-    subjectDN: string;
-    issuer: string;
-    revocationDate: string;
-    revocationReason: string;
-}
-
-// The report still carries a static vulnerabilitySummary, but the merged page
-// renders the live, interactive findings section instead — so it's omitted here.
+// The report also carries history, a static findings summary and the CSV rows; the page shows the
+// live findings instead, and Certificate Inventory lists recent issuance and revocation.
 interface ComplianceReport {
     generatedAt: string;
-    fromDate: string;
-    toDate: string;
     caId: string | null;
-    inventory: {
-        total: number;
-        active: number;
-        expired: number;
-        revoked: number;
-    };
+    /** End-entity certificates only. */
+    inventory: Counts;
+    caCertificates?: Counts;
     algorithmDistribution: AlgorithmDistributionEntry[];
     expiryForecast: ExpiryForecast;
-    issuanceHistory: IssuanceHistoryEntry[];
-    revocationHistory: RevocationHistoryEntry[];
 }
 
 interface VulnerabilitySummary {
@@ -84,15 +70,6 @@ interface Vulnerability {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function formatDate(d: string | null): string {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-    });
-}
 
 function formatDateTime(d: string | null): string {
     if (!d) return '-';
@@ -170,52 +147,62 @@ const Compliance: React.FC = () => {
     const [showResolved, setShowResolved] = useState(false);
     const [resolvingIds, setResolvingIds] = useState<Set<string>>(new Set());
 
-    // --- Export controls (scope the downloaded CSV report only) ---
-    const defaultTo = new Date();
-    const defaultFrom = new Date();
-    defaultFrom.setDate(defaultFrom.getDate() - 30);
-    const [dateFrom, setDateFrom] = useState(toISODate(defaultFrom));
-    const [dateTo, setDateTo] = useState(toISODate(defaultTo));
-    const [caFilter, setCaFilter] = useState('');
     const [exporting, setExporting] = useState(false);
 
-    // History sections on-screen use a fixed default window (last 30 days). The
-    // export range/CA inputs above only affect the downloaded CSV, per the merged
-    // page's design — inventory/algorithm/expiry are current-state regardless.
+    // The page follows the console's scope, as Certificate Inventory and Post-Quantum Readiness do.
+    const { caId: scopeCaId, spaceId: scopeSpaceId, caQuery } = useScope();
+
+    // The report and the CSV are asked for the same way. The dates bound only the report's
+    // history, which neither the page nor the CSV shows; the API requires them.
+    const reportBody = useCallback(() => {
+        const to = new Date();
+        const from = new Date();
+        from.setDate(from.getDate() - 30);
+        const body: Record<string, string> = { fromDate: toISODate(from), toDate: toISODate(to) };
+        if (scopeCaId) body.caId = scopeCaId;
+        else if (scopeSpaceId) body.spaceId = scopeSpaceId;
+        return body;
+    }, [scopeCaId, scopeSpaceId]);
+
+    // Each load keeps its answer only while it is the latest, so a slow one for a scope left behind cannot replace the view.
+    const reportSeq = useRef(0);
+    const vulnSeq = useRef(0);
+
     const loadReport = useCallback(async () => {
+        const seq = ++reportSeq.current;
         setReportLoading(true);
         setReportError(null);
         try {
-            const data = await apiPost<ComplianceReport>('/api/v1/admin/compliance/report', {
-                fromDate: toISODate(defaultFrom),
-                toDate: toISODate(defaultTo),
-            });
-            setReport(data);
+            const data = await apiPost<ComplianceReport>('/api/v1/admin/compliance/report', reportBody());
+            if (seq === reportSeq.current) setReport(data);
         } catch (e: any) {
+            if (seq !== reportSeq.current) return;
+            setReport(null);
             setReportError(errorNotice(e, 'Failed to load compliance data'));
         } finally {
-            setReportLoading(false);
+            if (seq === reportSeq.current) setReportLoading(false);
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [reportBody]);
 
     const loadVulnerabilities = useCallback(async () => {
+        const seq = ++vulnSeq.current;
         setVulnLoading(true);
         setVulnError(null);
         try {
             const [vulnsResp, sum] = await Promise.all([
-                apiGet<{ items?: Vulnerability[] } | Vulnerability[]>('/api/v1/admin/compliance?includeResolved=true'),
-                apiGet<VulnerabilitySummary>('/api/v1/admin/compliance/summary'),
+                apiGet<{ items?: Vulnerability[] } | Vulnerability[]>(`/api/v1/admin/compliance?includeResolved=true${caQuery(true)}`),
+                apiGet<VulnerabilitySummary>(`/api/v1/admin/compliance/summary${caQuery()}`),
             ]);
+            if (seq !== vulnSeq.current) return;
             const items = Array.isArray(vulnsResp) ? vulnsResp : (vulnsResp?.items ?? []);
             setVulnerabilities(items);
             setVulnSummary(sum);
         } catch (e: any) {
-            setVulnError(errorNotice(e, 'Failed to load findings'));
+            if (seq === vulnSeq.current) setVulnError(errorNotice(e, 'Failed to load findings'));
         } finally {
-            setVulnLoading(false);
+            if (seq === vulnSeq.current) setVulnLoading(false);
         }
-    }, []);
+    }, [caQuery]);
 
     useEffect(() => {
         loadReport();
@@ -238,26 +225,19 @@ const Compliance: React.FC = () => {
         }
     };
 
-    // An inverted range is accepted by the server and yields a CSV with no history rows at all.
-    const rangeInverted = !!(dateFrom && dateTo && dateFrom > dateTo);
-
     const handleExportCsv = async () => {
-        if (rangeInverted) { showToast('warning', 'The "from" date is after the "to" date; the export would contain no history.'); return; }
         setExporting(true);
         try {
-            const body: any = { fromDate: dateFrom, toDate: dateTo };
-            if (caFilter.trim()) body.caId = caFilter.trim();
-
             const resp = await apiBlob('/api/v1/admin/compliance/export/csv', {
                 method: 'POST',
-                body: JSON.stringify(body),
+                body: JSON.stringify(reportBody()),
             });
 
             const blob = await resp.blob();
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `compliance-report-${dateFrom}-to-${dateTo}.csv`;
+            a.download = `compliance-report-${toISODate(new Date())}.csv`;
             a.click();
             URL.revokeObjectURL(url);
         } catch (e: any) {
@@ -297,59 +277,13 @@ const Compliance: React.FC = () => {
                 <div>
                     <h1 className="text-xl font-semibold text-ink">Compliance</h1>
                     <p className="text-sm text-ink-muted mt-1">
-                        Live certificate posture — inventory, algorithms, findings, and expiry. Export a point-in-time report below.
+                        The certificates in scope as they are now: counts, key algorithms, expiry and the findings of the compliance scan.
+                        The CSV export lists every certificate in scope, one row each.
                     </p>
                 </div>
-            </div>
-
-            {/* Export panel — scopes the downloaded CSV only */}
-            <div className="bg-raised border border-line rounded-lg p-4">
-                <div className="flex flex-wrap gap-4 items-end">
-                    <div className="flex flex-col gap-1">
-                        <label className="text-xs text-ink-muted">Export from</label>
-                        <input
-                            type="date"
-                            value={dateFrom}
-                            max={dateTo || undefined}
-                            onChange={(e) => setDateFrom(e.target.value)}
-                            className={`px-3 py-2 bg-raised border rounded text-sm text-ink focus:outline-none focus:border-accent ${rangeInverted ? 'border-warn' : 'border-line-strong'}`}
-                        />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                        <label className="text-xs text-ink-muted">Export to</label>
-                        <input
-                            type="date"
-                            value={dateTo}
-                            min={dateFrom || undefined}
-                            onChange={(e) => setDateTo(e.target.value)}
-                            className={`px-3 py-2 bg-raised border rounded text-sm text-ink focus:outline-none focus:border-accent ${rangeInverted ? 'border-warn' : 'border-line-strong'}`}
-                        />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                        <label className="text-xs text-ink-muted">CA Filter (optional)</label>
-                        <input
-                            type="text"
-                            placeholder="CA ID..."
-                            value={caFilter}
-                            onChange={(e) => setCaFilter(e.target.value)}
-                            className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent min-w-[200px]"
-                        />
-                    </div>
-                    <button
-                        onClick={handleExportCsv}
-                        disabled={exporting || rangeInverted}
-                        title={rangeInverted ? 'The "from" date is after the "to" date' : undefined}
-                        className="px-4 py-2 text-sm bg-ok-soft text-ok border border-ok/40 rounded hover:bg-ok/15 transition-colors disabled:opacity-50"
-                    >
-                        {exporting ? 'Exporting...' : 'Export Report (CSV)'}
-                    </button>
-                    <span className="text-[11px] text-ink-muted self-center">
-                        Issuance/revocation history in the export is bounded by this range.
-                    </span>
-                </div>
-                {rangeInverted && (
-                    <FieldHint tone="warn" className="mt-2">The "from" date is later than the "to" date, so the range contains no days and the export would hold no issuance or revocation history. Swap the two dates.</FieldHint>
-                )}
+                <button onClick={handleExportCsv} disabled={exporting} className={actionButton}>
+                    {exporting ? 'Exporting...' : 'Export Report (CSV)'}
+                </button>
             </div>
 
             {/* Report load error */}
@@ -363,12 +297,17 @@ const Compliance: React.FC = () => {
                 {reportLoading ? (
                     <div className="text-ink-muted text-sm">Loading inventory...</div>
                 ) : (
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                        <StatCard label="Total" value={report?.inventory.total ?? 0} color="text-ink" />
-                        <StatCard label="Active" value={report?.inventory.active ?? 0} color="text-ok" />
-                        <StatCard label="Expired" value={report?.inventory.expired ?? 0} color="text-warn" />
-                        <StatCard label="Revoked" value={report?.inventory.revoked ?? 0} color="text-crit" />
-                    </div>
+                    <>
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                            <StatCard label="Total" value={report?.inventory.total ?? 0} color="text-ink" />
+                            <StatCard label="Active" value={report?.inventory.active ?? 0} color="text-ink" />
+                            <StatCard label="Expired" value={report?.inventory.expired ?? 0} color="text-ink" />
+                            <StatCard label="Revoked" value={report?.inventory.revoked ?? 0} color="text-ink" />
+                        </div>
+                        {report && (
+                            <p className="text-xs text-ink-muted mt-2">End-entity certificates. {caCertificatesSentence(report.caCertificates)}</p>
+                        )}
+                    </>
                 )}
             </div>
 
@@ -383,12 +322,12 @@ const Compliance: React.FC = () => {
                         {algoEntries.map((entry) => {
                             const pct = algoMax > 0 ? (entry.count / algoMax) * 100 : 0;
                             const pctOfTotal = algoTotal > 0 ? ((entry.count / algoTotal) * 100).toFixed(1) : '0.0';
-                            const label = entry.keySize ? `${entry.algorithm} ${entry.keySize}` : entry.algorithm;
+                            const label = complianceAlgorithmLabel(entry);
                             return (
                                 <div key={label} className="flex items-center gap-3 py-1">
                                     <span className="text-xs text-ink w-36 truncate text-right">{label}</span>
                                     <div className="flex-1 h-5 bg-sunken rounded overflow-hidden">
-                                        <div className="h-full bg-accent rounded" style={{ width: `${pct}%` }} />
+                                        <div className={`h-full ${DISTRIBUTION_BAR} rounded`} style={{ width: `${pct}%` }} />
                                     </div>
                                     <span className="text-xs text-ink-muted w-20 text-right tabular-nums">
                                         {entry.count} ({pctOfTotal}%)
@@ -416,7 +355,7 @@ const Compliance: React.FC = () => {
                                 <div key={item.label} className="flex items-center gap-3 py-1">
                                     <span className="text-xs text-ink w-28 text-right">Within {item.label}</span>
                                     <div className="flex-1 h-5 bg-sunken rounded overflow-hidden">
-                                        <div className="h-full bg-warn rounded" style={{ width: `${pct}%` }} />
+                                        <div className={`h-full ${DISTRIBUTION_BAR} rounded`} style={{ width: `${pct}%` }} />
                                     </div>
                                     <span className="text-xs text-ink-muted w-10 text-right tabular-nums">{item.count}</span>
                                 </div>
@@ -436,10 +375,10 @@ const Compliance: React.FC = () => {
 
                 {/* Summary cards */}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                    <StatCard label="Critical" value={vulnSummary.critical} color="text-crit" />
-                    <StatCard label="Warning" value={vulnSummary.warning} color="text-warn" />
-                    <StatCard label="Info" value={vulnSummary.info} color="text-accent-ink" />
-                    <StatCard label="Resolved" value={vulnSummary.resolved} color="text-ok" />
+                    <StatCard label="Critical" value={vulnSummary.critical} color={vulnSummary.critical > 0 ? 'text-crit' : 'text-ink'} />
+                    <StatCard label="Warning" value={vulnSummary.warning} color={vulnSummary.warning > 0 ? 'text-warn' : 'text-ink'} />
+                    <StatCard label="Info" value={vulnSummary.info} color="text-ink" />
+                    <StatCard label="Resolved" value={vulnSummary.resolved} color="text-ink" />
                 </div>
 
                 {/* Filters */}
@@ -531,70 +470,24 @@ const Compliance: React.FC = () => {
                                 </div>
                             )}
                             columns={[
-                                { key: 'severity', header: 'Severity', defaultWidth: 100, truncate: false, sortable: true, exportValue: (v) => v.severity, render: (v) => <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${severityColor(v.severity)}`}>{v.severity}</span> },
+                                { key: 'severity', header: 'Severity', defaultWidth: 110, truncate: false, sortable: true, exportValue: (v) => v.severity, render: (v) => <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${severityColor(v.severity)}`}>{v.severity}</span> },
                                 { key: 'type', header: 'Type', defaultWidth: 160, sortable: true, exportValue: (v) => v.type, render: (v) => <span className={`text-ink whitespace-nowrap ${v.resolved ? 'opacity-60' : ''}`}>{v.type}</span> },
                                 { key: 'description', header: 'Description', defaultWidth: 300, minWidth: 200, exportValue: (v) => v.description, render: (v) => <span className={`text-ink-muted truncate ${v.resolved ? 'opacity-60' : ''}`} title={v.description}>{truncate(v.description, 80)}</span> },
                                 { key: 'certificate', header: 'Certificate', defaultWidth: 280, exportValue: (v) => displaySerial(v.certificateSerial), render: (v) => <span className="data-mono text-ink-muted truncate" title={displaySerial(v.certificateSerial)}>{displaySerial(v.certificateSerial) || '—'}</span> },
                                 { key: 'detected', header: 'Detected', defaultWidth: 180, sortable: true, sortValue: (v) => v.detectedAt ? new Date(v.detectedAt) : null, exportValue: (v) => formatDateTime(v.detectedAt), render: (v) => <span className="text-ink-muted whitespace-nowrap">{formatDateTime(v.detectedAt)}</span> },
                                 { key: 'actions', header: '', defaultWidth: 110, align: 'right', truncate: false, hideable: false, exportValue: (v) => (v.resolved ? 'Resolved' : ''), render: (v) => v.resolved
                                     ? <span className="text-[10px] text-ok">✓ Resolved</span>
-                                    : <button onClick={() => handleResolve(v.id)} disabled={resolvingIds.has(v.id)} className="px-2 py-1 text-[10px] font-medium text-ok bg-ok-soft border border-ok/40 rounded hover:bg-ok/15 transition-colors disabled:opacity-50">{resolvingIds.has(v.id) ? 'Resolving…' : 'Resolve'}</button> },
+                                    : <button onClick={() => handleResolve(v.id)} disabled={resolvingIds.has(v.id)} className={actionButton}>{resolvingIds.has(v.id) ? 'Resolving…' : 'Resolve'}</button> },
                             ] as DataTableColumn<any>[]}
                         />
                     </div>
                 </div>
             </div>
 
-            {/* Issuance / Revocation history (last 30 days) */}
-            {/* One table to a row, as on the certificates page: side by side each had half the width,
-                which left the subject no room. */}
-            <div className="grid grid-cols-1 gap-6">
-                <Section title="Recent Issuances (30d)">
-                    {reportLoading ? (
-                        <span className="text-sm text-ink-muted">Loading...</span>
-                    ) : (!report?.issuanceHistory || report.issuanceHistory.length === 0) ? (
-                        <span className="text-sm text-ink-muted">No recent issuances</span>
-                    ) : (
-                        <div className="overflow-x-auto">
-                            <DataTable<any>
-                                tableId="compliance-issuance-history"
-                                rows={report.issuanceHistory}
-                                rowKey={(c, ) => `${displaySerial(c.serialNumber)}-${c.notBefore || ''}-${c.subjectDN || ''}`}
-                                empty="No issuance in this period"
-                                columns={[
-                                    { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, exportValue: (c) => c.subjectDN, render: (c) => <span className="text-ink truncate" title={c.subjectDN}>{c.subjectDN}</span> },
-                                    { key: 'serial', header: 'Serial', defaultWidth: 280, exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate" title={displaySerial(c.serialNumber)}>{displaySerial(c.serialNumber) || '-'}</span> },
-                                    { key: 'issuer', header: 'Issuer', defaultWidth: 240, sortable: true, exportValue: (c) => c.issuer, render: (c) => <span className="text-ink-muted truncate" title={c.issuer}>{c.issuer}</span> },
-                                    { key: 'validFrom', header: 'Valid From', defaultWidth: 190, align: 'right', sortable: true, sortValue: (c) => c.notBefore ? new Date(c.notBefore) : null, exportValue: (c) => formatDateTime(c.notBefore), render: (c) => <span className="text-ink-muted whitespace-nowrap">{formatDateTime(c.notBefore)}</span> },
-                                ] as DataTableColumn<any>[]}
-                            />
-                        </div>
-                    )}
-                </Section>
-
-                <Section title="Recent Revocations (30d)">
-                    {reportLoading ? (
-                        <span className="text-sm text-ink-muted">Loading...</span>
-                    ) : (!report?.revocationHistory || report.revocationHistory.length === 0) ? (
-                        <span className="text-sm text-ink-muted">No recent revocations</span>
-                    ) : (
-                        <div className="overflow-x-auto">
-                            <DataTable<any>
-                                tableId="compliance-revocation-history"
-                                rows={report.revocationHistory}
-                                rowKey={(c) => `${displaySerial(c.serialNumber)}-${c.revocationDate || ''}-${c.subjectDN || ''}`}
-                                empty="No revocations in this period"
-                                columns={[
-                                    { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, exportValue: (c) => c.subjectDN, render: (c) => <span className="text-ink truncate" title={c.subjectDN}>{c.subjectDN}</span> },
-                                    { key: 'serial', header: 'Serial', defaultWidth: 280, exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate" title={displaySerial(c.serialNumber)}>{displaySerial(c.serialNumber) || '-'}</span> },
-                                    { key: 'reason', header: 'Reason', defaultWidth: 180, sortable: true, exportValue: (c) => c.revocationReason || 'Unspecified', render: (c) => <span className="text-crit">{c.revocationReason || 'Unspecified'}</span> },
-                                    { key: 'revoked', header: 'Revoked', defaultWidth: 190, align: 'right', sortable: true, sortValue: (c) => c.revocationDate ? new Date(c.revocationDate) : null, exportValue: (c) => formatDateTime(c.revocationDate), render: (c) => <span className="text-ink-muted whitespace-nowrap">{formatDateTime(c.revocationDate)}</span> },
-                                ] as DataTableColumn<any>[]}
-                            />
-                        </div>
-                    )}
-                </Section>
-            </div>
+            {/* Recent issuance and revocation are on Certificate Inventory; the page showed the same here. */}
+            <p className="text-sm text-ink-muted">
+                Recently issued and revoked certificates are listed on <Link to="/intel/inventory" className="text-accent-ink hover:underline underline">Certificate Inventory</Link>.
+            </p>
         </div>
     );
 };

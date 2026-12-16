@@ -133,10 +133,12 @@ public sealed class CompositeViewsTests
 
         var report = await service.GenerateReportAsync(new ComplianceReportRequest { FromDate = DateTime.UtcNow.AddYears(-1), ToDate = DateTime.UtcNow.AddDays(1) });
 
-        Assert.Equal(4, report.Inventory.Total);
+        // The counts and the distribution are of end-entity certificates; the rows hold the two CAs as well.
+        Assert.Equal(2, report.Inventory.Total);
+        Assert.Equal(2, report.CaCertificates.Total);
         Assert.Equal(3, report.CertificateRows.Count(r => r.Algorithm == algorithm));
         Assert.Equal("ECDSA", report.CertificateRows.Single(r => r.SerialNumber == CertificateUtil.FormatSerialNumber(classicalLeaf.SerialNumber)).Algorithm);
-        Assert.Equal(3, report.AlgorithmDistribution.Single(e => e.Algorithm == algorithm).Count);
+        Assert.Equal(1, report.AlgorithmDistribution.Single(e => e.Algorithm == algorithm).Count);
         Assert.DoesNotContain(report.AlgorithmDistribution, e => e.Algorithm is "Unknown" or "");
     }
 }

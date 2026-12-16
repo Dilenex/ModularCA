@@ -4,15 +4,21 @@
  * tests/modularca.web.tests.
  *
  * The mode is the instance's answer to "what may I do right now". The hub sets it over its local
- * connection and an administrator sets it under Settings; the last writer wins. An instance with
- * no hub, and nothing set by hand, is always in full mode.
+ * connection and an administrator sets it on System Health; the last writer wins. An instance
+ * with no hub, and nothing set by hand, is always in full mode.
  */
 import type { InstanceModeStatus } from '@shared/generated';
 
 export type InstanceModeName = 'full' | 'restricted' | 'maintenance' | 'dr';
 
-/** The event the settings card fires after a change, so the banner reloads without a page load. */
+/** The event the mode panel fires after a change, so the banner reloads without a page load. */
 export const INSTANCE_MODE_CHANGED_EVENT = 'modca:instance-mode-changed';
+
+/** The id of the instance mode panel on System Health. */
+export const INSTANCE_MODE_ANCHOR = 'instance-mode';
+
+/** Where the mode is shown and set: the top of System Health. */
+export const INSTANCE_MODE_PATH = `/health#${INSTANCE_MODE_ANCHOR}`;
 
 export interface InstanceModeOption {
     value: InstanceModeName;
@@ -94,6 +100,24 @@ export function setByText(status: Pick<InstanceModeStatus, 'source' | 'setBy'>):
     }
 }
 
+/** The mode was never set: no record on this host, so the instance is in its default mode. */
+export function isDefaultMode(status: Pick<InstanceModeStatus, 'source'>): boolean {
+    return !['hub', 'administrator', 'start', 'unreadable'].includes(status.source ?? '');
+}
+
+/**
+ * The line beside the mode badge: "Set by ... · <when>", with no separator when there is no set
+ * time, or just "The default; it has never been set." for a mode nobody set.
+ */
+export function modeSetText(
+    status: Pick<InstanceModeStatus, 'source' | 'setBy' | 'setAtUtc'>,
+    formatWhen: (iso: string) => string,
+): string {
+    if (isDefaultMode(status)) return 'The default; it has never been set.';
+    const by = `Set by ${setByText(status)}`;
+    return status.setAtUtc ? `${by} · ${formatWhen(status.setAtUtc)}` : by;
+}
+
 export interface InstanceModeBanner {
     tone: 'warn' | 'crit';
     title: string;
@@ -137,8 +161,12 @@ function lowerFirst(text: string): string {
     return text.length === 0 ? text : text[0].toLowerCase() + text.slice(1);
 }
 
-/** Why the save button is blocked, or null when the change can be sent. */
+/**
+ * Why the save button is blocked, or null when the change can be sent. It stays blocked until a
+ * mode other than the current one is chosen, and while the current mode is not known.
+ */
 export function modeChangeBlocked(current: string | null | undefined, chosen: InstanceModeName, reason: string): string | null {
+    if (current == null) return 'The current mode is not known yet.';
     if (modeName(current) === chosen) return 'The instance is already in this mode.';
     if (reason.trim().length === 0) return 'Give a reason; it is recorded with the change.';
     if (reason.trim().length > 500) return 'The reason is limited to 500 characters.';

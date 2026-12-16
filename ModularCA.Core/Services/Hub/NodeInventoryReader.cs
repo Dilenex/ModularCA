@@ -158,7 +158,7 @@ public sealed class NodeInventoryReader(
             var checkedArchive = record?.Archives.FirstOrDefault(a => string.Equals(a.FileName, newest.Name, StringComparison.Ordinal));
             return checkedArchive == null
                 ? new HubInventoryBackup(newest.Name, created, age, null, null)
-                : new HubInventoryBackup(newest.Name, created, age, checkedArchive.Valid, Utc(record!.VerifiedAtUtc));
+                : new HubInventoryBackup(newest.Name, created, age, checkedArchive.Valid, Utc(checkedArchive.CheckedAtUtc ?? record!.VerifiedAtUtc));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {

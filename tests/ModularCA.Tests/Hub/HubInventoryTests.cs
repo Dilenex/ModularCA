@@ -488,8 +488,11 @@ public sealed class HubInventoryTests : IDisposable
         var record = BackupVerificationRecord.TryRead(BackupDirectory)!;
         Assert.InRange(record.VerifiedAtUtc, before, DateTime.UtcNow);
         Assert.Equal(
-            [new BackupVerificationRecord.Archive(newest.Name, false), new BackupVerificationRecord.Archive("modularca-backup-20261110-010000-aaaa.zip", true)],
-            record.Archives);
+            [(newest.Name, false), ("modularca-backup-20261110-010000-aaaa.zip", true)],
+            record.Archives.Select(a => (a.FileName, a.Valid)));
+        Assert.All(record.Archives, a => Assert.Equal(record.VerifiedAtUtc, a.CheckedAtUtc));
+        Assert.NotEmpty(record.Archives[0].Issues!);
+        Assert.Null(record.Archives[1].Issues);
         Assert.Contains(alerts.Raised, a => a.EventType == "BackupCorrupted");
 
         var backup = (await Reader(db).ReadAsync(CancellationToken.None)).NewestBackup!;

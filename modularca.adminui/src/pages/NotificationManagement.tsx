@@ -1,274 +1,315 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { apiGet, apiPut, apiPost } from '../api/client';
-import { StatusBadge } from '@shared/components/cards/StatusBadge';
+import { apiGet, apiPut } from '../api/client';
+import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
-import { labelClass } from '@shared/components/forms';
+import { FieldHint, labelClass } from '@shared/components/forms';
 import { Capabilities } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
 import { ChipListInput } from '@shared/components/ChipListInput';
 import { invalidItems, listFromValue, listToCsv } from '@shared/components/chipList';
 import { validateEmail } from '@shared/validators';
+import { SettingsMetaContext } from '../components/SettingsFields';
+import { type SettingsIndex, indexSettings } from './settingsMeta';
+import { warningDaysFromConfig } from './settingsLists';
+import {
+    type DeliveryState, type EventDelivery, type NotificationPreference, NOTIFICATION_EVENTS, UNLISTED_EVENTS, channelsText, deliveryBanner,
+    eventDelivery, eventTitle, resolveRecipients,
+} from './notificationEvents';
+import { DeliveryTab, SecurityAlertsTab } from './NotificationDelivery';
 
-interface AlertConfig { enabled: boolean; minimumSeverity: string; cooldownMinutes: number; }
+type Tab = 'events' | 'delivery' | 'alerts';
+
+/** The status badge of an event row: green while something carries it, amber when its email is on and nothing can. */
+const DeliveryBadge: React.FC<{ delivery: EventDelivery }> = ({ delivery }) => {
+    switch (delivery.status) {
+        case 'enabled': return <StatusBadge status="enabled" label="Enabled" />;
+        case 'no-delivery': return <StatusBadge status="held" label="No delivery" />;
+        case 'not-raised': return <StatusBadge status="disabled" label="Not raised" />;
+        default: return <StatusBadge status="disabled" label="Disabled" />;
+    }
+};
+
+/** What decides when an event fires, and where that is set; null for an event with nothing to set. */
+const EventParameter: React.FC<{ eventType: string; config: any | null; isAdmin: boolean }> = ({ eventType, config, isAdmin }) => {
+    const link = (to: string, text: string) => isAdmin ? <Link to={to} className="underline hover:text-ink">{text}</Link> : <span>{text}</span>;
+    if (eventType === 'CertExpiring') {
+        const days = warningDaysFromConfig(config?.certExpiryNotification);
+        if (config?.certExpiryNotification && !config.certExpiryNotification.enabled)
+            return <FieldHint tone="warn">The daily expiry scan is off, so only renewals that wait for approval send this. It is turned on under {link('/settings?tab=Certificates', 'Settings, Certificates, Cert Expiry Notifications')}.</FieldHint>;
+        return (
+            <FieldHint>
+                {days.length ? `Reminders at ${days.join(', ')} days before expiry, inside each certificate's expiry warning; ` : 'Reminders inside each certificate\'s expiry warning; '}
+                the warning and alert themselves come from each certificate profile. Set under {link('/settings?tab=Certificates', 'Settings, Certificates, Cert Expiry Notifications')}.
+            </FieldHint>
+        );
+    }
+    if (eventType === 'AccountLocked')
+        return <FieldHint>The failed sign-in limit is set under {link('/settings?tab=Security', 'Settings, Security, Login Protection')}.</FieldHint>;
+    if (eventType === 'CertIssued')
+        return <FieldHint>Auto-renewal is set under {link('/settings?tab=Certificates', 'Settings, Certificates, Auto-Renewal')}.</FieldHint>;
+    if (eventType === 'TlsCertRenewed')
+        return <FieldHint>The certificate is managed on {link('/webtls', 'Web TLS Certificate')}.</FieldHint>;
+    return null;
+};
+
+const RecipientsCell: React.FC<{ pref: NotificationPreference; state: DeliveryState | null }> = ({ pref, state }) => {
+    const r = resolveRecipients(pref, state);
+    if (r.kind === 'account') return <span className="text-ink-muted">The account&apos;s own address</span>;
+    if (r.kind === 'none') return <span className="text-warn">No recipients</span>;
+    return (
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+            <span className="truncate">{r.addresses.join(', ')}</span>
+            {r.kind === 'admins' && <Tag label="Admin default" />}
+        </span>
+    );
+};
 
 const NotificationManagement: React.FC = () => {
     const { can } = useAuth();
-    const isSystemAdmin = can(Capabilities.SystemManage);
-    const [prefs, setPrefs] = useState<any[]>([]);
+    const isAdmin = can(Capabilities.SystemManage);
+    const [searchParams, setSearchParams] = useSearchParams();
+    const requested = searchParams.get('tab');
+    const tabs: { key: Tab; label: string }[] = [
+        { key: 'events', label: 'Events' },
+        { key: 'delivery', label: 'Delivery' },
+        // The alert settings are part of the configuration only a system administrator may read.
+        ...(isAdmin ? [{ key: 'alerts' as const, label: 'Security alerts' }] : []),
+    ];
+    const tab: Tab = tabs.find((t) => t.key === requested)?.key ?? 'events';
+    const selectTab = (t: Tab) => {
+        const next = new URLSearchParams(searchParams);
+        next.set('tab', t);
+        setSearchParams(next, { replace: true });
+    };
+
+    const [prefs, setPrefs] = useState<NotificationPreference[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [testStatus, setTestStatus] = useState<string | null>(null);
+    const [bulkNote, setBulkNote] = useState<string | null>(null);
+    const [delivery, setDelivery] = useState<DeliveryState | null>(null);
+    const [config, setConfig] = useState<any | null>(null);
+    const [settingsMeta, setSettingsMeta] = useState<SettingsIndex>(new Map());
 
-    const [alertConfig, setAlertConfig] = useState<AlertConfig | null>(null);
-    const [alertConfigLoading, setAlertConfigLoading] = useState(true);
-    const [emailConfig, setEmailConfig] = useState<any | null>(null);
-
-    // Single-row edit modal
-    const [editTarget, setEditTarget] = useState<any | null>(null);
+    const [editTarget, setEditTarget] = useState<NotificationPreference | null>(null);
     const [editForm, setEditForm] = useState<{ recipients: string[]; enabled: boolean }>({ recipients: [], enabled: true });
-    const [editEmailError, setEditEmailError] = useState<NoticeInput | null>(null);
+    const [editError, setEditError] = useState<NoticeInput | null>(null);
     const [saving, setSaving] = useState(false);
 
     const loadPrefs = async () => {
         setLoading(true);
         setError(null);
         try {
-            const data = await apiGet<any[]>('/api/v1/admin/notifications');
-            setPrefs(Array.isArray(data) ? data : ((data as any).items || []));
+            const data = await apiGet<any>('/api/v1/admin/notifications');
+            setPrefs(Array.isArray(data) ? data : (data?.items || []));
         } catch (err: any) {
             setError(errorNotice(err, 'Failed to load notification preferences'));
         }
         setLoading(false);
     };
 
-    const loadConfig = async () => {
-        setAlertConfigLoading(true);
+    /* Everyone who may open the page reads the delivery summary; a system administrator also reads
+       the configuration the Delivery and Security alerts tabs edit, and what the settings store says
+       of each field. */
+    const loadDelivery = async () => {
         try {
-            // GET /admin/config builds its response from an anonymous object, so every key
-            // goes through the camelCase naming policy: `alert`, not `Alert`. Reading the
-            // PascalCase name made both guards below always false, so the alert panel showed
-            // "not available" and the SMTP panel never rendered at all.
-            // The full config is system-admin only; anyone else gets the email summary.
-            const config = await apiGet<any>(isSystemAdmin ? '/api/v1/admin/config' : '/api/v1/admin/notifications/delivery');
-            if (config.alert) {
-                setAlertConfig({
-                    enabled: config.alert.enabled ?? true,
-                    minimumSeverity: config.alert.minimumSeverity ?? 'Warning',
-                    cooldownMinutes: config.alert.cooldownMinutes ?? 5,
-                });
+            if (isAdmin) {
+                const c = await apiGet<any>('/api/v1/admin/config');
+                setConfig(c);
+                setDelivery({ email: c.email, webhook: c.webhook });
+            } else {
+                setDelivery(await apiGet<DeliveryState>('/api/v1/admin/notifications/delivery'));
             }
-            if (config.email) setEmailConfig(config.email);
-        } catch { }
-        setAlertConfigLoading(false);
+        } catch {
+            setDelivery(null);
+        }
+        if (isAdmin) {
+            apiGet<any>('/api/v1/admin/settings', { toast: false })
+                .then((d) => setSettingsMeta(indexSettings(d?.settings)))
+                .catch(() => setSettingsMeta(new Map()));
+        }
     };
 
-    useEffect(() => { loadPrefs(); loadConfig(); }, [isSystemAdmin]);
+    useEffect(() => { loadPrefs(); loadDelivery(); }, [isAdmin]);
 
-    const bulkSetEnabled = async (rows: any[], enabled: boolean) => {
+    const bulkSetEnabled = async (rows: NotificationPreference[], enabled: boolean) => {
         const targets = rows.filter((p) => p.enabled !== enabled);
-        if (targets.length === 0) { setTestStatus(`All selected are already ${enabled ? 'enabled' : 'disabled'}.`); setTimeout(() => setTestStatus(null), 3000); return; }
+        if (targets.length === 0) { setBulkNote(`Email is already ${enabled ? 'on' : 'off'} for the selected events.`); setTimeout(() => setBulkNote(null), 3000); return; }
         let failed = 0;
         for (const p of targets) {
             try { await apiPut(`/api/v1/admin/notifications/${p.eventType}`, { enabled }); } catch { failed++; }
         }
-        if (failed > 0) { setTestStatus(`${failed} of ${targets.length} could not be ${enabled ? 'enabled' : 'disabled'}; the table shows the current state.`); setTimeout(() => setTestStatus(null), 6000); }
+        if (failed > 0) { setBulkNote(`${failed} of ${targets.length} could not be changed; the table shows the current state.`); setTimeout(() => setBulkNote(null), 6000); }
         loadPrefs();
     };
 
-    const openEdit = (p: any) => {
-        // No lead time is edited here: when CertExpiring is sent follows each certificate's expiry
-        // warning and the expiry notification settings' reminders.
+    const openEdit = (p: NotificationPreference) => {
         setEditForm({ recipients: listFromValue(p.recipients), enabled: !!p.enabled });
-        setEditEmailError(null);
+        setEditError(null);
         setEditTarget(p);
     };
 
     const recipientsInvalid = invalidItems(editForm.recipients, validateEmail).length > 0;
 
     const saveEdit = async () => {
-        if (!editTarget) return;
-        if (recipientsInvalid) return;
+        if (!editTarget || recipientsInvalid) return;
         setSaving(true);
         try {
-            const body = { enabled: editForm.enabled, recipients: listToCsv(editForm.recipients) };
-            await apiPut(`/api/v1/admin/notifications/${editTarget.eventType}`, body);
+            await apiPut(`/api/v1/admin/notifications/${editTarget.eventType}`, { enabled: editForm.enabled, recipients: listToCsv(editForm.recipients) });
             setEditTarget(null);
             loadPrefs();
         } catch (err: any) {
-            setEditEmailError(errorNotice(err, 'Failed to save'));
+            setEditError(errorNotice(err, 'Failed to save'));
         } finally {
             setSaving(false);
         }
     };
 
-    const sendTestEmail = async () => {
-        setTestStatus('Sending...');
-        try {
-            await apiPost('/api/v1/admin/notifications/test');
-            setTestStatus('Test email sent successfully!');
-        } catch (err: any) {
-            setTestStatus(`Failed: ${err.message}`);
-        }
-        setTimeout(() => setTestStatus(null), 5000);
-    };
-
-    const columns: DataTableColumn<any>[] = useMemo(() => [
-        { key: 'status', header: 'Status', defaultWidth: 90, truncate: false, exportValue: (p) => (p.enabled ? 'Enabled' : 'Disabled'),
-            render: (p) => <StatusBadge status={p.enabled ? 'enabled' : 'disabled'} /> },
-        { key: 'eventType', header: 'Event', defaultWidth: 280, minWidth: 180, truncate: false, exportValue: (p) => p.eventType,
+    const columns: DataTableColumn<NotificationPreference>[] = useMemo(() => [
+        { key: 'status', header: 'Status', defaultWidth: 110, truncate: false,
+            exportValue: (p) => eventDelivery(p, delivery).status,
+            render: (p) => <DeliveryBadge delivery={eventDelivery(p, delivery)} /> },
+        { key: 'eventType', header: 'Event', defaultWidth: 300, minWidth: 200, truncate: false, exportValue: (p) => p.eventType,
             render: (p) => (
                 <div className="min-w-0">
-                    <div className="text-ink font-medium truncate">{p.eventType}</div>
+                    <div className="truncate"><span className="text-ink font-medium">{eventTitle(p.eventType)}</span> <span className="data-mono text-[11px] text-ink-muted">{p.eventType}</span></div>
                     {p.description && <div className="text-xs text-ink-muted truncate">{p.description}</div>}
                 </div>
             ) },
-        { key: 'recipients', header: 'Recipients', defaultWidth: 220, exportValue: (p) => p.recipients || '',
-            render: (p) => p.recipients || <span className="text-ink-muted">(admin default)</span> },
-    ], []);
+        { key: 'channels', header: 'Channels', defaultWidth: 200, exportValue: (p) => channelsText(eventDelivery(p, delivery).channels),
+            render: (p) => {
+                const d = eventDelivery(p, delivery);
+                return (
+                    <span className={d.status === 'no-delivery' ? 'text-warn' : 'text-ink'}>
+                        {d.status === 'not-raised' ? <span className="text-ink-muted">Nothing raises it</span> : channelsText(d.channels)}
+                        {!p.enabled && d.status !== 'not-raised' && <span className="text-ink-muted"> (email off)</span>}
+                    </span>
+                );
+            } },
+        { key: 'recipients', header: 'Recipients', defaultWidth: 260,
+            exportValue: (p) => { const r = resolveRecipients(p, delivery); return r.kind === 'override' || r.kind === 'admins' ? r.addresses.join(', ') : r.kind; },
+            render: (p) => <RecipientsCell pref={p} state={delivery} /> },
+    ], [delivery]);
 
-    const bulkActions: DataTableBulkAction<any>[] = [
+    const bulkActions: DataTableBulkAction<NotificationPreference>[] = [
         { label: 'Edit', single: true, onClick: (rows) => openEdit(rows[0]) },
-        { label: 'Enable', onClick: (rows) => bulkSetEnabled(rows, true) },
-        { label: 'Disable', onClick: (rows) => bulkSetEnabled(rows, false) },
+        { label: 'Email on', onClick: (rows) => bulkSetEnabled(rows, true) },
+        { label: 'Email off', onClick: (rows) => bulkSetEnabled(rows, false) },
     ];
 
-    const renderDrawer = (p: any) => (
-        <div className="text-sm">
-            <DetailField label="Event Type" value={p.eventType} />
-            <DetailField label="Status" value={<StatusBadge status={p.enabled ? 'enabled' : 'disabled'} />} />
-            {p.description && <DetailField label="Description" value={p.description} />}
-            <DetailField label="Recipients" value={p.recipients || '(uses admin default)'} />
-            <p className="text-[11px] text-ink-muted pt-2">Select the row in the table to edit, enable, or disable.</p>
-        </div>
-    );
+    const renderDrawer = (p: NotificationPreference) => {
+        const info = NOTIFICATION_EVENTS[p.eventType];
+        const d = eventDelivery(p, delivery);
+        return (
+            <div className="text-sm space-y-1">
+                <DetailField label="Event" value={<>{eventTitle(p.eventType)} <span className="data-mono text-xs text-ink-muted">{p.eventType}</span></>} />
+                <DetailField label="Status" value={<DeliveryBadge delivery={d} />} />
+                <DetailField label="Raised by" value={info ? (info.raisedBy ?? 'Nothing in this version raises this event.') : 'Not known to this console.'} />
+                <DetailField label="Email for this event" value={p.enabled ? 'On' : 'Off'} />
+                <DetailField label="Channels" value={channelsText(d.channels)} />
+                <DetailField label="Recipients" value={<RecipientsCell pref={p} state={delivery} />} />
+                {info?.webhookNeedsEmail && <FieldHint>{info.webhookNeedsEmail}</FieldHint>}
+                <EventParameter eventType={p.eventType} config={config} isAdmin={isAdmin} />
+                <p className="text-[11px] text-ink-muted pt-2">The email switch governs email only. Webhooks receive the event while they are on and an endpoint takes it.</p>
+            </div>
+        );
+    };
 
+    const banner = delivery ? deliveryBanner(delivery) : null;
 
     return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex items-center justify-between">
-                <h1 className="text-xl font-semibold text-ink">Email Notifications</h1>
-                <button onClick={sendTestEmail} className="px-4 py-2 bg-accent text-on-accent rounded hover:bg-accent-hover text-sm">Send Test Email</button>
-            </div>
+        <SettingsMetaContext.Provider value={settingsMeta}>
+            <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+                <h1 className="text-xl font-semibold text-ink">Notifications</h1>
 
-            {testStatus && (
-                <div className={`p-3 rounded text-sm border ${testStatus.includes('success') ? 'bg-ok-soft border-ok/40 text-ok' : testStatus === 'Sending...' ? 'bg-info-soft border-info/40 text-info' : 'bg-crit-soft border-crit/40 text-crit'}`}>
-                    {testStatus}
+                {banner && <InlineNotice notice={banner.text} severity={banner.tone} />}
+
+                <div className="tab-strip">
+                    {tabs.map((t) => (
+                        <button key={t.key} type="button" onClick={() => selectTab(t.key)}
+                            className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 whitespace-nowrap ${tab === t.key
+                                ? 'text-accent-ink border-accent'
+                                : 'text-ink-muted border-transparent hover:text-ink'}`}>
+                            {t.label}
+                        </button>
+                    ))}
                 </div>
-            )}
 
-            <div>
-                <p className="text-xs text-ink-muted mb-2">Configure which events send email notifications and to whom. Select rows to enable, disable, or edit.</p>
-                <DataTable<any>
-                    tableId="notification-prefs"
-                    title="Notification Preferences"
-                    rows={prefs}
-                    rowKey={(p) => p.eventType}
-                    loading={loading}
-                    error={error}
-                    empty="No notification preferences found"
-                    columns={columns}
-                    selectable
-                    bulkActions={bulkActions}
-                    exportFileName="notification-preferences"
-                    renderDrawer={renderDrawer}
-                    drawerTitle={(p) => p.eventType}
-                />
-            </div>
-
-            {/* Alert Configuration (read-only summary) */}
-            <div className="bg-raised border border-line rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-line">
-                    <h3 className="text-sm font-semibold text-ink">Security Alert Configuration</h3>
-                    <p className="text-xs text-ink-muted mt-1">Real-time security alerts for high-risk operations. Configured in system config.</p>
-                </div>
-                {alertConfigLoading && <div className="p-4 text-ink-muted text-sm text-center">Loading...</div>}
-                {!alertConfigLoading && alertConfig && (
-                    <div className="p-4 space-y-3">
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                            <div>
-                                <label className={labelClass}>Alerting Enabled</label>
-                                <div className="flex items-center gap-2">
-                                    <StatusBadge status={alertConfig.enabled ? 'enabled' : 'disabled'} />
-                                    <span className="text-sm text-ink">{alertConfig.enabled ? 'Active' : 'Disabled'}</span>
-                                </div>
-                            </div>
-                            <div>
-                                <label className={labelClass}>Minimum Severity</label>
-                                <span className={`px-2 py-0.5 text-xs rounded border ${alertConfig.minimumSeverity === 'Critical' ? 'bg-crit-soft text-crit border-crit/40' : alertConfig.minimumSeverity === 'Warning' ? 'bg-warn-soft text-warn border-warn/40' : 'bg-info-soft text-info border-info/40'}`}>{alertConfig.minimumSeverity}</span>
-                            </div>
-                            <div>
-                                <label className={labelClass}>Cooldown Period</label>
-                                <span className="text-sm text-ink">{alertConfig.cooldownMinutes} minutes</span>
-                            </div>
-                        </div>
-                        <p className="text-xs text-ink-muted mt-2">Alert settings are managed through the system configuration (Settings page).</p>
+                {tab === 'events' && (
+                    <div className="space-y-2">
+                        <p className="text-xs text-ink-muted max-w-4xl">
+                            Which events are delivered, by which channel, and to whom. Each event&apos;s switch turns its email on or off; webhooks
+                            receive an event while they are on and an endpoint takes it. Select rows to edit them.
+                        </p>
+                        {bulkNote && <InlineNotice notice={bulkNote} severity="info" variant="line" />}
+                        <DataTable<NotificationPreference>
+                            tableId="notification-prefs"
+                            title="Events"
+                            rows={prefs}
+                            rowKey={(p) => p.eventType}
+                            loading={loading}
+                            error={error}
+                            empty="No notification preferences found"
+                            columns={columns}
+                            selectable
+                            bulkActions={bulkActions}
+                            exportFileName="notification-preferences"
+                            renderDrawer={renderDrawer}
+                            drawerTitle={(p) => eventTitle(p.eventType)}
+                        />
+                        <p className="text-[11px] text-ink-muted max-w-4xl">
+                            Also sent, with no row here: {UNLISTED_EVENTS.join(', ')}. They go to the admin recipients while email is on, and to
+                            webhook endpoints that take them.
+                        </p>
                     </div>
                 )}
-                {!alertConfigLoading && !alertConfig && (
-                    <div className="p-4 text-sm text-ink-muted text-center">
-                        {isSystemAdmin ? 'Alert configuration not available.' : 'Alert settings are visible to system administrators.'}
+
+                {tab === 'delivery' && (
+                    <DeliveryTab isAdmin={isAdmin} config={config} delivery={delivery} settingsMeta={settingsMeta} onSaved={loadDelivery} />
+                )}
+
+                {tab === 'alerts' && isAdmin && <SecurityAlertsTab config={config} onSaved={loadDelivery} />}
+
+                {editTarget && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4" onClick={() => setEditTarget(null)}>
+                        <div className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
+                            <div className="px-6 py-4 border-b border-line flex items-center justify-between">
+                                <h3 className="text-lg font-bold text-ink">Edit Notification</h3>
+                                <button onClick={() => setEditTarget(null)} className="text-ink-muted hover:text-ink text-xl leading-none" aria-label="Close">×</button>
+                            </div>
+                            <div className="p-6 space-y-4">
+                                <div className="text-sm text-ink"><span className="font-medium">{eventTitle(editTarget.eventType)}</span> <span className="data-mono text-xs text-ink-muted">{editTarget.eventType}</span></div>
+                                <label className="flex items-center gap-2 text-sm text-ink">
+                                    <input type="checkbox" checked={editForm.enabled} onChange={(e) => setEditForm({ ...editForm, enabled: e.target.checked })} className="h-4 w-4 rounded border-line-strong text-accent-ink focus:ring-accent" />
+                                    Send by email
+                                </label>
+                                <FieldHint>Webhooks receive this event whatever this switch says, while they are on and an endpoint takes it.</FieldHint>
+                                <EventParameter eventType={editTarget.eventType} config={config} isAdmin={isAdmin} />
+                                {NOTIFICATION_EVENTS[editTarget.eventType]?.recipient === 'account' ? (
+                                    <p className="text-xs text-ink-muted">This email goes to the address of the account concerned, so it has no recipients to set.</p>
+                                ) : (
+                                    <div>
+                                        <label htmlFor="notif-override-recipients" className={labelClass}>Override Recipients</label>
+                                        <ChipListInput id="notif-override-recipients" value={editForm.recipients} onChange={(next) => { setEditForm({ ...editForm, recipients: next }); setEditError(null); }}
+                                            validate={validateEmail} caseInsensitive placeholder="Leave empty to use the admin recipients" />
+                                        {recipientsInvalid && <p className="mt-1 text-xs text-warn">Fix the addresses marked invalid before saving.</p>}
+                                    </div>
+                                )}
+                                {editError && <InlineNotice notice={editError} variant="line" />}
+                            </div>
+                            <div className="px-6 py-4 border-t border-line flex justify-end gap-3">
+                                <button onClick={() => setEditTarget(null)} disabled={saving} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover">Cancel</button>
+                                <button onClick={saveEdit} disabled={saving || recipientsInvalid} className="px-4 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50">{saving ? 'Saving...' : 'Save'}</button>
+                            </div>
+                        </div>
                     </div>
                 )}
             </div>
-
-            {/* Email Configuration (read-only summary) */}
-            {emailConfig && (
-                <div className="bg-raised border border-line rounded-lg overflow-hidden">
-                    <div className="px-4 py-3 border-b border-line">
-                        <h3 className="text-sm font-semibold text-ink">Email Configuration</h3>
-                        <p className="text-xs text-ink-muted mt-1">SMTP configuration used for sending notification emails.</p>
-                    </div>
-                    <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div><label className={labelClass}>Email Sending</label><StatusBadge status={emailConfig.enabled ? 'enabled' : 'disabled'} /></div>
-                        <div><label className={labelClass}>SMTP Host</label><span className="text-sm text-ink">{emailConfig.smtpHost ?? '-'}</span></div>
-                        <div><label className={labelClass}>SMTP Port</label><span className="text-sm text-ink">{emailConfig.smtpPort ?? '-'}</span></div>
-                        <div><label className={labelClass}>TLS</label><StatusBadge status={emailConfig.useTls ? 'enabled' : 'disabled'} /></div>
-                        <div><label className={labelClass}>From Address</label><span className="text-sm text-ink">{emailConfig.fromAddress ?? '-'}</span></div>
-                        <div><label className={labelClass}>Admin Recipients</label><span className="text-sm text-ink">{emailConfig.adminRecipients ?? '-'}</span></div>
-                    </div>
-                </div>
-            )}
-
-            {/* Single-row Edit modal */}
-            {editTarget && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4" onClick={() => setEditTarget(null)}>
-                    <div className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
-                        <div className="px-6 py-4 border-b border-line flex items-center justify-between">
-                            <h3 className="text-lg font-bold text-ink">Edit Notification</h3>
-                            <button onClick={() => setEditTarget(null)} className="text-ink-muted hover:text-ink text-xl leading-none">×</button>
-                        </div>
-                        <div className="p-6 space-y-4">
-                            <div className="text-sm font-medium text-ink">{editTarget.eventType}</div>
-                            <label className="flex items-center gap-2 text-sm text-ink">
-                                <input type="checkbox" checked={editForm.enabled} onChange={(e) => setEditForm({ ...editForm, enabled: e.target.checked })} className="h-4 w-4 rounded border-line-strong text-accent-ink focus:ring-accent" />
-                                Enabled
-                            </label>
-                            {editTarget.eventType === 'CertExpiring' && (
-                                <p className="text-xs text-ink-muted">
-                                    Sent once when a certificate&apos;s expiry warning starts and once when its alert starts, as its certificate
-                                    profile sets them, plus each reminder of the expiry notification settings that falls inside the warning.
-                                </p>
-                            )}
-                            <div>
-                                <label htmlFor="notif-override-recipients" className={labelClass}>Override Recipients</label>
-                                <ChipListInput id="notif-override-recipients" value={editForm.recipients} onChange={(next) => { setEditForm({ ...editForm, recipients: next }); setEditEmailError(null); }}
-                                    validate={validateEmail} caseInsensitive placeholder="Leave empty to use admin defaults" />
-                                {recipientsInvalid && <p className="mt-1 text-xs text-warn">Fix the addresses marked invalid before saving.</p>}
-                                {editEmailError && <InlineNotice notice={editEmailError} variant="line" className="mt-1" />}
-                            </div>
-                        </div>
-                        <div className="px-6 py-4 border-t border-line flex justify-end gap-3">
-                            <button onClick={() => setEditTarget(null)} disabled={saving} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover">Cancel</button>
-                            <button onClick={saveEdit} disabled={saving || recipientsInvalid} className="px-4 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50">{saving ? 'Saving...' : 'Save'}</button>
-                        </div>
-                    </div>
-                </div>
-            )}
-        </div>
+        </SettingsMetaContext.Provider>
     );
 };
 

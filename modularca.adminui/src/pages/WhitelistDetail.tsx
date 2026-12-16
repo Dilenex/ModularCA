@@ -15,6 +15,8 @@ import { ChipListInput } from '@shared/components/ChipListInput';
 import { invalidItems } from '@shared/components/chipList';
 import { validateIpOrCidr } from '@shared/validators';
 import { actionButtonDanger } from '@shared/components/actionButtons';
+import { LockoutWarning, useCallerAddress, useLockoutConfirm, useLockoutPreview } from '../components/IpAccessLockout';
+import { PAGE_TITLE, appliesTo, ruleStatus, sendWithLockoutAck } from './ipAccessLists';
 
 interface Whitelist {
     id: string;
@@ -30,7 +32,7 @@ interface Whitelist {
     updatedAt: string;
 }
 
-/** One whitelist entry: an address or a CIDR range. The whitelist matcher tolerates host bits (10.0.0.1/8). */
+/** One entry: an address or a CIDR range. The matcher tolerates host bits (10.0.0.1/8). */
 const validateCidr = (value: string) => validateIpOrCidr(value);
 
 function formatDate(d: string | null) {
@@ -38,7 +40,11 @@ function formatDate(d: string | null) {
     return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-
+/**
+ * One IP access list rule (route /whitelists/{id}): view, edit and delete. An edit or a delete
+ * that would refuse the caller's own address on the admin console or sign-in is warned about
+ * while edited and, refused by the server, offered again behind a "Save anyway" confirmation.
+ */
 const WhitelistDetail: React.FC = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
@@ -57,6 +63,9 @@ const WhitelistDetail: React.FC = () => {
     const [formError, setFormError] = useState<string | null>(null);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [deleting, setDeleting] = useState(false);
+    const { confirmLockout, lockoutModal } = useLockoutConfirm();
+    const { caller } = useCallerAddress(refresh);
+    const enforcing = caller?.enforcing ?? true;
 
     // The list endpoint returns everything; find the one entry (robust on refresh/deep-link).
     useEffect(() => {
@@ -91,6 +100,10 @@ const WhitelistDetail: React.FC = () => {
 
     const dirty = JSON.stringify(form) !== JSON.stringify(initialForm);
     const invalidCidrs = invalidItems(form.cidrs, validateCidr);
+    const updateBody = { name: form.name.trim(), description: form.description.trim() || null, cidrs: form.cidrs, isEnabled: form.isEnabled };
+    const editPreview = useLockoutPreview(id && dirty && form.name.trim() && invalidCidrs.length === 0 && form.cidrs.length > 0
+        ? { updateId: id, update: updateBody } : null);
+    const deletePreview = useLockoutPreview(id && confirmDelete ? { deleteIds: [id] } : null);
 
     const handleSave = async () => {
         const cidrs = form.cidrs;
@@ -98,12 +111,16 @@ const WhitelistDetail: React.FC = () => {
         if (invalidCidrs.length > 0) { const msg = `Fix the CIDRs marked invalid: ${invalidCidrs.join(', ')}`; setFormError(msg); throw new Error(msg); }
         setFormError(null);
         try {
-            await apiPutWithMfa(`/api/v1/admin/whitelists/${id}`,
-                { name: form.name.trim(), description: form.description.trim() || null, cidrs, isEnabled: form.isEnabled },
-                requireStepUp, StepUpOps.UpdateWhitelist, id!);
-            showToast('success', 'Whitelist updated');
+            const body = { ...updateBody, cidrs };
+            const outcome = await sendWithLockoutAck(
+                (ack) => apiPutWithMfa(`/api/v1/admin/whitelists/${id}`, ack ? { ...body, acknowledgeLockout: true } : body,
+                    requireStepUp, StepUpOps.UpdateWhitelist, id!, { toast: false }),
+                confirmLockout);
+            if (!outcome.sent) throw new Error('Kept editing');
+            showToast('success', 'Access list rule updated');
             setRefresh((r) => r + 1);
         } catch (err: any) {
+            if (err?.message === 'Kept editing') throw err;
             if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to save');
             throw err;
         }
@@ -113,9 +130,14 @@ const WhitelistDetail: React.FC = () => {
 
     const doDelete = async () => {
         setDeleting(true);
+        const acknowledged = !!deletePreview?.locksOut;
         try {
-            await apiDeleteWithMfa(`/api/v1/admin/whitelists/${id}`, requireStepUp, StepUpOps.DeleteWhitelist, id!);
-            showToast('success', 'Whitelist deleted');
+            const outcome = await sendWithLockoutAck(
+                (ack) => apiDeleteWithMfa(`/api/v1/admin/whitelists/${id}${ack ? '?acknowledgeLockout=true' : ''}`,
+                    requireStepUp, StepUpOps.DeleteWhitelist, id!, { toast: false }),
+                confirmLockout, acknowledged);
+            if (!outcome.sent) return;
+            showToast('success', 'Access list rule deleted');
             navigate('/whitelists');
         } catch (err: any) {
             if (err?.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to delete');
@@ -129,23 +151,24 @@ const WhitelistDetail: React.FC = () => {
     if (error) return <InlineNotice notice={error} />;
     if (!wl) return (
         <div className="p-6 space-y-3">
-            <p className="text-sm text-ink-muted">Whitelist not found.</p>
-            <button onClick={() => navigate('/whitelists')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Whitelists</button>
+            <p className="text-sm text-ink-muted">Access list rule not found.</p>
+            <button onClick={() => navigate('/whitelists')} className="px-3 py-1.5 text-sm bg-sunken rounded hover:bg-hover">Back to {PAGE_TITLE}</button>
         </div>
     );
 
+    const status = ruleStatus(wl.isEnabled, enforcing);
     const statusBadge = (
-        <span className={`px-2 py-0.5 text-[11px] rounded border ${wl.isEnabled
+        <span className={`px-2 py-0.5 text-[11px] rounded border ${status.tone === 'ok'
             ? 'bg-ok-soft text-ok border-ok/40'
-            : 'bg-sunken text-ink-muted border-line-strong'}`}>{wl.isEnabled ? 'Enabled' : 'Disabled'}</span>
+            : 'bg-sunken text-ink-muted border-line-strong'}`}>{status.label}</span>
     );
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Whitelists', to: '/whitelists' }, { label: wl.name }]}
+            breadcrumbs={[{ label: PAGE_TITLE, to: '/whitelists' }, { label: wl.name }]}
             title={wl.name}
             status={statusBadge}
-            subtitle={<span>{wl.scope}{wl.protocol ? ` · ${wl.protocol}` : ''}{wl.isSystemDefault ? ' · System Default' : ''}</span>}
+            subtitle={<span>{appliesTo(wl)}{wl.isSystemDefault ? ' · System Default' : ''}</span>}
             editable
             onSave={handleSave}
             onCancel={handleCancel}
@@ -158,8 +181,8 @@ const WhitelistDetail: React.FC = () => {
                 <DetailSection title="Details">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                         <DetailField label="Name" value={wl.name} />
-                        <DetailField label="Status" value={wl.isEnabled ? 'Enabled' : 'Disabled'} />
-                        <DetailField label="Scope" value={wl.scope} />
+                        <DetailField label="Status" value={status.label} />
+                        <DetailField label="Applies to" value={`${appliesTo(wl)} (scope ${wl.scope})`} />
                         <DetailField label="Protocol" value={wl.protocol || '-'} />
                         <DetailField label="Certificate Authority" value={caName} />
                         <DetailField label="System Default" value={wl.isSystemDefault ? 'Yes' : 'No'} />
@@ -168,19 +191,19 @@ const WhitelistDetail: React.FC = () => {
                         <DetailField label="Updated" value={formatDate(wl.updatedAt)} />
                     </div>
                     <div className="mt-3">
-                        <span className="text-xs text-ink-muted">CIDRs ({(wl.cidrs || []).length})</span>
+                        <span className="text-xs text-ink-muted">Addresses ({(wl.cidrs || []).length})</span>
                         <div className="mt-1 max-h-72 overflow-y-auto rounded border border-line bg-sunken p-2 data-mono space-y-0.5">
                             {(wl.cidrs || []).length === 0
-                                ? <span className="text-ink-muted">No CIDRs — blocks all for a matched rule.</span>
+                                ? <span className="text-warn">None: this rule blocks every address for what it covers.</span>
                                 : (wl.cidrs || []).map((c, i) => <div key={i} className="text-ink">{c}</div>)}
                         </div>
                     </div>
                 </DetailSection>
             ) : (
-                <DetailSection title="Edit Whitelist">
+                <DetailSection title="Edit access list rule">
                     <div className="space-y-4 max-w-2xl">
                         <div className="bg-info-soft border border-info/40 rounded p-2 text-xs text-info">
-                            Scope, CA, and protocol are set at creation and can't be changed here — recreate the rule to change them.
+                            What a rule applies to, its CA and its protocol are set when it is created. To change them, create a new rule.
                         </div>
                         <div>
                             <label className={labelCls}>Name *</label>
@@ -193,12 +216,12 @@ const WhitelistDetail: React.FC = () => {
                                 autoComplete="off" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" className={inputCls} />
                         </div>
                         <div>
-                            <label htmlFor="whitelist-cidrs" className={labelCls}>CIDRs</label>
+                            <label htmlFor="whitelist-cidrs" className={labelCls}>Addresses (CIDRs)</label>
                             <ChipListInput id="whitelist-cidrs" value={form.cidrs} onChange={(next) => setForm({ ...form, cidrs: next })}
                                 validate={validateCidr} caseInsensitive mono aria-describedby="whitelist-cidrs-hint"
                                 placeholder="e.g. 10.0.0.0/8, then Enter" />
-                            <FieldHint id="whitelist-cidrs-hint" tone="warn">
-                                An empty list means block all for a matched rule; it is not 'no restriction'. Use 0.0.0.0/0 and ::/0 to allow any address. Make sure your own address is still covered before saving.
+                            <FieldHint id="whitelist-cidrs-hint">
+                                At least one address or range. Use 0.0.0.0/0 and ::/0 together to allow any address.
                             </FieldHint>
                         </div>
                         <label className="flex items-center gap-2 text-sm text-ink">
@@ -206,19 +229,26 @@ const WhitelistDetail: React.FC = () => {
                             Enabled
                         </label>
                         {invalidCidrs.length > 0 && <FieldHint tone="warn">Save is disabled until the CIDRs marked invalid are fixed or removed.</FieldHint>}
+                        <LockoutWarning lockout={editPreview} />
                         {formError && <p className="text-sm text-crit">{formError}</p>}
                     </div>
                 </DetailSection>
             )}
             <ConfirmModal
                 isOpen={confirmDelete}
-                title="Delete Whitelist"
-                message={`Delete whitelist "${wl.name}"? This cannot be undone.`}
-                confirmLabel="Delete"
+                title="Delete access list rule"
+                message={(
+                    <div className="space-y-2">
+                        <p>{`Delete the rule "${wl.name}"? This cannot be undone.`}</p>
+                        <LockoutWarning lockout={deletePreview} />
+                    </div>
+                )}
+                confirmLabel={deletePreview?.locksOut ? 'Delete anyway' : 'Delete'}
                 loading={deleting}
                 onConfirm={doDelete}
                 onCancel={() => setConfirmDelete(false)}
             />
+            {lockoutModal}
             </>)}
         </DetailPage>
     );

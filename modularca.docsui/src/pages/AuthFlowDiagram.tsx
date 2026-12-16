@@ -221,7 +221,7 @@ export default function AuthFlowDiagram() {
                     <li>The notification is sent once per lockout, by the attempt that locks the account. Further failed attempts against an account that is already locked send none, so a device that keeps retrying a wrong password is reported once. A new lockout after the previous one has ended sends it again</li>
                     <li><strong>Concurrent session limit:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.MaxConcurrentSessions</code> (3
                         by default); a new sign-in keeps the newest sessions and ends the older ones</li>
-                    <li><strong>Where it is set:</strong> the Security Policy card on the Security tab of Settings, or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PUT /api/v1/admin/security-policy</code>, not config.yaml</li>
+                    <li><strong>Where it is set:</strong> the Login Protection and Sessions cards on the Security tab of Settings, or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PUT /api/v1/admin/security-policy</code>, not config.yaml</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     Apart from lockout, sign-in requests are limited by number, and a request over a limit is
@@ -381,7 +381,8 @@ export default function AuthFlowDiagram() {
 User:        create-user, update-user, delete-user
 Group:        add-group-member, remove-group-member
 Password/MFA: reset-password, reset-mfa, change-password
-Backup:       create-backup, restore-backup, set-backup-password, change-backup-encryption-mode
+Backup:       create-backup, restore-backup, set-backup-password, change-backup-encryption-mode,
+              download-backup, upload-backup
 CA:           create-ca, update-ca, revoke-ca, create-ssh-ca, disable-ssh-ca
 Profile:      update-signing-profile, delete-signing-profile, update-cert-profile,
               delete-cert-profile, update-request-profile, delete-request-profile

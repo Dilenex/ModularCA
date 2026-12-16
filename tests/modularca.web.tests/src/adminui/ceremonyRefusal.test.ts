@@ -89,12 +89,12 @@ describe('the next steps a refusal offers', () => {
         expect(USERS_PATH).toBe('/users');
     });
 
-    it('link a super to Settings for an instance ceremony', () => {
+    it('link a super to the Instance card of Spaces Policy for an instance ceremony', () => {
         const refusal = readCeremonyRefusal(refusalError({ requirementScope: 'instance', spaceId: null, spaceName: null }))!;
         expect(ceremonyRefusalLinks(refusal, SUPER)[0]).toEqual({
-            key: 'instance-switch', label: 'Key ceremony settings for the instance', to: '/settings?tab=Security#key-ceremonies',
+            key: 'instance-switch', label: 'Key ceremony settings for the instance', to: '/spaces#key-ceremonies',
         });
-        expect(INSTANCE_CEREMONY_SETTINGS_PATH).toBe('/settings?tab=Security#key-ceremonies');
+        expect(INSTANCE_CEREMONY_SETTINGS_PATH).toBe('/spaces#key-ceremonies');
     });
 
     it('offer the switch only to a caller the server says may turn it off', () => {

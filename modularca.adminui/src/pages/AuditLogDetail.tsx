@@ -7,20 +7,15 @@ import { apiGet } from '../api/client';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { DetailPage, DetailSection } from '../components/DetailPage';
-import { MsaeWhyNotice } from './AuditLogs';
+import { MsaeWhyNotice, Timestamp } from './AuditLogs';
 import { AuditFields } from '../components/AuditFields';
-
-function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
 
 const TYPES = new Set(['general', 'est', 'scep', 'cmp', 'acme', 'msae', 'network']);
 // Keys rendered with their own formatting / not in the generic dump.
 const TIMESTAMP_KEYS: ReadonlySet<string> = new Set(['timestamp']);
 
 function auditTitle(type: string, log: any): string {
-    if (type === 'network') return `${log.httpMethod || ''} ${log.requestPath || ''}`.trim() || 'Network event';
+    if (type === 'network') return `${log.httpMethod || ''} ${log.requestPath || ''}`.trim() || 'Request';
     if (type === 'general') return log.actionType || 'Audit entry';
     return log.operation || log.messageType || `${type.toUpperCase()} event`;
 }
@@ -74,21 +69,21 @@ const AuditLogDetail: React.FC = () => {
         </div>
     );
 
-    const typeLabel = type === 'general' ? 'General' : type.toUpperCase();
+    const typeLabel = type === 'general' ? 'General' : type === 'network' ? 'Request audit' : type.toUpperCase();
 
     return (
         <DetailPage
             breadcrumbs={[{ label: 'Audit Logs', to: '/audit' }, { label: typeLabel }, { label: auditTitle(type, log) }]}
             title={auditTitle(type, log)}
             status={auditStatus(type, log)}
-            subtitle={<><Tag label={typeLabel} /> <span className="ml-2">{formatDate(log.timestamp)}</span></>}
+            subtitle={<><Tag label={typeLabel} /> <Timestamp value={log.timestamp} className="ml-2" /></>}
             backTo="/audit"
         >
             {() => (
                 <DetailSection title="Audit Entry">
                     {type === 'msae' && <MsaeWhyNotice log={log} className="mb-4" />}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                        <DetailField label="Timestamp" value={formatDate(log.timestamp)} />
+                        <DetailField label="Timestamp" value={<Timestamp value={log.timestamp} />} />
                         <AuditFields log={log} omit={TIMESTAMP_KEYS} wideClassName="md:col-span-2" />
                     </div>
                 </DetailSection>

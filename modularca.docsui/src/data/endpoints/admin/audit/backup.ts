@@ -16,13 +16,49 @@ export const adminBackup: ApiEndpoint[] = [
     {
         method: 'GET',
         path: '/api/v1/admin/backup',
-        summary: 'List available backup files.',
+        summary: 'List the archives in the backup directory: this instance\'s backups and archives uploaded from the console, newest first.',
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Backup',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Array of backup file entries.',
+        responseDescription: 'Array of { fileName, sizeBytes, createdUtc, encrypted, uploaded, verification }. verification is { state: passed | failed | unchecked, checkedAtUtc, issues, source: job | upload }: '
+            + 'for a backup, what the verification job last recorded for it (it checks an encrypted archive\'s header only and decrypts nothing); for an uploaded archive, the header check it passed when it was taken in. '
+            + 'Uploaded archives are named modularca-upload-*.enc; retention, the DR status and the verification job leave them out.',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/backup/download',
+        summary: 'Download an encrypted archive from the backup directory. Requires step-up MFA.',
+        auth: 'Authorize (SystemAdmin)',
+        category: 'Admin Backup',
+        requestBody: [
+            { name: 'fileName', type: 'string', required: true, description: 'An archive name exactly as GET /api/v1/admin/backup returns it. Any other name, or a path, is refused.' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to download-backup.' },
+        ],
+        responseDescription: 'The archive as application/octet-stream with Content-Disposition: attachment and Cache-Control: no-store, streamed from disk. '
+            + '404 when the name is not a listed archive; 400 for a plain .zip archive, which is never released. Every download and refusal is audited (BackupDownloaded, with the archive and its size).',
+    },
+    {
+        method: 'POST',
+        path: '/api/v1/admin/backup/upload',
+        summary: 'Upload an encrypted archive into the backup directory so it can then be restored. Restores nothing. Requires step-up MFA.',
+        auth: 'Authorize (SystemAdmin)',
+        category: 'Admin Backup',
+        requestBody: [
+            { name: 'archive', type: 'file (multipart/form-data)', required: true, description: 'The one part: an encrypted archive named modularca-backup-<stem>.enc (letters, digits and hyphens), at most 2 GiB.' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to upload-backup.' },
+        ],
+        responseDescription: '{ fileName, uploadedName, sizeBytes }: the archive is kept as modularca-upload-<stem>.enc and appears in the list. '
+            + 'The body is streamed to disk and kept only when it starts with a current encrypted-archive header (nothing is decrypted). '
+            + '400 for a bad name, a malformed upload or a file that is not an encrypted archive; 409 when that name is already there (an upload never replaces an archive) or the backup directory does not exist; '
+            + '413 over 2 GiB; 507 when the volume has less than twice the upload free. Every upload and refusal is audited (BackupUploaded).',
     },
     {
         method: 'POST',
@@ -78,7 +114,7 @@ export const adminBackup: ApiEndpoint[] = [
     {
         method: 'GET',
         path: '/api/v1/admin/backup/encryption',
-        summary: 'Get the current backup encryption configuration: mode (RandomKey or StoredPassword), key-file presence, and configured paths.',
+        summary: 'Get the current backup encryption configuration: mode (RandomKey, shown as Key file in the console, or StoredPassword, shown as Password), key-file presence, and configured paths.',
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Backup',
         headers: [

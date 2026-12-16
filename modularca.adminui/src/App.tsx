@@ -293,7 +293,7 @@ const App: React.FC = () => {
                                                             <Route path="/enrollment" element={<ProtectedRoute {...TOKEN_MANAGE}><EnrollmentManagement /></ProtectedRoute>} />
                                                             <Route path="/ceremonies" element={<ProtectedRoute {...CA_MANAGE_SPACE}><Ceremonies /></ProtectedRoute>} />
                                                             <Route path="/ceremonies/:id" element={<ProtectedRoute {...CA_MANAGE_SPACE}><Ceremonies /></ProtectedRoute>} />
-                                                            {/* Quotas merged into Spaces & Quotas — redirect the old path. */}
+                                                            {/* Quotas merged into Spaces Policy — redirect the old path. */}
                                                             <Route path="/quotas" element={<Navigate to="/spaces" replace />} />
 
                                                             {/* Intelligence */}

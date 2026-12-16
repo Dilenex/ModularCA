@@ -53,7 +53,7 @@ describe('the Web TLS reissue form', () => {
     it('shows the shared amber warning under the key and in the confirmation while ML-DSA is chosen', () => {
         const source = page('modularca.adminui/src/pages/WebTlsManagement.tsx');
         expect(source).toContain("from '@shared/keyFamily'");
-        expect(source).toContain('<FieldHint id="webtls-mldsa-warning" tone="warn">{ML_DSA_CONSOLE_KEY_WARNING}</FieldHint>');
+        expect(source).toContain('<InlineNotice severity="warning" notice={ML_DSA_CONSOLE_KEY_WARNING} />');
         expect(source).toContain("{form.keyAlgorithm === 'ML-DSA' && <p className=\"mt-2 text-warn\">{ML_DSA_CONSOLE_KEY_WARNING}</p>}");
         expect(source).toContain('keyAlgorithm: requestKeyAlgorithm(form.keyAlgorithm, form.keySize)');
     });

@@ -1,11 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { recordTableProps } from '../components/RecordDrawer';
 import type { RecordDescriptor } from '@shared/records';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { InlineNotice } from '@shared/components/InlineNotice';
 import ConfirmModal from '../components/ConfirmModal';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
 import {
@@ -25,123 +26,74 @@ import {
     updateSchedulerConfig,
 } from '../api/scheduler';
 import { inputClass, labelClass, FieldHint } from '@shared/components/forms';
+import { useVisibleInterval } from '../hooks/useVisibleInterval';
+import { readCron } from './cronReading';
+import { CONTINUOUS_JOBS, schedulerJobInfo } from './schedulerJobCatalog';
+import { CronText, JobDescription, JobName, JobResultBadge, NO_RUN, RunTime } from './schedulerUi';
+import {
+    SCHEDULES_REFRESH_MS,
+    type SchedulerConfigForm,
+    type SchedulesTab,
+    formatUtc,
+    mergeConfigForm,
+    parseUtc,
+    sameConfigForm,
+    schedulerStatus,
+    schedulerStatusText,
+    schedulesTab,
+} from './schedulesModel';
 
-// Shown under the Missed-Run Policy select and as the health tile's hover text, so the
-// operator meets the RunAll consequence before choosing it, not after an outage.
 const MISSED_RUN_HINT = 'SkipMissed forgets runs missed while the service was down. RunOnce catches up with a single run. RunAll replays every missed occurrence; after a week-long outage that can fire dozens of jobs at once.';
 const LEASE_TTL_HINT = 'How long one instance holds the right to run jobs before another may take over. Shorter means faster failover and a higher risk of two instances running the same job.';
-
-// ---------------------------------------------------------------------------
-// Style helpers (match Settings/Vulnerabilities/BackupRestore conventions)
-// ---------------------------------------------------------------------------
 
 const cardClass = 'bg-raised border border-line rounded-lg';
 const primaryButton = 'px-4 py-2 text-sm bg-accent hover:bg-accent-hover text-on-accent rounded transition-colors disabled:opacity-50';
 
-// ---------------------------------------------------------------------------
-// Time formatting
-// ---------------------------------------------------------------------------
-
-// The API serializes scheduler/CRL/LDAP timestamps from EF (MySQL datetime → DateTimeKind.Unspecified)
-// and NCrontab (also Unspecified), i.e. UTC instants WITHOUT a trailing 'Z'. `new Date('2026-06-29T03:00:00')`
-// would parse those as LOCAL time, shifting every relative label by the browser's UTC offset. Treat a
-// timezone-less ISO string as UTC by appending 'Z'; leave already-zoned strings (Z or ±hh:mm) untouched.
-function parseUtc(iso: string): Date {
-    const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso);
-    return new Date(hasTz ? iso : `${iso}Z`);
-}
-
-function formatAbsoluteUtc(iso: string | null | undefined): string {
-    if (!iso) return '';
-    const d = parseUtc(iso);
-    if (isNaN(d.getTime())) return iso;
-    return d.toISOString();
-}
-
-function formatRelative(iso: string | null | undefined, now: number): string {
-    if (!iso) return '-';
-    const d = parseUtc(iso);
-    if (isNaN(d.getTime())) return iso;
-    const deltaMs = d.getTime() - now;
-    const future = deltaMs >= 0;
-    const abs = Math.abs(deltaMs);
-    const sec = Math.floor(abs / 1000);
-    const min = Math.floor(sec / 60);
-    const hr = Math.floor(min / 60);
-    const day = Math.floor(hr / 24);
-
-    let unit: string;
-    let value: number;
-    if (sec < 60) { unit = 'second'; value = sec; }
-    else if (min < 60) { unit = 'minute'; value = min; }
-    else if (hr < 24) { unit = 'hour'; value = hr; }
-    else { unit = 'day'; value = day; }
-
-    const plural = value === 1 ? '' : 's';
-    return future ? `in ${value} ${unit}${plural}` : `${value} ${unit}${plural} ago`;
-}
-
-const TimeCell: React.FC<{ iso: string | null | undefined; now: number }> = ({ iso, now }) => (
-    <span className="text-xs text-ink" title={formatAbsoluteUtc(iso) || 'never'}>
-        {formatRelative(iso, now)}
-    </span>
-);
+const jobPath = (name: string) => `/schedules/jobs/${encodeURIComponent(name)}`;
 
 // ---------------------------------------------------------------------------
-// Health Strip
+// Scheduler status and coordination
 // ---------------------------------------------------------------------------
 
-const HealthStrip: React.FC<{ health: SchedulerHealth | null; now: number }> = ({ health, now }) => {
-    if (!health) {
-        return (
-            <div className={`${cardClass} p-4 text-sm text-ink-muted`}>Loading scheduler health...</div>
-        );
-    }
-
-    const lease = health.leaseHolder;
-    const expiresIn = lease ? formatRelative(lease.expiresAtUtc, now) : 'no active lease';
-    const instanceShort = lease ? lease.instanceId.slice(0, 12) : '-';
-
-    const tile = (label: string, value: React.ReactNode, title?: string) => (
-        <div className="flex flex-col gap-0.5 px-4 py-3 border-r border-line last:border-r-0 min-w-[150px]">
-            <span className="text-[10px] uppercase tracking-wide text-ink-muted">{label}</span>
-            <span className="text-sm text-ink" title={title}>{value}</span>
-        </div>
-    );
-
+const SchedulerStatusLine: React.FC<{ health: SchedulerHealth | null; now: number }> = ({ health, now }) => {
+    if (!health) return null;
+    const line = schedulerStatusText(schedulerStatus(health.leaseHolder, health.pollIntervalSeconds, now), now);
+    if (line.tone === 'warn') return <InlineNotice severity="warning" notice={line.text} />;
     return (
-        <div className={`${cardClass} flex flex-wrap items-stretch overflow-hidden`}>
-            {tile(
-                'Lease Holder',
-                <span className="font-mono">{instanceShort}{lease && lease.instanceId.length > 12 ? '...' : ''}</span>,
-                lease?.instanceId,
-            )}
-            {tile('Lease Expires', expiresIn, lease ? formatAbsoluteUtc(lease.expiresAtUtc) : undefined)}
-            {tile('Poll Interval', `${health.pollIntervalSeconds}s, fixed`)}
-            {tile('Missed-Run Policy', health.missedRunPolicy || '-', MISSED_RUN_HINT)}
-            {tile('Default Timeout', `${health.defaultJobTimeoutSeconds}s`)}
-            {tile('Failure Alert Threshold', health.consecutiveFailureAlertThreshold)}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1" role="status">
+            <span className="inline-block w-2.5 h-2.5 rounded-full bg-ok" aria-hidden="true" />
+            <span className="text-sm text-ink">{line.text}</span>
+            {line.detail && <span className="text-xs text-ink-muted">{line.detail}</span>}
         </div>
     );
 };
 
+const Coordination: React.FC<{ health: SchedulerHealth | null; now: number }> = ({ health, now }) => {
+    const lease = health?.leaseHolder ?? null;
+    return (
+        <details className="text-sm">
+            <summary className="cursor-pointer text-ink-muted hover:text-ink">Coordination</summary>
+            <div className={`${cardClass} mt-2 p-4`}>
+                {lease ? (<>
+                    <DetailField label="Lease Holder" value={lease.instanceId} mono />
+                    <DetailField label="Last Renewed" value={<RunTime iso={lease.acquiredAtUtc} now={now} withYear />} />
+                    <DetailField label="Lease Expires" value={<RunTime iso={lease.expiresAtUtc} now={now} withYear />} />
+                </>) : (
+                    <p className="text-ink-muted">No instance holds the scheduler lease.</p>
+                )}
+                <FieldHint className="mt-2">
+                    One instance at a time holds the scheduler lease and runs the jobs. It renews the lease on every poll;
+                    once the lease expires, any instance may take it over.
+                </FieldHint>
+            </div>
+        </details>
+    );
+};
+
 // ---------------------------------------------------------------------------
-// System Jobs Section
+// System Jobs
 // ---------------------------------------------------------------------------
 
-// Continuous-throttle jobs (always-on, internally rate-limited). The backend
-// returns 400 if the operator tries to disable these — guard the Enable/Disable
-// toolbar actions proactively instead of letting the round-trip fail.
-const NON_TOGGLEABLE_JOBS = new Set<string>(['AcmeCleanup', 'ProtocolCleanup', 'SshLoginNameSweep', 'TlsRenewal']);
-
-function jobResultBadge(result: SchedulerJob['lastResult']): React.ReactElement {
-    if (result === 'success') return <StatusBadge status="active" label="success" />;
-    if (result === 'failed') return <StatusBadge status="revoked" label="failed" />;
-    if (result === 'cancelled') return <StatusBadge status="held" label="canceled" />;
-    return <StatusBadge status="disabled" label="never run" />;
-}
-
-/* ── read-only drawer for a system job ──────────────────────────────────────── */
 interface SystemJobsSectionProps {
     jobs: SchedulerJob[];
     health: SchedulerHealth | null;
@@ -161,12 +113,13 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
     const [toggling, setToggling] = useState(false);
 
     const alertThreshold = health?.consecutiveFailureAlertThreshold ?? Number.MAX_SAFE_INTEGER;
+    const friendly = (j: SchedulerJob) => schedulerJobInfo(j.name).friendlyName;
 
     const handleRun = async (job: SchedulerJob) => {
         setRunning(job.name);
         try {
             await runSchedulerJob(job.name, requireStepUp);
-            showToast('success', `Triggered ${job.name}`);
+            showToast('success', `Triggered ${friendly(job)}`);
             onChanged();
         } catch (err: any) {
             if (err?.message === 'Step-up MFA cancelled') return;
@@ -178,17 +131,14 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
     };
 
     const handleToggleFlag = async (job: SchedulerJob) => {
-        if (NON_TOGGLEABLE_JOBS.has(job.name)) {
-            showToast('error', `${job.name} is a continuous job and cannot be disabled.`);
+        if (CONTINUOUS_JOBS.has(job.name)) {
+            showToast('error', `${friendly(job)} is a continuous job and cannot be disabled.`);
             return;
         }
         setToggling(true);
         try {
-            // Toggles the SystemConfig boolean that gates this job (e.g.
-            // Backup.CreateOnSchedule, AutoRenewal.Enabled). Step-up MFA gated
-            // because it changes scheduler behavior on the next tick.
             await setSchedulerJobEnabled(job.name, !job.enabled, requireStepUp);
-            showToast('success', `${job.name} ${job.enabled ? 'disabled' : 'enabled'}`);
+            showToast('success', `${friendly(job)} ${job.enabled ? 'disabled' : 'enabled'}`);
             onChanged();
         } catch (err: any) {
             if (err?.message === 'Step-up MFA cancelled') return;
@@ -205,36 +155,50 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
         else handleToggleFlag(job);
     };
 
-    // No column flexes — every column keeps its natural width and the DataTable's trailing spacer
-    // soaks up the slack at the far right, so the row packs to the left. Last Run / Next Run sit
-    // side-by-side so they read as a pair.
     const record: RecordDescriptor<SchedulerJob> = {
         kind: 'scheduler-job',
         key: (j) => j.name,
-        title: (j) => j.name,
+        title: (j) => friendly(j),
         status: (j) => ({ label: j.enabled ? 'Enabled' : 'Disabled', tone: j.enabled ? 'ok' : 'neutral' }),
         columns: [
-            { key: 'name', header: 'Name', defaultWidth: 180, minWidth: 140, truncate: false, sortable: true, exportValue: (j) => j.name, render: (j) => <span className="text-ink truncate">{j.name}</span> },
+            {
+                key: 'name', header: 'Job', defaultWidth: 280, minWidth: 160, sortable: true,
+                sortValue: (j) => friendly(j), exportValue: (j) => j.name,
+                headerTitle: 'The internal name beside it is the one logs and config.yaml use',
+                render: (j) => <JobName name={j.name} />,
+            },
             { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, sortable: true, sortValue: (j) => j.enabled, exportValue: (j) => (j.enabled ? 'enabled' : 'disabled'), render: (j) => <StatusBadge status={j.enabled ? 'enabled' : 'disabled'} /> },
             {
-                key: 'cron', header: 'Cron', defaultWidth: 130, headerTitle: 'Five-field cron, UTC. Edit it on the job page.', exportValue: (j) => j.cronExpression,
-                // The cell is itself a link to the editor: the list used to show cron read-only with
-                // nothing saying where it could be changed.
-                render: (j) => (
-                    <Link to={`/schedules/jobs/${encodeURIComponent(j.name)}`} onClick={(e) => e.stopPropagation()}
-                        title="Edit this schedule on the job page"
-                        className="data-mono text-ink underline decoration-dotted hover:text-ink">
-                        {j.cronExpression}
-                    </Link>
-                ),
+                key: 'cron', header: 'Schedule', defaultWidth: 280, headerTitle: 'Five-field cron, evaluated in UTC. Edit it on the job page.', exportValue: (j) => j.cronExpression,
+                render: (j) => {
+                    const reading = readCron(j.cronExpression);
+                    return (
+                        <span className="inline-flex items-baseline gap-2 min-w-0">
+                            <Link to={jobPath(j.name)} onClick={(e) => e.stopPropagation()}
+                                title="Edit this schedule on the job page"
+                                className="data-mono text-ink underline decoration-dotted hover:text-ink">
+                                {j.cronExpression}
+                            </Link>
+                            {reading && <span className="text-xs text-ink-muted truncate">{reading}</span>}
+                        </span>
+                    );
+                },
             },
-            { key: 'lastRun', header: 'Last Run', defaultWidth: 150, sortable: true, sortValue: (j) => j.lastRunUtc ? new Date(j.lastRunUtc) : null, headerTitle: 'When this job last executed', exportValue: (j) => formatAbsoluteUtc(j.lastRunUtc), render: (j) => <TimeCell iso={j.lastRunUtc} now={now} /> },
-            { key: 'nextRun', header: 'Next Run', defaultWidth: 150, sortable: true, sortValue: (j) => j.nextRunUtc ? new Date(j.nextRunUtc) : null, headerTitle: 'Next scheduled run, computed from the cron expression', exportValue: (j) => formatAbsoluteUtc(j.nextRunUtc), render: (j) => <TimeCell iso={j.nextRunUtc} now={now} /> },
+            { key: 'lastRun', header: 'Last Run', defaultWidth: 230, sortable: true, sortValue: (j) => parseUtc(j.lastRunUtc), headerTitle: 'When this job last ran, in your time zone. Hover for UTC.', exportValue: (j) => formatUtc(j.lastRunUtc), render: (j) => <RunTime iso={j.lastRunUtc} now={now} /> },
+            {
+                key: 'nextRun', header: 'Next Run', defaultWidth: 230, sortable: true,
+                sortValue: (j) => (j.enabled ? parseUtc(j.nextRunUtc) : null),
+                headerTitle: 'Next scheduled run, in your time zone. Hover for UTC.',
+                exportValue: (j) => (j.enabled ? formatUtc(j.nextRunUtc) : ''),
+                render: (j) => (j.enabled
+                    ? <RunTime iso={j.nextRunUtc} now={now} />
+                    : <span className="text-xs text-ink-muted" title="Disabled: no run is scheduled">{NO_RUN}</span>),
+            },
             {
                 key: 'lastResult', header: 'Last Run Result', defaultWidth: 170, minWidth: 120, truncate: false, sortable: true, exportValue: (j) => j.lastResult ?? 'never run',
                 render: (j) => (
                     <div className="min-w-0">
-                        {jobResultBadge(j.lastResult)}
+                        <JobResultBadge result={j.lastResult} />
                         {j.lastError && <div className="text-[10px] text-crit truncate mt-0.5" title={j.lastError}>{j.lastError}</div>}
                     </div>
                 ),
@@ -256,15 +220,17 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
         ],
         sections: [
             { fields: [
-                { label: 'Name', value: (j) => j.name },
-                { label: 'Cron', value: (j) => j.cronExpression, mono: true },
+                { label: 'What It Does', value: (j) => (schedulerJobInfo(j.name).description ? <JobDescription name={j.name} /> : null) },
+                { label: 'Internal Name', value: (j) => j.name, mono: true },
+                { label: 'Schedule', value: (j) => <CronText expression={j.cronExpression} /> },
                 { label: 'Timeout', value: (j) => `${j.timeoutSeconds}s` },
-                { label: 'Edit', value: (j) => <Link to={`/schedules/jobs/${encodeURIComponent(j.name)}`} className="text-xs underline hover:text-ink">Change the cron expression or timeout on the job page</Link> },
+                { label: 'Edit', value: (j) => <Link to={jobPath(j.name)} className="text-xs underline hover:text-ink">Change the cron expression or timeout on the job page</Link> },
             ] },
             { title: 'Runs', fields: [
-                { label: 'Last Run', value: (j) => `${formatRelative(j.lastRunUtc, now)} (${j.lastResult ?? 'never run'})` },
+                { label: 'Last Run', value: (j) => (j.lastRunUtc ? <RunTime iso={j.lastRunUtc} now={now} withYear /> : 'Never') },
+                { label: 'Last Result', value: (j) => <JobResultBadge result={j.lastResult} /> },
                 { label: 'Last Duration', value: (j) => (j.lastDurationMs != null ? `${j.lastDurationMs} ms` : null) },
-                { label: 'Next Run', value: (j) => formatRelative(j.nextRunUtc, now) },
+                { label: 'Next Run', value: (j) => (j.enabled ? <RunTime iso={j.nextRunUtc} now={now} withYear /> : `${NO_RUN} (disabled)`) },
                 { label: 'Consecutive Failures', value: (j) => String(j.consecutiveFailureCount) },
                 { label: 'Last Error', value: (j) => (j.lastError ? <pre className="text-[11px] text-crit whitespace-pre-wrap break-words">{j.lastError}</pre> : null) },
             ] },
@@ -272,23 +238,24 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
         audit: { tab: 'General', target: (j) => ({ type: 'SchedulerJob', id: j.name }) },
         actions: [
             { label: 'Run now', tone: 'primary', run: (j) => { setConfirmRunJob(j); } },
-            { label: 'Enable', enabled: (j) => !NON_TOGGLEABLE_JOBS.has(j.name) && !j.enabled, run: (j) => requestToggle(j) },
-            { label: 'Disable', enabled: (j) => !NON_TOGGLEABLE_JOBS.has(j.name) && j.enabled, run: (j) => requestToggle(j) },
+            { label: 'Enable', enabled: (j) => !CONTINUOUS_JOBS.has(j.name) && !j.enabled, run: (j) => requestToggle(j) },
+            { label: 'Disable', enabled: (j) => !CONTINUOUS_JOBS.has(j.name) && j.enabled, run: (j) => requestToggle(j) },
         ],
-        page: { path: (j) => `/schedules/jobs/${encodeURIComponent(j.name)}` },
+        page: { path: (j) => jobPath(j.name) },
     };
 
     // Every scheduler mutation is step-up MFA gated and there's no bulk endpoint, so the
     // mutating actions are single-select (one row → one prompt) rather than looping.
     const bulkActions: DataTableBulkAction<SchedulerJob>[] = [
         { label: 'Run Now', single: true, variant: 'primary', onClick: (rows) => setConfirmRunJob(rows[0]) },
-        { label: 'Enable', single: true, enabledFor: (j) => !NON_TOGGLEABLE_JOBS.has(j.name) && !j.enabled, onClick: (rows) => requestToggle(rows[0]) },
-        { label: 'Disable', single: true, enabledFor: (j) => !NON_TOGGLEABLE_JOBS.has(j.name) && j.enabled, onClick: (rows) => requestToggle(rows[0]) },
+        { label: 'Enable', single: true, enabledFor: (j) => !CONTINUOUS_JOBS.has(j.name) && !j.enabled, onClick: (rows) => requestToggle(rows[0]) },
+        { label: 'Disable', single: true, enabledFor: (j) => !CONTINUOUS_JOBS.has(j.name) && j.enabled, onClick: (rows) => requestToggle(rows[0]) },
     ];
 
+    const disableNote = confirmDisableJob ? schedulerJobInfo(confirmDisableJob.name).disableNote : undefined;
+
     return (
-        <section className="space-y-3">
-            <h2 className="text-lg font-semibold text-ink">System Jobs</h2>
+        <section>
             <DataTable<SchedulerJob>
                 tableId="scheduler-jobs"
                 title="System Jobs"
@@ -304,7 +271,7 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
             <ConfirmModal
                 isOpen={!!confirmRunJob}
                 title="Run Job Now?"
-                message={confirmRunJob ? `Trigger "${confirmRunJob.name}" out-of-band? It will run on the lease holder at the next poll tick.` : ''}
+                message={confirmRunJob ? `Run "${friendly(confirmRunJob)}" now, outside its schedule? It starts at once on this instance, and its result shows here when it finishes.` : ''}
                 confirmLabel="Run"
                 confirmClass="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors"
                 loading={!!running}
@@ -314,12 +281,13 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
 
             <ConfirmModal
                 isOpen={!!confirmDisableJob}
-                title={confirmDisableJob ? `Disable ${confirmDisableJob.name}?` : 'Disable job?'}
+                title={confirmDisableJob ? `Disable ${friendly(confirmDisableJob)}?` : 'Disable job?'}
                 message={confirmDisableJob ? (
                     <>
-                        <span className="font-mono">{confirmDisableJob.name}</span> will stop running on its schedule
+                        {friendly(confirmDisableJob)} (<span className="font-mono">{confirmDisableJob.name}</span>) will stop running on its schedule
                         (<span className="font-mono">{confirmDisableJob.cronExpression}</span>) until someone enables it again.
                         Nothing else will notice; whatever this job does simply stops happening.
+                        {disableNote && <> {disableNote}</>}
                     </>
                 ) : ''}
                 confirmLabel="Disable"
@@ -333,7 +301,7 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
 };
 
 // ---------------------------------------------------------------------------
-// Schedules Section (CRL + LDAP, one flat table each with a CA column)
+// CRL Schedules and LDAP Publishers (one flat table each with a CA column)
 // ---------------------------------------------------------------------------
 
 function ldapFlags(l: LdapPublisherEntry): string {
@@ -353,8 +321,8 @@ const CrlDrawer: React.FC<{ entry: CrlScheduleEntry; now: number }> = ({ entry, 
         <DetailField label="Update Interval" value={entry.updateInterval} mono />
         <DetailField label="Delta Interval" value={entry.deltaInterval || ''} mono />
         <DetailField label="Is Delta" value={entry.isDelta ? 'Yes' : 'No'} />
-        <DetailField label="Last Generated" value={formatRelative(entry.lastGenerated || entry.lastUpdatedUtc, now)} />
-        <DetailField label="Next Update" value={formatRelative(entry.nextUpdateUtc, now)} />
+        <DetailField label="Last Generated" value={<RunTime iso={entry.lastGenerated || entry.lastUpdatedUtc} now={now} withYear />} />
+        <DetailField label="Next Update" value={<RunTime iso={entry.nextUpdateUtc} now={now} withYear />} />
         {entry.lastCrlNumber != null && <DetailField label="Last CRL Number" value={String(entry.lastCrlNumber)} />}
         <p className="text-[11px] text-ink-muted pt-3">Edit CRL schedules on the Distribution page.</p>
     </div>
@@ -368,8 +336,8 @@ const LdapDrawer: React.FC<{ entry: LdapPublisherEntry; now: number }> = ({ entr
         <DetailField label="Status" value={entry.enabled ? 'Enabled' : 'Disabled'} />
         <DetailField label="Update Interval" value={entry.updateInterval} mono />
         <DetailField label="Publishes" value={ldapFlags(entry) || 'None'} />
-        <DetailField label="Last Updated" value={formatRelative(entry.lastUpdatedUtc, now)} />
-        <DetailField label="Next Update" value={formatRelative(entry.nextUpdateUtc, now)} />
+        <DetailField label="Last Updated" value={<RunTime iso={entry.lastUpdatedUtc} now={now} withYear />} />
+        <DetailField label="Next Update" value={<RunTime iso={entry.nextUpdateUtc} now={now} withYear />} />
         <p className="text-[11px] text-ink-muted pt-3">Edit LDAP publishers on the Distribution page.</p>
     </div>
 );
@@ -416,8 +384,8 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({ schedules, loading,
         { key: 'name', header: 'Name', defaultWidth: 300, exportValue: (c) => c.name, render: (c) => <span className="text-ink truncate">{c.name}</span> },
         { key: 'update', header: 'Update', defaultWidth: 130, exportValue: (c) => c.updateInterval, render: (c) => <span className="data-mono text-ink">{c.updateInterval}</span> },
         { key: 'delta', header: 'Delta', defaultWidth: 100, exportValue: (c) => c.deltaInterval || '', render: (c) => <span className="data-mono text-ink">{c.deltaInterval || '-'}</span> },
-        { key: 'last', header: 'Last', defaultWidth: 140, exportValue: (c) => formatAbsoluteUtc(c.lastGenerated || c.lastUpdatedUtc), render: (c) => <TimeCell iso={c.lastGenerated || c.lastUpdatedUtc} now={now} /> },
-        { key: 'next', header: 'Next', defaultWidth: 140, exportValue: (c) => formatAbsoluteUtc(c.nextUpdateUtc), render: (c) => <TimeCell iso={c.nextUpdateUtc} now={now} /> },
+        { key: 'last', header: 'Last', defaultWidth: 220, exportValue: (c) => formatUtc(c.lastGenerated || c.lastUpdatedUtc), render: (c) => <RunTime iso={c.lastGenerated || c.lastUpdatedUtc} now={now} /> },
+        { key: 'next', header: 'Next', defaultWidth: 220, exportValue: (c) => formatUtc(c.nextUpdateUtc), render: (c) => <RunTime iso={c.nextUpdateUtc} now={now} /> },
         { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (c) => (c.enabled ? 'enabled' : 'disabled'), render: (c) => <StatusBadge status={c.enabled ? 'enabled' : 'disabled'} /> },
     ];
 
@@ -431,8 +399,8 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({ schedules, loading,
         { key: 'host', header: 'Host', defaultWidth: 170, exportValue: (l) => `${l.host}:${l.port}`, render: (l) => <span className="text-ink truncate">{l.host}:{l.port}</span> },
         { key: 'baseDn', header: 'Base DN', defaultWidth: 240, exportValue: (l) => l.baseDn, render: (l) => <span className="data-mono text-ink truncate">{l.baseDn}</span> },
         { key: 'update', header: 'Update', defaultWidth: 130, exportValue: (l) => l.updateInterval, render: (l) => <span className="data-mono text-ink">{l.updateInterval}</span> },
-        { key: 'last', header: 'Last', defaultWidth: 130, exportValue: (l) => formatAbsoluteUtc(l.lastUpdatedUtc), render: (l) => <TimeCell iso={l.lastUpdatedUtc} now={now} /> },
-        { key: 'next', header: 'Next', defaultWidth: 130, exportValue: (l) => formatAbsoluteUtc(l.nextUpdateUtc), render: (l) => <TimeCell iso={l.nextUpdateUtc} now={now} /> },
+        { key: 'last', header: 'Last', defaultWidth: 220, exportValue: (l) => formatUtc(l.lastUpdatedUtc), render: (l) => <RunTime iso={l.lastUpdatedUtc} now={now} /> },
+        { key: 'next', header: 'Next', defaultWidth: 220, exportValue: (l) => formatUtc(l.nextUpdateUtc), render: (l) => <RunTime iso={l.nextUpdateUtc} now={now} /> },
         { key: 'publishes', header: 'Publishes', defaultWidth: 120, exportValue: (l) => ldapFlags(l), render: (l) => <span className="text-xs text-ink">{ldapFlags(l) || '-'}</span> },
         { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (l) => (l.enabled ? 'enabled' : 'disabled'), render: (l) => <StatusBadge status={l.enabled ? 'enabled' : 'disabled'} /> },
     ];
@@ -444,7 +412,6 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({ schedules, loading,
 
     return (
         <section className="space-y-4">
-            <h2 className="text-lg font-semibold text-ink">Schedules</h2>
             <DataTable<CrlScheduleEntry>
                 tableId="crl-schedules"
                 title="CRL Schedules"
@@ -478,110 +445,112 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({ schedules, loading,
 };
 
 // ---------------------------------------------------------------------------
-// Scheduler Config Section
+// Settings tab
 // ---------------------------------------------------------------------------
 
 const MISSED_RUN_POLICIES = ['SkipMissed', 'RunOnce', 'RunAll'];
 
+/// <summary>
+/// The four scheduler settings an operator may change. A re-fetch updates an untouched form and
+/// leaves unsaved edits alone (mergeConfigForm).
+/// </summary>
 const SchedulerConfigSection: React.FC<{ health: SchedulerHealth | null; onChanged: () => void }> = ({ health, onChanged }) => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
-    const [leaseTtl, setLeaseTtl] = useState('');
-    const [policy, setPolicy] = useState('SkipMissed');
-    const [defaultTimeout, setDefaultTimeout] = useState('');
-    const [alertThreshold, setAlertThreshold] = useState('');
+    const [form, setForm] = useState<SchedulerConfigForm | null>(null);
+    const serverRef = useRef<SchedulerConfigForm | null>(null);
     const [saving, setSaving] = useState(false);
 
-    useEffect(() => {
-        if (health) {
-            setLeaseTtl(String(health.leaseTtlSeconds ?? ''));
-            setPolicy(health.missedRunPolicy || 'SkipMissed');
-            setDefaultTimeout(String(health.defaultJobTimeoutSeconds ?? ''));
-            setAlertThreshold(String(health.consecutiveFailureAlertThreshold ?? ''));
-        }
-    }, [health]);
+    const leaseTtlSeconds = health?.leaseTtlSeconds;
+    const missedRunPolicy = health?.missedRunPolicy;
+    const defaultJobTimeoutSeconds = health?.defaultJobTimeoutSeconds;
+    const consecutiveFailureAlertThreshold = health?.consecutiveFailureAlertThreshold;
+    const serverForm = useMemo<SchedulerConfigForm | null>(() => (leaseTtlSeconds === undefined ? null : {
+        leaseTtl: String(leaseTtlSeconds ?? ''),
+        policy: missedRunPolicy || 'SkipMissed',
+        defaultTimeout: String(defaultJobTimeoutSeconds ?? ''),
+        alertThreshold: String(consecutiveFailureAlertThreshold ?? ''),
+    }), [leaseTtlSeconds, missedRunPolicy, defaultJobTimeoutSeconds, consecutiveFailureAlertThreshold]);
 
-    const leaseTtlNum = parseInt(leaseTtl, 10);
-    const timeoutNum = parseInt(defaultTimeout, 10);
-    const thresholdNum = parseInt(alertThreshold, 10);
+    useEffect(() => {
+        if (!serverForm) return;
+        const previous = serverRef.current;
+        serverRef.current = serverForm;
+        setForm((current) => mergeConfigForm(current, previous, serverForm));
+    }, [serverForm]);
+
+    const values = form ?? { leaseTtl: '', policy: 'SkipMissed', defaultTimeout: '', alertThreshold: '' };
+    const set = (patch: Partial<SchedulerConfigForm>) => setForm({ ...values, ...patch });
+
+    const leaseTtlNum = parseInt(values.leaseTtl, 10);
+    const timeoutNum = parseInt(values.defaultTimeout, 10);
+    const thresholdNum = parseInt(values.alertThreshold, 10);
     const leaseTtlOk = Number.isFinite(leaseTtlNum) && leaseTtlNum >= 15;
-    const timeoutOk = Number.isFinite(timeoutNum) && timeoutNum > 0;
+    const timeoutOk = Number.isFinite(timeoutNum) && timeoutNum > 0 && timeoutNum <= 86_400;
     const thresholdOk = Number.isFinite(thresholdNum) && thresholdNum >= 1;
-    const canSave = leaseTtlOk && timeoutOk && thresholdOk && !saving;
+    const dirty = !!form && !!serverForm && !sameConfigForm(form, serverForm);
+    const canSave = dirty && leaseTtlOk && timeoutOk && thresholdOk && !saving;
 
     const handleSave = async () => {
         setSaving(true);
         const body: SchedulerConfigUpdate = {
             leaseTtlSeconds: leaseTtlNum,
-            missedRunPolicy: policy,
+            missedRunPolicy: values.policy,
             defaultJobTimeoutSeconds: timeoutNum,
             consecutiveFailureAlertThreshold: thresholdNum,
         };
         try {
             await updateSchedulerConfig(body, requireStepUp);
-            showToast('success', 'Scheduler config saved');
+            showToast('success', 'Scheduler settings saved');
             onChanged();
         } catch (err: any) {
             if (err?.message === 'Step-up MFA cancelled') return;
-            showToast('error', err?.message || 'Failed to save config');
+            showToast('error', err?.message || 'Failed to save the scheduler settings');
         } finally {
             setSaving(false);
         }
     };
 
     return (
-        <section className="space-y-3">
-            <h2 className="text-lg font-semibold text-ink">Scheduler Config</h2>
-            <div className={`${cardClass} p-4 space-y-4`}>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                        <label className={labelClass}>Lease TTL (seconds, min 15)</label>
-                        <input type="text" inputMode="numeric" value={leaseTtl}
-                            onChange={(e) => setLeaseTtl(e.target.value.replace(/\D/g, ''))} className={inputClass} />
-                        {!leaseTtlOk && <p className="text-[10px] text-crit mt-1">Must be at least 15 seconds.</p>}
-                        <FieldHint>{LEASE_TTL_HINT}</FieldHint>
-                    </div>
-                    <div>
-                        <label className={labelClass}>Missed-Run Policy</label>
-                        <select value={policy} onChange={(e) => setPolicy(e.target.value)} className={inputClass}>
-                            {MISSED_RUN_POLICIES.map((p) => <option key={p} value={p}>{p}</option>)}
-                        </select>
-                        <FieldHint tone={policy === 'RunAll' ? 'warn' : 'muted'}>{MISSED_RUN_HINT}</FieldHint>
-                    </div>
-                    <div>
-                        <label className={labelClass}>Default Job Timeout (seconds)</label>
-                        <input type="text" inputMode="numeric" value={defaultTimeout}
-                            onChange={(e) => setDefaultTimeout(e.target.value.replace(/\D/g, ''))} className={inputClass} />
-                        {!timeoutOk && <p className="text-[10px] text-crit mt-1">Must be a positive integer.</p>}
-                        <FieldHint>A run longer than this is canceled and counted as a failure. Applies to jobs without their own timeout; a per-job timeout set on the job page takes precedence.</FieldHint>
-                    </div>
-                    <div>
-                        <label className={labelClass}>Consecutive Failure Alert Threshold</label>
-                        <input type="text" inputMode="numeric" value={alertThreshold}
-                            onChange={(e) => setAlertThreshold(e.target.value.replace(/\D/g, ''))} className={inputClass} />
-                        {!thresholdOk && <p className="text-[10px] text-crit mt-1">Must be at least 1.</p>}
-                        <FieldHint>Failures in a row by one job before its SchedulerJobFailed alert is raised from Warning to Critical. The Failures column turns red at this count.</FieldHint>
-                    </div>
+        <div className={`${cardClass} p-4 space-y-4`}>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label className={labelClass}>Lease TTL (seconds, min 15)</label>
+                    <input type="text" inputMode="numeric" value={values.leaseTtl}
+                        onChange={(e) => set({ leaseTtl: e.target.value.replace(/\D/g, '') })} className={inputClass} />
+                    {form && !leaseTtlOk && <p className="text-[10px] text-crit mt-1">Must be at least 15 seconds.</p>}
+                    <FieldHint>{LEASE_TTL_HINT}</FieldHint>
                 </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 opacity-60 pointer-events-none">
-                    <div>
-                        <label className={labelClass}>Enabled (read-only)</label>
-                        <input type="text" value="true" disabled className={inputClass} />
-                    </div>
-                    <div>
-                        <label className={labelClass}>Poll Interval (read-only)</label>
-                        <input type="text" value={`${health?.pollIntervalSeconds ?? 30}s`} disabled className={inputClass} />
-                    </div>
+                <div>
+                    <label className={labelClass}>Missed-Run Policy</label>
+                    <select value={values.policy} onChange={(e) => set({ policy: e.target.value })} className={inputClass}>
+                        {MISSED_RUN_POLICIES.map((p) => <option key={p} value={p}>{p}</option>)}
+                    </select>
+                    <FieldHint tone={values.policy === 'RunAll' ? 'warn' : 'muted'}>{MISSED_RUN_HINT}</FieldHint>
                 </div>
-
-                <div className="flex justify-end">
-                    <button onClick={handleSave} disabled={!canSave} className={primaryButton}>
-                        {saving ? 'Saving...' : 'Save'}
-                    </button>
+                <div>
+                    <label className={labelClass}>Default Job Timeout (seconds)</label>
+                    <input type="text" inputMode="numeric" value={values.defaultTimeout}
+                        onChange={(e) => set({ defaultTimeout: e.target.value.replace(/\D/g, '') })} className={inputClass} />
+                    {form && !timeoutOk && <p className="text-[10px] text-crit mt-1">Must be from 1 to 86400.</p>}
+                    <FieldHint>A run longer than this is canceled and counted as a failure. Applies to jobs without their own timeout; a per-job timeout set on the job page takes precedence.</FieldHint>
+                </div>
+                <div>
+                    <label className={labelClass}>Consecutive Failure Alert Threshold</label>
+                    <input type="text" inputMode="numeric" value={values.alertThreshold}
+                        onChange={(e) => set({ alertThreshold: e.target.value.replace(/\D/g, '') })} className={inputClass} />
+                    {form && !thresholdOk && <p className="text-[10px] text-crit mt-1">Must be at least 1.</p>}
+                    <FieldHint>Failures in a row by one job before its SchedulerJobFailed alert is raised from Warning to Critical. The Failures column turns red at this count.</FieldHint>
                 </div>
             </div>
-        </section>
+
+            <div className="flex justify-end">
+                <button onClick={handleSave} disabled={!canSave} className={primaryButton}
+                    title={dirty ? undefined : 'No unsaved changes'}>
+                    {saving ? 'Saving...' : 'Save'}
+                </button>
+            </div>
+        </div>
     );
 };
 
@@ -589,31 +558,61 @@ const SchedulerConfigSection: React.FC<{ health: SchedulerHealth | null; onChang
 // Page
 // ---------------------------------------------------------------------------
 
+const TABS: { key: SchedulesTab; label: string }[] = [
+    { key: 'jobs', label: 'Jobs' },
+    { key: 'settings', label: 'Settings' },
+];
+
+/// <summary>
+/// The Schedules page: a Jobs tab (status, system jobs, CRL schedules, LDAP publishers) and a
+/// Settings tab (the scheduler's own settings), with the tab in `?tab=`. Its data is loaded again
+/// every 30 seconds while the browser tab is visible.
+/// </summary>
 const Schedules: React.FC = () => {
     const { showToast } = useToast();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const [tab, setTab] = useState<SchedulesTab>(schedulesTab(searchParams.get('tab')));
     const [health, setHealth] = useState<SchedulerHealth | null>(null);
     const [jobs, setJobs] = useState<SchedulerJob[]>([]);
     const [schedules, setSchedules] = useState<SchedulerSchedules | null>(null);
     const [loading, setLoading] = useState(true);
+    const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [now, setNow] = useState<number>(Date.now());
+    const latest = useRef(0);
 
-    const reload = useCallback(async () => {
-        setError(null);
+    const selectTab = (t: SchedulesTab) => {
+        setTab(t);
+        const next = new URLSearchParams(searchParams);
+        next.set('tab', t);
+        setSearchParams(next, { replace: true });
+    };
+
+    /** A background reload keeps the rows on screen and reports a failure only in the banner. */
+    const reload = useCallback(async (background = false) => {
+        const seq = ++latest.current;
+        if (!background) setRefreshing(true);
         try {
             const [h, j, s] = await Promise.all([
                 getSchedulerHealth(),
                 getSchedulerJobs(),
                 getSchedulerSchedules(),
             ]);
+            if (seq !== latest.current) return;
             setHealth(h);
             setJobs(j);
             setSchedules(s);
+            setError(null);
+            setNow(Date.now());
         } catch (err: any) {
+            if (seq !== latest.current) return;
             setError(err?.message || 'Failed to load scheduler data');
-            showToast('error', err?.message || 'Failed to load scheduler data');
+            if (!background) showToast('error', err?.message || 'Failed to load scheduler data');
         } finally {
-            setLoading(false);
+            if (seq === latest.current) {
+                setLoading(false);
+                setRefreshing(false);
+            }
         }
     }, [showToast]);
 
@@ -621,33 +620,45 @@ const Schedules: React.FC = () => {
         reload();
     }, [reload]);
 
-    // Tick the relative-time clock every second so the "expires in" countdown
-    // and "in N minutes" labels stay live without re-fetching.
-    useEffect(() => {
-        const id = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(id);
-    }, []);
+    useVisibleInterval(() => { reload(true); }, SCHEDULES_REFRESH_MS);
+    useVisibleInterval(() => setNow(Date.now()), 1000);
 
     return (
         <div className="p-3 sm:p-6 space-y-6">
             <div className="flex items-center justify-between">
                 <h1 className="text-xl font-semibold text-ink">Schedules</h1>
-                <button onClick={reload} disabled={loading}
+                <button onClick={() => reload()} disabled={loading || refreshing}
+                    title="The page also reloads every 30 seconds while it is open"
                     className="px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">
-                    {loading ? 'Loading...' : 'Refresh'}
+                    {loading || refreshing ? 'Loading...' : 'Refresh'}
                 </button>
             </div>
 
-            {error && (
-                <div className="p-3 bg-crit-soft border border-crit/40 rounded text-sm text-crit">
-                    {error}
-                </div>
-            )}
+            {error && <InlineNotice severity="error" notice={error} />}
 
-            <HealthStrip health={health} now={now} />
-            <SystemJobsSection jobs={jobs} health={health} loading={loading} now={now} onChanged={reload} />
-            <SchedulesSection schedules={schedules} loading={loading} now={now} onChanged={reload} />
-            <SchedulerConfigSection health={health} onChanged={reload} />
+            <div className="tab-strip">
+                {TABS.map((t) => (
+                    <button key={t.key} onClick={() => selectTab(t.key)}
+                        className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === t.key
+                            ? 'text-accent-ink border-accent'
+                            : 'text-ink-muted border-transparent hover:text-ink'}`}>
+                        {t.label}
+                    </button>
+                ))}
+            </div>
+
+            {/* Both tabs stay mounted so switching keeps table state and unsaved settings. */}
+            <div hidden={tab !== 'jobs'} className="space-y-6">
+                <div className="space-y-2">
+                    <SchedulerStatusLine health={health} now={now} />
+                    <Coordination health={health} now={now} />
+                </div>
+                <SystemJobsSection jobs={jobs} health={health} loading={loading} now={now} onChanged={() => reload()} />
+                <SchedulesSection schedules={schedules} loading={loading} now={now} onChanged={() => reload()} />
+            </div>
+            <div hidden={tab !== 'settings'}>
+                <SchedulerConfigSection health={health} onChanged={() => reload()} />
+            </div>
         </div>
     );
 };

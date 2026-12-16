@@ -152,7 +152,7 @@ public class AdminConfigController(
             Acme = _config.Acme,
             Tsa = _config.Tsa,
             Alert = _config.Alert,
-            Webhook = new { _config.Webhook.Enabled, _config.Webhook.MaxRetries, _config.Webhook.RetryDelaySeconds },
+            Webhook = WebhookView(),
             PolicySync = _config.PolicySync,
             CertManager = new { _config.CertManager.Enabled, ApiKey = !string.IsNullOrEmpty(_config.CertManager.ApiKey) ? RedactSecret("CertManager.ApiKey") : "", _config.CertManager.DefaultCertProfileId, _config.CertManager.DefaultSigningProfileId },
             IntegrationApi = new { _config.IntegrationApi.Enabled, ApiKey = !string.IsNullOrEmpty(_config.IntegrationApi.ApiKey) ? RedactSecret("IntegrationApi.ApiKey") : "" },
@@ -565,6 +565,11 @@ public class AdminConfigController(
     /// switch and the exempt paths (<see cref="IpWhitelistUpdateRequest"/>). A field left out of
     /// the body keeps its stored value, so a partial body cannot turn the allow-list off; an
     /// explicit <c>false</c> does. Requires step-up MFA verification via the X-MFA-Token header.
+    /// A change that would refuse the caller's own address on the admin console or sign-in
+    /// (turning the switch on, or removing an exempt path) answers 409 with
+    /// <see cref="WhitelistLockout.ProblemCode"/> unless <c>acknowledgeLockout</c> is set; the
+    /// console asks <c>POST /api/v1/admin/whitelists/lockout-check</c> first, so the step-up token
+    /// is not spent on that refusal. Skipped when no <see cref="IWhitelistService"/> is registered.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ip-whitelist")]
@@ -575,12 +580,25 @@ public class AdminConfigController(
         if (_currentUser.User == null)
             return Unauthorized();
 
+        if (update.AcknowledgeLockout != true
+            && HttpContext?.RequestServices?.GetService(typeof(IWhitelistService)) is IWhitelistService whitelist)
+        {
+            var lockout = WhitelistLockout.Check(
+                whitelist,
+                await whitelist.GetAllAsync(HttpContext.RequestAborted),
+                _config.IpWhitelist,
+                new WhitelistChange { Enforce = update.Enabled, ExemptPaths = update.ExemptPaths },
+                ModularCA.API.Middleware.IpWhitelistMiddleware.ClientAddress(HttpContext));
+            if (lockout.LocksOut)
+                return Conflict(AdminWhitelistController.LockoutRefusal(lockout, showRules: true));
+        }
+
         if (update.Enabled is { } enabled) _config.IpWhitelist.Enabled = enabled;
         // CIDR ranges live in the centralized Whitelists DB table; this endpoint only
         // toggles the on/off switch and the exempt-paths list.
         if (update.ExemptPaths != null) _config.IpWhitelist.ExemptPaths = update.ExemptPaths;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("IpWhitelist", new { _config.IpWhitelist.Enabled });
+        await AuditConfigChange("IpWhitelist", new { _config.IpWhitelist.Enabled, AcknowledgedLockout = update.AcknowledgeLockout == true });
         _ = _alertService.RaiseAlertAsync("IpWhitelistChanged", AlertSeverity.Warning, $"IP whitelist configuration updated by {_currentUser.User?.Username}", new { _config.IpWhitelist.Enabled });
         return Ok(new { message = "IP whitelist config updated", config = _config.IpWhitelist });
     }
@@ -963,21 +981,55 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the webhook notification configuration. A field left out of the body keeps its
-    /// current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the webhook notification configuration: the switch, the retries and, when
+    /// <see cref="WebhookUpdateRequest.Endpoints"/> is sent, the whole endpoint list, which is
+    /// kept in the settings store wrapped by the signer with the signing secrets in it
+    /// (<see cref="WebhookEndpointEdits.Apply"/> says how a list is checked and how a secret the
+    /// browser never saw is kept). A list that is refused answers 400 and changes nothing. A field
+    /// left out of the body keeps its current value. The audit record names each endpoint by its
+    /// host, never its path, query or secret. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("webhook")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateWebhook([FromBody] WebhookUpdateRequest request)
     {
+        WebhookEndpointEdits.Result? edited = null;
+        if (request.Endpoints != null)
+        {
+            edited = WebhookEndpointEdits.Apply(_config.Webhook.Endpoints, request.Endpoints);
+            if (edited.Error != null)
+                return BadRequest(new { error = edited.Error });
+        }
+
+        var countBefore = _config.Webhook.Endpoints.Count;
         if (request.Enabled is { } enabled) _config.Webhook.Enabled = enabled;
         if (request.MaxRetries > 0) _config.Webhook.MaxRetries = request.MaxRetries;
         if (request.RetryDelaySeconds > 0) _config.Webhook.RetryDelaySeconds = request.RetryDelaySeconds;
+        if (edited?.Endpoints != null) _config.Webhook.Endpoints = edited.Endpoints;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
-        await AuditConfigChange("Webhook", new { _config.Webhook.Enabled, request.MaxRetries, request.RetryDelaySeconds });
-        return Ok(new { message = "Webhook config updated", config = new { _config.Webhook.Enabled, _config.Webhook.MaxRetries, _config.Webhook.RetryDelaySeconds } });
+        await AuditConfigChange("Webhook", new
+        {
+            _config.Webhook.Enabled,
+            request.MaxRetries,
+            request.RetryDelaySeconds,
+            Endpoints = edited?.Audit,
+            EndpointsRemoved = edited == null ? (int?)null : Math.Max(0, countBefore - request.Endpoints!.Count(e => e?.Index != null)),
+        });
+        return Ok(new { message = "Webhook config updated", config = WebhookView() });
     }
+
+    /// <summary>
+    /// The webhook section as the console reads it: the switch, the retries, and the endpoints
+    /// with each signing secret shown only as set (<c>***</c>) or not set (empty).
+    /// </summary>
+    private object WebhookView() => new
+    {
+        _config.Webhook.Enabled,
+        _config.Webhook.MaxRetries,
+        _config.Webhook.RetryDelaySeconds,
+        Endpoints = WebhookEndpointEdits.View(_config.Webhook.Endpoints),
+    };
 
     /// <summary>
     /// Updates the network audit (request logging) configuration. A field left out of the body
@@ -1157,6 +1209,12 @@ public class IpWhitelistUpdateRequest
 
     /// <summary>Path prefixes exempt from IP whitelisting; null keeps the current list, empty clears it.</summary>
     public List<string>? ExemptPaths { get; set; }
+
+    /// <summary>
+    /// <c>true</c> saves even though the change would refuse the caller's own address on the admin
+    /// console or sign-in. Not a setting: left out or null, the lock-out check applies.
+    /// </summary>
+    public bool? AcknowledgeLockout { get; set; }
 }
 
 /// <summary>
@@ -1295,6 +1353,11 @@ public class WebhookUpdateRequest
     public int MaxRetries { get; set; }
     /// <summary>Base delay in seconds between retries, grown by exponential backoff; zero or less keeps the current value.</summary>
     public int RetryDelaySeconds { get; set; }
+    /// <summary>
+    /// The whole endpoint list, replacing the stored one; null or left out keeps it, and an empty
+    /// list removes every endpoint. See <see cref="WebhookEndpointUpdate"/>.
+    /// </summary>
+    public List<WebhookEndpointUpdate>? Endpoints { get; set; }
 }
 
 /// <summary>Request body for PUT /config/network-audit. Every field left out keeps its current value.</summary>

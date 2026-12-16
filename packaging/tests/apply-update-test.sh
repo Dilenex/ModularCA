@@ -249,6 +249,7 @@ OUT=$(run --from-request --allow-downgrade; echo "RC=$RC")
 check "the console's mode refuses --allow-downgrade on its command line" 'printf "%s" "$OUT" | grep -q "RC=2" && ran_never'
 OUT=$(run --from-request "$WORK/good.tar.gz"; echo "RC=$RC")
 check "the console's mode refuses a package on its command line" 'printf "%s" "$OUT" | grep -q "RC=2" && ran_never'
+check "the unit names no user or group, so the helper can switch to the service account" '! grep -qE "^(User|Group)=" "$HERE/../../deploy/modularca-update.service"'
 check "the unit runs the helper with --from-request and nothing else" 'grep -qx "ExecStart=/usr/local/sbin/modularca-apply-update.sh --from-request" "$HERE/../../deploy/modularca-update.service"'
 check "the helper sets VERIFY=0 only from its command line" '[ "$(grep -c "VERIFY=0" "$HELPER")" = 1 ] && grep -q "^            --no-verify-package) VERIFY=0 ;;$" "$HELPER"'
 

@@ -45,12 +45,12 @@ export interface MsaeLinkAccess {
 /** The anchor of the realm section on a space's page. */
 export const SPACE_REALMS_ANCHOR = 'kerberos-realms';
 
-/** The anchor of the instance's realm section under Spaces & Quotas › Instance. */
+/** The anchor of the instance's realm section on Spaces Policy (Kerberos realms for instance CAs). */
 export const INSTANCE_REALMS_ANCHOR = 'instance-kerberos-realms';
 
 /**
  * Where the realm bindings of the CA's scope live: the space's page for a space CA, the instance
- * section of Spaces & Quotas for an instance CA (no space).
+ * section of Spaces Policy for an instance CA (no space).
  */
 export function realmBindingsPath(spaceId: string | null | undefined): string {
     return spaceId ? `/spaces/${spaceId}#${SPACE_REALMS_ANCHOR}` : `/spaces#${INSTANCE_REALMS_ANCHOR}`;

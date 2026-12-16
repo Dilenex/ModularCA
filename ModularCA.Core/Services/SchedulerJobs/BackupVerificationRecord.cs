@@ -3,14 +3,17 @@ using System.Text.Json;
 namespace ModularCA.Core.Services.SchedulerJobs;
 
 /// <summary>
-/// What the last run of <see cref="BackupVerificationJob"/> found, kept as the small file
+/// What the runs of <see cref="BackupVerificationJob"/> found, kept as the small file
 /// <see cref="FileName"/> in the backup directory so that it outlives the process and is the same
 /// for every process that shares the directory. Readers that must not verify anything themselves
-/// (the hub's inventory) read it. It names archives and says whether each passed; it holds nothing
-/// from inside an archive.
+/// (the hub's inventory, the console's archive list) read it. It names archives and says whether
+/// each passed, when, and why not; it holds nothing from inside an archive.
 /// </summary>
-/// <param name="VerifiedAtUtc">When the run checked the archives.</param>
-/// <param name="Archives">Each archive the run checked, newest first.</param>
+/// <param name="VerifiedAtUtc">When the last run checked the archives.</param>
+/// <param name="Archives">
+/// Each archive the last run checked, and each archive still in the directory that an earlier run
+/// checked, newest first.
+/// </param>
 public sealed record BackupVerificationRecord(DateTime VerifiedAtUtc, IReadOnlyList<BackupVerificationRecord.Archive> Archives)
 {
     /// <summary>
@@ -19,10 +22,12 @@ public sealed record BackupVerificationRecord(DateTime VerifiedAtUtc, IReadOnlyL
     /// </summary>
     public const string FileName = "backup-verification.json";
 
-    /// <summary>One archive and what the run found.</summary>
+    /// <summary>One archive and what a run found.</summary>
     /// <param name="FileName">The archive's file name.</param>
     /// <param name="Valid">Whether it passed the integrity checks.</param>
-    public sealed record Archive(string FileName, bool Valid);
+    /// <param name="CheckedAtUtc">When it was checked; null in a record written before this was kept, where it is <see cref="VerifiedAtUtc"/>.</param>
+    /// <param name="Issues">Why it failed; null when it passed or in a record written before this was kept.</param>
+    public sealed record Archive(string FileName, bool Valid, DateTime? CheckedAtUtc = null, IReadOnlyList<string>? Issues = null);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

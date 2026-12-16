@@ -2214,8 +2214,14 @@ builder.Services.AddSchedulerJob<LdapGroupSyncJob>(activeRoles);
 builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddSingleton<IWebhookService, WebhookService>();
 builder.Services.AddHttpClient("Webhook")
-    .ConfigurePrimaryHttpMessageHandler(sp => ModularCA.Shared.Net.TlsObservingHttp.CreateHandler(
-        sp.GetRequiredService<ModularCA.Shared.Net.TlsObservations>(), ModularCA.Shared.Net.TlsConnectionKind.OutboundHttp))
+    .ConfigurePrimaryHttpMessageHandler(sp =>
+    {
+        var handler = ModularCA.Shared.Net.TlsObservingHttp.CreateHandler(
+            sp.GetRequiredService<ModularCA.Shared.Net.TlsObservations>(), ModularCA.Shared.Net.TlsConnectionKind.OutboundHttp);
+        // A redirect would carry a delivery past the address check made on the endpoint's own URL.
+        handler.AllowAutoRedirect = false;
+        return handler;
+    })
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(10));
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<ISecurityAlertService, SecurityAlertService>();

@@ -35,9 +35,11 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
     }
 
     /// <summary>
-    /// The outbound email settings the notification page shows: whether sending is on, the SMTP
-    /// server, TLS, sender and admin recipients. No credential or token is returned. The full
-    /// configuration, alerting included, is <c>GET /api/v1/admin/config</c> (system admin).
+    /// The delivery settings the notification page shows to anyone who may open it: whether
+    /// email is on, the SMTP server, TLS, sender and admin recipients; and whether webhooks are
+    /// on, with the events each endpoint subscribes to. No credential, token, endpoint URL or
+    /// signing secret is returned. The full configuration, alerting included, is
+    /// <c>GET /api/v1/admin/config</c> (system admin).
     /// </summary>
     [HttpGet("delivery")]
     public IActionResult GetDelivery() => Ok(new
@@ -50,6 +52,11 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
             config.Email.UseTls,
             config.Email.FromAddress,
             config.Email.AdminRecipients,
+        },
+        Webhook = new
+        {
+            config.Webhook.Enabled,
+            Endpoints = config.Webhook.Endpoints.Select(e => new { e.Events }).ToList(),
         },
     });
 
@@ -76,84 +83,85 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
     }
 
     /// <summary>
-    /// Sends a test email to the admin recipients through the configured SMTP settings. Answers 500
-    /// with a generic message when sending fails; the cause goes to the log only.
+    /// Sends a test email to the admin recipients through the configured SMTP settings. Answers
+    /// 400 while email is off, has no SMTP server or has no admin recipient, when nothing would be
+    /// sent; 500 with a generic message when sending fails, the cause going to the log only.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("test")]
     public async Task<IActionResult> SendTestEmail()
     {
+        if (EmailService.TestRefusal(config.Email) is { } refusal)
+            return BadRequest(new { error = refusal });
         try
         {
-            await emailService.SendToAdminsAsync(
+            await emailService.SendTestToAdminsAsync(
                 "[ModularCA] Test Email",
                 $"This is a test email from ModularCA.\nSent at: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC\n\nIf you received this, SMTP is configured correctly.");
-            return Ok(new { message = "Test email sent to admin recipients" });
+            return Ok(new { message = "Test email sent to the admin recipients." });
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Failed to send test email");
-            return StatusCode(500, new { error = "Failed to send test email. Please verify SMTP settings and try again." });
+            return StatusCode(500, new { error = "The test email could not be sent. The server log has the cause; check the SMTP settings and try again." });
         }
     }
 
     /// <summary>
-    /// Sends a clearly-labeled test event to all configured webhook endpoints.
-    /// Returns the delivery results for each endpoint (success or failure).
-    /// This is a test-only event and should not be confused with real alerts.
+    /// Sends a clearly-labeled test event (<c>TestWebhook</c>) to each configured webhook
+    /// endpoint, or to the one at <paramref name="index"/> in the configured list, once and
+    /// whatever events the endpoint subscribes to, and answers with each endpoint's result:
+    /// its position, its host, whether it took the event, the status it answered with, and why
+    /// not when it did not. A destination that a delivery would refuse (loopback, link-local or
+    /// private) is reported and not sent to. 400 while webhooks are off or no endpoint is set,
+    /// and for an index outside the list. No URL path, query or signing secret is returned.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("test-webhook")]
-    public async Task<IActionResult> TestWebhook()
+    public async Task<IActionResult> TestWebhook([FromQuery] int? index = null)
     {
         var webhookConfig = config.Webhook;
-        if (!webhookConfig.Enabled || webhookConfig.Endpoints.Count == 0)
-        {
+        var endpoints = webhookConfig.Endpoints;
+        if (!webhookConfig.Enabled || endpoints.Count == 0)
             return BadRequest(new { error = "Webhooks are not enabled or no endpoints are configured." });
-        }
+        if (index is { } i && (i < 0 || i >= endpoints.Count))
+            return BadRequest(new { error = $"There is no webhook endpoint at position {i}; the list has {endpoints.Count}." });
 
-        // ALC-09: validate all configured webhook URLs against SSRF before dispatching
-        var unsafeEndpoints = new List<string>();
-        foreach (var ep in webhookConfig.Endpoints)
-        {
-            var (isSafe, reason) = await Core.Services.WebhookService.IsUrlSafeForSsrfAsync(ep.Url);
-            if (!isSafe)
-                unsafeEndpoints.Add($"{ep.Url}: {reason}");
-        }
-        if (unsafeEndpoints.Count > 0)
-        {
-            return BadRequest(new
-            {
-                error = "One or more webhook endpoints failed SSRF validation",
-                details = unsafeEndpoints
-            });
-        }
-
-        var testPayload = new
+        var targets = index is { } only
+            ? new[] { (Index: only, Endpoint: endpoints[only]) }
+            : endpoints.Select((e, n) => (Index: n, Endpoint: e)).ToArray();
+        var payload = new
         {
             test = true,
             message = "This is a test webhook from ModularCA. If you received this, webhook delivery is working correctly.",
             sentAt = DateTime.UtcNow.ToString("o"),
-            endpointCount = webhookConfig.Endpoints.Count
         };
 
-        try
+        var results = new List<WebhookTestView>();
+        foreach (var (n, endpoint) in targets)
         {
-            await webhookService.PostEventAsync("TestWebhook", testPayload);
-            return Ok(new
-            {
-                message = "Test webhook dispatched to all configured endpoints",
-                endpointCount = webhookConfig.Endpoints.Count,
-                endpoints = webhookConfig.Endpoints.Select(e => new { url = e.Url, events = e.Events })
-            });
+            var outcome = await webhookService.TestEndpointAsync(endpoint, "TestWebhook", payload, HttpContext?.RequestAborted ?? CancellationToken.None);
+            results.Add(new WebhookTestView(n, Core.Services.WebhookService.SafeHost(endpoint.Url), outcome.Delivered, outcome.StatusCode, outcome.Problem));
         }
-        catch (Exception ex)
+        var delivered = results.Count(r => r.Delivered);
+        return Ok(new
         {
-            Log.Error(ex, "Failed to dispatch test webhook");
-            return StatusCode(500, new { error = "Failed to dispatch test webhook. Please verify webhook configuration and try again." });
-        }
+            message = delivered == results.Count
+                ? $"The test event reached {delivered} of {results.Count} endpoint(s)."
+                : $"The test event reached {delivered} of {results.Count} endpoint(s); each result says why.",
+            endpointCount = endpoints.Count,
+            results,
+        });
     }
 }
+
+/// <summary>One endpoint's result in the answer of <c>POST /api/v1/admin/notifications/test-webhook</c>.</summary>
+/// <param name="Index">The endpoint's position in the configured list, from 0.</param>
+/// <param name="Host">The endpoint's host; the path and query are left out, as they can carry a token.</param>
+/// <param name="Delivered">Whether the endpoint answered with a 2xx status.</param>
+/// <param name="StatusCode">The status it answered with; null when nothing was sent or no answer came.</param>
+/// <param name="Problem">Why it was not delivered; null when it was.</param>
+public record WebhookTestView(int Index, string Host, bool Delivered, int? StatusCode, string? Problem);
 
 /// <summary>Request body for updating a notification preference. Each field left null keeps its current value.</summary>
 public class UpdateNotificationRequest

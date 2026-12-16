@@ -28,6 +28,8 @@ import { canUseSshTab } from '../authz';
 import { CERT_VIEW } from '../gates';
 import { SshCertificatesTab } from './SshCertificates';
 import { bulkRevokeToasts, revocableSerials, selectionScopeKey } from './certSelection';
+import { commonNameOf, dnDisplayName, listDate, sha256Fingerprint } from './listDisplay';
+import { colonised } from './webTlsStatus';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -57,8 +59,8 @@ function StatusChip({ cert }: { cert: any }) {
 }
 
 /**
- * The expiry cell: the date, then for an expired or soon-expiring certificate how long ago or
- * how soon, and whether it was replaced.
+ * The expiry cell: the date (with the time only within a year, see listDate), then for an
+ * expired or soon-expiring certificate how long ago or how soon, and whether it was replaced.
  */
 function ExpiryCell({ cert }: { cert: any }) {
     const now = new Date();
@@ -68,7 +70,7 @@ function ExpiryCell({ cert }: { cert: any }) {
     const tone = lifecycleTone(cert, !!cert.replaced || handling !== null, now);
     return (
         <div className="flex flex-col min-w-0">
-            <span className="text-xs text-ink-muted">{formatDate(cert.notAfter)}</span>
+            <span className="text-xs text-ink-muted" title={formatDate(cert.notAfter)}>{listDate(cert.notAfter, now)}</span>
             {show && (
                 <span className="text-xs truncate">
                     <span className={toneTextClass(tone)}>{capitalize(expiryPhrase(cert.notAfter, now))}</span>
@@ -335,12 +337,13 @@ const X509Certificates: React.FC = () => {
     const record: RecordDescriptor<any> = {
         kind: 'certificate',
         key: certKey,
-        title: (c) => (c.subjectDN || '').match(/CN=([^,]+)/)?.[1] || c.serialNumber,
+        title: (c) => commonNameOf(c.subjectDN) || c.serialNumber,
         status: (c) => { const st = certStatus(c); return { label: st, tone: st === 'active' ? 'ok' : st === 'revoked' ? 'bad' : st === 'expired' ? (c.replaced ? 'neutral' : 'warn') : 'neutral' }; },
         columns: [
             { key: 'status', header: 'Status', card: 'status', defaultWidth: 100, truncate: false, exportValue: (c) => certStatus(c), render: (c) => <StatusChip cert={c} /> },
             { key: 'serial', header: 'Serial', defaultWidth: 180, sortable: true, card: 'fact', exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate">{displaySerial(c.serialNumber)}{isRestoredFromJournal(c) && <span className="ml-2 font-sans text-[11px] text-info" title="Restored from the signer’s journal: no escrowed private key">restored</span>}</span> },
-            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectDN, render: (c) => <span className="text-sm text-ink truncate">{c.subjectDN}</span> },
+            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectDN, render: (c) => <span className="text-sm text-ink truncate" title={c.subjectDN || undefined}>{dnDisplayName(c.subjectDN)}</span> },
+            { key: 'issuer', header: 'Issuer', defaultWidth: 200, minWidth: 120, sortable: true, exportValue: (c) => c.issuer || '', render: (c) => <span className="text-xs text-ink-muted truncate" title={c.issuer || undefined}>{dnDisplayName(c.issuer) || '-'}</span> },
             { key: 'keyAlg', header: 'Key Alg', defaultWidth: 110, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '') || '-'}</span> },
             { key: 'notAfter', header: 'Expires', card: 'fact', defaultWidth: 240, minWidth: 140, sortable: true, truncate: false, exportValue: (c) => formatDate(c.notAfter), render: (c) => <ExpiryCell cert={c} /> },
         ],
@@ -349,6 +352,7 @@ const X509Certificates: React.FC = () => {
                 { label: 'Serial', value: (c) => c.serialNumber, mono: true, copyable: true },
                 { label: 'Subject', value: (c) => c.subjectDN },
                 { label: 'Issuer', value: (c) => c.issuer },
+                { label: 'SHA-256 Fingerprint', value: (c) => { const fp = sha256Fingerprint(c.thumbprints); return fp ? colonised(fp) : null; }, mono: true, copyable: true },
                 { label: 'Key Algorithm', value: (c) => algorithmDisplay(c.keyAlgorithm) },
                 { label: 'Restored', value: (c) => (isRestoredFromJournal(c) ? `From the signer’s journal on ${formatDate(c.journalRestoredAt)}; no escrowed private key` : null) },
             ] },
@@ -366,7 +370,7 @@ const X509Certificates: React.FC = () => {
         related: [{
             title: 'Other certificates for this subject',
             load: async (c) => {
-                const cn = (c.subjectDN || '').match(/CN=([^,]+)/)?.[1];
+                const cn = commonNameOf(c.subjectDN);
                 if (!cn) return [];
                 const r = await apiGet<any>(`/api/v1/admin/certificates?search=${encodeURIComponent(cn)}&pageSize=10`);
                 return (r?.items ?? []).filter((x: any) => certKey(x) !== certKey(c));
@@ -378,12 +382,12 @@ const X509Certificates: React.FC = () => {
                 columns: [
                     { key: 'status', header: 'Status', defaultWidth: 90, truncate: false, render: (c) => <StatusBadge status={certStatus(c)} /> },
                     { key: 'serial', header: 'Serial', defaultWidth: 150, render: (c) => <span className="data-mono truncate">{displaySerial(c.serialNumber)}</span> },
-                    { key: 'notAfter', header: 'Expires', defaultWidth: 140, render: (c) => <span className="text-xs">{formatDate(c.notAfter)}</span> },
+                    { key: 'notAfter', header: 'Expires', defaultWidth: 140, render: (c) => <span className="text-xs" title={formatDate(c.notAfter)}>{listDate(c.notAfter)}</span> },
                 ],
                 sections: [],
                 page: { path: (c) => `/certificates/${c.serialNumber}` },
             },
-            listPath: (c) => { const cn = (c.subjectDN || '').match(/CN=([^,]+)/)?.[1]; return `/certificates?search=${encodeURIComponent(cn || '')}`; },
+            listPath: (c) => `/certificates?search=${encodeURIComponent(commonNameOf(c.subjectDN) || '')}`,
         }],
         page: { path: (c) => `/certificates/${c.serialNumber}` },
     };
@@ -537,7 +541,7 @@ const X509Certificates: React.FC = () => {
                             <h3 className="text-sm font-semibold text-ink">Revoke {revokeSerials.length} certificate{revokeSerials.length === 1 ? '' : 's'}</h3>
                         </div>
                         <div className="px-6 py-4 space-y-3">
-                            <p className="text-xs text-ink-muted">Every selected certificate is revoked with the same reason. CA certificates are skipped — revoke those individually. Only Certificate Hold can be lifted afterwards; every other reason is permanent.</p>
+                            <p className="text-xs text-ink-muted">Every selected certificate is revoked with the same reason. CA certificates are skipped; revoke those individually. Only Certificate Hold can be lifted afterward; every other reason is permanent.</p>
                             {allMatching && <p className="text-[11px] text-warn">Note: this revokes the {revokeSerials.length} explicitly selected on loaded pages, not every match across all pages.</p>}
                             <div className="space-y-1">
                                 <label htmlFor="bulk-revoke-reason" className="block text-xs text-ink-muted">Revocation reason</label>
@@ -570,7 +574,7 @@ const Certificates: React.FC = () => {
     const { tabs, active, setActive } = useKindTabs({ x509: allows(CERT_VIEW), ssh: canUseSshTab(capabilities, 'certificates') });
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <TourHeading title="Certificates" tourId={active === 'X.509' ? 'admin-certificates' : null} />
+            <TourHeading title="All Certificates" tourId={active === 'X.509' ? 'admin-certificates' : null} />
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
             {active === 'X.509' && <X509Certificates />}
             {active === 'SSH' && <SshCertificatesTab scope={scope} />}

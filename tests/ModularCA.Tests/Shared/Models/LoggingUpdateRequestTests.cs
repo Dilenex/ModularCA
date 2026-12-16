@@ -19,7 +19,7 @@ public class LoggingUpdateRequestTests
     private static readonly JsonSerializerOptions Wire =
         new() { PropertyNameCaseInsensitive = true };
 
-    /// <summary>The exact body <c>Settings.tsx</c> posts when saving the log level.</summary>
+    /// <summary>A body that carries only the log level, as an API client may send it.</summary>
     private const string LogLevelOnlySave = """{"minLevel":"Debug"}""";
 
     [Fact]
@@ -55,7 +55,7 @@ public class LoggingUpdateRequestTests
     [Fact]
     public void A_full_save_carries_every_setting_through()
     {
-        // The Log Storage card posts the whole logging object; nothing may be dropped.
+        // The Application log card posts the whole logging object; nothing may be dropped.
         var body = """
         {"minLevel":"Warning","consoleFormat":"Json","filePath":"/var/log/modularca/ca-.log",
          "retentionDays":365,"maxFileSizeMb":500,"verboseErrors":true}

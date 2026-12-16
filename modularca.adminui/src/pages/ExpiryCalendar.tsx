@@ -5,6 +5,8 @@ import { errorNotice } from '@shared-auth/api/notices';
 import { useNavigate } from 'react-router-dom';
 import { apiGet } from '../api/client';
 import { useScope } from '../context/ScopeContext';
+import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
+import { expiryWindowCaption } from './certReports';
 
 // ── types ──────────────────────────────────────────────────────────────────
 interface Bucket {
@@ -85,12 +87,8 @@ const ExpiryCalendar: React.FC = () => {
     const [resp, setResp] = useState<HistogramResponse | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [authorities, setAuthorities] = useState<any[]>([]);
-    // The sidebar scope pins the CA filter; the select below is locked while it does.
-    const { caId: scopeCaId, spaceId: scopeSpaceId, inScope } = useScope();
-    const scopeLocked = !!scopeCaId;
-    const [caId, setCaId] = useState(scopeCaId ?? '');
-    useEffect(() => { setCaId(scopeCaId ?? ''); }, [scopeCaId]);
+    // The page follows the console's scope (a CA, a space or everything), as Certificate Inventory does.
+    const { caId, spaceId: scopeSpaceId } = useScope();
     const [rangeMonths, setRangeMonths] = useState(12);
     const [bucket, setBucket] = useState<BucketMode>('month');
     const [windowOverride, setWindowOverride] = useState<{ start: Date; end: Date } | null>(null);
@@ -100,24 +98,8 @@ const ExpiryCalendar: React.FC = () => {
     const [dayBuckets, setDayBuckets] = useState<Bucket[] | null>(null);
     const [dayLoading, setDayLoading] = useState(false);
 
-    // CA list for the filter dropdown. Each load below drops its answer once the scope or filter
-    // it was asked for has changed, so a slow one cannot replace the current view.
-    useEffect(() => {
-        let cancelled = false;
-        apiGet<any>('/api/v1/admin/authorities')
-            .then((data) => {
-                if (cancelled) return;
-                const cas = Array.isArray(data) ? data : (data.items || data.authorities || []);
-                const flat: any[] = [];
-                const flatten = (list: any[]) => { for (const ca of list) { flat.push(ca); if (ca.children) flatten(ca.children); } };
-                flatten(cas);
-                setAuthorities(flat.filter((ca) => inScope(ca.id)));
-            })
-            .catch(() => { /* non-fatal: filter just stays empty */ });
-        return () => { cancelled = true; };
-    }, [scopeCaId, scopeSpaceId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-    // monthly histogram (re-fetch only when the CA filter changes)
+    // monthly histogram (re-fetch only when the scope changes). Each load drops its answer once the
+    // scope it was asked for has changed, so a slow one cannot replace the current view.
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
@@ -265,15 +247,9 @@ const ExpiryCalendar: React.FC = () => {
             <div className="flex items-start justify-between flex-wrap gap-4">
                 <div>
                     <h1 className="text-xl font-semibold text-ink">Expiry Calendar</h1>
-                    <p className="text-sm text-ink-muted mt-1">Renewal load over time — find the cliffs before they hit.</p>
+                    <p className="text-sm text-ink-muted mt-1">When certificates expire, by month, quarter or year, so that a busy renewal period shows up early.</p>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                    <select value={caId} onChange={(e) => setCaId(e.target.value)} className={selControl} disabled={scopeLocked} title={scopeLocked ? 'Set by the scope in the top bar' : 'Filter by issuing CA'}>
-                        <option value="">{scopeSpaceId ? 'All CAs in this space' : 'All CAs'}</option>
-                        {authorities.map((ca) => (
-                            <option key={ca.id} value={ca.id}>{ca.label || ca.name || ca.commonName || ca.subjectDN || ca.id}</option>
-                        ))}
-                    </select>
                     <select value={rangeMonths} onChange={(e) => { setRangeMonths(parseInt(e.target.value)); setWindowOverride(null); }} className={selControl} title="Time range">
                         {RANGE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </select>
@@ -290,22 +266,29 @@ const ExpiryCalendar: React.FC = () => {
                 </div>
             </div>
 
-            {/* summary tiles for the visible window */}
+            {/* summary tiles for the visible window: certificates expiring in it, not the instance's totals */}
             {!loading && !error && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    {[
-                        { label: 'In expiry warning', value: windowTotals.expiringSoon, dot: SEG.expiringSoon, emphasis: windowTotals.expiringSoon > 0 },
-                        { label: 'Active', value: windowTotals.active, dot: SEG.active },
-                        { label: 'Expired', value: windowTotals.expired, dot: SEG.expired },
-                        { label: 'Revoked', value: windowTotals.revoked, dot: SEG.revoked },
-                    ].map((t) => (
-                        <div key={t.label} className={`bg-raised border rounded-lg px-4 py-3 ${t.emphasis ? 'border-warn' : 'border-line'}`}>
-                            <div className="flex items-center gap-2 text-xs text-ink-muted">
-                                <span className={`w-2.5 h-2.5 rounded ${t.dot} inline-block`}></span>{t.label}
+                <div className="space-y-2">
+                    {monthSeq.length > 0 && (
+                        <p className="text-xs text-ink-muted">
+                            {expiryWindowCaption(monthSeq[0].date, monthSeq[monthSeq.length - 1].date, rangeMonths === 0 && !windowOverride)}
+                        </p>
+                    )}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        {[
+                            { label: 'In expiry warning', value: windowTotals.expiringSoon, dot: SEG.expiringSoon, emphasis: windowTotals.expiringSoon > 0 },
+                            { label: 'Active', value: windowTotals.active, dot: SEG.active },
+                            { label: 'Expired', value: windowTotals.expired, dot: SEG.expired },
+                            { label: 'Revoked', value: windowTotals.revoked, dot: SEG.revoked },
+                        ].map((t) => (
+                            <div key={t.label} className={`bg-raised border rounded-lg px-4 py-3 ${t.emphasis ? 'border-warn' : 'border-line'}`}>
+                                <div className="flex items-center gap-2 text-xs text-ink-muted">
+                                    <span className={`w-2.5 h-2.5 rounded ${t.dot} inline-block`}></span>{t.label}
+                                </div>
+                                <div className="text-2xl font-bold text-ink mt-1">{t.value}</div>
                             </div>
-                            <div className="text-2xl font-bold text-ink mt-1">{t.value}</div>
-                        </div>
-                    ))}
+                        ))}
+                    </div>
                 </div>
             )}
 
@@ -323,7 +306,7 @@ const ExpiryCalendar: React.FC = () => {
                             </span>
                         </h2>
                         {windowOverride && (
-                            <button onClick={resetView} className="text-xs px-2 py-1 rounded bg-sunken text-ink hover:bg-hover transition-colors">
+                            <button onClick={resetView} className={actionButton}>
                                 ← Back to full range
                             </button>
                         )}
@@ -434,8 +417,8 @@ const MonthGrid: React.FC<MonthGridProps> = ({ year, month, buckets, loading, on
                     <span className="ml-2 text-xs font-normal text-ink-muted">{monthTotal} certificate{monthTotal !== 1 ? 's' : ''} expiring</span>
                 </h2>
                 <div className="flex items-center gap-2">
-                    <button onClick={onViewMonth} className="text-xs px-2 py-1 rounded bg-accent text-on-accent hover:bg-accent-hover transition-colors">View all in Certificates</button>
-                    <button onClick={onClose} className="text-xs px-2 py-1 rounded bg-sunken text-ink hover:bg-hover transition-colors">Close</button>
+                    <button onClick={onViewMonth} className={actionButtonPrimary}>View all in Certificates</button>
+                    <button onClick={onClose} className={actionButton}>Close</button>
                 </div>
             </div>
 

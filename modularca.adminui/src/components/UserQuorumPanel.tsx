@@ -11,7 +11,7 @@ import { FieldHint } from '@shared/components/forms';
 import { ceremonyLink } from '../pages/ceremonyLinks';
 import { quorumProblem } from './userQuorum';
 
-/** Same sentence as on Settings → Security Policy; the number is "other people", never "people". */
+/** The number is "other people", never "people". */
 const INITIATOR_EXCLUDED = 'The initiator is always excluded, so the effective minimum is 1 other approver.';
 
 export interface CaQ { id: string; name: string; label?: string; override: number | null; effective: number; }
@@ -69,7 +69,7 @@ export const QuorumRow: React.FC<{
 /**
  * System-scope controlled-user approval quorum (standalone), and the instance's CA-level quorum
  * with its CAs (the system signing CA, SSH CAs: no space). Space- and CA-scope quorums are
- * edited on each space's detail page (/spaces/:id). Drop this card on the Spaces & Quotas list
+ * edited on each space's detail page (/spaces/:id). Drop this card on the Spaces Policy list
  * page. Self-saving (step-up MFA) since it isn't part of any page-level edit batch; a non-super
  * change to the instance or an instance CA opens a policy-change ceremony (202).
  */

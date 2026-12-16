@@ -282,7 +282,7 @@ export default function SetupUiGuide() {
                     first space, because nobody else could approve one, and you may approve your own
                     certificate requests for the same reason; with <em>Several people</em> ceremonies start
                     on and requests need someone else to approve them. Either way the choice is recorded in the audit log, and it can be changed
-                    later in the admin console: Settings, Security, Key Ceremonies for the instance, and the
+                    later in the admin console: the Instance card of Spaces Policy for the instance, and the
                     space&apos;s own page for a space. Turn them on once a second administrator exists.
                 </p>
             </section>
@@ -441,7 +441,7 @@ export default function SetupUiGuide() {
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">Validity</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Validity (days):</strong> Certificate lifetime (default: 397 — CA/Browser Forum maximum for publicly-trusted TLS)</li>
+                    <li><strong>Validity (days):</strong> Certificate lifetime (default: 397). Apple devices refuse a TLS server certificate valid for more than 825 days, from any CA</li>
                 </ul>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <p className="text-ink text-sm">

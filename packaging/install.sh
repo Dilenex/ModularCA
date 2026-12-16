@@ -282,6 +282,16 @@ install_unit() {
     fi
 }
 
+# Installs a unit that is this product's alone and not meant to be edited: always the packaged copy.
+install_owned_unit() {
+    if [[ -f $2 ]] && ! cmp -s "$1" "$2"; then
+        note "replacing systemd unit $2 with the packaged one"
+    else
+        note "installing systemd unit $2"
+    fi
+    install -m 0644 "$1" "$2"
+}
+
 # Lets the service write $APP_DIR/updates where the unit in place does not list it: a unit kept
 # from an earlier install, or one an operator edited. A drop-in adds the path; it is removed once
 # the unit lists the path itself.
@@ -537,8 +547,8 @@ ln -sf "$APP_DIR/modularca-migrate" /usr/local/bin/modularca-migrate
 # The signer's unit is installed for a split install and never enabled here.
 install_unit "$SRC/deploy/modularca.service" "$UNIT"
 install_unit "$SRC/deploy/modularca-signer.service" "$SIGNER_UNIT"
-install_unit "$SRC/deploy/modularca-update.path" "$HELPER_PATH_UNIT"
-install_unit "$SRC/deploy/modularca-update.service" "$HELPER_SERVICE_UNIT"
+install_owned_unit "$SRC/deploy/modularca-update.path" "$HELPER_PATH_UNIT"
+install_owned_unit "$SRC/deploy/modularca-update.service" "$HELPER_SERVICE_UNIT"
 ensure_updates_writable
 systemctl daemon-reload
 enable_update_helper

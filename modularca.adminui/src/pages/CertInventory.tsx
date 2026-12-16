@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { displaySerial } from '@shared/serial';
-import { compositeDescription, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
@@ -8,7 +7,9 @@ import { Link } from 'react-router-dom';
 import { apiGet, apiGetAllPages } from '../api/client';
 import { useScope } from '../context/ScopeContext';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
+import { actionButton } from '@shared/components/actionButtons';
 import { expiryState } from './certLifecycle';
+import { DISTRIBUTION_BAR, distribution, keyAlgorithmInfo, notGradedSentence } from './certReports';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -87,26 +88,6 @@ function monthLabel(key: string): string {
     return `${months[parseInt(m, 10) - 1]} ${y}`;
 }
 
-/** Get algorithm + key size from the certificate's parsed fields. */
-function getAlgorithmInfo(cert: CertItem): { algorithm: string; keySize: string } {
-    const algo = cert.keyAlgorithm || '';
-    const size = cert.keySize || '';
-
-    if (!algo) return { algorithm: 'Unknown', keySize: 'Unknown' };
-
-    if (algo === 'RSA') return { algorithm: `RSA-${size || '?'}`, keySize: size || 'Unknown' };
-    if (algo === 'ECDSA') {
-        const curve = size === '256' ? 'P-256' : size === '384' ? 'P-384' : size === '521' ? 'P-521' : size;
-        return { algorithm: `ECDSA-${curve}`, keySize: curve || 'Unknown' };
-    }
-    if (algo === 'Ed25519') return { algorithm: 'Ed25519', keySize: 'Ed25519' };
-    if (algo === 'Ed448') return { algorithm: 'Ed448', keySize: 'Ed448' };
-    // A Composite ML-DSA key is counted under what it is made of; it has no size of its own.
-    if (isCompositeMlDsa(algo)) return { algorithm: compositeDescription(algo), keySize: size || 'Unknown' };
-
-    return { algorithm: algo, keySize: size || 'Unknown' };
-}
-
 // ---------------------------------------------------------------------------
 // Sub-components
 // ---------------------------------------------------------------------------
@@ -146,15 +127,14 @@ const HBar: React.FC<{
     count: number;
     max: number;
     total: number;
-    barColor?: string;
-}> = ({ label, count, max, total, barColor = 'bg-accent' }) => {
+}> = ({ label, count, max, total }) => {
     const pct = max > 0 ? (count / max) * 100 : 0;
     const pctOfTotal = total > 0 ? ((count / total) * 100).toFixed(1) : '0.0';
     return (
         <div className="flex items-center gap-3 py-1">
             <span className="text-xs text-ink w-28 truncate text-right">{label}</span>
             <div className="flex-1 h-5 bg-sunken rounded overflow-hidden relative">
-                <div className={`h-full ${barColor} rounded`} style={{ width: `${pct}%` }} />
+                <div className={`h-full ${DISTRIBUTION_BAR} rounded`} style={{ width: `${pct}%` }} />
             </div>
             <span className="text-xs text-ink-muted w-20 text-right tabular-nums">
                 {count} ({pctOfTotal}%)
@@ -178,7 +158,9 @@ const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title
 // ---------------------------------------------------------------------------
 
 interface HealthSummary {
+    /** Graded certificates; a revoked one is not graded. */
     total: number;
+    notGraded?: number;
     averageScore: number;
     // Grade keys arrive camelCased ("a".."f").
     distribution: Record<string, number>;
@@ -288,24 +270,11 @@ const CertInventory: React.FC = () => {
     };
 
     // Algorithm distribution
-    const algoDist = useMemo(() => {
-        const m: Record<string, number> = {};
-        for (const c of filtered) {
-            const { algorithm } = getAlgorithmInfo(c);
-            m[algorithm] = (m[algorithm] || 0) + 1;
-        }
-        return Object.entries(m).sort((a, b) => b[1] - a[1]);
-    }, [filtered]);
+    const algoDist = useMemo(() => distribution(filtered, (c) => keyAlgorithmInfo(c.keyAlgorithm, c.keySize).algorithm), [filtered]);
 
-    // Key size distribution
-    const keySizeDist = useMemo(() => {
-        const m: Record<string, number> = {};
-        for (const c of filtered) {
-            const { keySize } = getAlgorithmInfo(c);
-            m[keySize] = (m[keySize] || 0) + 1;
-        }
-        return Object.entries(m).sort((a, b) => b[1] - a[1]);
-    }, [filtered]);
+    // Key size distribution: only keys whose size is their strength (RSA, DSA, ECDSA).
+    const keySizeDist = useMemo(() => distribution(filtered, (c) => keyAlgorithmInfo(c.keyAlgorithm, c.keySize).keySize), [filtered]);
+    const sizedTotal = keySizeDist.reduce((sum, [, n]) => sum + n, 0);
 
     // Expiry timeline (next 12 months)
     const expiryTimeline = useMemo(() => {
@@ -397,7 +366,7 @@ const CertInventory: React.FC = () => {
                 {caFilter && (
                     <button
                         onClick={() => setCaFilter(null)}
-                        className="text-xs text-accent-ink hover:underline border border-accent/40 rounded px-2 py-1"
+                        className={actionButton}
                     >
                         Clear CA filter: {caFilter.length > 50 ? caFilter.substring(0, 50) + '...' : caFilter}
                     </button>
@@ -411,12 +380,12 @@ const CertInventory: React.FC = () => {
                 one), unlike the cumulative "within N days" rows on Compliance, so the labels say so. */}
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
                 <StatCard label="Total" value={stats.total} color="text-ink" to={certListLink({})} />
-                <StatCard label="Active" value={stats.active} color="text-ok" to={certListLink({ status: 'active' })} />
-                <StatCard label="Expiring 0–30 days" value={stats.expiring30} sub="active, expires within 30 days" color={stats.expiring30 > 0 ? 'text-crit' : 'text-ink'} to={certListLink({ status: 'active', notAfterFrom: isoDateFromNow(0), notAfterTo: isoDateFromNow(30) })} />
-                <StatCard label="Expiring 31–60 days" value={stats.expiring60} sub="active, not counted above" color={stats.expiring60 > 0 ? 'text-warn' : 'text-ink'} to={certListLink({ status: 'active', notAfterFrom: isoDateFromNow(31), notAfterTo: isoDateFromNow(60) })} />
-                <StatCard label="Expiring 61–90 days" value={stats.expiring90} sub="active, not counted above" color={stats.expiring90 > 0 ? 'text-warn' : 'text-ink'} to={certListLink({ status: 'active', notAfterFrom: isoDateFromNow(61), notAfterTo: isoDateFromNow(90) })} />
-                <StatCard label="Expired" value={stats.expired} color={stats.expired > 0 ? 'text-warn' : 'text-ink'} to={certListLink({ status: 'expired' })} />
-                <StatCard label="Revoked" value={stats.revoked} color={stats.revoked > 0 ? 'text-crit' : 'text-ink'} to={certListLink({ status: 'revoked' })} />
+                <StatCard label="Active" value={stats.active} color="text-ink" to={certListLink({ status: 'active' })} />
+                <StatCard label="Expiring 0–30 days" value={stats.expiring30} sub="active, expires within 30 days" color={stats.expiring30 > 0 ? 'text-warn' : 'text-ink'} to={certListLink({ status: 'active', notAfterFrom: isoDateFromNow(0), notAfterTo: isoDateFromNow(30) })} />
+                <StatCard label="Expiring 31–60 days" value={stats.expiring60} sub="active, not counted above" color="text-ink" to={certListLink({ status: 'active', notAfterFrom: isoDateFromNow(31), notAfterTo: isoDateFromNow(60) })} />
+                <StatCard label="Expiring 61–90 days" value={stats.expiring90} sub="active, not counted above" color="text-ink" to={certListLink({ status: 'active', notAfterFrom: isoDateFromNow(61), notAfterTo: isoDateFromNow(90) })} />
+                <StatCard label="Expired" value={stats.expired} color="text-ink" to={certListLink({ status: 'expired' })} />
+                <StatCard label="Revoked" value={stats.revoked} color="text-ink" to={certListLink({ status: 'revoked' })} />
             </div>
 
             {/* Health Scores */}
@@ -426,13 +395,14 @@ const CertInventory: React.FC = () => {
                         <div className="flex flex-col items-center">
                             <span className="text-xs text-ink-muted mb-1">Average Score</span>
                             <span className={`text-3xl font-bold ${
+                                healthSummary.total === 0 ? 'text-ink-muted' :
                                 healthSummary.averageScore >= 90 ? 'text-ok' :
                                 healthSummary.averageScore >= 80 ? 'text-accent-ink' :
                                 healthSummary.averageScore >= 70 ? 'text-warn' :
                                 healthSummary.averageScore >= 60 ? 'text-warn' :
                                 'text-crit'
                             }`}>
-                                {healthSummary.averageScore.toFixed(1)}
+                                {healthSummary.total === 0 ? '-' : healthSummary.averageScore.toFixed(1)}
                             </span>
                         </div>
                         <div className="flex-1">
@@ -479,10 +449,14 @@ const CertInventory: React.FC = () => {
                             })()}
                         </div>
                     </div>
+                    {notGradedSentence(healthSummary.notGraded) && (
+                        <p className="text-xs text-ink-muted mt-3">{notGradedSentence(healthSummary.notGraded)}</p>
+                    )}
                 </Section>
             )}
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* The key size card is left out when no key has a size worth counting (ML-DSA, Ed25519 and composite keys are named by their parameter set). */}
+            <div className={`grid grid-cols-1 ${keySizeDist.length > 0 ? 'lg:grid-cols-2' : ''} gap-6`}>
                 {/* 2. Algorithm Distribution */}
                 <Section title="Algorithm Distribution">
                     {algoDist.length === 0 ? (
@@ -490,56 +464,25 @@ const CertInventory: React.FC = () => {
                     ) : (
                         <div className="space-y-1">
                             {algoDist.map(([algo, count]) => (
-                                <HBar
-                                    key={algo}
-                                    label={algo}
-                                    count={count}
-                                    max={algoMax}
-                                    total={stats.total}
-                                    barColor={
-                                        algo.startsWith('RSA') ? 'bg-series-1' :
-                                        algo.startsWith('ECDSA') ? 'bg-series-2' :
-                                        algo.startsWith('Ed') ? 'bg-series-3' :
-                                        'bg-ink-faint'
-                                    }
-                                />
+                                <HBar key={algo} label={algo} count={count} max={algoMax} total={stats.total} />
                             ))}
                         </div>
                     )}
-                    <p className="text-[10px] text-ink-muted mt-2">
-                        Algorithm data is estimated from available certificate metadata.
-                    </p>
                 </Section>
 
                 {/* 5. Key Size Distribution */}
-                <Section title="Key Size Distribution">
-                    {keySizeDist.length === 0 ? (
-                        <span className="text-sm text-ink-muted">No data</span>
-                    ) : (
+                {keySizeDist.length > 0 && (
+                    <Section title="Key Size Distribution">
                         <div className="space-y-1">
                             {keySizeDist.map(([size, count]) => (
-                                <HBar
-                                    key={size}
-                                    label={size}
-                                    count={count}
-                                    max={keySizeMax}
-                                    total={stats.total}
-                                    barColor={
-                                        size.startsWith('P-') ? 'bg-series-2' :
-                                        size === 'Ed25519' ? 'bg-series-3' :
-                                        parseInt(size) >= 4096 ? 'bg-series-1' :
-                                        parseInt(size) >= 2048 ? 'bg-series-1/60' :
-                                        parseInt(size) > 0 ? 'bg-warn' :
-                                        'bg-ink-faint'
-                                    }
-                                />
+                                <HBar key={size} label={size} count={count} max={keySizeMax} total={sizedTotal} />
                             ))}
                         </div>
-                    )}
-                    <p className="text-[10px] text-ink-muted mt-2">
-                        Key size data is estimated from available certificate metadata.
-                    </p>
-                </Section>
+                        <p className="text-[10px] text-ink-muted mt-2">
+                            RSA, DSA and ECDSA keys only. Other algorithms are named by their parameter set, under Algorithm Distribution.
+                        </p>
+                    </Section>
+                )}
             </div>
 
             {/* 3. Expiry Timeline */}
@@ -551,7 +494,7 @@ const CertInventory: React.FC = () => {
                         {expiryTimeline.map(m => {
                             const isCurrentMonth = m.key === currentMonthKey;
                             const isNextMonth = m.key === nextMonthKey;
-                            let barColor = 'bg-accent';
+                            let barColor = DISTRIBUTION_BAR;
                             if (isCurrentMonth) barColor = 'bg-crit';
                             else if (isNextMonth) barColor = 'bg-warn';
                             return (
@@ -588,9 +531,9 @@ const CertInventory: React.FC = () => {
                             columns={[
                                 { key: 'ca', header: 'CA Name', defaultWidth: 360, minWidth: 200, sortable: true, exportValue: ([issuer]) => issuer, render: ([issuer]) => <span className={`text-ink truncate ${caFilter === issuer ? 'font-semibold' : ''}`} title={issuer}>{issuer}</span> },
                                 { key: 'total', header: 'Total', defaultWidth: 90, align: 'right', sortable: true, sortValue: ([, d]) => d.total, exportValue: ([, d]) => d.total, render: ([, d]) => <span className="text-ink tabular-nums">{d.total}</span> },
-                                { key: 'active', header: 'Active', defaultWidth: 90, align: 'right', sortable: true, sortValue: ([, d]) => d.active, exportValue: ([, d]) => d.active, render: ([, d]) => <span className="text-ok tabular-nums">{d.active}</span> },
-                                { key: 'expiring', header: 'In Expiry Warning', defaultWidth: 170, align: 'right', sortable: true, sortValue: ([, d]) => d.expiring, exportValue: ([, d]) => d.expiring, render: ([, d]) => <span className={`tabular-nums ${d.expiring > 0 ? 'text-warn' : 'text-ink-muted'}`}>{d.expiring}</span> },
-                                { key: 'revoked', header: 'Revoked', defaultWidth: 100, align: 'right', sortable: true, sortValue: ([, d]) => d.revoked, exportValue: ([, d]) => d.revoked, render: ([, d]) => <span className={`tabular-nums ${d.revoked > 0 ? 'text-crit' : 'text-ink-muted'}`}>{d.revoked}</span> },
+                                { key: 'active', header: 'Active', defaultWidth: 90, align: 'right', sortable: true, sortValue: ([, d]) => d.active, exportValue: ([, d]) => d.active, render: ([, d]) => <span className="text-ink tabular-nums">{d.active}</span> },
+                                { key: 'expiring', header: 'In Expiry Warning', defaultWidth: 190, align: 'right', sortable: true, sortValue: ([, d]) => d.expiring, exportValue: ([, d]) => d.expiring, render: ([, d]) => <span className={`tabular-nums ${d.expiring > 0 ? 'text-warn' : 'text-ink-muted'}`}>{d.expiring}</span> },
+                                { key: 'revoked', header: 'Revoked', defaultWidth: 100, align: 'right', sortable: true, sortValue: ([, d]) => d.revoked, exportValue: ([, d]) => d.revoked, render: ([, d]) => <span className="tabular-nums text-ink">{d.revoked}</span> },
                                 { key: 'filter', header: '', defaultWidth: 80, align: 'right', truncate: false, hideable: false, exportValue: () => '', render: ([issuer]) => (
                                     <button onClick={() => setCaFilter(caFilter === issuer ? null : issuer)} className="text-accent-ink hover:underline text-[10px] underline">
                                         {caFilter === issuer ? 'Clear' : 'Filter'}
@@ -643,7 +586,7 @@ const CertInventory: React.FC = () => {
                                 columns={[
                                     { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, exportValue: (c) => c.subjectDN, render: (c) => <span className="text-ink truncate" title={c.subjectDN}>{c.subjectDN}</span> },
                                     { key: 'serial', header: 'Serial', defaultWidth: 280, exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate" title={displaySerial(c.serialNumber)}>{displaySerial(c.serialNumber)}</span> },
-                                    { key: 'reason', header: 'Reason', defaultWidth: 180, sortable: true, exportValue: (c) => c.revocationReason || 'Unspecified', render: (c) => <span className="text-crit">{c.revocationReason || 'Unspecified'}</span> },
+                                    { key: 'reason', header: 'Reason', defaultWidth: 180, sortable: true, exportValue: (c) => c.revocationReason || 'Unspecified', render: (c) => <span className="text-ink-muted">{c.revocationReason || 'Unspecified'}</span> },
                                     { key: 'revoked', header: 'Revoked', defaultWidth: 150, align: 'right', sortable: true, sortValue: (c) => c.revocationDate ? new Date(c.revocationDate) : null, exportValue: (c) => formatDateShort(c.revocationDate), render: (c) => <span className="text-ink-muted whitespace-nowrap">{formatDateShort(c.revocationDate)}</span> },
                                 ] as DataTableColumn<any>[]}
                             />

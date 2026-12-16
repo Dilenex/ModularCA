@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    INSTANCE_MODE_OPTIONS, crlDeadlineText, instanceModeBanner, modeChangeBlocked, modeName, modeTitle, setByText,
+    INSTANCE_MODE_OPTIONS, INSTANCE_MODE_PATH, crlDeadlineText, instanceModeBanner, modeChangeBlocked, modeName, modeSetText, modeTitle, setByText,
 } from '@adminui/pages/instanceMode';
 
 const status = (over: Record<string, unknown>) => ({
@@ -83,10 +83,29 @@ describe('instance mode', () => {
         expect(setByText({ source: 'unreadable', setBy: null })).toContain('could not be read');
     });
 
+    it('words the set line without a stray separator when there is no set time', () => {
+        const when = (iso: string) => `at ${iso}`;
+        expect(modeSetText({ source: 'default', setBy: null, setAtUtc: null }, when)).toBe('The default; it has never been set.');
+        expect(modeSetText({ source: 'administrator', setBy: 'bob', setAtUtc: null }, when)).toBe('Set by administrator bob');
+        expect(modeSetText({ source: 'administrator', setBy: 'bob', setAtUtc: 'T' }, when)).toBe('Set by administrator bob · at T');
+        expect(modeSetText({ source: 'unreadable', setBy: null, setAtUtc: null }, when)).not.toContain('·');
+    });
+
     it('blocks a change to the current mode and a change without a reason', () => {
         expect(modeChangeBlocked('dr', 'dr', 'x')).not.toBeNull();
         expect(modeChangeBlocked('dr', 'full', '  ')).not.toBeNull();
         expect(modeChangeBlocked('dr', 'full', 'the hub is gone')).toBeNull();
         expect(modeChangeBlocked('full', 'dr', 'x'.repeat(501))).not.toBeNull();
+    });
+
+    it('stays blocked until a mode other than the current one is chosen, and while the current one is unknown', () => {
+        expect(modeChangeBlocked('restricted', 'restricted', 'a reason')).toBe('The instance is already in this mode.');
+        expect(modeChangeBlocked(null, 'full', 'a reason')).toBe('The current mode is not known yet.');
+        expect(modeChangeBlocked(undefined, 'dr', 'a reason')).not.toBeNull();
+        expect(modeChangeBlocked('restricted', 'full', 'a reason')).toBeNull();
+    });
+
+    it('is shown and set at the top of System Health', () => {
+        expect(INSTANCE_MODE_PATH).toBe('/health#instance-mode');
     });
 });

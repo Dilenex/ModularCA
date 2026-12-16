@@ -259,6 +259,8 @@ public class AuditService : IAuditService
             // Backup / restore
             AuditActionType.BackupCreated or
             AuditActionType.BackupRestored or
+            AuditActionType.BackupDownloaded or
+            AuditActionType.BackupUploaded or
             AuditActionType.CrlNumbersRaisedOnRestore or
             // Privileged access
             AuditActionType.SystemAdminElevatedAccess;

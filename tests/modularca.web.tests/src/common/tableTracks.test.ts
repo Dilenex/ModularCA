@@ -175,11 +175,17 @@ describe('the recent-certificate tables are laid out as the certificates page is
         expect(page).toContain("{ key: 'serial', header: 'Serial', defaultWidth: 180, sortable: true,");
     });
 
-    it.each([['pages/CertInventory.tsx', 2], ['pages/Compliance.tsx', 2]] as const)('%s declares both of its tables the same way', (file, tables) => {
-        const page = source(file);
-        expect(page.split(SUBJECT).length - 1).toBe(tables);
-        expect(page.split(SERIAL).length - 1).toBe(tables);
+    it('Certificate Inventory declares both of its tables the same way', () => {
+        const page = source('pages/CertInventory.tsx');
+        expect(page.split(SUBJECT).length - 1).toBe(2);
+        expect(page.split(SERIAL).length - 1).toBe(2);
         expect(page).not.toMatch(/key: 'subject'[^}]*flex: true/);
+    });
+
+    it('Compliance no longer repeats them, and links to Certificate Inventory instead', () => {
+        const page = source('pages/Compliance.tsx');
+        expect(page).not.toContain(SUBJECT);
+        expect(page).toContain('<Link to="/intel/inventory"');
     });
 
     it('neither page puts those tables side by side', () => {

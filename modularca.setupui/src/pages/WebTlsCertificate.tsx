@@ -311,7 +311,7 @@ const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, pqcOnly = f
                         className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-ink focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent"
                     />
                     <p className="text-xs text-ink-muted mt-1">
-                        CA/Browser Forum maximum is 397 days for publicly-trusted TLS server certificates.
+                        Apple devices refuse a TLS server certificate valid for more than 825 days, from any CA.
                     </p>
                 </div>
             </div>

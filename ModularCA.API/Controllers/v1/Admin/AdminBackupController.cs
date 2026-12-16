@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Net.Http.Headers;
 using Microsoft.Extensions.Caching.Distributed;
 using ModularCA.API.Controllers.v1.Auth;
 using ModularCA.API.Filters;
@@ -18,9 +20,9 @@ using ModularCA.API.Startup;
 namespace ModularCA.API.Controllers.v1.Admin;
 
 /// <summary>
-/// Admin endpoints for triggering backups, listing available backup archives,
-/// and restoring from a previous backup. All operations require the SystemAdmin
-/// authorization policy and are recorded in the audit log.
+/// Admin endpoints for triggering backups, listing available backup archives, downloading an
+/// encrypted archive, uploading one to restore from, and restoring from a previous backup. All
+/// operations require the SystemAdmin authorization policy and are recorded in the audit log.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/backup")]
@@ -66,7 +68,7 @@ public class AdminBackupController(
     /// The backup archive is written to the configured output directory and old backups
     /// beyond the retention count are pruned.
     /// </summary>
-    /// <returns>The filename of the created backup archive.</returns>
+    /// <returns>The filename of the created backup archive: the encrypted <c>.enc</c> the list shows.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateBackup)]
@@ -102,6 +104,14 @@ public class AdminBackupController(
             return StatusCode(500, new { error = "Backup failed", exitCode });
         }
 
+        // The backup encrypts the .zip it was given into an .enc beside it and deletes the .zip.
+        var encryptedName = Path.ChangeExtension(fileName, ".enc");
+        if (System.IO.File.Exists(Path.Combine(backupDir, encryptedName)))
+        {
+            fileName = encryptedName;
+            outputPath = Path.Combine(backupDir, encryptedName);
+        }
+
         // Enforce retention policy — delete oldest archives beyond the configured limit
         EnforceRetention(backupDir);
 
@@ -118,30 +128,32 @@ public class AdminBackupController(
     }
 
     /// <summary>
-    /// Lists all available backup archives in the configured backup directory,
-    /// sorted by creation time (newest first).
+    /// Lists the archives in the configured backup directory, newest first: this instance's
+    /// backups and archives uploaded from the console (<see cref="BackupArchiveFiles.List"/>).
+    /// Each entry says whether it was uploaded and what is known of its integrity: what the
+    /// verification job recorded for a backup, or the header check an upload passed
+    /// (<see cref="BackupArchiveFiles.VerificationOf"/>).
     /// </summary>
-    /// <returns>An array of backup file metadata including name, size, and creation time.</returns>
+    /// <returns>An array of archive metadata: name, size, creation time, encrypted, uploaded and verification.</returns>
     [HttpGet]
     public async Task<IActionResult> ListBackups()
     {
+        await _currentUser.EnsureLoadedAsync();
         var backupDir = ResolveBackupDirectory();
 
         if (!Directory.Exists(backupDir))
             return Ok(Array.Empty<object>());
 
-        // Backup filenames now include a 16-byte hex suffix; the wildcard catches both
-        // legacy "modularca-backup-{ts}.zip" and the suffixed "modularca-backup-{ts}-{hex}.zip" forms.
-        var dirInfo = new DirectoryInfo(backupDir);
-        var files = dirInfo.GetFiles("modularca-backup-*.zip")
-            .Concat(dirInfo.GetFiles("modularca-backup-*.enc"))
-            .OrderByDescending(f => f.CreationTimeUtc)
+        var record = BackupVerificationRecord.TryRead(backupDir);
+        var files = BackupArchiveFiles.List(backupDir)
             .Select(f => new
             {
                 fileName = f.Name,
                 sizeBytes = f.Length,
                 createdUtc = f.CreationTimeUtc,
-                encrypted = f.Name.EndsWith(".enc", StringComparison.OrdinalIgnoreCase)
+                encrypted = f.Name.EndsWith(".enc", StringComparison.OrdinalIgnoreCase),
+                uploaded = BackupArchiveFiles.IsUploaded(f.Name),
+                verification = BackupArchiveFiles.VerificationOf(f, record),
             })
             .ToList();
 
@@ -155,6 +167,213 @@ public class AdminBackupController(
 
         return Ok(files);
     }
+
+    /// <summary>
+    /// Streams an encrypted archive from the backup directory as a file download. Requires
+    /// step-up MFA (<c>download-backup</c>). Only a name <see cref="ListBackups"/> returns is
+    /// accepted, its full path must lie directly in the backup directory
+    /// (<see cref="BackupArchiveFiles.Find"/>), and only an encrypted <c>.enc</c> archive is
+    /// released: a plain <c>.zip</c> left by an old version is refused. The file is streamed from
+    /// disk, never held in memory. Every download and every refusal is audited with the caller,
+    /// the archive, its size and the source address.
+    /// </summary>
+    /// <param name="request">The archive's file name.</param>
+    /// <returns>The archive as <c>application/octet-stream</c>; 404 for a name that is not an archive here, 400 for a plain archive.</returns>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
+    [HttpPost("download")]
+    [RequireStepUp(StepUpOps.DownloadBackup)]
+    public async Task<IActionResult> DownloadBackup([FromBody] BackupFileRequest request)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (_currentUser.User == null) return Unauthorized();
+
+        var requested = request?.FileName;
+        var archive = BackupArchiveFiles.Find(ResolveBackupDirectory(), requested);
+        if (archive == null)
+            return await DownloadRefused(requested, StatusCodes.Status404NotFound, "No archive of that name is in the backup directory.");
+        if (!archive.Name.EndsWith(".enc", StringComparison.Ordinal))
+            return await DownloadRefused(archive.Name, StatusCodes.Status400BadRequest, "Only encrypted archives (.enc) are downloaded. A plain .zip is not released from the console.");
+
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(archive.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 81920,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return await DownloadRefused(archive.Name, StatusCodes.Status404NotFound, "The archive was removed before it could be read.");
+        }
+
+        try
+        {
+            await _audit.LogAsync(
+                AuditActionType.BackupDownloaded,
+                _currentUser.User.Id,
+                _currentUser.User.Username,
+                targetEntityType: "Backup",
+                targetEntityId: archive.Name,
+                details: new { fileName = archive.Name, sizeBytes = stream.Length },
+                sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
+
+        Response.Headers.CacheControl = "no-store";
+        return File(stream, "application/octet-stream", archive.Name, enableRangeProcessing: false);
+    }
+
+    /// <summary>Records a refused download in the audit log and answers with <paramref name="status"/>.</summary>
+    private async Task<IActionResult> DownloadRefused(string? requested, int status, string error)
+    {
+        await _audit.LogAsync(
+            AuditActionType.BackupDownloaded,
+            _currentUser.User?.Id,
+            _currentUser.User?.Username,
+            targetEntityType: "Backup",
+            targetEntityId: Truncated(requested),
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            success: false,
+            errorMessage: error);
+        return StatusCode(status, new { error });
+    }
+
+    /// <summary>
+    /// Takes in a backup archive (multipart, one file part named <c>archive</c>) and keeps it in
+    /// the backup directory as <c>modularca-upload-&lt;stem&gt;.enc</c>
+    /// (<see cref="BackupArchiveFiles.StoredNameForUpload"/>), where the list shows it and the
+    /// restore flow can restore it; uploading restores nothing. Requires step-up MFA
+    /// (<c>upload-backup</c>). The uploaded file must be named as an encrypted archive is
+    /// (<c>modularca-backup-&lt;stem&gt;.enc</c>), must not be larger than
+    /// <see cref="BackupArchiveFiles.MaxUploadBytes"/>, must start with the header of a current
+    /// encrypted archive (<see cref="BackupArchiveFiles.CheckUploadedArchive"/>; nothing is
+    /// decrypted), and is never written over an archive already there. The body is streamed to a
+    /// temporary file in the backup directory and moved into place only once it passes, so a
+    /// refused upload keeps nothing. Form binding is off, so the body reaches this action unread.
+    /// Every upload and every refusal is audited.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the upload.</param>
+    /// <returns>The name the archive is kept under, its size and the uploaded name; 400, 409, 413 or 507 with the reason when refused.</returns>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
+    [HttpPost("upload")]
+    [RequireStepUp(StepUpOps.UploadBackup)]
+    [RequestSizeLimit(BackupArchiveFiles.MaxUploadRequestBytes)]
+    [DisableFormValueModelBinding]
+    public async Task<IActionResult> UploadBackup(CancellationToken cancellationToken)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (_currentUser.User == null) return Unauthorized();
+
+        if (!MediaTypeHeaderValue.TryParse(Request.ContentType, out var mediaType)
+            || !mediaType.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase)
+            || HeaderUtilities.RemoveQuotes(mediaType.Boundary).Value is not { Length: > 0 and <= 200 } boundary)
+            return await UploadRefused(null, StatusCodes.Status400BadRequest, "The upload must be a multipart form with the archive in a part named \"archive\".");
+
+        var backupDir = ResolveBackupDirectory();
+        if (!Directory.Exists(backupDir))
+            return await UploadRefused(null, StatusCodes.Status409Conflict, "The backup directory does not exist yet. Create a backup first, which creates it.");
+        if (Request.ContentLength is { } incoming && !BackupArchiveFiles.HasRoomFor(backupDir, incoming))
+            return await UploadRefused(null, StatusCodes.Status507InsufficientStorage, "The volume that holds the backup directory has less than twice the upload's size free.");
+
+        string? uploadedName = null;
+        string? partPath = null;
+        string? storedName = null;
+        long size = 0;
+        try
+        {
+            var reader = new MultipartReader(boundary, Request.Body);
+            MultipartSection? section;
+            while ((section = await reader.ReadNextSectionAsync(cancellationToken)) != null)
+            {
+                if (!ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition)
+                    || !disposition.IsFileDisposition()
+                    || !string.Equals(HeaderUtilities.RemoveQuotes(disposition.Name).Value, BackupArchiveFiles.UploadPart, StringComparison.Ordinal)
+                    || partPath != null)
+                    return await UploadRefused(uploadedName, StatusCodes.Status400BadRequest, "The upload must carry one file, in a part named \"archive\", and nothing else.");
+
+                uploadedName = HeaderUtilities.RemoveQuotes(
+                    disposition.FileNameStar.HasValue ? disposition.FileNameStar : disposition.FileName).Value;
+                storedName = BackupArchiveFiles.StoredNameForUpload(uploadedName);
+                if (storedName == null)
+                    return await UploadRefused(uploadedName, StatusCodes.Status400BadRequest,
+                        "The file must keep the name it was downloaded with, modularca-backup-<date>-<time>-<suffix>.enc: letters, digits and hyphens only, ending in .enc.");
+                if (System.IO.File.Exists(Path.Combine(backupDir, storedName)))
+                    return await UploadRefused(uploadedName, StatusCodes.Status409Conflict, $"{storedName} is already in the backup directory, and an upload never replaces an archive.");
+
+                partPath = BackupArchiveFiles.UploadPartPath(backupDir);
+                if (!await BackupArchiveFiles.ReceiveAsync(partPath, section.Body, BackupArchiveFiles.MaxUploadBytes, cancellationToken))
+                {
+                    partPath = null;
+                    return await UploadRefused(uploadedName, StatusCodes.Status413PayloadTooLarge,
+                        $"The archive is larger than the {BackupArchiveFiles.MaxUploadBytes / (1024 * 1024 * 1024)} GiB the console accepts. Copy a larger one onto the host instead.");
+                }
+            }
+            if (partPath == null || storedName == null)
+                return await UploadRefused(null, StatusCodes.Status400BadRequest, "The upload carried no archive.");
+
+            var (valid, issues) = BackupArchiveFiles.CheckUploadedArchive(partPath);
+            if (!valid)
+                return await UploadRefused(uploadedName, StatusCodes.Status400BadRequest,
+                    "The file is not a ModularCA encrypted backup archive: " + string.Join("; ", issues));
+
+            size = new FileInfo(partPath).Length;
+            try
+            {
+                System.IO.File.Move(partPath, Path.Combine(backupDir, storedName), overwrite: false);
+                partPath = null;
+            }
+            catch (IOException) when (System.IO.File.Exists(Path.Combine(backupDir, storedName)))
+            {
+                return await UploadRefused(uploadedName, StatusCodes.Status409Conflict, $"{storedName} is already in the backup directory, and an upload never replaces an archive.");
+            }
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return await UploadRefused(uploadedName, StatusCodes.Status413PayloadTooLarge,
+                $"The upload is larger than the {BackupArchiveFiles.MaxUploadBytes / (1024 * 1024 * 1024)} GiB the console accepts. Copy a larger archive onto the host instead.");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or BadHttpRequestException)
+        {
+            return await UploadRefused(uploadedName, StatusCodes.Status400BadRequest, "The upload ended early or was malformed, so nothing was kept.");
+        }
+        finally
+        {
+            if (partPath != null)
+                BackupArchiveFiles.TryDelete(partPath);
+        }
+
+        await _audit.LogAsync(
+            AuditActionType.BackupUploaded,
+            _currentUser.User.Id,
+            _currentUser.User.Username,
+            targetEntityType: "Backup",
+            targetEntityId: storedName,
+            details: new { fileName = storedName, uploadedName = Truncated(uploadedName), sizeBytes = size },
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
+
+        return Ok(new { fileName = storedName, uploadedName, sizeBytes = size });
+    }
+
+    /// <summary>Records a refused upload in the audit log and answers with <paramref name="status"/>.</summary>
+    private async Task<IActionResult> UploadRefused(string? uploadedName, int status, string error)
+    {
+        await _audit.LogAsync(
+            AuditActionType.BackupUploaded,
+            _currentUser.User?.Id,
+            _currentUser.User?.Username,
+            targetEntityType: "Backup",
+            details: new { uploadedName = Truncated(uploadedName) },
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            success: false,
+            errorMessage: error);
+        return StatusCode(status, new { error });
+    }
+
+    /// <summary>A caller-supplied name cut to 120 characters for the audit log.</summary>
+    private static string? Truncated(string? name) => name is { Length: > 120 } ? name[..120] : name;
 
     /// <summary>
     /// Issues a single-use restore-confirmation token after returning a manifest summary so
@@ -477,6 +696,7 @@ public class AdminBackupController(
     [HttpGet("dr-status")]
     public async Task<IActionResult> GetDrStatus()
     {
+        await _currentUser.EnsureLoadedAsync();
         var backupDir = ResolveBackupDirectory();
         var issues = new List<string>();
 
@@ -627,6 +847,7 @@ public class AdminBackupController(
     public async Task<IActionResult> SetBackupPassword(
         [FromBody] SetBackupPasswordRequest request)
     {
+        await _currentUser.EnsureLoadedAsync();
         var userId = _currentUser.UserId;
         if (userId == null)
             return Unauthorized(new { error = "Authentication required" });
@@ -683,6 +904,7 @@ public class AdminBackupController(
     [RequireStepUp(StepUpOps.ChangeBackupEncryptionMode)]
     public async Task<IActionResult> RevertToRandomKey()
     {
+        await _currentUser.EnsureLoadedAsync();
         var userId = _currentUser.UserId;
         if (userId == null)
             return Unauthorized(new { error = "Authentication required" });
@@ -780,6 +1002,15 @@ public class AdminBackupController(
         foreach (var (archive, error) in pruned.Failed)
             Serilog.Log.Warning("Backup retention: failed to delete {FileName}: {Error}", archive.FileName, error);
     }
+}
+
+/// <summary>
+/// Request body naming one archive in the backup directory (the download endpoint).
+/// </summary>
+public class BackupFileRequest
+{
+    /// <summary>The archive's file name, exactly as the list endpoint returns it.</summary>
+    public string FileName { get; set; } = string.Empty;
 }
 
 /// <summary>

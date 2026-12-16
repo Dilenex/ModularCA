@@ -415,6 +415,11 @@ an empty application database:
    refused with 503 (`MCA-SGN-001`) and nothing changes. A script that revokes should retry
    after `Retry-After`. A new journal status, `revocations_waiting`, makes `--check-ready` exit 7
    ("A full volume stops issuance").
+8. **Some settings moved in the console.** Nothing stored changes. The instance mode is set at the
+   top of System Health. Key ceremonies, the maximum validity of instance CAs and the user quorum
+   are on Spaces Policy, formerly Spaces & Quotas. The ACME policies are on the ACME page, the
+   backup settings on Backup & Restore, CA Lifecycle Notices and the OCSP responder rules on the
+   Certificates tab of Settings. Settings leaves a pointer where each one was.
 
 The changelog lists the rest.
 
@@ -528,8 +533,8 @@ out, and no password that worked before is refused at sign-in.
 
 - **Session lifetime.** The maximum session lifetime is now stored in hours. The `TighterDefaults`
   migration keeps your value at the same length (the default 14 days becomes 336 hours; 0 stays
-  "no maximum"). A new install starts with 12 hours. To adopt that: Settings, Security, Security
-  Policy, "Set to 12 hours", then save. The maximum wins over the refresh token lifetime, so with
+  "no maximum"). A new install starts with 12 hours. To adopt that: Settings, Security, Sessions,
+  "Set to 12 hours", then save the session limits. The maximum wins over the refresh token lifetime, so with
   12 hours the 7-day refresh token lifetime no longer decides anything. Scripts that send
   `maxSessionLifetimeDays` to `PUT /api/v1/admin/security-policy` keep working; the value is stored
   as hours.
@@ -561,7 +566,7 @@ out, and no password that worked before is refused at sign-in.
   amber, and only something critical in red. The dashboard lists a CA under Needs attention once its
   certificate is within its 30-day warning or has expired. These are notices: nothing is refused,
   and `/health/ready` reports them under `checks.caLifecycle` without becoming not ready. The
-  windows are under Settings, Security, CA Lifecycle Notices, and are the same on a new install
+  windows are under Settings, Certificates, CA Lifecycle Notices, and are the same on a new install
   and an upgraded one. A third setting there, the CA key usage period, is off: NIST SP 800-57
   Part 1 leaves how long a CA key may sign to your policy, so set the number of days your policy
   names if you want a notice when a key passes it.
@@ -689,11 +694,13 @@ a backup.
      `config.yaml.pre-settings-<time>.bak` with its secrets in the clear: delete it, and any
      backup archive made before the upgrade that may have left your hands is a reason to rotate
      those secrets. From now on change instance-wide settings in the console or with `--settings`.
+     Webhook endpoints and their signing secrets are edited on Notifications, Delivery; an endpoint
+     list typed back into `config.yaml` afterwards is not used, and each start warns that it differs.
 5. **After it starts:**
    - check each enrollment client against its request profile
      (`scripts/test-enrollment-protocols.sh --enforcement`), and widen a profile where a client
      legitimately needs what it now refuses;
-   - with one administrator, turn on Settings, Security, Allow System Super Self-Approval, or
+   - with one administrator, turn on Settings, Security, Self-approval, Allow System Super Self-Approval, or
      requests under profiles that require approval cannot be completed;
    - give SSH users the login names they use before their certificates are due again, and copy
      each SSH CA key's KRL to each SSH server, where `RevokedKeys` names it, so hosts follow
@@ -1052,7 +1059,7 @@ you run now, and can be run before the tarball is even copied to the host. An in
   - **Every group is in an existing tenant, and a CA's group is in its CA's tenant**, wherever the
     system tenant is involved. Correct each group listed.
 
-  After the upgrade, the instance's policy (Settings, Security Policy, Instance CA policy) governs
+  After the upgrade, the instance's policy (the Instance card of Spaces Policy) governs
   the instance CAs only and each space keeps its own; nothing is merged. Pre-releases of 0.4.0
   also refused an instance with more than one organisation tenant. That refusal was dropped: with
   independent scopes and several spaces per instance it guarded nothing, and staging had two
@@ -1148,7 +1155,8 @@ passphrase in `keystore.yaml`, so whoever can read the database, `keystore.yaml`
 files can open the keystores; the two passphrases are not two independent secrets. Protect `keystore.yaml` (on a split install, the signer's directory) as you would
 the keys themselves. Copy each new archive off
 the host as it is made. Nothing does this for you; `backups/` is on the same disk as everything
-else.
+else. The console's Backup page can download an encrypted archive (with step-up MFA) as one way
+to do it.
 
 An archive holds both databases, the keystores, `config/` and the secrets that protect stored
 data. It does not hold its own key, the keystore passphrases, the database credentials
@@ -1215,8 +1223,10 @@ the price of slower revocation.
 ### Restoring onto the same host
 
 `--restore` puts back the application database, the keystores and `config/` from an archive;
-the console's Backup page does the same for an archive in `backups/`. From the command line, with the service
-stopped:
+the console's Backup page does the same for an archive in `backups/`, including one uploaded from
+the page, which keeps it as `modularca-upload-<stem>.enc` (at most 2 GiB; retention never deletes
+it). A restore from the console pauses its own node; stop any other node first. From the command
+line, with the service stopped:
 
     sudo systemctl stop modularca
     sudo -u modularca /opt/modularca/ModularCA.API --restore /opt/modularca/backups/<archive>.enc
@@ -2134,7 +2144,7 @@ the journal; fix the named setting in that host's `config/config.yaml` and start
   prefix (`10.0.1.5/24`; write `10.0.1.0/24`, or `10.0.1.5/32` for one proxy).
 - `Security.BehindReverseProxy: true` with no `Http.TrustedProxyCidrs`. Forwarded headers would
   be honoured from loopback only, every request would appear to come from the proxy, and an
-  internal proxy address would pass the internal-only IP whitelist rules. Name the proxy (for a
+  internal proxy address would pass the internal-only IP access list rules. Name the proxy (for a
   proxy on the same host, `TrustedProxyCidrs: "127.0.0.1/32,::1/128"`), or set
   `BehindReverseProxy: false` if nothing is in front of the host.
 - `Https.ProxyProtocol` or `Http.ProxyProtocol` on with no `Http.ProxyProtocolTrustedCidrs`, or an
@@ -3275,8 +3285,8 @@ hub.
 | `maintenance` | For an instance being updated or audited. Everything `restricted` stops, and issuing, renewing, approving requests, enrollment over every protocol and scheduled renewal. Revoking (a serial with no certificate included), signing CRLs and OCSP go on. |
 | `dr` | Everything `restricted` stops, and issuing, revoking, enrollment over every protocol, signing new CRLs and OCSP, which answers `tryLater`. Signing in, backups, a restore and changing the mode still work; CRLs already signed are still served, and so is what the enrollment protocols only read (the ACME directory, SCEP GetCACert and GetCACaps, EST `cacerts`, the MSAE policy), so a client still finds the CA and is told to try again when it asks for a certificate. |
 
-- The hub sets the mode over the connection. An administrator sets it in the console under
-  Settings, General, Instance mode. Whoever sets it last wins, and the console shows who that was.
+- The hub sets the mode over the connection. An administrator sets it in the console at the top of
+  System Health, under Change mode. Whoever sets it last wins, and the console shows who that was.
 - **An instance whose hub has gone silent** stays in the mode it was last given. An administrator
   with `system.manage` signs in and sets the mode by hand; that is allowed in every mode.
 - **A node with a hub socket and no recorded mode starts restricted** unless

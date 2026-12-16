@@ -10,7 +10,8 @@ import { looksLikeHostname } from '@shared/hostname';
 import { inputClass, labelClass, FieldHint, InfoButton, InfoField, InfoPanel } from '@shared/components/forms';
 import { REQUEST_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import type { ServerKeyOptions, ValidityCeilingPreflight } from '@shared/generated';
-import { describeCeiling, exceedsCeiling, toDatetimeLocalValue } from '../pages/validityCeiling';
+import { describeCeiling, exceedsCeiling, suggestedNotAfter, toDatetimeLocalValue } from '../pages/validityCeiling';
+import { requestSubmitBlocker } from '../pages/requestSubmit';
 import { algorithmOptionLabel, choiceSignsNoRequest, chooseAlgorithm, findOption, groupRefusals, keyChoiceHints, offeredAlgorithms, offeredSizes, requestKeySize, settleKeyChoice, type KeyChoice } from '../pages/keyOptions';
 import { defaultKeyFamilyOf } from '@shared/keyFamily';
 import { PQC_ONLY_Q1 } from '../pages/pqcOnly';
@@ -67,6 +68,11 @@ import { SAN_TYPES as SAN_TYPE_DEFS } from '@shared/generalNames';
  *   admin handler goes through `SanGeneralNames.Build`, which rejects what it does not know.
  *   A pasted or uploaded CSR is fine either way, because SAN overrides on that path are applied
  *   by the issuance service, which understands UPN.
+ *
+ * The later steps keep to Step 1's column so the form does not stretch across a wide screen. Not
+ * After follows the chosen profiles until it is edited by hand (`suggestedNotAfter`), and while
+ * the submit button is disabled a line beside it names the first thing missing
+ * (`requestSubmitBlocker`), the same answer that disables it.
  *
  * Validation, client-side and server-side, runs against the profile's EFFECTIVE rules after
  * inheritance, because those are the rules issuance applies; a form that checked the row's own
@@ -272,6 +278,10 @@ const TAB_IDLE = 'bg-sunken text-ink-muted border border-line-strong hover:bg-ho
 const CARD = 'bg-raised border border-line rounded-lg overflow-hidden';
 const CARD_HEAD = 'px-4 py-3 border-b border-line';
 const CARD_TITLE = 'text-sm font-semibold text-ink';
+/** Step 1 beside what the profiles allow, and the later steps in the same left column; capped so a wide screen does not stretch the form. */
+const STEP_ROW = 'grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 items-start max-w-7xl';
+/** Two fields side by side, except in the half-width column of a narrower wide screen. */
+const FIELD_PAIR = 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-4';
 const FIELD_INPUT = 'flex-1 px-3 py-2 bg-raised border rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent';
 
 // --- Helpers ---
@@ -489,11 +499,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         // then — invalid to every relying party until that time arrived. The conversion now
         // lives in validityCeiling.ts, where it is covered, because the ceiling's `max`
         // attribute is read the same way and would be wrong in the same direction.
-        const now = new Date();
-        const oneYear = new Date(now);
-        oneYear.setFullYear(oneYear.getFullYear() + 1);
-        setNotBefore(toDatetimeLocalValue(now));
-        setNotAfter(toDatetimeLocalValue(oneYear));
+        // Not After stays empty until the profiles say how long the certificate may run.
+        setNotBefore(toDatetimeLocalValue(new Date()));
     }, [endpoints.signingProfiles, endpoints.certProfiles, endpoints.requestProfiles]);
 
     // --- The issuing CA ---
@@ -574,6 +581,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             setCeiling(null);
             return;
         }
+        setCeiling(null);
         let cancelled = false;
         apiGet<ValidityCeilingPreflight>(endpoints.validityCeiling!(selectedSigningProfile, effectiveCertProfileId))
             .then((data) => { if (!cancelled) setCeiling(data); })
@@ -587,17 +595,6 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
 
     const ceilingNotice = ceiling ? describeCeiling(ceiling) : null;
     const notAfterExceedsCeiling = exceedsCeiling(notAfter, ceiling);
-
-    // Until the operator picks a Not After, it is a year after Not Before, or the ceiling when that is sooner.
-    const [notAfterEdited, setNotAfterEdited] = useState(false);
-    useEffect(() => {
-        if (notAfterEdited || !notBefore) return;
-        const oneYear = new Date(notBefore);
-        oneYear.setFullYear(oneYear.getFullYear() + 1);
-        const yearOn = toDatetimeLocalValue(oneYear);
-        const max = ceiling ? describeCeiling(ceiling).maxInputValue : '';
-        setNotAfter(max && exceedsCeiling(yearOn, ceiling) ? max : yearOn);
-    }, [ceiling]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // --- Keys the profiles accept ---
     // Asked of the server, which runs the checks submission and issuance run, whenever the
@@ -620,6 +617,21 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     }, [keyOptionsWanted, endpoints.keyOptions, selectedSigningProfile, effectiveCertProfileId]);
 
     const keyOptionsLoading = keyOptionsWanted && !keyOptions && !keyOptionsError;
+
+    // Until the operator types a Not After, it follows the profiles and Not Before, and is empty
+    // while no profile pair is chosen. The pre-flight names the effective maximum; the key options
+    // answer stands in when the pre-flight has not answered.
+    const [notAfterEdited, setNotAfterEdited] = useState(false);
+    const profileValidityMax: string | null | undefined = !keyOptionsWanted ? undefined
+        : ceiling ? (ceiling.certProfileValidityPeriodMax ?? null)
+        : keyOptions?.constraints ? (keyOptions.constraints.validityPeriodMax ?? null)
+        : undefined;
+    useEffect(() => {
+        if (!showValidityWindow || notAfterEdited) return;
+        if (!keyOptionsWanted) { setNotAfter(''); return; }
+        const next = suggestedNotAfter(notBefore, profileValidityMax, ceiling, new Date());
+        if (next !== null) setNotAfter(next);
+    }, [showValidityWindow, notAfterEdited, keyOptionsWanted, notBefore, profileValidityMax, ceiling]);
 
     // --- The holder's own ML-KEM key ---
     // Offered on the user side only, and only where the chosen profiles offer an ML-KEM key.
@@ -902,22 +914,25 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     // Where the picker holds only what the request profile designates, a request profile that
     // designates none cannot be used from here at all.
     const requestProfileLacksCertProfile = !listsCertProfiles && !!selectedProfileObj && certProfileChoices.length === 0;
-    // Both profiles are required by the server; without them the click only produced an error
-    // banner after the fact. Name what is missing so the button's disabled state explains itself.
-    const missingProfiles = [
-        !selectedSigningProfile ? 'a signing profile' : null,
-        !selectedCertProfile && !requestProfileLacksCertProfile ? 'a certificate profile' : null,
-    ].filter(Boolean) as string[];
-
-    const canSubmit = !loading
-        && !!selectedRequestProfile
-        && (tab === 'generate' ? !!chosenKey
-            : tab === 'kem' ? !!kemChallenge && !!kemProofValue && !kemExpired
-            : !!csrPem.trim())
-        && !hasValidationErrors
-        && missingProfiles.length === 0
-        && !requestProfileLacksCertProfile
-        && blockedUpnRows.length === 0;
+    // The first thing missing, named beside the button; the button is disabled by the same answer.
+    const submitBlocker = requestSubmitBlocker({
+        caChosen: !!chosenCa,
+        requestProfileChosen: !!selectedRequestProfile,
+        signingProfileChosen: !!selectedSigningProfile,
+        certProfileChosen: !!selectedCertProfile,
+        requestProfileLacksCertProfile,
+        tab,
+        hasCsr: !!csrPem.trim(),
+        keyChosen: !!chosenKey,
+        kemChallenge: !!kemChallenge,
+        kemExpired,
+        kemProof: !!kemProofValue,
+        hasValidationErrors,
+        blockedUpnNames: blockedUpnRows.length,
+        notBefore: showValidityWindow ? notBefore : '',
+        notAfter: showValidityWindow ? notAfter : '',
+    });
+    const canSubmit = !loading && submitBlocker === null;
 
     const resetForm = () => {
         setCsrPem('');
@@ -1067,7 +1082,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             {!embedded && <h1 className="text-xl font-semibold text-ink">Request Certificate</h1>}
 
             {/* Step 1: the profiles on the left, what they impose on the right */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 items-start">
+            <div className={STEP_ROW}>
             <div data-tour="request-profiles" className={CARD}>
                 <div className={CARD_HEAD}>
                     <h3 className={CARD_TITLE}>Step 1: CA and Profiles</h3>
@@ -1095,7 +1110,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                         disabled={offeredCas.length === 0}
                                         className={inputClass}
                                     >
-                                        <option value="">-- Select a Certificate Authority --</option>
+                                        <option value="">Choose a certificate authority…</option>
                                         {offeredCas.map((ca) => (
                                             <option key={ca.id} value={ca.id}>{ca.name}</option>
                                         ))}
@@ -1127,10 +1142,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 disabled={!chosenCa}
                                 className={inputClass}
                             >
-                                <option value="">-- Select a Request Profile --</option>
+                                <option value="">Choose a request profile…</option>
                                 {caRequestProfiles.map((p) => (
                                     <option key={p.id} value={p.id}>
-                                        {p.name}{p.description ? ` — ${p.description}` : ''}
+                                        {p.name}{p.description ? `: ${p.description}` : ''}
                                     </option>
                                 ))}
                             </select>
@@ -1145,7 +1160,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 disabled={!chosenCa}
                                 className={inputClass}
                             >
-                                <option value="">-- Select Signing Profile --</option>
+                                <option value="">Choose a signing profile…</option>
                                 {caSigningProfiles.map((p) => (
                                     <option key={p.id || p.name} value={p.id}>
                                         {p.name || p.id}{p.isDefault ? ' (default)' : ''}
@@ -1164,7 +1179,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 disabled={!chosenCa || (!listsCertProfiles && !selectedRequestProfile)}
                                 className={inputClass}
                             >
-                                <option value="">-- Select Certificate Profile --</option>
+                                <option value="">Choose a certificate profile…</option>
                                 {certProfileChoices.map((p) => (
                                     <option key={p.id} value={p.id}>{p.name}</option>
                                 ))}
@@ -1219,6 +1234,9 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             </div>
             </div>
 
+            {/* The later steps keep to the column of step 1, so the edges line up. */}
+            <div className={STEP_ROW}>
+            <div className="space-y-4 sm:space-y-6 min-w-0">
             {/* Step 2: the key, in a CSR made elsewhere or generated by the CA */}
             <div data-tour="request-key" className={CARD}>
                 <div className={CARD_HEAD}>
@@ -1308,7 +1326,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                             )}
                             {keyOptions && offeredKeys.length > 0 && (
                                 <>
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div className={FIELD_PAIR}>
                                         <div>
                                             <label htmlFor="key-algorithm" className={labelClass}>Key Algorithm</label>
                                             <select
@@ -1340,7 +1358,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                                 </select>
                                                 {keyChoice.algorithm === 'RSA' && (keyChoice.keySize === '7680' || keyChoice.keySize === '8192') && (
                                                     <p className="text-xs text-warn mt-1">
-                                                        ⚠ High-compute RSA — key generation may take 30+ seconds.
+                                                        High-compute RSA: key generation may take 30 seconds or more.
                                                     </p>
                                                 )}
                                             </div>
@@ -1383,7 +1401,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 <pre className="mt-1 p-2 bg-sunken border border-line rounded text-ink data-mono text-xs overflow-x-auto">{KEM_KEYGEN_COMMANDS.join('\n')}</pre>
                             </div>
                             <button type="button" onClick={requestKemChallenge} disabled={kemBusy || !looksLikePublicKey(kemPublicKey)}
-                                className="px-4 py-2 text-sm rounded border border-accent/40 text-accent-ink hover:bg-accent-soft disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                                className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
                                 {kemBusy ? 'Getting challenge…' : (kemChallenge ? 'Get a New Challenge' : 'Get Challenge')}
                             </button>
                             {kemError && (
@@ -1552,7 +1570,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                             type="button"
                                             onClick={addCnAsSan}
                                             title={`Add ${cnValue} as a DNS Subject Alternative Name`}
-                                            className="px-3 py-1.5 text-xs text-ok border border-ok/40 rounded hover:bg-ok-soft transition-colors"
+                                            className="px-3 py-1.5 text-xs text-ink border border-line-strong rounded hover:bg-hover transition-colors"
                                         >
                                             + Use CN as DNS SAN
                                             <span className="ml-1.5 font-mono opacity-80">{cnValue}</span>
@@ -1591,10 +1609,11 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     <div className={CARD_HEAD}>
                         <h3 className={CARD_TITLE}>Step {showFields ? 4 : 3}: Validity</h3>
                     </div>
-                    <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className={`p-4 ${FIELD_PAIR}`}>
                         <div>
-                            <label className={labelClass}>Not Before</label>
+                            <label htmlFor="request-not-before" className={labelClass}>Not Before</label>
                             <input
+                                id="request-not-before"
                                 type="datetime-local"
                                 value={notBefore}
                                 onChange={(e) => setNotBefore(e.target.value)}
@@ -1602,8 +1621,9 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                             />
                         </div>
                         <div>
-                            <label className={labelClass}>Not After</label>
+                            <label htmlFor="request-not-after" className={labelClass}>Not After</label>
                             <input
+                                id="request-not-after"
                                 type="datetime-local"
                                 value={notAfter}
                                 onChange={(e) => { setNotAfter(e.target.value); setNotAfterEdited(true); }}
@@ -1614,6 +1634,9 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 max={ceilingNotice?.maxInputValue || undefined}
                                 className={inputClass}
                             />
+                            {!notAfter && !notAfterEdited && (
+                                <FieldHint>Filled in from the limits of the signing and certificate profiles when both are chosen. Enter a date if it stays empty.</FieldHint>
+                            )}
                             {ceilingNotice && (
                                 <p className={`text-[11px] mt-1 ${ceilingNotice.tone === 'warn'
                                     ? 'text-warn'
@@ -1642,14 +1665,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                 >
                     {loading ? 'Submitting...' : (tab === 'generate' ? 'Generate Key & Request Certificate' : 'Request Certificate')}
                 </button>
-                {hasValidationErrors && (
-                    <span className="text-xs text-crit">Fix validation errors before submitting.</span>
-                )}
-                {!hasValidationErrors && selectedRequestProfile && missingProfiles.length > 0 && (
-                    <FieldHint tone="warn">Choose {missingProfiles.join(' and ')} in step 1 before submitting.</FieldHint>
-                )}
-                {!hasValidationErrors && blockedUpnRows.length > 0 && (
-                    <FieldHint tone="warn">Remove the UPN name, or paste or upload a CSR that carries it.</FieldHint>
+                {submitBlocker && !loading && (
+                    <p className="text-xs text-ink-muted">{submitBlocker}</p>
                 )}
             </div>
 
@@ -1695,7 +1712,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 <div className="flex flex-wrap gap-2">
                                     <button type="button"
                                         onClick={() => downloadText(success.csrPem!, `request-${success.requestId || 'csr'}.csr`, 'application/pkcs10')}
-                                        className="px-3 py-1.5 text-xs font-medium rounded border border-warn text-warn hover:bg-warn-soft transition-colors">
+                                        className="px-3 py-1.5 text-xs font-medium rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
                                         Download CSR
                                     </button>
                                 </div>
@@ -1703,16 +1720,18 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                         </div>
                     )}
                     <div className="flex flex-wrap gap-3 pt-2">
-                        <Link to={requestsPath} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover transition-colors">
+                        <Link to={requestsPath} className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
                             {mode === 'admin' ? 'View Requests' : 'View My Requests'}
                         </Link>
                         <button onClick={dismissSuccess}
-                            className="px-4 py-2 text-sm text-accent-ink border border-accent/40 rounded hover:bg-accent-soft transition-colors">
+                            className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
                             Submit Another
                         </button>
                     </div>
                 </div>
             )}
+            </div>
+            </div>
 
         </div>
     );

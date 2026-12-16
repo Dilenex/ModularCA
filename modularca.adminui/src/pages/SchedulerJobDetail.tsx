@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
@@ -19,31 +19,24 @@ import {
 } from '../api/scheduler';
 import { inputClass as inputCls, labelClass as labelCls, FieldHint } from '@shared/components/forms';
 import { actionButton } from '@shared/components/actionButtons';
+import { useVisibleInterval } from '../hooks/useVisibleInterval';
+import { readCron } from './cronReading';
+import { CONTINUOUS_JOBS, schedulerJobInfo } from './schedulerJobCatalog';
+import { CronText, JobDescription, JobResultBadge, NO_RUN, RunTime } from './schedulerUi';
+import { SCHEDULES_REFRESH_MS } from './schedulesModel';
 
-const NON_TOGGLEABLE_JOBS = new Set<string>(['AcmeCleanup', 'ProtocolCleanup', 'SshLoginNameSweep', 'TlsRenewal']);
 const CRON_5_FIELD = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s*$/;
 
-// Scheduler timestamps arrive as UTC instants without a trailing 'Z' (EF/NCrontab emit
-// DateTimeKind.Unspecified). Append 'Z' so they aren't misread as local, then render in the
-// viewer's local zone.
-function formatDate(d: string | null) {
-    if (!d) return '-';
-    const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(d);
-    return new Date(hasTz ? d : `${d}Z`).toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-
-function jobResultBadge(result: SchedulerJob['lastResult']): React.ReactElement {
-    if (result === 'success') return <StatusBadge status="active" label="success" />;
-    if (result === 'failed') return <StatusBadge status="revoked" label="failed" />;
-    if (result === 'cancelled') return <StatusBadge status="held" label="canceled" />;
-    return <StatusBadge status="disabled" label="never run" />;
-}
-
+/** Mounted only while the page is in View mode, so the job is never re-fetched under an edit. */
+const RefreshWhileViewing: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
+    useVisibleInterval(onRefresh, SCHEDULES_REFRESH_MS);
+    return null;
+};
 
 /// <summary>
-/// Editable detail page for a single scheduler job (keyed by name). View shows run state; Edit
-/// changes the cron expression and timeout (step-up MFA). Run Now / Enable / Disable live in the
-/// action bar.
+/// Editable detail page for a single scheduler job (keyed by name). View shows what the job does
+/// and its run state, and reloads every 30 seconds while the browser tab is visible; Edit changes
+/// the cron expression and timeout (step-up MFA). Run Now / Enable / Disable live in the action bar.
 /// </summary>
 const SchedulerJobDetail: React.FC = () => {
     const { name } = useParams<{ name: string }>();
@@ -54,7 +47,8 @@ const SchedulerJobDetail: React.FC = () => {
     const [job, setJob] = useState<SchedulerJob | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [refresh, setRefresh] = useState(0);
+    const [now, setNow] = useState<number>(Date.now());
+    const latest = useRef(0);
 
     const [cron, setCron] = useState('');
     const [timeout, setTimeoutVal] = useState('');
@@ -66,26 +60,35 @@ const SchedulerJobDetail: React.FC = () => {
     const [confirmDisable, setConfirmDisable] = useState(false);
     const [toggling, setToggling] = useState(false);
 
+    /** Loads the job. The first load shows "Loading…"; later ones keep the page and its mode. */
+    const load = useCallback(async (background: boolean) => {
+        const seq = ++latest.current;
+        try {
+            const jobs = await getSchedulerJobs();
+            if (seq !== latest.current) return;
+            const j = jobs.find((x) => x.name === name) || null;
+            setJob(j);
+            if (j) {
+                const seeded = { cron: j.cronExpression || '', timeout: String(j.timeoutSeconds ?? '') };
+                setCron(seeded.cron);
+                setTimeoutVal(seeded.timeout);
+                setInitialForm(seeded);
+            }
+            setError(null);
+            setNow(Date.now());
+        } catch (err) {
+            if (!background && seq === latest.current) setError(errorNotice(err, 'Failed to load job'));
+        } finally {
+            if (seq === latest.current) setLoading(false);
+        }
+    }, [name]);
+
     useEffect(() => {
-        let cancelled = false;
         setLoading(true);
-        setError(null);
-        getSchedulerJobs()
-            .then((jobs) => {
-                if (cancelled) return;
-                const j = jobs.find((x) => x.name === name) || null;
-                setJob(j);
-                if (j) {
-                    const seeded = { cron: j.cronExpression || '', timeout: String(j.timeoutSeconds ?? '') };
-                    setCron(seeded.cron);
-                    setTimeoutVal(seeded.timeout);
-                    setInitialForm(seeded);
-                }
-                setLoading(false);
-            })
-            .catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load job')); setLoading(false); } });
-        return () => { cancelled = true; };
-    }, [name, refresh]);
+        load(false);
+    }, [load]);
+
+    useVisibleInterval(() => setNow(Date.now()), 1000);
 
     const cronShapeOk = CRON_5_FIELD.test(cron);
     const timeoutNum = parseInt(timeout, 10);
@@ -94,6 +97,9 @@ const SchedulerJobDetail: React.FC = () => {
     const editForm = { cron, timeout };
     const dirty = JSON.stringify(editForm) !== JSON.stringify(initialForm);
 
+    const info = schedulerJobInfo(name ?? '');
+    const friendly = info.friendlyName;
+
     const handleSave = async () => {
         if (!job) return;
         const body: SchedulerJobUpdate = {};
@@ -101,8 +107,8 @@ const SchedulerJobDetail: React.FC = () => {
         if (timeout && timeoutNum !== job.timeoutSeconds) body.timeoutSeconds = timeoutNum;
         try {
             await updateSchedulerJob(job.name, body, requireStepUp);
-            showToast('success', `Updated ${job.name}`);
-            setRefresh((r) => r + 1);
+            showToast('success', `Updated ${friendly}`);
+            await load(true);
         } catch (err: any) {
             if (err.message !== 'Step-up MFA cancelled') showToast('error', err?.message || 'Failed to update job');
             throw err;
@@ -119,8 +125,8 @@ const SchedulerJobDetail: React.FC = () => {
         setRunning(true);
         try {
             await runSchedulerJob(job.name, requireStepUp);
-            showToast('success', `Triggered ${job.name}`);
-            setRefresh((r) => r + 1);
+            showToast('success', `Triggered ${friendly}`);
+            load(true);
         } catch (err: any) {
             if (err?.message !== 'Step-up MFA cancelled') showToast('error', err?.message || 'Failed to trigger job');
         } finally {
@@ -131,12 +137,12 @@ const SchedulerJobDetail: React.FC = () => {
 
     const toggle = async () => {
         if (!job) return;
-        if (NON_TOGGLEABLE_JOBS.has(job.name)) { showToast('error', `${job.name} is a continuous job and cannot be disabled.`); return; }
+        if (CONTINUOUS_JOBS.has(job.name)) { showToast('error', `${friendly} is a continuous job and cannot be disabled.`); return; }
         setToggling(true);
         try {
             await setSchedulerJobEnabled(job.name, !job.enabled, requireStepUp);
-            showToast('success', `${job.name} ${job.enabled ? 'disabled' : 'enabled'}`);
-            setRefresh((r) => r + 1);
+            showToast('success', `${friendly} ${job.enabled ? 'disabled' : 'enabled'}`);
+            load(true);
         } catch (err: any) {
             if (err?.message !== 'Step-up MFA cancelled') showToast('error', err?.message || 'Failed to toggle job');
         } finally {
@@ -150,17 +156,19 @@ const SchedulerJobDetail: React.FC = () => {
     if (!job) return (
         <div className="p-6 space-y-3">
             <p className="text-sm text-ink-muted">Job not found.</p>
-            <button onClick={() => navigate('/schedules')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Schedules</button>
+            <button onClick={() => navigate('/schedules')} className="px-3 py-1.5 text-sm bg-sunken text-ink rounded hover:bg-hover transition-colors">Back to Schedules</button>
         </div>
     );
 
-    const toggleable = !NON_TOGGLEABLE_JOBS.has(job.name);
+    const toggleable = !CONTINUOUS_JOBS.has(job.name);
+    const editReading = readCron(cron);
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Schedules', to: '/schedules' }, { label: job.name }]}
-            title={job.name}
+            breadcrumbs={[{ label: 'Schedules', to: '/schedules' }, { label: friendly }]}
+            title={<>{friendly}{friendly !== job.name && <span className="ml-2 text-xs font-normal data-mono text-ink-muted">{job.name}</span>}</>}
             status={<StatusBadge status={job.enabled ? 'enabled' : 'disabled'} />}
+            subtitle={info.description ? <JobDescription name={job.name} /> : undefined}
             backTo="/schedules"
             editable
             onSave={handleSave}
@@ -182,28 +190,32 @@ const SchedulerJobDetail: React.FC = () => {
             }
         >
             {(mode) => (<>
+                {mode === 'view' && <RefreshWhileViewing onRefresh={() => { load(true); }} />}
                 {mode === 'view' ? (
                     <DetailSection title="Job">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                            <DetailField label="Name" value={job.name} />
+                            <DetailField label="Internal Name" value={job.name} mono />
                             <DetailField label="Status" value={job.enabled ? 'Enabled' : 'Disabled'} />
-                            <DetailField label="Cron" value={job.cronExpression} mono />
+                            <DetailField label="Schedule" value={<CronText expression={job.cronExpression} />} />
                             <DetailField label="Timeout" value={`${job.timeoutSeconds}s`} />
-                            <DetailField label="Last Run" value={formatDate(job.lastRunUtc)} />
-                            <DetailField label="Last Result" value={<span className="inline-flex">{jobResultBadge(job.lastResult)}</span>} />
+                            <DetailField label="Last Run" value={job.lastRunUtc ? <RunTime iso={job.lastRunUtc} now={now} withYear /> : 'Never'} />
+                            <DetailField label="Last Result" value={<span className="inline-flex"><JobResultBadge result={job.lastResult} /></span>} />
                             {job.lastDurationMs != null && <DetailField label="Last Duration" value={`${job.lastDurationMs} ms`} />}
-                            <DetailField label="Next Run" value={formatDate(job.nextRunUtc)} />
+                            <DetailField label="Next Run" value={job.enabled
+                                ? <RunTime iso={job.nextRunUtc} now={now} withYear />
+                                : <span className="text-ink-muted" title="Disabled: no run is scheduled">{NO_RUN} (disabled)</span>} />
                             <DetailField label="Consecutive Failures" value={String(job.consecutiveFailureCount)} />
                         </div>
                         {job.lastError && (
                             <div className="mt-2">
-                                <span className="text-ink-muted text-xs">Last Error</span>
+                                <span className="label-caps">{job.lastResult === 'cancelled' ? 'Why the Last Run Was Canceled' : 'Last Error'}</span>
                                 <pre className="mt-1 text-[11px] text-crit whitespace-pre-wrap break-words">{job.lastError}</pre>
                             </div>
                         )}
                         <FieldHint className="mt-3">
                             The cron expression and timeout are changed here: switch to <strong>Edit</strong> above.
-                            Times are UTC; the change is saved to config.yaml and takes effect on the scheduler's next poll.
+                            The cron expression is evaluated in UTC; run times show in your time zone, with UTC on hover.
+                            A change is saved to config.yaml and takes effect on the scheduler&apos;s next poll.
                         </FieldHint>
                     </DetailSection>
                 ) : (
@@ -213,9 +225,10 @@ const SchedulerJobDetail: React.FC = () => {
                                 <label className={labelCls}>Cron Expression</label>
                                 <input type="text" value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 */6 * * *" className={`${inputCls} font-mono`} />
                                 {!cronShapeOk && cron.length > 0 && <p className="text-[10px] text-crit mt-1">Must be 5 space-separated fields.</p>}
+                                {cronShapeOk && editReading && <p className="text-xs text-ink-muted mt-1">{editReading}</p>}
                                 <FieldHint>
-                                    Five fields, UTC: <span className="font-mono">minute hour day-of-month month day-of-week</span>.
-                                    Examples: <span className="font-mono">0 2 * * *</span> runs daily at 02:00;
+                                    Five fields, evaluated in UTC: <span className="font-mono">minute hour day-of-month month day-of-week</span>.
+                                    Examples: <span className="font-mono">0 2 * * *</span> runs daily at 02:00 UTC;
                                     {' '}<span className="font-mono">*/15 * * * *</span> runs every 15 minutes.
                                     The server validates the expression on save and rejects one it cannot parse; a job whose schedule
                                     is not operator-tunable is refused with a message saying so.
@@ -225,7 +238,7 @@ const SchedulerJobDetail: React.FC = () => {
                                 <label className={labelCls}>Timeout (seconds)</label>
                                 <input type="text" inputMode="numeric" value={timeout} onChange={(e) => setTimeoutVal(e.target.value.replace(/\D/g, ''))} className={inputCls} />
                                 {!timeoutOk && <p className="text-[10px] text-crit mt-1">Timeout must be a positive integer.</p>}
-                                <FieldHint>1 to 86400. A run longer than this is canceled and recorded as a failure. Overrides the scheduler's default timeout for this job only.</FieldHint>
+                                <FieldHint>1 to 86400. A run longer than this is canceled and recorded as a failure. Overrides the scheduler&apos;s default timeout for this job only.</FieldHint>
                             </div>
                         </div>
                     </DetailSection>
@@ -234,7 +247,7 @@ const SchedulerJobDetail: React.FC = () => {
                 <ConfirmModal
                     isOpen={confirmRun}
                     title="Run Job Now?"
-                    message={`Trigger "${job.name}" out-of-band? It will run on the lease holder at the next poll tick.`}
+                    message={`Run "${friendly}" now, outside its schedule? It starts at once on this instance, and its result shows here when it finishes.`}
                     confirmLabel="Run"
                     confirmClass="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors"
                     loading={running}
@@ -244,11 +257,12 @@ const SchedulerJobDetail: React.FC = () => {
 
                 <ConfirmModal
                     isOpen={confirmDisable}
-                    title={`Disable ${job.name}?`}
+                    title={`Disable ${friendly}?`}
                     message={<>
-                        <span className="font-mono">{job.name}</span> will stop running on its schedule
+                        {friendly} (<span className="font-mono">{job.name}</span>) will stop running on its schedule
                         (<span className="font-mono">{job.cronExpression}</span>) until someone enables it again.
                         Nothing else will notice; whatever this job does simply stops happening.
+                        {info.disableNote && <> {info.disableNote}</>}
                     </>}
                     confirmLabel="Disable"
                     confirmClass="px-4 py-2 text-sm bg-warn text-on-accent rounded hover:bg-warn-hover transition-colors"

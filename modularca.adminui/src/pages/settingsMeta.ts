@@ -71,7 +71,6 @@ export const CARD_FIELDS: Record<string, readonly string[]> = {
     baseurl: ['https.publicDomain', 'https.publicPort'],
     http: ['http.port', 'http.publicPort', 'http.corsOrigins', 'http.enableCors', 'http.swaggerEnabled'],
     metrics: ['metrics.enabled', 'metrics.path'],
-    backup: ['backup.outputPath', 'backup.retentionCount', 'backup.maxBackupAgeDays', 'backup.verifyOnSchedule', 'backup.verifyCount'],
     loginProtection: ['security.maxPerUsernameLoginFailures', 'security.perUsernameLoginFailureWindowMinutes'],
     tokenBinding: [
         'tokens.refreshTokenDays', 'security.bindJwtToIp', 'security.bindRefreshTokenToIp', 'security.bindRefreshTokenToFingerprint',
@@ -79,7 +78,6 @@ export const CARD_FIELDS: Record<string, readonly string[]> = {
     ],
     reverseProxy: ['security.behindReverseProxy', 'http.trustedProxyCidrs'],
     mtls: ['mtls.enabled', 'mtls.authSubdomain', 'mtls.requiredPaths', 'mtls.trustedCaCertPaths'],
-    ipwhitelist: ['ipWhitelist.enabled', 'ipWhitelist.exemptPaths'],
     ldapAuth: [
         'ldapAuth.enabled', 'ldapAuth.host', 'ldapAuth.port', 'ldapAuth.useSsl', 'ldapAuth.searchBaseDn', 'ldapAuth.searchFilter', 'ldapAuth.bindDn',
         'ldapAuth.bindPassword', 'ldapAuth.groupSyncEnabled', 'ldapAuth.groupSearchBaseDn', 'ldapAuth.groupSearchFilter',
@@ -94,22 +92,33 @@ export const CARD_FIELDS: Record<string, readonly string[]> = {
         'complianceScan.enabled', 'complianceScan.minRsaKeySize', 'complianceScan.warnOverValidityDays', 'complianceScan.deprecatedAlgorithms',
         'complianceScan.scorePublicTlsValidity',
     ],
+    certManager: ['certManager.enabled', 'certManager.apiKey', 'certManager.defaultCertProfileId', 'certManager.defaultSigningProfileId'],
+    integrationApi: ['integrationApi.enabled', 'integrationApi.apiKey'],
+    tsa: ['tsa.policyOid'],
+    policySync: ['policySync.enabled', 'policySync.policyDirectory', 'policySync.syncOnStartup'],
+    appLog: ['logging.minLevel', 'logging.filePath', 'logging.retentionDays', 'logging.maxFileSizeMb', 'logging.consoleFormat'],
+    networkAudit: ['networkAudit.enabled', 'networkAudit.logAllRequests', 'networkAudit.excludePaths'],
+};
+
+/** The settings sections edited on a page of their own rather than on Settings, by section. */
+export const PAGE_CARD_FIELDS = {
+    /** Backup & Restore. */
+    backup: ['backup.outputPath', 'backup.retentionCount', 'backup.maxBackupAgeDays', 'backup.verifyOnSchedule', 'backup.verifyCount'],
+    /** ACME. */
+    acme: ['acme.externalAccountRequired', 'acme.enforceCaa', 'acme.termsOfServiceUrl'],
+    /** Notifications, Delivery tab. */
     email: [
         'email.enabled', 'email.smtpHost', 'email.smtpPort', 'email.useTls', 'email.authMethod', 'email.username', 'email.password',
         'email.oAuth2AccessToken', 'email.oAuth2ClientId', 'email.oAuth2ClientSecret', 'email.oAuth2TokenUrl', 'email.oAuth2Scopes',
         'email.fromAddress', 'email.fromName', 'email.adminRecipients',
     ],
-    webhook: ['webhook.enabled', 'webhook.maxRetries', 'webhook.retryDelaySeconds'],
-    certManager: ['certManager.enabled', 'certManager.apiKey', 'certManager.defaultCertProfileId', 'certManager.defaultSigningProfileId'],
-    integrationApi: ['integrationApi.enabled', 'integrationApi.apiKey'],
-    tsa: ['tsa.policyOid'],
-    acme: ['acme.externalAccountRequired', 'acme.enforceCaa', 'acme.termsOfServiceUrl'],
-    policySync: ['policySync.enabled', 'policySync.policyDirectory', 'policySync.syncOnStartup'],
+    /** Notifications, Delivery tab. */
+    webhook: ['webhook.enabled', 'webhook.maxRetries', 'webhook.retryDelaySeconds', 'webhook.endpoints'],
+    /** Notifications, Security alerts tab. */
     alert: ['alert.enabled', 'alert.minimumSeverity', 'alert.cooldownMinutes'],
-    logging: ['logging.minLevel'],
-    logStorage: ['logging.filePath', 'logging.retentionDays', 'logging.maxFileSizeMb', 'logging.consoleFormat'],
-    networkAudit: ['networkAudit.enabled', 'networkAudit.logAllRequests', 'networkAudit.excludePaths'],
-};
+    /** IP Access Lists: the master switch and the exempt paths. */
+    ipAccess: ['ipWhitelist.enabled', 'ipWhitelist.exemptPaths'],
+} as const;
 
 /**
  * When a change to these settings takes effect, for the header over them: `live` when every one

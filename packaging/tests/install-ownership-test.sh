@@ -430,6 +430,19 @@ check "install: the signer's unit is installed where there is none" '[ "$(cat "$
 check "install: a unit that differs is left in place" '[ "$(cat "$WORK/root/etc/modularca.service")" = local ] && printf "%s" "$OUT" | grep -q "leaving yours in place"'
 check "install: the main path installs the signer's unit and enables only the update helper's path unit" 'grep -q "^install_unit \"\$SRC/deploy/modularca-signer.service\" \"\$SIGNER_UNIT\"$" "$INSTALL_SH" && ! grep -qE "^[[:space:]]*systemctl enable" "$INSTALL_SH" && [ "$(grep -cE "^[[:space:]]*if systemctl enable" "$INSTALL_SH")" = 1 ] && grep -qE "^[[:space:]]*if systemctl enable --now \"\\\$unit\"; then$" "$INSTALL_SH"'
 
+# ── install.sh: the helper's units are always the packaged ones ───────────────────────────────
+OUT=$(
+    (
+        . "$INSTALL_SH"
+        set +e
+        PATH="$WORK/bin:$PATH"
+        echo packaged > "$WORK/src/deploy/modularca-update.service"
+        echo old > "$WORK/root/etc/modularca-update.service"
+        install_owned_unit "$WORK/src/deploy/modularca-update.service" "$WORK/root/etc/modularca-update.service"
+    ) 2>&1
+)
+check "install: a helper unit that differs is replaced with the packaged one" '[ "$(cat "$WORK/root/etc/modularca-update.service")" = packaged ] && printf "%s" "$OUT" | grep -q "replacing systemd unit"'
+
 # ── install.sh: the updates directory in a unit kept from an earlier install ───────────────────
 OUT=$(
     (

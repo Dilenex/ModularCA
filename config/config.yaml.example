@@ -295,7 +295,10 @@ Logging:
 #   Security                 all but BehindReverseProxy
 #   LdapAuth                 all; BindPassword is wrapped by the signer
 #   Email                    all; Password, OAuth2AccessToken and OAuth2ClientSecret are wrapped
-#   Webhook                  all; the endpoints, with their signing secrets, are wrapped
+#                            (edited on the console's Notifications page, Delivery tab)
+#   Webhook                  all; the endpoints, with their signing secrets, are wrapped (added,
+#                            edited and removed on Notifications, Delivery; endpoints typed back
+#                            here after the move are not used, and each start warns of them)
 #   Logging                  MinLevel, Syslog, Network
 #   Http                     PublicPort, CorsOrigins, EnableCors, SwaggerEnabled, Hsts
 #   Https                    PublicDomain, PublicPort, RenewalWindow, RenewalCheckSchedule

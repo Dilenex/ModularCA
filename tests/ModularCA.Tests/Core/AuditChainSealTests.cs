@@ -226,7 +226,7 @@ public class AuditChainSealTests
             ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminAuditController"),
             mainDb, SystemAuditor(mainDb, out var auditor), auditor, db, new AuditHashChainService())!;
         var list = (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("GetAuditLogs")!
-            .Invoke(controller, [null, null, null, null, null, 1, 50, Space, null, null, null, null, null])!;
+            .Invoke(controller, [null, null, null, null, null, 1, 50, Space, null, null, null, null, null, null, null, false])!;
         var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await list);
         using var page = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(ok.Value));
         Assert.Equal(4, page.RootElement.GetProperty("total").GetInt32());
@@ -265,7 +265,7 @@ public class AuditChainSealTests
             mainDb, SystemAuditor(mainDb, out var auditor), auditor, db, new AuditHashChainService())!;
         async Task<Microsoft.AspNetCore.Mvc.IActionResult> Find(string serial) =>
             await (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("GetAuditLogs")!
-                .Invoke(controller, [null, null, null, null, null, 1, 50, null, null, null, null, null, serial])!;
+                .Invoke(controller, [null, null, null, null, null, 1, 50, null, null, null, null, null, serial, null, null, false])!;
         async Task<List<string?>> Actions(string serial)
         {
             using var page = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await Find(serial)).Value));
@@ -319,7 +319,7 @@ public class AuditChainSealTests
         async Task<List<string?>> Targets(string? targetEntityId, string? revokedSerial)
         {
             var result = await (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("GetAuditLogs")!
-                .Invoke(controller, [null, null, null, null, null, 1, 50, null, null, null, targetEntityId, null, revokedSerial])!;
+                .Invoke(controller, [null, null, null, null, null, 1, 50, null, null, null, targetEntityId, null, revokedSerial, null, null, false])!;
             using var page = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(result).Value));
             return page.RootElement.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("TargetEntityId").GetString()).OrderBy(a => a, StringComparer.Ordinal).ToList();
         }

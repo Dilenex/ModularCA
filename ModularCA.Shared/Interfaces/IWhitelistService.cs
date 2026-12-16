@@ -1,5 +1,6 @@
 using System.Net;
 using ModularCA.Shared.Entities;
+using ModularCA.Shared.Enums;
 
 namespace ModularCA.Shared.Interfaces;
 
@@ -28,6 +29,41 @@ public enum WhitelistDecision
     /// </summary>
     NotCovered,
 }
+
+/// <summary>
+/// One step of the lookup chain the evaluator walked for a path: the scope triple it probed and
+/// the enabled rule found there, if any.
+/// </summary>
+/// <param name="Scope">The scope probed.</param>
+/// <param name="CertificateAuthorityId">The CA probed, for a CA or per-CA protocol step.</param>
+/// <param name="Protocol">The protocol probed, for a protocol step.</param>
+/// <param name="RuleId">The enabled rule found at this step, or null when none was.</param>
+/// <param name="RuleName">That rule's name, or null.</param>
+public sealed record WhitelistStep(
+    WhitelistScope Scope,
+    Guid? CertificateAuthorityId,
+    string? Protocol,
+    Guid? RuleId,
+    string? RuleName);
+
+/// <summary>
+/// What the evaluator decided for one path and address, and why: the area the path falls in, the
+/// steps it probed from most specific to most general, and the rule that decided. Produced by the
+/// same code path as <see cref="IWhitelistService.Evaluate(string, IPAddress?)"/>.
+/// </summary>
+/// <param name="Decision">The verdict.</param>
+/// <param name="PathScope">The scope the path falls in, or null when the path is empty.</param>
+/// <param name="PathCertificateAuthorityId">The CA the path names, when its label is known.</param>
+/// <param name="PathProtocol">The protocol the path names, if any.</param>
+/// <param name="Rule">The step whose rule decided, or null when no enabled rule matched.</param>
+/// <param name="Steps">Every step probed, in order; the walk stops at the deciding one.</param>
+public sealed record WhitelistEvaluation(
+    WhitelistDecision Decision,
+    WhitelistScope? PathScope,
+    Guid? PathCertificateAuthorityId,
+    string? PathProtocol,
+    WhitelistStep? Rule,
+    IReadOnlyList<WhitelistStep> Steps);
 
 /// <summary>
 /// Centralized IP whitelist service. Owns an in-memory snapshot of the
@@ -82,6 +118,18 @@ public interface IWhitelistService
     /// ordering semantics.
     /// </summary>
     WhitelistDecision Evaluate(string path, IPAddress? remoteIp);
+
+    /// <summary>
+    /// Evaluates like <see cref="Evaluate(string, IPAddress?)"/> against the current snapshot and
+    /// returns the steps probed and the deciding rule as well as the verdict.
+    /// </summary>
+    WhitelistEvaluation Explain(string path, IPAddress? remoteIp);
+
+    /// <summary>
+    /// Evaluates against <paramref name="rules"/> instead of the snapshot, with the same matcher
+    /// and the snapshot's CA labels: what the verdict would be if the table held exactly these rows.
+    /// </summary>
+    WhitelistEvaluation ExplainAgainst(IReadOnlyList<WhitelistEntity> rules, string path, IPAddress? remoteIp);
 
     /// <summary>
     /// Returns every whitelist row in the table, ordered for admin UI

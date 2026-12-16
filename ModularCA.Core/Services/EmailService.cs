@@ -17,6 +17,14 @@ public interface IEmailService
     Task SendAsync(string to, string subject, string body, bool isHtml = false);
     Task SendAsync(IEnumerable<string> recipients, string subject, string body, bool isHtml = false);
     Task SendToAdminsAsync(string subject, string body);
+
+    /// <summary>
+    /// Sends one message to the admin recipients and lets a failure surface, which every other
+    /// send logs and swallows: for the console's test email, which must not say it was sent when
+    /// the mail server refused it.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Email is off, has no SMTP server or has no admin recipient.</exception>
+    Task SendTestToAdminsAsync(string subject, string body);
 }
 
 public class EmailService : IEmailService
@@ -42,7 +50,38 @@ public class EmailService : IEmailService
         return SendAsync(new[] { to }, subject, body, isHtml);
     }
 
-    public async Task SendAsync(IEnumerable<string> recipients, string subject, string body, bool isHtml = false)
+    public Task SendAsync(IEnumerable<string> recipients, string subject, string body, bool isHtml = false) =>
+        SendCoreAsync(recipients, subject, body, isHtml, rethrow: false);
+
+    /// <inheritdoc />
+    public Task SendTestToAdminsAsync(string subject, string body)
+    {
+        if (TestRefusal(_config.Email) is { } refusal)
+            throw new InvalidOperationException(refusal);
+        return SendCoreAsync(AdminRecipientList(_config.Email), subject, body, isHtml: false, rethrow: true);
+    }
+
+    /// <summary>
+    /// Why a test email would send nothing, or null when it would be sent: email off, no SMTP
+    /// server, or no admin recipient. The notification page shows the same reasons beside its
+    /// button.
+    /// </summary>
+    public static string? TestRefusal(EmailConfig email)
+    {
+        ArgumentNullException.ThrowIfNull(email);
+        if (!email.Enabled)
+            return "Email is off. Turn it on and save before sending a test.";
+        if (string.IsNullOrWhiteSpace(email.SmtpHost))
+            return "Email has no SMTP server. Set one and save before sending a test.";
+        if (AdminRecipientList(email).Length == 0)
+            return "Email has no admin recipient. Add one and save before sending a test.";
+        return null;
+    }
+
+    private static string[] AdminRecipientList(EmailConfig email) => (email.AdminRecipients ?? string.Empty)
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private async Task SendCoreAsync(IEnumerable<string> recipients, string subject, string body, bool isHtml, bool rethrow)
     {
         if (!_config.Email.Enabled || string.IsNullOrWhiteSpace(_config.Email.SmtpHost))
             return;
@@ -83,6 +122,8 @@ public class EmailService : IEmailService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to send email: '{Subject}'", subject);
+            if (rethrow)
+                throw;
         }
     }
 

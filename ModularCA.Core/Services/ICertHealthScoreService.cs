@@ -32,8 +32,17 @@ public class CertHealthScore
     /// <summary>Numeric health score from 0 (worst) to 100 (best).</summary>
     public int Score { get; set; }
 
-    /// <summary>Letter grade derived from the score: A (90-100), B (80-89), C (70-79), D (60-69), F (&lt;60).</summary>
+    /// <summary>
+    /// Letter grade derived from the score: A (90-100), B (80-89), C (70-79), D (60-69), F (&lt;60).
+    /// Empty when <see cref="Graded"/> is false.
+    /// </summary>
     public string Grade { get; set; } = string.Empty;
+
+    /// <summary>
+    /// False for a revoked certificate: the grade describes certificates in use, so a revoked one has
+    /// no grade and is left out of every summary. Its score and factors are still reported.
+    /// </summary>
+    public bool Graded { get; set; } = true;
 
     /// <summary>Individual factors that contributed to point deductions.</summary>
     public List<CertHealthFactor> Factors { get; set; } = new();
@@ -55,4 +64,66 @@ public class CertHealthFactor
 
     /// <summary>Severity level: Critical, Warning, or Info.</summary>
     public string Severity { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// The health of a set of certificates: the average score and the grade counts of the graded ones.
+/// A revoked certificate is not graded (<see cref="CertHealthScore.Graded"/>) and is counted only in
+/// <see cref="NotGraded"/>. An expired certificate is graded.
+/// </summary>
+public class CertHealthSummary
+{
+    /// <summary>Graded certificates.</summary>
+    public int Total { get; set; }
+
+    /// <summary>Certificates left out because they are not graded (revoked).</summary>
+    public int NotGraded { get; set; }
+
+    /// <summary>Average score of the graded certificates, to one decimal; 0 when none is graded.</summary>
+    public double AverageScore { get; set; }
+
+    /// <summary>Graded certificates by grade.</summary>
+    public CertGradeDistribution Distribution { get; set; } = new();
+
+    /// <summary>Summarizes <paramref name="scores"/>, leaving out those not graded.</summary>
+    /// <param name="scores">One score per certificate.</param>
+    /// <returns>The summary.</returns>
+    public static CertHealthSummary Of(IEnumerable<CertHealthScore> scores)
+    {
+        var all = scores.ToList();
+        var graded = all.Where(s => s.Graded).ToList();
+        return new CertHealthSummary
+        {
+            Total = graded.Count,
+            NotGraded = all.Count - graded.Count,
+            AverageScore = graded.Count > 0 ? Math.Round(graded.Average(s => s.Score), 1, MidpointRounding.AwayFromZero) : 0,
+            Distribution = new CertGradeDistribution
+            {
+                A = graded.Count(s => s.Grade == "A"),
+                B = graded.Count(s => s.Grade == "B"),
+                C = graded.Count(s => s.Grade == "C"),
+                D = graded.Count(s => s.Grade == "D"),
+                F = graded.Count(s => s.Grade == "F"),
+            },
+        };
+    }
+}
+
+/// <summary>Counts of graded certificates by grade.</summary>
+public class CertGradeDistribution
+{
+    /// <summary>Grade A (90-100).</summary>
+    public int A { get; set; }
+
+    /// <summary>Grade B (80-89).</summary>
+    public int B { get; set; }
+
+    /// <summary>Grade C (70-79).</summary>
+    public int C { get; set; }
+
+    /// <summary>Grade D (60-69).</summary>
+    public int D { get; set; }
+
+    /// <summary>Grade F (below 60).</summary>
+    public int F { get; set; }
 }

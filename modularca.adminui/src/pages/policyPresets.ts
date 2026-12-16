@@ -128,6 +128,14 @@ export function presetRemovalNote(removed: number): string | null {
         + 'An entry you typed yourself that is spelled the same was taken out too.';
 }
 
+/** The hint beside the Post-quantum only preset while PQC Only is on for the instance. */
+export const PRESET_ENFORCED_BY_PQC_ONLY = 'Already enforced: PQC Only is on for the instance, so classical algorithms are refused at issuance.';
+
+/** Why a preset is not offered because something already enforces it, or null when it is offered. */
+export function presetEnforcedReason(preset: Pick<PolicyPresetText, 'id'>, pqcOnly: boolean): string | null {
+    return pqcOnly && preset.id === 'post-quantum-only' ? PRESET_ENFORCED_BY_PQC_ONLY : null;
+}
+
 /** Why a preset cannot be filled in yet, or null when it can: the dated one needs a real YYYY-MM-DD date. */
 export function presetBlockedReason(preset: PolicyPresetText, sunsetDate: string): string | null {
     if (!preset.needsDate) return null;

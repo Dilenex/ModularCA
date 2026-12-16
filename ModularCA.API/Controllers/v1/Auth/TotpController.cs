@@ -211,11 +211,13 @@ public class TotpController : ControllerBase
 
         await _db.SaveChangesAsync();
 
+        await _currentUser.EnsureLoadedAsync();
         await _audit.LogAsync(
             Shared.Enums.AuditActionType.UserUpdated,
             userId.Value,
             _currentUser.User?.Username,
-            details: new { Action = "TotpEnrolled", DeviceName = totpSecret.DeviceName, RecoveryCodeCount = plaintextCodes.Count });
+            details: new { Action = "TotpEnrolled", DeviceName = totpSecret.DeviceName, RecoveryCodeCount = plaintextCodes.Count },
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
 
         return Ok(new
         {
@@ -640,6 +642,7 @@ public class TotpController : ControllerBase
         // Emit the dedicated MfaTotpRemoved action type (not the
         // generic UserUpdated) and capture the source IP so detection rules like
         // "alert on >N MFA removals from same IP" can actually fire.
+        await _currentUser.EnsureLoadedAsync();
         await _audit.LogAsync(
             Shared.Enums.AuditActionType.MfaTotpRemoved,
             userId.Value,

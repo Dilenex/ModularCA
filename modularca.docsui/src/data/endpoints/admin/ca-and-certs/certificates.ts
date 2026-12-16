@@ -221,7 +221,7 @@ export const adminCertificates: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Health score object with numeric score, letter grade (A-F), and contributing factors (key strength, signature algorithm, validity period, revocation status, vulnerabilities, CT submission, wildcard usage, and expiry: Expired, ExpiryAlert once its expiry alert has started, or ExpiryWarning once its expiry warning has started; before 0.4.3 these were ExpiringWithin7Days and ExpiringWithin30Days).',
+        responseDescription: 'Health score object with numeric score, letter grade (A-F), graded (false for a revoked certificate, which then has an empty grade; from 0.4.7), and contributing factors (key strength, signature algorithm, validity period, revocation status, vulnerabilities, CT submission, wildcard usage, and expiry: Expired, ExpiryAlert once its expiry alert has started, or ExpiryWarning once its expiry warning has started; before 0.4.3 these were ExpiringWithin7Days and ExpiringWithin30Days).',
     },
     {
         method: 'GET',
@@ -232,7 +232,8 @@ export const adminCertificates: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Object with total count, averageScore, and grade distribution (counts of A, B, C, D, F).',
+        responseDescription: 'Object with total (graded certificates), notGraded, averageScore (one decimal) and the grade distribution (counts of A, B, C, D, F).',
+        notes: 'From 0.4.7 a revoked certificate is not graded: it is counted in notGraded and left out of total, the average and the distribution. Expired certificates are graded.',
     },
     {
         method: 'GET',

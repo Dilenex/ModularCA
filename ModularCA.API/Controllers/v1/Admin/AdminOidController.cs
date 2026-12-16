@@ -129,6 +129,7 @@ public class AdminOidController(
         db.OIDOptions.Add(entity);
         await db.SaveChangesAsync();
 
+        await currentUser.EnsureLoadedAsync();
         await audit.LogAsync(
             AuditActionType.OidOptionCreated,
             currentUser.User?.Id,
@@ -182,6 +183,7 @@ public class AdminOidController(
         db.OIDOptions.Remove(entity);
         await db.SaveChangesAsync();
 
+        await currentUser.EnsureLoadedAsync();
         await audit.LogAsync(
             AuditActionType.OidOptionDeleted,
             currentUser.User?.Id,

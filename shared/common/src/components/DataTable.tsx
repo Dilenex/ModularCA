@@ -25,6 +25,7 @@ import { tableColumnTracks } from '../tableTracks';
 import type { SortSpec } from '../tableQuery';
 import { CARD_PANEL_ATTRIBUTE, cardLayout, cardTapOpens, sortFromOptionValue, sortOptionValue, type CardRole } from '../tableCard';
 import { useNarrowScreen } from '../hooks/useNarrowScreen';
+import { actionButton } from './actionButtons';
 
 /* ── public API ───────────────────────────────────────────────────────────── */
 export interface DataTableColumn<Row> {
@@ -285,6 +286,8 @@ export function DataTable<Row>({
     // A table that can be refreshed keeps its rows on screen while they reload; any other shows
     // "Loading…" in their place, as does a refreshable one that has no rows yet.
     const busy = !!loading && (!onRefresh || loadedRows.length === 0);
+    // A table that holds nothing has no layout to arrange and no rows to export. One a server or its page filters can come back empty and fill again, so it keeps its buttons.
+    const bare = !loading && !error && loadedRows.length === 0 && totalCount == null && !onExport && !selectable;
 
     /* auto-refresh: the reader's choice per table, kept with the table's layout */
     const refreshRef = useRef(onRefresh); refreshRef.current = onRefresh;
@@ -448,7 +451,7 @@ export function DataTable<Row>({
                     {/* The Columns menu lays out the table. A card's fields are the table's choice,
                         so a narrow screen has no menu; a column hidden on a wide screen stays out
                         of a card's "All fields". */}
-                    {!narrow && (
+                    {!narrow && !bare && (
                     <div className="relative">
                         <button onClick={() => setMenuOpen((o) => !o)}
                             className="px-2.5 py-1 text-xs rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors inline-flex items-center gap-1">
@@ -476,7 +479,7 @@ export function DataTable<Row>({
                         )}
                     </div>
                     )}
-                    {!disableExport && (
+                    {!disableExport && !bare && (
                         <button onClick={onExport ?? exportCsv} disabled={exporting}
                             className="px-2.5 py-1 text-xs rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors disabled:opacity-50"
                             title={onExport ? 'Export matching rows (CSV)' : (selected.size > 0 ? `Export ${selected.size} selected row(s)` : 'Export all rows')}>
@@ -512,7 +515,7 @@ export function DataTable<Row>({
                         const disabled = selected.size === 0 || (a.single && selected.size !== 1) || (a.enabledFor ? !selectedRows.every(a.enabledFor) : false);
                         return (
                             <button key={a.label} disabled={disabled} onClick={() => a.onClick(selectedRows)}
-                                className={`px-2.5 py-1 text-xs rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${bulkBtnCls(a.variant)}`}>
+                                className={`px-2.5 py-1 text-xs rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${bulkBtnCls(disabled ? undefined : a.variant)}`}>
                                 {a.label}
                             </button>
                         );
@@ -548,7 +551,7 @@ export function DataTable<Row>({
             {busy && <div className="p-4 text-sm text-ink-muted text-center">Loading…</div>}
             {error && <div className="p-3"><InlineNotice notice={error} /></div>}
             {!busy && !loading && !error && rows.length === 0 && (
-                <div className="p-6 text-sm text-ink-muted text-center">
+                <div className={bare ? 'px-3 py-3 text-xs text-ink-muted' : 'p-6 text-sm text-ink-muted text-center'}>
                     {loadedRows.length > 0 ? <>Nothing here matches "{typed}". <button onClick={() => setTyped('')} className="text-accent-ink hover:underline">Clear</button></> : (empty || 'No rows')}
                 </div>
             )}
@@ -771,7 +774,7 @@ export function DataTable<Row>({
                     title={drawerRow ? (drawerTitle ? drawerTitle(drawerRow) : 'Details') : ''}
                     footer={drawerRow && detailPath ? (
                         <button onClick={() => navigate(detailPath(drawerRow))}
-                            className="w-full px-3 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors">
+                            className={actionButton}>
                             Open full page →
                         </button>
                     ) : undefined}>

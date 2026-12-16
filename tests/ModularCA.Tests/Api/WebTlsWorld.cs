@@ -206,9 +206,7 @@ internal sealed class WebTlsWorld : IDisposable
         var token = Guid.NewGuid().ToString("N");
         cache.SetString($"mfa-stepup:{Actor}:{StepUpOps.ReissueCert}:webtls", token);
 
-        var controller = Activator.CreateInstance(ApiAssembly.TypeNamed(Ns + "AdminWebTlsController"),
-            World.Db, IssuanceOverride ?? World.Issuance, Csr, NameConstraintIssuanceTests.IssuanceWorld.RevokingRevocation.Over(World.Db),
-            Provider, cache, new CurrentUserStub(Actor), Audit, Config, Environment)!;
+        var controller = Controller(cache);
         var type = controller.GetType();
         type.GetProperty("BaseDirectory", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(controller, Base);
         var http = new DefaultHttpContext
@@ -228,6 +226,27 @@ internal sealed class WebTlsWorld : IDisposable
         var status = objectResult?.StatusCode ?? (result as StatusCodeResult)?.StatusCode ?? 200;
         var json = JsonSerializer.SerializeToElement(objectResult?.Value ?? new { });
         return (status, json);
+    }
+
+    /// <summary>An <c>AdminWebTlsController</c> over this world, reached by reflection: the test project has no compile-time reference to the API.</summary>
+    private object Controller(IDistributedCache cache)
+        => Activator.CreateInstance(ApiAssembly.TypeNamed(Ns + "AdminWebTlsController"),
+            World.Db, IssuanceOverride ?? World.Issuance, Csr, NameConstraintIssuanceTests.IssuanceWorld.RevokingRevocation.Over(World.Db),
+            Provider, cache, new CurrentUserStub(Actor), Audit, Config, Environment)!;
+
+    /// <summary>
+    /// Calls the <c>GetStatus</c> action (<c>GET /api/v1/admin/webtls</c>) on a controller built
+    /// over this world and returns the status and the body serialized with the web defaults
+    /// (camel case) the API uses. The action is called directly: routing, authorization and the
+    /// API's own serializer options are not exercised.
+    /// </summary>
+    public async Task<(int Status, JsonElement Body)> StatusAsync()
+    {
+        var controller = Controller(new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())));
+        var result = await (Task<IActionResult>)controller.GetType().GetMethod("GetStatus")!.Invoke(controller, [])!;
+        var objectResult = (ObjectResult)result;
+        var json = JsonSerializer.SerializeToElement(objectResult.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        return (objectResult.StatusCode ?? 200, json);
     }
 
     /// <summary><see cref="ReissueAsync(IServiceProvider?, ValueTuple{string, object?}[])"/> for the given key, with the names in service.</summary>

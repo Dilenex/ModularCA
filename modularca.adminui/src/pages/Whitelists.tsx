@@ -1,30 +1,38 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { apiGet, apiPostWithMfa, apiPutWithMfa } from '../api/client';
-import { recordTableProps } from '../components/RecordDrawer';
-import type { RecordDescriptor } from '@shared/records';
+import { apiGet, apiPostWithMfa } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import ConfirmModal from '../components/ConfirmModal';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
 import { NewButton } from '@shared/components/NewButton';
-import { StepUpOps } from '@shared/generated';
-import { inputClass, labelClass } from '@shared/components/forms';
+import { Capabilities, StepUpOps } from '@shared/generated';
+import { FieldHint, inputClass, labelClass } from '@shared/components/forms';
 import { ChipListInput } from '@shared/components/ChipListInput';
 import { invalidItems } from '@shared/components/chipList';
 import { validateIpOrCidr } from '@shared/validators';
+import { TourHeading } from '../components/tour/WalkthroughButton';
+import { useAuth } from '../context/AuthContext';
+import AuditTable from '../components/AuditTable';
+import { IpAccessSwitchCard, type IpAccessSwitch } from '../components/IpAccessSwitchCard';
+import { IpAccessTestBox } from '../components/IpAccessTestBox';
+import { LockoutWarning, useCallerAddress, useLockoutConfirm, useLockoutPreview, type LockoutChange } from '../components/IpAccessLockout';
+import {
+    PAGE_TITLE, PRECEDENCE_LINE, PRECEDENCE_STEPS, SCOPE_ORDER, appliesTo, cidrSummary, enforcementBanner, ruleStatus, scopeLabel, sendWithLockoutAck,
+    type AccessScope,
+} from './ipAccessLists';
 
 /// <summary>
-/// Represents a single whitelist rule returned by the admin whitelist API.
-/// Matches the backend WhitelistEntity schema.
+/// One IP access list rule as the admin whitelist API returns it (WhitelistEntity).
 /// </summary>
-interface Whitelist {
+interface AccessRule {
     id: string;
     name: string;
     description: string | null;
-    scope: 'System' | 'Setup' | 'Auth' | 'Api' | 'ShortUrl' | 'Ca' | 'Protocol' | 'Admin';
+    scope: AccessScope;
     certificateAuthorityId: string | null;
     protocol: string | null;
     cidrs: string[];
@@ -34,12 +42,11 @@ interface Whitelist {
     updatedAt: string;
 }
 
-type WhitelistScope = Whitelist['scope'];
-
-const SCOPES: WhitelistScope[] = ['System', 'Setup', 'Admin', 'Auth', 'Api', 'ShortUrl', 'Ca', 'Protocol'];
+/** The scopes a new rule can take. Public is seeded and edited, not created: the server refuses it on create. */
+const CREATE_SCOPES: AccessScope[] = ['System', 'Setup', 'Admin', 'Auth', 'Api', 'ShortUrl', 'Ca', 'Protocol'];
 const PROTOCOLS = ['ACME', 'EST', 'SCEP', 'CMP', 'MSAE', 'OCSP', 'TSA', 'CRL', 'CA'];
 
-/** One whitelist entry: an address or a CIDR range. The whitelist matcher tolerates host bits (10.0.0.1/8). */
+/** One entry: an address or a CIDR range. The matcher tolerates host bits (10.0.0.1/8). */
 const validateCidr = (value: string) => validateIpOrCidr(value);
 
 function formatDate(d: string | null): string {
@@ -52,7 +59,7 @@ function formatDate(d: string | null): string {
 interface FormState {
     name: string;
     description: string;
-    scope: WhitelistScope;
+    scope: AccessScope;
     certificateAuthorityId: string;
     protocol: string;
     cidrs: string[];
@@ -63,46 +70,78 @@ const emptyForm: FormState = {
     name: '', description: '', scope: 'System', certificateAuthorityId: '', protocol: '', cidrs: [], isEnabled: true,
 };
 
+/** The create body for a form, as POST /api/v1/admin/whitelists and the lock-out check take it. */
+function createBody(form: FormState) {
+    return {
+        name: form.name.trim(),
+        description: form.description.trim() || null,
+        scope: form.scope,
+        certificateAuthorityId: form.scope === 'Ca' ? form.certificateAuthorityId || null
+            : form.scope === 'Protocol' && form.certificateAuthorityId ? form.certificateAuthorityId : null,
+        protocol: form.scope === 'Protocol' ? form.protocol || null : null,
+        cidrs: form.cidrs,
+        isEnabled: form.isEnabled,
+    };
+}
+
+/** The address list of a rule in a few words, amber when it blocks everyone. */
+const CidrCell: React.FC<{ cidrs: string[] }> = ({ cidrs }) => {
+    const summary = cidrSummary(cidrs);
+    if (summary.kind === 'none') return <span className="text-warn font-medium">{summary.text}</span>;
+    if (summary.kind === 'any') return <span className="text-ink">{summary.text}</span>;
+    return (
+        <span className="font-mono text-xs text-ink" title={cidrs.join('\n')}>
+            {summary.shown.join(', ')}
+            {summary.more > 0 && <span className="font-sans text-ink-muted"> +{summary.more} more</span>}
+        </span>
+    );
+};
+
 /// <summary>
-/// Admin CRUD page for IP whitelist rules. Lists rules from /api/v1/admin/whitelists in a
-/// resizable DataTable with row selection; create/edit/enable/disable/delete run from the bulk
-/// toolbar with step-up MFA. CIDR entries are validated client-side before submission.
+/// IP Access Lists (route /whitelists): the enforcement state and the caller's own address, the
+/// master switch and exempt paths for system administrators, the rules with their addresses, and
+/// a box that tests an address against the live rules. A change that would refuse the caller's
+/// own address on the admin console or sign-in is warned about while edited and, refused by the
+/// server, offered again behind a "Save anyway" confirmation.
 /// </summary>
 const Whitelists: React.FC = () => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
+    const { can } = useAuth();
+    const isSystemAdmin = can(Capabilities.SystemManage);
+    const { confirmLockout, lockoutModal } = useLockoutConfirm();
 
-    const [whitelists, setWhitelists] = useState<Whitelist[]>([]);
+    const [rules, setRules] = useState<AccessRule[]>([]);
     const [authorities, setAuthorities] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refreshTrigger, setRefreshTrigger] = useState(0);
+    const refresh = useCallback(() => setRefreshTrigger((t) => t + 1), []);
+    const { caller, failed: callerFailed } = useCallerAddress(refreshTrigger);
 
-    // Modal / form state
+    const [switchValue, setSwitchValue] = useState<IpAccessSwitch | null>(null);
+    const [switchError, setSwitchError] = useState<NoticeInput | null>(null);
+
     const [showModal, setShowModal] = useState(false);
-    const [editingId, setEditingId] = useState<string | null>(null);
     const [form, setForm] = useState<FormState>(emptyForm);
     const [formError, setFormError] = useState<NoticeInput | null>(null);
     const [saving, setSaving] = useState(false);
 
-    // Bulk-delete confirm modal state
-    const [confirmBulk, setConfirmBulk] = useState<Whitelist[] | null>(null);
+    const [confirmToggle, setConfirmToggle] = useState<{ rows: AccessRule[]; enabled: boolean } | null>(null);
+    const [confirmBulk, setConfirmBulk] = useState<AccessRule[] | null>(null);
     const [confirmLoading, setConfirmLoading] = useState(false);
 
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         setError(null);
-
         Promise.all([
             apiGet<any>('/api/v1/admin/whitelists'),
             apiGet<any>('/api/v1/admin/authorities').catch(() => []),
         ])
             .then(([wlData, authData]) => {
                 if (cancelled) return;
-                const items = Array.isArray(wlData) ? wlData : wlData.items || wlData.whitelists || [];
-                setWhitelists(items);
-
+                setRules(Array.isArray(wlData) ? wlData : wlData.items || wlData.whitelists || []);
                 const cas = Array.isArray(authData) ? authData : authData.items || authData.authorities || [];
                 const flat: any[] = [];
                 const flatten = (list: any[]) => { for (const ca of list) { flat.push(ca); if (ca.children && Array.isArray(ca.children)) flatten(ca.children); } };
@@ -111,98 +150,118 @@ const Whitelists: React.FC = () => {
                 setLoading(false);
             })
             .catch((err) => {
-                if (!cancelled) { setError(errorNotice(err, 'Failed to load whitelists')); setLoading(false); }
+                if (!cancelled) { setError(errorNotice(err, 'The IP access list rules could not be loaded.')); setLoading(false); }
             });
-
         return () => { cancelled = true; };
     }, [refreshTrigger]);
 
-    const caNameById = (caId: string | null): string => {
+    useEffect(() => {
+        if (!isSystemAdmin) return;
+        let cancelled = false;
+        apiGet<any>('/api/v1/admin/config', { toast: false })
+            .then((c) => {
+                if (cancelled) return;
+                const ip = c?.ipWhitelist ?? {};
+                setSwitchValue({ enabled: ip.enabled ?? true, exemptPaths: Array.isArray(ip.exemptPaths) ? ip.exemptPaths : [] });
+                setSwitchError(null);
+            })
+            .catch((err) => { if (!cancelled) setSwitchError(errorNotice(err, 'The master switch could not be read.')); });
+        return () => { cancelled = true; };
+    }, [isSystemAdmin, refreshTrigger]);
+
+    const enforcing = caller?.enforcing ?? switchValue?.enabled ?? true;
+
+    const caNameById = useCallback((caId: string | null | undefined): string => {
         if (!caId) return '-';
         const ca = authorities.find((a) => a.id === caId || a.certificateId === caId);
         if (!ca) return caId.substring(0, 8);
         return ca.label || ca.name || ca.commonName || caId.substring(0, 8);
-    };
+    }, [authorities]);
+    const caLabels = useMemo(() => authorities.map((a) => a.label).filter((l): l is string => typeof l === 'string' && l.length > 0), [authorities]);
 
-    const openCreate = () => { setEditingId(null); setForm(emptyForm); setFormError(null); setShowModal(true); };
+    const openCreate = () => { setForm(emptyForm); setFormError(null); setShowModal(true); };
+    const closeModal = () => { setShowModal(false); setForm(emptyForm); setFormError(null); };
 
-    const closeModal = () => { setShowModal(false); setEditingId(null); setForm(emptyForm); setFormError(null); };
+    const formReady = form.name.trim().length > 0 && invalidItems(form.cidrs, validateCidr).length === 0
+        && (form.scope !== 'Ca' || !!form.certificateAuthorityId) && (form.scope !== 'Protocol' || !!form.protocol);
+    const createPreview = useLockoutPreview(showModal && formReady ? { create: createBody(form) } : null);
 
-    const validateForm = (): { ok: boolean; cidrs: string[] } => {
-        if (!form.name.trim()) { setFormError('Name is required.'); return { ok: false, cidrs: [] }; }
-        if (form.scope === 'Ca' && !form.certificateAuthorityId) { setFormError('Certificate Authority is required for Ca scope.'); return { ok: false, cidrs: [] }; }
-        if (form.scope === 'Protocol' && !form.protocol) { setFormError('Protocol is required for Protocol scope.'); return { ok: false, cidrs: [] }; }
-        const cidrs = form.cidrs;
-        const bad = invalidItems(cidrs, validateCidr);
-        if (bad.length > 0) { setFormError(`Fix the CIDRs marked invalid: ${bad.join(', ')}`); return { ok: false, cidrs: [] }; }
+    const validateForm = (): boolean => {
+        if (!form.name.trim()) { setFormError('Name is required.'); return false; }
+        if (form.scope === 'Ca' && !form.certificateAuthorityId) { setFormError('Certificate Authority is required for a rule on one CA.'); return false; }
+        if (form.scope === 'Protocol' && !form.protocol) { setFormError('Protocol is required for a protocol rule.'); return false; }
+        const bad = invalidItems(form.cidrs, validateCidr);
+        if (bad.length > 0) { setFormError(`Fix the CIDRs marked invalid: ${bad.join(', ')}`); return false; }
         setFormError(null);
-        return { ok: true, cidrs };
+        return true;
     };
 
     const handleSave = async () => {
-        const { ok, cidrs } = validateForm();
-        if (!ok) return;
+        if (!validateForm()) return;
         setSaving(true);
         try {
-            if (editingId) {
-                // scope/CA/protocol are create-only (unique composite index); only mutable fields on PUT.
-                await apiPutWithMfa(`/api/v1/admin/whitelists/${editingId}`,
-                    { name: form.name.trim(), description: form.description.trim() || null, cidrs, isEnabled: form.isEnabled },
-                    requireStepUp, StepUpOps.UpdateWhitelist, editingId);
-                showToast('success', 'Whitelist updated');
-            } else {
-                await apiPostWithMfa('/api/v1/admin/whitelists', {
-                    name: form.name.trim(),
-                    description: form.description.trim() || null,
-                    scope: form.scope,
-                    certificateAuthorityId: form.scope === 'Ca' ? form.certificateAuthorityId
-                        : form.scope === 'Protocol' && form.certificateAuthorityId ? form.certificateAuthorityId : null,
-                    protocol: form.scope === 'Protocol' ? form.protocol : null,
-                    cidrs, isEnabled: form.isEnabled,
-                }, requireStepUp, StepUpOps.CreateWhitelist);
-                showToast('success', 'Whitelist created');
-            }
+            const body = createBody(form);
+            const outcome = await sendWithLockoutAck(
+                (ack) => apiPostWithMfa('/api/v1/admin/whitelists', ack ? { ...body, acknowledgeLockout: true } : body,
+                    requireStepUp, StepUpOps.CreateWhitelist, undefined, { toast: false }),
+                confirmLockout);
+            if (!outcome.sent) return;
+            showToast('success', 'Access list rule created');
             closeModal();
-            setRefreshTrigger((t) => t + 1);
+            refresh();
         } catch (err: any) {
-            setFormError(errorNotice(err, 'Failed to save whitelist'));
+            if (err?.message !== 'Step-up MFA cancelled') setFormError(errorNotice(err, 'The rule could not be saved.'));
         } finally {
             setSaving(false);
         }
     };
 
+    const toggleTargets = confirmToggle ? confirmToggle.rows.filter((r) => r.isEnabled !== confirmToggle.enabled) : [];
+    const togglePreview = useLockoutPreview(confirmToggle && toggleTargets.length
+        ? { setEnabledIds: toggleTargets.map((r) => r.id), setEnabled: confirmToggle.enabled } as LockoutChange : null);
+    const deleteIds = confirmBulk ? confirmBulk.filter((w) => !w.isSystemDefault).map((w) => w.id) : [];
+    const deletePreview = useLockoutPreview(deleteIds.length ? { deleteIds } : null);
+
     /// <summary>
-    /// Bulk enable/disable selected rules. Skips rows already in the target state, runs sequentially,
-    /// and aborts the batch if the operator cancels a step-up prompt.
+    /// Enables or disables the selected rules with one step-up through bulk-set-enabled. Rows
+    /// already in the target state are left out.
     /// </summary>
-    const [confirmToggle, setConfirmToggle] = useState<{ rows: Whitelist[]; enabled: boolean } | null>(null);
-    const bulkSetEnabled = async (rows: Whitelist[], enabled: boolean) => {
+    const bulkSetEnabled = async (rows: AccessRule[], enabled: boolean) => {
         const targets = rows.filter((wl) => wl.isEnabled !== enabled);
         if (targets.length === 0) { showToast('info', `All selected are already ${enabled ? 'enabled' : 'disabled'}.`); return; }
+        const acknowledged = !!togglePreview?.locksOut;
         try {
-            // Single step-up authorization covers the whole batch (one MFA prompt).
             const ids = targets.map((wl) => wl.id);
-            const res = await apiPostWithMfa<any>('/api/v1/admin/whitelists/bulk-set-enabled', { ids, enabled }, requireStepUp, StepUpOps.UpdateWhitelist);
-            const updated = res?.updated ?? ids.length;
-            showToast('success', `${enabled ? 'Enabled' : 'Disabled'} ${updated} rule${updated !== 1 ? 's' : ''}.`);
+            const outcome = await sendWithLockoutAck(
+                (ack) => apiPostWithMfa<any>('/api/v1/admin/whitelists/bulk-set-enabled', { ids, enabled, ...(ack ? { acknowledgeLockout: true } : {}) },
+                    requireStepUp, StepUpOps.UpdateWhitelist, undefined, { toast: false }),
+                confirmLockout, acknowledged);
+            if (outcome.sent) {
+                const updated = outcome.value?.updated ?? ids.length;
+                showToast('success', `${enabled ? 'Enabled' : 'Disabled'} ${updated} rule${updated !== 1 ? 's' : ''}.`);
+            }
         } catch (err: any) {
             if (err?.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to update');
         }
-        setRefreshTrigger((t) => t + 1);
+        refresh();
     };
 
     const performBulkDelete = async () => {
         if (!confirmBulk) return;
         setConfirmLoading(true);
+        const acknowledged = !!deletePreview?.locksOut;
         try {
-            // Single step-up authorization covers the whole batch (one MFA prompt) via the
-            // bulk-delete endpoint. System-default rules are filtered here and skipped server-side.
             const ids = confirmBulk.filter((w) => !w.isSystemDefault).map((w) => w.id);
-            if (ids.length === 0) { showToast('info', 'Only system-default rules selected — nothing to delete.'); return; }
-            const res = await apiPostWithMfa<any>('/api/v1/admin/whitelists/bulk-delete', { ids }, requireStepUp, StepUpOps.DeleteWhitelist);
-            const deleted = res?.deleted ?? ids.length;
-            showToast('success', `Deleted ${deleted} whitelist${deleted !== 1 ? 's' : ''}.`);
-            setRefreshTrigger((t) => t + 1);
+            if (ids.length === 0) { showToast('info', 'Only system-default rules selected, so nothing was deleted.'); return; }
+            const outcome = await sendWithLockoutAck(
+                (ack) => apiPostWithMfa<any>('/api/v1/admin/whitelists/bulk-delete', { ids, ...(ack ? { acknowledgeLockout: true } : {}) },
+                    requireStepUp, StepUpOps.DeleteWhitelist, undefined, { toast: false }),
+                confirmLockout, acknowledged);
+            if (outcome.sent) {
+                const deleted = outcome.value?.deleted ?? ids.length;
+                showToast('success', `Deleted ${deleted} rule${deleted !== 1 ? 's' : ''}.`);
+                refresh();
+            }
         } catch (err: any) {
             if (err?.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to delete');
         } finally {
@@ -212,113 +271,156 @@ const Whitelists: React.FC = () => {
     };
 
     const sorted = useMemo(() => {
-        const order: Record<WhitelistScope, number> = { System: 0, Setup: 1, Admin: 2, Auth: 3, Api: 4, ShortUrl: 5, Ca: 6, Protocol: 7 };
-        return [...whitelists].sort((a, b) => {
-            const ds = order[a.scope] - order[b.scope];
+        const order = (s: string) => { const i = SCOPE_ORDER.indexOf(s as AccessScope); return i < 0 ? SCOPE_ORDER.length : i; };
+        return [...rules].sort((a, b) => {
+            const ds = order(a.scope) - order(b.scope);
             return ds !== 0 ? ds : a.name.localeCompare(b.name);
         });
-    }, [whitelists]);
+    }, [rules]);
 
-    const record: RecordDescriptor<Whitelist> = useMemo(() => ({
-        kind: 'whitelist',
-        key: (wl) => wl.id,
-        title: (wl) => wl.name,
-        status: (wl) => ({ label: wl.isEnabled ? 'Enabled' : 'Disabled', tone: wl.isEnabled ? 'ok' : 'neutral' }),
-        columns: [
-            {
-                key: 'name', header: 'Name', defaultWidth: 240, minWidth: 160, truncate: false, sortable: true,
-                exportValue: (wl) => wl.name,
-                render: (wl) => (
-                    <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                            <span className="text-ink font-medium truncate">{wl.name}</span>
-                            {wl.isSystemDefault && (
-                                <span className="px-1.5 py-0.5 text-[10px] bg-info-soft text-info border border-info/40 rounded shrink-0">System Default</span>
-                            )}
-                        </div>
-                        {wl.description && <div className="text-xs text-ink-muted truncate">{wl.description}</div>}
+    const anyCa = rules.some((r) => !!r.certificateAuthorityId);
+
+    const columns: DataTableColumn<AccessRule>[] = [
+        {
+            key: 'name', header: 'Name', defaultWidth: 260, minWidth: 160, truncate: false, sortable: true,
+            exportValue: (wl) => wl.name,
+            render: (wl) => (
+                <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                        <span className="text-ink font-medium truncate">{wl.name}</span>
+                        {wl.isSystemDefault && (
+                            <span className="px-1.5 py-0.5 text-[10px] bg-sunken text-ink-muted border border-line-strong rounded shrink-0">System Default</span>
+                        )}
                     </div>
-                ),
-            },
-            { key: 'scope', header: 'Scope', defaultWidth: 100, sortable: true, exportValue: (wl) => wl.scope, truncate: false,
-                render: (wl) => <span className="px-2 py-0.5 text-xs bg-sunken text-ink rounded">{wl.scope}</span> },
-            { key: 'protocol', header: 'Protocol', defaultWidth: 120, sortable: true, exportValue: (wl) => wl.protocol || '', render: (wl) => wl.protocol || '-' },
-            { key: 'ca', header: 'CA', defaultWidth: 150, sortable: true, exportValue: (wl) => caNameById(wl.certificateAuthorityId), render: (wl) => caNameById(wl.certificateAuthorityId) },
-            { key: 'cidrs', header: 'CIDRs', defaultWidth: 80, align: 'right', sortable: true, sortValue: (wl) => (wl.cidrs || []).length, exportValue: (wl) => (wl.cidrs || []).join(' '), render: (wl) => (wl.cidrs || []).length },
-            { key: 'enabled', header: 'Status', defaultWidth: 90, truncate: false, sortable: true, sortValue: (wl) => wl.isEnabled, exportValue: (wl) => (wl.isEnabled ? 'Enabled' : 'Disabled'),
-                render: (wl) => (
-                    <span className={`px-2 py-0.5 text-[11px] rounded border ${wl.isEnabled
+                    {wl.description && <div className="text-xs text-ink-muted truncate">{wl.description}</div>}
+                </div>
+            ),
+        },
+        { key: 'appliesTo', header: 'Applies to', defaultWidth: 200, sortable: true, truncate: false,
+            sortValue: (wl) => SCOPE_ORDER.indexOf(wl.scope), exportValue: (wl) => appliesTo(wl),
+            render: (wl) => <span className="text-ink">{appliesTo(wl)}</span> },
+        ...(anyCa ? [{ key: 'ca', header: 'CA', defaultWidth: 150, sortable: true,
+            exportValue: (wl: AccessRule) => (wl.certificateAuthorityId ? caNameById(wl.certificateAuthorityId) : ''),
+            render: (wl: AccessRule) => (wl.certificateAuthorityId ? caNameById(wl.certificateAuthorityId) : '-') }] : []),
+        { key: 'cidrs', header: 'Addresses', defaultWidth: 280, truncate: false, sortable: true,
+            sortValue: (wl) => (wl.cidrs || []).length, exportValue: (wl) => (wl.cidrs || []).join(' '),
+            render: (wl) => <CidrCell cidrs={wl.cidrs || []} /> },
+        { key: 'enabled', header: 'Status', defaultWidth: 160, truncate: false, sortable: true, sortValue: (wl) => wl.isEnabled,
+            exportValue: (wl) => ruleStatus(wl.isEnabled, enforcing).label,
+            render: (wl) => {
+                const status = ruleStatus(wl.isEnabled, enforcing);
+                return (
+                    <span className={`px-2 py-0.5 text-[11px] rounded border whitespace-nowrap ${status.tone === 'ok'
                         ? 'bg-ok-soft text-ok border-ok/40'
-                        : 'bg-sunken text-ink-muted border-line-strong'}`}>{wl.isEnabled ? 'Enabled' : 'Disabled'}</span>
-                ) },
-            { key: 'updated', header: 'Updated', defaultWidth: 150, sortable: true, sortValue: (wl) => wl.updatedAt ? new Date(wl.updatedAt) : null, exportValue: (wl) => wl.updatedAt, render: (wl) => formatDate(wl.updatedAt) },
-        ],
-        sections: [
-            { fields: [
-                { label: 'Scope', value: (wl) => wl.scope },
-                { label: 'System Default', value: (wl) => (wl.isSystemDefault ? 'Yes' : null) },
-                { label: 'Description', value: (wl) => wl.description },
-                { label: 'Protocol', value: (wl) => wl.protocol },
-                { label: 'CA', value: (wl) => caNameById(wl.certificateAuthorityId) },
-                { label: 'Created', value: (wl) => formatDate(wl.createdAt) },
-                { label: 'Updated', value: (wl) => formatDate(wl.updatedAt) },
-            ] },
-            { title: 'CIDRs', fields: [
-                { label: 'Rules', value: (wl) => (
-                    <div className="max-h-60 overflow-y-auto rounded border border-line bg-sunken p-2 data-mono space-y-0.5">
-                        {(wl.cidrs || []).length === 0
-                            ? <span className="text-ink-muted">No CIDRs — blocks all for a matched rule.</span>
-                            : (wl.cidrs || []).map((c, i) => <div key={i} className="text-ink">{c}</div>)}
-                    </div>
-                ) },
-            ] },
-        ],
-        audit: { tab: 'General', target: (wl) => ({ type: 'Whitelist', id: wl.id }) },
-        page: { path: (wl) => `/whitelists/${wl.id}` },
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }), [authorities]);
+                        : 'bg-sunken text-ink-muted border-line-strong'}`}>{status.label}</span>
+                );
+            } },
+        { key: 'updated', header: 'Updated', defaultWidth: 150, sortable: true, sortValue: (wl) => wl.updatedAt ? new Date(wl.updatedAt) : null, exportValue: (wl) => wl.updatedAt, render: (wl) => formatDate(wl.updatedAt) },
+    ];
 
-    // Edit moved to the per-entry detail page (open via the drawer's "Open full page", then the
-    // View/Edit toggle). The modal below is now create-only.
-    const bulkActions: DataTableBulkAction<Whitelist>[] = [
+    const renderExpanded = (wl: AccessRule) => (
+        <div className="space-y-3 text-sm">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-1">
+                <div><span className="text-ink-muted">Applies to: </span><span className="text-ink">{appliesTo(wl)}</span>
+                    <span className="text-ink-muted"> (scope {wl.scope})</span></div>
+                {wl.certificateAuthorityId && <div><span className="text-ink-muted">CA: </span><span className="text-ink">{caNameById(wl.certificateAuthorityId)}</span></div>}
+                <div><span className="text-ink-muted">Created: </span><span className="text-ink">{formatDate(wl.createdAt)}</span></div>
+                <div><span className="text-ink-muted">Updated: </span><span className="text-ink">{formatDate(wl.updatedAt)}</span></div>
+            </div>
+            <div>
+                <div className="label-caps mb-1">Description</div>
+                <p className="text-ink whitespace-pre-wrap break-words">{wl.description || <span className="text-ink-muted">None</span>}</p>
+            </div>
+            <div>
+                <div className="label-caps mb-1">Addresses ({(wl.cidrs || []).length})</div>
+                <div className="max-h-60 overflow-y-auto rounded border border-line bg-raised p-2 data-mono space-y-0.5">
+                    {(wl.cidrs || []).length === 0
+                        ? <span className="text-warn">None: this rule blocks every address for what it covers.</span>
+                        : (wl.cidrs || []).map((c, i) => <div key={i} className="text-ink">{c}</div>)}
+                </div>
+            </div>
+            <div>
+                <div className="label-caps mb-1">Recent changes</div>
+                <AuditTable tab="General" target={{ type: 'Whitelist', id: wl.id }} pageSize={5} />
+            </div>
+            <Link to={`/whitelists/${wl.id}`} className="inline-block px-3 py-1.5 text-xs font-medium rounded border bg-raised text-ink border-line-strong hover:bg-hover transition-colors">
+                Open to edit or delete
+            </Link>
+        </div>
+    );
+
+    const bulkActions: DataTableBulkAction<AccessRule>[] = [
         { label: 'Enable', onClick: (rows) => setConfirmToggle({ rows, enabled: true }) },
         { label: 'Disable', onClick: (rows) => setConfirmToggle({ rows, enabled: false }) },
         { label: 'Delete', variant: 'danger', enabledFor: (wl) => !wl.isSystemDefault, onClick: (rows) => setConfirmBulk(rows) },
     ];
 
+    const banner = enforcementBanner(enforcing);
+    const adminSurface = caller?.surfaces.find((s) => s.surface === 'admin');
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex items-center justify-between">
-                <div>
-                    <h1 className="text-xl font-semibold text-ink">Whitelists</h1>
-                    <p className="text-xs text-ink-muted mt-1">
-                        IP allow-list rules for setup, auth, protocol, and CA-scoped endpoints. System defaults are
-                        seeded on first bootstrap and can be edited but not deleted. Select rows to edit, enable/disable, or delete.
-                    </p>
+            <div>
+                <TourHeading title={PAGE_TITLE} tourId="admin-ip-access" />
+                <div data-tour="ip-access-precedence" className="mt-1 max-w-4xl text-xs text-ink-muted">
+                    <p>{PRECEDENCE_LINE}</p>
+                    <details className="mt-1">
+                        <summary className="cursor-pointer select-none hover:text-ink">How rules are chosen</summary>
+                        <p className="mt-1">The first of these with an enabled rule decides:</p>
+                        <ol className="mt-1 list-decimal list-outside pl-5 space-y-0.5">
+                            {PRECEDENCE_STEPS.map((step) => <li key={step}>{step}</li>)}
+                        </ol>
+                    </details>
                 </div>
             </div>
 
-            <DataTable<Whitelist>
-                tableId="whitelists"
-                toolbarAction={<NewButton what="whitelist rule" onClick={openCreate} />}
-                title="Rules"
-                rows={sorted}
-                loading={loading}
-                error={error}
-                empty="No whitelist rules found. They are normally seeded on first bootstrap — reload after running setup."
-                selectable
-                bulkActions={bulkActions}
-                exportFileName="whitelists"
-                {...recordTableProps(record)}
-            />
+            <div data-tour="ip-access-banner" className="space-y-2">
+                <InlineNotice severity={banner.severity} notice={{ severity: banner.severity, title: banner.title, detail: banner.detail }} />
+                <p className="text-xs text-ink-muted">
+                    {caller?.address
+                        ? <>Your address, as enforcement sees it: <span className="font-mono text-ink">{caller.address}</span>
+                            {adminSurface && enforcing && (adminSurface.exempt
+                                ? '. The admin console is on an exempt path.'
+                                : adminSurface.denied
+                                    ? '. The rules refuse it on the admin console.'
+                                    : adminSurface.ruleName ? `. The rule "${adminSurface.ruleName}" lets it into the admin console.` : '. The rules let it into the admin console.')}
+                        </>
+                        : callerFailed ? 'Your address could not be read.' : caller ? 'Your address could not be determined from this connection.' : 'Reading your address...'}
+                </p>
+            </div>
 
-            {/* Create/Edit Modal */}
+            {isSystemAdmin && (
+                <div data-tour="ip-access-switch">
+                    <IpAccessSwitchCard value={switchValue} error={switchError} onSaved={refresh} />
+                </div>
+            )}
+
+            <div data-tour="ip-access-rules">
+                <DataTable<AccessRule>
+                    tableId="whitelists"
+                    toolbarAction={<NewButton what="access list rule" onClick={openCreate} />}
+                    title="Rules"
+                    rows={sorted}
+                    rowKey={(wl) => wl.id}
+                    columns={columns}
+                    renamedColumns={{ scope: 'appliesTo' }}
+                    loading={loading}
+                    error={error}
+                    empty="No rules found. Setup creates the system default rules; reload after running setup."
+                    selectable
+                    bulkActions={bulkActions}
+                    exportFileName="ip-access-lists"
+                    renderExpanded={renderExpanded}
+                />
+            </div>
+
+            <IpAccessTestBox defaultAddress={caller?.address} caLabels={caLabels} caName={caNameById} refresh={refreshTrigger} />
+
             {showModal && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4">
                     <div className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto">
                         <div className="px-6 py-4 border-b border-line flex items-center justify-between">
-                            <h3 className="text-lg font-bold text-ink">{editingId ? 'Edit Whitelist' : 'New Whitelist'}</h3>
+                            <h3 className="text-lg font-bold text-ink">New access list rule</h3>
                             <button onClick={closeModal} className="text-ink-muted hover:text-ink transition-colors" title="Close">
                                 <svg className="h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -339,19 +441,19 @@ const Whitelists: React.FC = () => {
                             </div>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
-                                    <label className={labelClass}>Scope *</label>
+                                    <label className={labelClass}>Applies to *</label>
                                     <select value={form.scope} onChange={(e) => {
-                                        const scope = e.target.value as WhitelistScope;
+                                        const scope = e.target.value as AccessScope;
                                         setForm({ ...form, scope, certificateAuthorityId: scope === 'Ca' || scope === 'Protocol' ? form.certificateAuthorityId : '', protocol: scope === 'Protocol' ? form.protocol : '' });
-                                    }} className={inputClass} disabled={!!editingId}>
-                                        {SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}
+                                    }} className={inputClass}>
+                                        {CREATE_SCOPES.map((s) => <option key={s} value={s}>{scopeLabel(s)} ({s})</option>)}
                                     </select>
                                 </div>
                                 {(form.scope === 'Ca' || form.scope === 'Protocol') && (
                                     <div>
-                                        <label className={labelClass}>Certificate Authority *</label>
-                                        <select value={form.certificateAuthorityId} onChange={(e) => setForm({ ...form, certificateAuthorityId: e.target.value })} className={inputClass} disabled={!!editingId}>
-                                            <option value="">-- Select CA --</option>
+                                        <label className={labelClass}>Certificate Authority{form.scope === 'Ca' ? ' *' : ''}</label>
+                                        <select value={form.certificateAuthorityId} onChange={(e) => setForm({ ...form, certificateAuthorityId: e.target.value })} className={inputClass}>
+                                            <option value="">{form.scope === 'Protocol' ? 'Every CA' : '-- Select CA --'}</option>
                                             {authorities.map((ca) => <option key={ca.id} value={ca.id}>{ca.label || ca.name || ca.commonName || ca.id}</option>)}
                                         </select>
                                     </div>
@@ -359,7 +461,7 @@ const Whitelists: React.FC = () => {
                                 {form.scope === 'Protocol' && (
                                     <div>
                                         <label className={labelClass}>Protocol *</label>
-                                        <select value={form.protocol} onChange={(e) => setForm({ ...form, protocol: e.target.value })} className={inputClass} disabled={!!editingId}>
+                                        <select value={form.protocol} onChange={(e) => setForm({ ...form, protocol: e.target.value })} className={inputClass}>
                                             <option value="">-- Select Protocol --</option>
                                             {PROTOCOLS.map((p) => <option key={p} value={p}>{p}</option>)}
                                         </select>
@@ -367,26 +469,23 @@ const Whitelists: React.FC = () => {
                                 )}
                             </div>
                             <div>
-                                <label htmlFor="wl-cidrs" className={labelClass}>CIDRs</label>
+                                <label htmlFor="wl-cidrs" className={labelClass}>Addresses (CIDRs) *</label>
                                 <ChipListInput id="wl-cidrs" value={form.cidrs} onChange={(next) => { setForm({ ...form, cidrs: next }); setFormError(null); }}
                                     validate={validateCidr} caseInsensitive mono placeholder="e.g. 10.0.0.0/8, then Enter" />
-                                <p className="text-[11px] text-ink-muted mt-1">An empty list means "block all" for a matched rule. Use <code>0.0.0.0/0</code> and <code>::/0</code> to allow any IP.</p>
+                                <FieldHint>At least one address or range. Use <code>0.0.0.0/0</code> and <code>::/0</code> together to allow any address.</FieldHint>
                             </div>
                             <div className="flex items-center gap-2">
                                 <input id="wl-enabled" type="checkbox" checked={form.isEnabled} onChange={(e) => setForm({ ...form, isEnabled: e.target.checked })} className="h-4 w-4 rounded border-line-strong text-accent-ink focus:ring-accent" />
                                 <label htmlFor="wl-enabled" className="text-sm text-ink">Enabled</label>
                             </div>
-                            {formError && (
-                                <div className="bg-crit-soft border border-crit/40 rounded p-3">
-                                    <InlineNotice notice={formError} variant="line" />
-                                </div>
-                            )}
+                            <LockoutWarning lockout={createPreview} />
+                            {formError && <InlineNotice notice={formError} />}
                         </div>
 
                         <div className="px-6 py-4 border-t border-line flex justify-end gap-3">
                             <button onClick={closeModal} disabled={saving} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover transition-colors">Cancel</button>
                             <button onClick={handleSave} disabled={saving} className="px-4 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors">
-                                {saving ? 'Saving...' : editingId ? 'Save Changes' : 'Create'}
+                                {saving ? 'Saving...' : 'Create'}
                             </button>
                         </div>
                     </div>
@@ -394,42 +493,43 @@ const Whitelists: React.FC = () => {
             )}
 
             <ConfirmModal
-
                 isOpen={!!confirmToggle}
-
                 title={confirmToggle?.enabled ? `Enable ${confirmToggle.rows.length} rule(s)?` : `Disable ${confirmToggle?.rows.length ?? 0} rule(s)?`}
-
-                message={confirmToggle?.enabled
-
-                    ? 'An enabled rule with an empty address list blocks every address for what it matches, including yours. Check that your own address is covered before enabling.'
-
-                    : 'Disabling a rule removes its protection immediately. If it was the rule letting you in, the next rule that matches decides, and a rule with no address list blocks everything.'}
-
-                confirmLabel={confirmToggle?.enabled ? 'Enable' : 'Disable'}
-
-                confirmClass="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors"
-
+                message={(
+                    <div className="space-y-2">
+                        <p>{confirmToggle?.enabled
+                            ? 'An enabled rule decides alone for what it covers: an address outside its list is refused, yours included.'
+                            : 'A disabled rule stops deciding at once. The next rule that covers the path decides, and an admin, sign-in, setup or public path with no other rule is let in from anywhere.'}</p>
+                        <LockoutWarning lockout={togglePreview} />
+                    </div>
+                )}
+                confirmLabel={togglePreview?.locksOut ? (confirmToggle?.enabled ? 'Enable anyway' : 'Disable anyway') : (confirmToggle?.enabled ? 'Enable' : 'Disable')}
+                tone={togglePreview?.locksOut ? 'warn' : 'accent'}
                 onConfirm={() => { const t = confirmToggle; setConfirmToggle(null); if (t) bulkSetEnabled(t.rows, t.enabled); }}
-
                 onCancel={() => setConfirmToggle(null)}
-
             />
 
             <ConfirmModal
                 isOpen={!!confirmBulk}
-                title="Delete Whitelists"
+                title="Delete access list rules"
                 message={confirmBulk
-                    ? (() => {
-                        const deletable = confirmBulk.filter((w) => !w.isSystemDefault).length;
-                        const skipped = confirmBulk.length - deletable;
-                        return `Delete ${deletable} whitelist${deletable !== 1 ? 's' : ''}?${skipped ? ` ${skipped} system-default rule${skipped !== 1 ? 's' : ''} will be skipped.` : ''} This cannot be undone.`;
-                    })()
+                    ? (
+                        <div className="space-y-2">
+                            <p>{(() => {
+                                const skipped = confirmBulk.length - deleteIds.length;
+                                return `Delete ${deleteIds.length} rule${deleteIds.length !== 1 ? 's' : ''}?${skipped ? ` ${skipped} system-default rule${skipped !== 1 ? 's' : ''} will be skipped.` : ''} This cannot be undone.`;
+                            })()}</p>
+                            <LockoutWarning lockout={deletePreview} />
+                        </div>
+                    )
                     : ''}
-                confirmLabel="Delete"
+                confirmLabel={deletePreview?.locksOut ? 'Delete anyway' : 'Delete'}
                 loading={confirmLoading}
                 onConfirm={performBulkDelete}
                 onCancel={() => setConfirmBulk(null)}
             />
+
+            {lockoutModal}
         </div>
     );
 };
