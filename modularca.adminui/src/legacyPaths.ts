@@ -20,7 +20,7 @@ const withQuery = (path: string, query: URLSearchParams): string => {
 
 /**
  * Where a path of the administration console's SSH CA page, folded into tabs in 0.4.2, now
- * lives: `/ssh` is the SSH tab of All Certificates, `/ssh/ca-keys/:id` the key's page under
+ * lives: `/ssh` is the SSH tab of Leaf Certificates, `/ssh/ca-keys/:id` the key's page under
  * Authorities and `/ssh/certs/:id` the certificate's page under Certificates, query string kept.
  * `null` for any other path. Kept for one release so bookmarks still land; remove in 0.5.
  */

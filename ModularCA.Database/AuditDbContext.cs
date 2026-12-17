@@ -134,5 +134,17 @@ public class AuditDbContext(DbContextOptions<AuditDbContext> options) : DbContex
             entity.HasIndex(a => new { a.TenantId, a.Timestamp });
             entity.HasIndex(a => new { a.CertificateAuthorityId, a.Timestamp });
         });
+
+        // The findings the product reads and writes are in the application database. This copy of
+        // the table, created by the first audit migration, is read and written by nothing, so the
+        // acceptance columns of 0.4.7 are left out of it rather than added by an audit migration.
+        modelBuilder.Entity<CertComplianceFindingEntity>(entity =>
+        {
+            entity.Ignore(f => f.AcceptedAt);
+            entity.Ignore(f => f.AcceptedByUserId);
+            entity.Ignore(f => f.AcceptedByUsername);
+            entity.Ignore(f => f.AcceptReason);
+            entity.Ignore(f => f.AcceptedUntil);
+        });
     }
 }

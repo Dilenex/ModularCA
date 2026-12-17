@@ -420,6 +420,55 @@ public sealed class CaKeyRetirementTests
         await world.LeafAsync(world.Issuing, "after-root-retirement");
     }
 
+    /// <summary>
+    /// Setup recorded the self-signed system signing CA as issued by the root, which put it among
+    /// what retiring the root's old key revokes. The startup repair takes it out.
+    /// </summary>
+    [Fact]
+    public async Task Retiring_a_root_key_leaves_the_system_signing_ca_alone_once_its_issuer_link_is_repaired()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        world.SetBaseUrl(world.Root);
+        var root = world.Root;
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=ModularCA System Signing CA, O=ModularCA", key, System.Security.Cryptography.HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension(true, false, 0, true));
+        using var system = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(100));
+        var systemRow = new CertificateEntity
+        {
+            SerialNumber = system.SerialNumber,
+            Pem = system.ExportCertificatePem(),
+            RawCertificate = system.RawData,
+            SubjectDN = system.Subject,
+            Issuer = system.Issuer,
+            NotBefore = system.NotBefore.ToUniversalTime(),
+            NotAfter = system.NotAfter.ToUniversalTime(),
+            IsCA = true,
+            IssuerCertificateId = root.CertificateId,
+        };
+        using (var db = world.W.World.OpenDb())
+        {
+            db.Certificates.Add(systemRow);
+            await db.SaveChangesAsync();
+        }
+        await world.StageAsync(root, "ECDSA", 384, 10);
+        await world.Rekey().ActivateAsync(root.Id, "tester");
+        await world.Renewal().RecertifyAsync(world.Issuing.Id, null, null, "tester");
+
+        var before = await world.Retirement().PlanRetirementAsync(root.Id, 1, DateTime.UtcNow);
+        Assert.Contains(before.StillValid, c => c.CertificateId == systemRow.CertificateId && c.Kind == "ChildCa");
+        Assert.Empty(before.Blocking);
+
+        using (var db = world.W.World.OpenDb())
+            Assert.Equal(1, (await IssuerCertificateBackfill.RunAsync(db)).Corrected);
+
+        var after = await world.Retirement().PlanRetirementAsync(root.Id, 1, DateTime.UtcNow);
+        Assert.DoesNotContain(after.StillValid, c => c.CertificateId == systemRow.CertificateId);
+        await world.Retirement().RetireKeyAsync(root.Id, 1, null, "tester", acknowledgeOldChains: true);
+        Assert.False(Row(world, systemRow.CertificateId).Revoked);
+    }
+
     // ── What sits below a child CA ─────────────────────────────────────────────────────────
 
     /// <summary>The certificates naming one of <paramref name="issuers"/> as issuer that have not expired and are not revoked for good, but <paramref name="except"/>.</summary>

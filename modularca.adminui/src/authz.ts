@@ -96,7 +96,7 @@ export function canOnAnySshCa(caps: EffectiveCapabilities | null | undefined, ca
 
 /**
  * The SSH tabs of the pages that carry SSH beside X.509: the SSH CA keys on Authorities, the SSH
- * certificates on All Certificates, signing a key on Request Certificate, and in self-service
+ * certificates on Leaf Certificates, signing a key on Request Certificate, and in self-service
  * the request form and the list of the reader's own certificates.
  */
 export type SshTabPlace = 'keys' | 'certificates' | 'sign' | 'selfRequest' | 'selfCertificates';

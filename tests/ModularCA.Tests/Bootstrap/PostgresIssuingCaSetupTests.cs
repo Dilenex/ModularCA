@@ -57,7 +57,7 @@ namespace ModularCA.Tests.Bootstrap;
 /// </remarks>
 [Trait("Category", "PostgreSQL")]
 [Trait(TestTier.Name, TestTier.Slow)]
-[Collection(RestoreDrillCollection.Unattended)]
+[Collection(RestoreDrillCollection.Three)]
 public sealed class PostgresIssuingCaSetupTests(ITestOutputHelper output)
 {
     private const string ServerVariable = "MODULARCA_TEST_PG";
@@ -129,6 +129,7 @@ public sealed class PostgresIssuingCaSetupTests(ITestOutputHelper output)
                 Assert.True(Assert.Single(rows, r => r.CaId == issuing.Id && r.Protocol == "ACME").IsEnabled);
                 Assert.True(Assert.Single(rows, r => r.CaId == issuing.Id && r.Protocol == "OCSP").IsEnabled);
                 Assert.Equal(root.CertificateId, (await db.Certificates.AsNoTracking().SingleAsync(c => c.CertificateId == issuing.CertificateId)).IssuerCertificateId);
+                await AssertSystemSigningCaIsItsOwnIssuerAsync(db);
             }
 
             guard = Guard(rootCertificate, issuingCertificate);
@@ -221,6 +222,17 @@ public sealed class PostgresIssuingCaSetupTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>The system signing CA is self-signed for 100 years and its row names itself as issuer.</summary>
+    private static async Task AssertSystemSigningCaIsItsOwnIssuerAsync(ModularCADbContext db)
+    {
+        var id = (await db.CertificateAuthorities.AsNoTracking().SingleAsync(c => c.Label == "system-signing-ca")).CertificateId;
+        var row = await db.Certificates.AsNoTracking().SingleAsync(c => c.CertificateId == id);
+        Assert.Equal(id, row.IssuerCertificateId);
+        var certificate = CertificateUtil.ParseFromPem(row.Pem);
+        SignatureVerification.VerifyCertificate(certificate, KeyCodec.PublicKeyOf(certificate));
+        Assert.Equal(100, certificate.NotAfter.Year - certificate.NotBefore.Year);
+    }
+
     /// <summary>
     /// Setup from a <c>bootstrap.yaml</c> with <c>IssuingCA.Create: false</c> is as before the
     /// Issuing CA: the root is the only CA besides the system signing CA and the default, the Web
@@ -263,6 +275,7 @@ public sealed class PostgresIssuingCaSetupTests(ITestOutputHelper output)
                     join profile in db.SigningProfiles on link.SigningProfileId equals profile.Id
                     select profile.IssuerId).ToListAsync();
                 Assert.Equal([root.CertificateId], issuers);
+                await AssertSystemSigningCaIsItsOwnIssuerAsync(db);
             }
 
             guard = Guard(rootCertificate);
@@ -825,6 +838,7 @@ public sealed class PostgresIssuingCaSetupTests(ITestOutputHelper output)
             start.UseShellExecute = false;
             start.CreateNoWindow = true;
             start.StandardOutputEncoding = start.StandardErrorEncoding = Encoding.UTF8;
+            start.Environment.Remove(TestUtils.RsaModulusCheck.Variable);
             foreach (var name in start.Environment.Keys.Where(k => k.StartsWith("MODULARCA", StringComparison.OrdinalIgnoreCase)).ToList())
                 start.Environment.Remove(name);
             if (host.Incarnation is not null)

@@ -139,11 +139,9 @@ public sealed class ComplianceInfrastructureExemptionTests
             Old(ca, "OverLongValidity"));
         db.SaveChanges();
 
-        // The step of the scan that closes them, with what the scan hands it: the unresolved
-        // findings, the active certificates and which of those are infrastructure.
-        await Job(db, new SystemConfig()).AutoResolveExemptFindings(
-            db.CertComplianceFindings.Where(f => !f.IsResolved).ToList(), db.Certificates.ToList(),
-            await InfrastructureCertificates.LoadAsync(db), DateTime.UtcNow, CancellationToken.None);
+        // The scan judges both checks for every certificate; for an exempt one it finds nothing, so
+        // it closes what an earlier scan raised there.
+        await Job(db, new SystemConfig()).RunAsync(CancellationToken.None);
 
         var open = db.CertComplianceFindings.Where(f => !f.IsResolved).Select(f => f.CertificateId).ToList();
         Assert.Equal(2, open.Count);

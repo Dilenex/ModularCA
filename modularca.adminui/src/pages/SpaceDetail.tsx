@@ -20,7 +20,7 @@ import type { ValidityCeilingBehavior } from '@shared/generated';
 import { SPACE_REALMS_ANCHOR } from './msaeRefusals';
 import { useScrollToHash } from '../hooks/useScrollToHash';
 import { ceremonyLink } from './ceremonyLinks';
-import { INSTANCE_CEREMONY_SETTINGS_PATH, KEY_CEREMONIES_ANCHOR, USERS_PATH, requirementWarning } from './ceremonyRefusal';
+import { INSTANCE_CEREMONY_SETTINGS_PATH, KEY_CEREMONIES_ANCHOR, USERS_PATH, approverCountHint, requirementWarning } from './ceremonyRefusal';
 import { useAuth } from '../context/AuthContext';
 import { actionButton } from '@shared/components/actionButtons';
 
@@ -103,7 +103,7 @@ const SpaceDetail: React.FC = () => {
     if (!space) return (
         <div className="p-6 space-y-3">
             <p className="text-sm text-ink-muted">Space not found.</p>
-            <button onClick={() => navigate('/spaces')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Spaces</button>
+            <button onClick={() => navigate('/spaces')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Spaces Policy</button>
         </div>
     );
 
@@ -141,6 +141,7 @@ const SpaceDetail: React.FC = () => {
         eligibleApprovers: approvers,
         scope: 'this space',
     });
+    const approverHint = approverCountHint(approvers);
 
     // ── unified save: ONE atomic request through the combined settings sub-resource, gated by a
     // single step-up MFA prompt (any sensitive field counts). We send the full desired state. ──
@@ -195,7 +196,7 @@ const SpaceDetail: React.FC = () => {
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Spaces', to: '/spaces' }, { label: t.name }]}
+            breadcrumbs={[{ label: 'Spaces Policy', to: '/spaces' }, { label: t.name }]}
             title={t.name}
             status={<StatusBadge status={t.isEnabled !== false ? 'active' : 'disabled'} label={t.isEnabled !== false ? 'Enabled' : 'Disabled'} />}
             subtitle={t.description || undefined}
@@ -277,11 +278,15 @@ const SpaceDetail: React.FC = () => {
                                             <input inputMode="numeric" value={form.ceremonyRequiredApprovals}
                                                 onChange={(e) => setForm({ ...form, ceremonyRequiredApprovals: parseInt(e.target.value.replace(/\D/g, '') || '1', 10) || 1 })} className={numInput} />
                                             <FieldHint>Approvals from other administrators before a key ceremony may execute. The initiator is always excluded, so the effective minimum is 1 other approver.</FieldHint>
+                                            {approverHint && <FieldHint>{approverHint}</FieldHint>}
                                         </div>
                                     )}
                                 </div>
                             ) : (
-                                <DetailField label="Required" value={t.requireKeyCeremony ? `Yes (${t.ceremonyRequiredApprovals} approval${t.ceremonyRequiredApprovals === 1 ? '' : 's'} from others; the initiator is never counted)` : 'No. Switch to Edit to turn it on.'} />
+                                <>
+                                    <DetailField label="Required" value={t.requireKeyCeremony ? `Yes (${t.ceremonyRequiredApprovals} approval${t.ceremonyRequiredApprovals === 1 ? '' : 's'} from others; the initiator is never counted)` : 'No. Switch to Edit to turn it on.'} />
+                                    {approverHint && <DetailField label="Who Can Approve" value={approverHint} />}
+                                </>
                             )}
                             {ceremonyWarning && (
                                 <div role="alert" className="bg-warn-soft border border-warn/40 rounded p-3 text-xs text-warn">

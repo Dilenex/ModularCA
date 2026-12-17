@@ -72,6 +72,16 @@ export const PQC_ONLY_N11 = "A console TLS certificate with an RSA or ECDSA key 
 /** W12, the SSH pages while the instance is in the mode. */
 export const PQC_ONLY_W12 = 'PQC Only is on for the instance. No post-quantum SSH key type exists yet, so SSH CAs sign nothing new and none can be created. Existing SSH certificates stay valid until they expire.';
 
+/**
+ * Whether the SSH pages show W12 and hold back what the server refuses (MCA-POL-005): only the
+ * instance's own mode counts, since SSH CAs are instance CAs and a space in the mode never
+ * touches SSH (`PqcOnlyGuard.EnsureSshAsync`).
+ */
+export const sshBlockedByPqcOnly = (state: PqcOnlyState | null | undefined): boolean => isInPqcOnly(state, null);
+
+/** Beside the SSH CA keys' disabled "+ New" while the instance is in the mode. */
+export const PQC_ONLY_SSH_NEW_REASON = 'PQC Only is on for the instance, so no SSH CA can be created.';
+
 /** N15, the space-create form. */
 export const PQC_ONLY_N15 = 'Create this space in PQC Only: from the start, its CAs must be post-quantum, sit under post-quantum CAs, and issue only post-quantum certificates. A post-quantum parent or root is needed first.';
 
@@ -106,11 +116,11 @@ export const pqcOnlyReasonLabel = (code: string): string => PQC_ONLY_REASON_LABE
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
-/** A date as the mode's texts show it, e.g. "Dec 4, 2026"; the value as given when it is not a date. */
+/** When the mode started, as its texts show it: the reader's own day, e.g. "Dec 4, 2026"; the value as given when it is not a date. */
 export function pqcOnlyDate(iso: string | null | undefined): string {
     if (!iso) return '-';
     const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 /**
@@ -144,6 +154,29 @@ export function pqcOnlyColumnText(state: PqcOnlyState | null | undefined, spaceI
     const space = state?.spaces?.find((s) => s.spaceId === spaceId);
     const byInstance = space ? space.source === 'instance' || (!space.ownSince && !!state?.instanceSince) : !!state?.instanceSince;
     return `${pqcOnlyDate(since)}${byInstance ? ' (instance)' : ''}`;
+}
+
+/**
+ * The card's "Set by" line for a scope (null = the instance): who put it in the mode, a space's
+ * mode named as inherited when the instance's applies to it. Null while the scope is off.
+ */
+export function pqcOnlySetBy(state: PqcOnlyState | null | undefined, spaceId: string | null): string | null {
+    if (!isInPqcOnly(state, spaceId)) return null;
+    if (!spaceId) return 'This instance';
+    const own = !!state?.spaces?.find((s) => s.spaceId === spaceId)?.ownSince;
+    if (!state?.instanceSince) return 'This space';
+    return own ? 'This space, and inherited from the instance' : 'Inherited from the instance';
+}
+
+/**
+ * Whether the card offers to preview turning the mode on: to someone who may change it, while
+ * the scope has no flag of its own and, for a space, the instance's mode does not already cover it.
+ */
+export function pqcOnlyCanPreview(state: PqcOnlyState | null | undefined, spaceId: string | null): boolean {
+    if (!state?.canChange) return false;
+    if (!spaceId) return !state.instanceSince;
+    const space = state.spaces?.find((s) => s.spaceId === spaceId);
+    return !!space && !space.ownSince && !state.instanceSince;
 }
 
 // ── Chains ────────────────────────────────────────────────────────────────────

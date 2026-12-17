@@ -829,6 +829,8 @@ public sealed class SshDefaultsTests
         var config = new SystemConfig();
         config.CertExpiryNotification.Enabled = true;
         config.Email.Enabled = true;
+        config.Email.SmtpHost = "smtp.example.test";
+        config.Email.FromAddress = "pki@example.test";
 
         var now = new DateTimeOffset(2026, 10, 8, 6, 0, 0, TimeSpan.Zero);
         var time = new QueueTimeProvider([now]);

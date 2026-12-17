@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { commonNameOf, dnDisplayName, listDate, parseDn, sha256Fingerprint } from '@adminui/pages/listDisplay';
+import { afterEach, describe, expect, it } from 'vitest';
+import { commonNameOf, dnDisplayName, listDate, localDay, parseDn, sha256Fingerprint, thumbprintRows } from '@adminui/pages/listDisplay';
 
 describe('the common name of a DN', () => {
     it('reads the CN wherever it stands', () => {
@@ -125,5 +125,34 @@ describe('a date in a list column', () => {
         expect(listDate(undefined, NOW)).toBe('-');
         expect(listDate('', NOW)).toBe('-');
         expect(listDate('not a date', NOW)).toBe('-');
+    });
+});
+
+describe('localDay', () => {
+    const zone = process.env.TZ;
+    afterEach(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+
+    it('is the day where the reader is, the one listDate shows', () => {
+        process.env.TZ = 'America/New_York';
+        expect(localDay('2051-12-13T01:26:00Z')).toBe('Dec 12, 2051');
+        expect(listDate('2051-12-13T01:26:00Z', new Date('2026-12-16T12:00:00Z'))).toBe('Dec 12, 2051');
+        process.env.TZ = 'UTC';
+        expect(localDay('2051-12-13T01:26:00Z')).toBe('Dec 13, 2051');
+    });
+
+    it('marks a missing or unreadable date', () => {
+        expect(localDay(null)).toBe('-');
+        expect(localDay('not a date', 'none')).toBe('none');
+    });
+});
+
+describe('thumbprintRows', () => {
+    it('gives one row for each hash, in the order stored', () => {
+        expect(thumbprintRows('{"SHA 1":"AA","SHA 256":"BB"}')).toEqual([{ hash: 'SHA 1', value: 'AA' }, { hash: 'SHA 256', value: 'BB' }]);
+        expect(thumbprintRows({ 'SHA 256': 'BB' })).toEqual([{ hash: 'SHA 256', value: 'BB' }]);
+    });
+
+    it('is null for anything but a set of hashes', () => {
+        for (const value of [null, '', 'AA:BB', '[]', '{}']) expect(thumbprintRows(value)).toBeNull();
     });
 });

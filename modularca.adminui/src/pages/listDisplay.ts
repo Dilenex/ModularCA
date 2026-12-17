@@ -110,6 +110,30 @@ export function sha256Fingerprint(thumbprints: unknown): string | null {
 }
 
 /**
+ * Every fingerprint in a certificate row's `thumbprints`, in the order stored, for one field each.
+ * Null when there is none or the text is not a JSON object.
+ */
+export function thumbprintRows(thumbprints: unknown): { hash: string; value: string }[] | null {
+    let obj: unknown = thumbprints;
+    if (typeof thumbprints === 'string') {
+        try { obj = JSON.parse(thumbprints); } catch { return null; }
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    const rows = Object.entries(obj as Record<string, unknown>).map(([hash, value]) => ({ hash, value: String(value) }));
+    return rows.length > 0 ? rows : null;
+}
+
+/**
+ * The day an instant falls on where the reader is ("Dec 12, 2051"), as every list and detail page
+ * shows a certificate's dates. `missing` for a missing or unreadable date.
+ */
+export function localDay(value: string | null | undefined, missing = '-'): string {
+    if (!value) return missing;
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? missing : d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+/**
  * A date as a list column shows it. More than a year from `now`, either way, the date alone
  * ("Dec 12, 2126"): the time of day says nothing at that distance. Within a year, the date and
  * the time ("Mar 3, 2027, 09:15 AM"). `-` for a missing or unreadable date.

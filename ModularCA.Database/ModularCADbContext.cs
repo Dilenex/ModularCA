@@ -1241,9 +1241,10 @@ public partial class ModularCADbContext : DbContext
         // IP allow-list rules (Whitelists)
         modelBuilder.Entity<WhitelistEntity>(entity =>
         {
-            // Unique composite index: at most one rule per (Scope, CA, Protocol)
-            // triple. MySQL permits multiple NULL values in a unique index, so
-            // system-level scopes (null CA + null Protocol) coexist per Scope.
+            // Unique composite index on the (Scope, CA, Protocol) triple. PostgreSQL
+            // treats NULLs as distinct in a unique index, so area rules (null CA and
+            // null Protocol) are not limited to one per Scope; the matcher takes the
+            // first enabled one it finds.
             entity.HasIndex(w => new { w.Scope, w.CertificateAuthorityId, w.Protocol }).IsUnique();
 
             // Switched from Cascade to Restrict. Silent CASCADE deletion

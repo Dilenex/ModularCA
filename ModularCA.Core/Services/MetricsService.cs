@@ -201,10 +201,11 @@ public class MetricsService
         { LabelNames = new[] { "status" } });
 
     /// <summary>
-    /// Current active vulnerability findings, labelled by severity (Critical, Warning, Info).
+    /// Open compliance findings after the last scan, labelled by severity (Critical, Warning, Info).
+    /// From 0.4.7 an accepted finding is left out, as it raises no alert.
     /// </summary>
     public static readonly Gauge VulnerabilitiesActive = Metrics.CreateGauge(
-        "modularca_vulnerabilities_active", "Active vulnerability findings", new GaugeConfiguration
+        "modularca_vulnerabilities_active", "Open compliance findings, accepted ones left out", new GaugeConfiguration
         { LabelNames = new[] { "severity" } });
 
     // SSH

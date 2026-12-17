@@ -198,17 +198,13 @@ public sealed class SelfServiceProfileListTests
 
     /// <summary>
     /// Whether <paramref name="user"/> can submit a request naming these three profiles: the
-    /// filter of each submit action lets them through (the three must agree), and the real upload
-    /// action stores the request. A refusal by the request profile or the certificate profile's
+    /// filter of the upload action lets them through, and the real upload action stores the request. A refusal by the request profile or the certificate profile's
     /// scope is a submission that was not taken.
     /// </summary>
     private static async Task<bool> SubmitsAsync(Rig r, Guid user, Guid signing, Guid request, Guid cert)
     {
         var upload = new UploadCsrRequest { Pem = Csr, SigningProfileId = signing, CertificateProfileId = cert, RequestProfileId = request };
-        var allowed = await FilterAllowsAsync(r, user, "UploadCsrRequest", upload);
-        Assert.Equal(allowed, await FilterAllowsAsync(r, user, "Generate", new CreateCsrRequest { SigningProfileId = signing }));
-        Assert.Equal(allowed, await FilterAllowsAsync(r, user, "RequestWithServerKey", new IssueWithKeyRequest { SigningProfileId = signing }));
-        if (!allowed)
+        if (!await FilterAllowsAsync(r, user, "UploadCsrRequest", upload))
             return false;
         try
         {
@@ -222,15 +218,24 @@ public sealed class SelfServiceProfileListTests
         }
     }
 
-    /// <summary>Every (signing, request, certificate) profile combination the caller can submit.</summary>
+    /// <summary>
+    /// Every (signing, request, certificate) profile combination the caller can submit. The filters
+    /// of the three submit actions must agree for each signing profile, which is all the bodies of
+    /// the other two actions name here.
+    /// </summary>
     private static async Task<List<(Guid Signing, Guid Request, Guid Cert)>> SubmittableAsync(Rig r, Guid user)
     {
         var taken = new List<(Guid, Guid, Guid)>();
         foreach (var signing in r.SigningProfiles())
+        {
+            var allowed = await FilterAllowsAsync(r, user, "UploadCsrRequest", new UploadCsrRequest { Pem = Csr, SigningProfileId = signing });
+            Assert.Equal(allowed, await FilterAllowsAsync(r, user, "Generate", new CreateCsrRequest { SigningProfileId = signing }));
+            Assert.Equal(allowed, await FilterAllowsAsync(r, user, "RequestWithServerKey", new IssueWithKeyRequest { SigningProfileId = signing }));
             foreach (var request in r.RequestProfiles())
                 foreach (var cert in r.LeafCertProfiles())
                     if (await SubmitsAsync(r, user, signing, request, cert))
                         taken.Add((signing, request, cert));
+        }
         return taken;
     }
 
@@ -239,6 +244,8 @@ public sealed class SelfServiceProfileListTests
     /// submission of theirs is taken against; no request profile outside the list can be
     /// submitted under; and each listed request profile names exactly the certificate profiles a
     /// submission under it is taken with. A caller the lists refuse (403) can submit nothing.
+    /// The form, which reads only the two lists, then offers the same
+    /// (<see cref="AssertTheFormOffersWhatIsTakenAsync"/>).
     /// </summary>
     [Theory]
     [MemberData(nameof(Callers))]
@@ -270,6 +277,8 @@ public sealed class SelfServiceProfileListTests
             if (!submittableRequests.Contains(request))
                 Assert.Empty(certProfiles);
         }
+
+        await AssertTheFormOffersWhatIsTakenAsync(r, user, caller, taken);
     }
 
     /// <summary>A CA as the signing profile list names it on a row.</summary>
@@ -325,15 +334,10 @@ public sealed class SelfServiceProfileListTests
     /// real submission against that CA's signing profiles is taken with. A signing profile with no
     /// issuer is not in the form; its row names no CA.
     /// </summary>
-    [Theory]
-    [MemberData(nameof(Callers))]
-    public async Task For_each_ca_the_form_offers_exactly_what_a_submission_against_it_takes(string caller)
+    private static async Task AssertTheFormOffersWhatIsTakenAsync(Rig r, Guid user, string caller, List<(Guid Signing, Guid Request, Guid Cert)> taken)
     {
-        var r = new Rig();
-        var user = r.Users[caller];
         var signing = await SigningRowsAsync(r, user);
         var requests = await RequestRowsAsync(r, user);
-        var taken = await SubmittableAsync(r, user);
 
         // The CA each signing profile issues from, read from the database as submission reads it.
         var liveCas = r.W.Db.CertificateAuthorities.Where(c => c.CertificateId != null).ToList();

@@ -734,7 +734,9 @@ public class CsrService : ICsrService
     /// <paramref name="accessibleCaIds"/> is provided, results are filtered to CSRs whose
     /// signing profile's issuer certificate belongs to one of the accessible CAs (CLM-022).
     /// A request waiting for approval carries the approvals it needs
-    /// (<see cref="RequestApprovals.RequiredCountAsync"/>).
+    /// (<see cref="RequestApprovals.RequiredCountAsync"/>). Each names its CA, its request profile
+    /// and its certificate profile, and an issued one the serial and current status of its
+    /// certificate (<see cref="IssuedCertificateStatusOf"/>).
     /// </summary>
     public async Task<List<CertRequestDto>> GetPendingRequests(List<Guid>? accessibleCaIds = null)
     {
@@ -786,6 +788,30 @@ public class CsrService : ICsrService
                 .Where(u => hiddenIds.Contains(u.Id))
                 .ToDictionaryAsync(u => u.Id, u => u.Username + " (deleted)");
 
+        var requestProfileIds = pendingRequests.Select(r => r.RequestProfileId).OfType<Guid>().Distinct().ToList();
+        var requestProfileNames = await _dbContext.RequestProfiles.AsNoTracking()
+            .Where(p => requestProfileIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id, p => p.Name);
+        var certProfileIds = pendingRequests.Select(r => r.CertProfileId).OfType<Guid>().Distinct().ToList();
+        var certProfileNames = await _dbContext.CertProfiles.AsNoTracking()
+            .Where(p => certProfileIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id, p => p.Name);
+        var signingProfileIds = pendingRequests.Select(r => r.SigningProfileId).OfType<Guid>().Distinct().ToList();
+        var caNames = (await (
+                from sp in _dbContext.SigningProfiles.AsNoTracking()
+                join ca in _dbContext.CertificateAuthorities.AsNoTracking() on sp.IssuerId equals ca.CertificateId
+                where signingProfileIds.Contains(sp.Id)
+                select new { sp.Id, ca.Name }).ToListAsync())
+            .GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First().Name);
+
+        var issuedIds = pendingRequests.Select(r => r.IssuedCertificateId).OfType<Guid>().Distinct().ToList();
+        var issued = issuedIds.Count == 0
+            ? new Dictionary<Guid, (string Serial, bool Revoked, DateTime NotAfter)>()
+            : (await _dbContext.Certificates.AsNoTracking()
+                .Where(c => issuedIds.Contains(c.CertificateId))
+                .Select(c => new { c.CertificateId, c.SerialNumber, c.Revoked, c.NotAfter })
+                .ToListAsync())
+                .ToDictionary(c => c.CertificateId, c => (Serial: c.SerialNumber, c.Revoked, c.NotAfter));
+        var now = DateTime.UtcNow;
+
         var profiles = new ProfileResolutionService(_dbContext, NullLogger<ProfileResolutionService>.Instance);
         var results = new List<CertRequestDto>();
         foreach (var pendingRequest in pendingRequests)
@@ -823,9 +849,15 @@ public class CsrService : ICsrService
                     ?? (pendingRequest.RequestorUserId is { } hidden ? deletedRequestors.GetValueOrDefault(hidden) : null),
                 RejectionReason = pendingRequest.RejectionReason,
                 IssuedCertificateId = pendingRequest.IssuedCertificateId,
+                IssuedCertificateSerial = pendingRequest.IssuedCertificateId is { } ic && issued.TryGetValue(ic, out var cert) ? cert.Serial : null,
+                IssuedCertificateStatus = pendingRequest.IssuedCertificateId is { } ics && issued.TryGetValue(ics, out var state)
+                    ? IssuedCertificateStatusOf(state.Revoked, state.NotAfter, now) : null,
                 KeyHeld = pendingRequest.HeldPrivateKey != null,
                 HeldKeyDeliveredAt = pendingRequest.HeldKeyDeliveredAt,
                 RequestProfileId = pendingRequest.RequestProfileId,
+                RequestProfileName = pendingRequest.RequestProfileId is { } rp ? requestProfileNames.GetValueOrDefault(rp) : null,
+                CertificateProfileName = pendingRequest.CertProfileId is { } cp ? certProfileNames.GetValueOrDefault(cp) : null,
+                CertificateAuthorityName = pendingRequest.SigningProfileId is { } sp ? caNames.GetValueOrDefault(sp) : null,
                 ApprovalCount = pendingRequest.ApprovalCount,
                 RequiredCount = pendingRequest.Status is "PendingApproval" or "PartiallyApproved"
                     ? await RequestApprovals.RequiredCountAsync(_dbContext, profiles, pendingRequest)
@@ -837,5 +869,15 @@ public class CsrService : ICsrService
         }
         return results;
     }
+
+    /// <summary>
+    /// A certificate's status as the certificate list reads it: "revoked" when revoked, otherwise
+    /// "expired" once <paramref name="notAfter"/> has passed, otherwise "active".
+    /// </summary>
+    /// <param name="revoked">Whether the certificate is revoked.</param>
+    /// <param name="notAfter">When it expires, in UTC.</param>
+    /// <param name="now">The time that decides "expired", in UTC.</param>
+    public static string IssuedCertificateStatusOf(bool revoked, DateTime notAfter, DateTime now)
+        => revoked ? "revoked" : notAfter < now ? "expired" : "active";
 
 }

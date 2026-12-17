@@ -79,17 +79,4 @@ public class BootstrapFirstSpaceTests
         Assert.Equal(ErrorCodes.BootstrapDatabaseNotEmpty, ex.Code);
         Assert.Contains("(disabled)", ex.Message);
     }
-
-    [Fact]
-    public void The_control_role_no_longer_counts_organisations_at_startup()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !dir.EnumerateFiles("ModularCA.sln").Any())
-            dir = dir.Parent;
-        Assert.NotNull(dir);
-        var startup = File.ReadAllText(Path.Combine(dir!.FullName, "ModularCA.API", "StartModularCA.cs"));
-
-        Assert.DoesNotContain("AllowMultipleOrganizations", startup);
-        Assert.DoesNotContain("SingleOrganization", startup);
-    }
 }

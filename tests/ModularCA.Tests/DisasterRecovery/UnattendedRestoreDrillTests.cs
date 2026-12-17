@@ -33,7 +33,7 @@ namespace ModularCA.Tests.DisasterRecovery;
 /// </remarks>
 [Trait("Category", "PostgreSQL")]
 [Trait(TestTier.Name, TestTier.Slow)]
-[Collection(RestoreDrillCollection.Unattended)]
+[Collection(RestoreDrillCollection.Two)]
 public sealed class UnattendedRestoreDrillTests(ITestOutputHelper output)
 {
     private const string ServerVariable = "MODULARCA_TEST_PG";

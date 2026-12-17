@@ -65,7 +65,7 @@ export const TOKEN_MANAGE: Gate = { requires: Capabilities.TokenManage, scoped: 
 /** The Authorities page: the X.509 authorities for `CA_MANAGE_SPACE`, the SSH CA keys for who may list or generate them. */
 export const AUTHORITIES: Gate = { ...CA_MANAGE_SPACE, ssh: 'keys' };
 
-/** The All Certificates page: the X.509 certificates for `CERT_VIEW`, the SSH certificates for who may view them on an SSH CA. */
+/** The Leaf Certificates page: the X.509 certificates for `CERT_VIEW`, the SSH certificates for who may view them on an SSH CA. */
 export const CERTIFICATES: Gate = { ...CERT_VIEW, ssh: 'certificates' };
 
 /** The Request Certificate page: an X.509 request for `CERT_REQUEST`, signing an SSH key for who may sign on an SSH CA. */

@@ -115,7 +115,7 @@ const SshCertDetail: React.FC = () => {
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'All Certificates', to: SSH_CERTIFICATES_PATH }, { label: title }]}
+            breadcrumbs={[{ label: 'Leaf Certificates', to: SSH_CERTIFICATES_PATH }, { label: title }]}
             title={title}
             status={<>
                 <StatusBadge {...certificateBadge(status)} />

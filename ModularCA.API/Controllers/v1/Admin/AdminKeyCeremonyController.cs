@@ -385,8 +385,10 @@ public class AdminKeyCeremonyController : ControllerBase
     /// requirement and quorum, and how many accounts other than the caller could approve
     /// (<c>eligibleApprovers</c>, see <see cref="CeremonyQuorumGuard"/>). The scope is the space
     /// in the route, or the instance without one. The console reads it to warn before the
-    /// requirement is turned on where nobody else could approve. Needs <c>ca.manage</c> across
-    /// the scope (403 otherwise); an unknown space is 404.
+    /// requirement is turned on where nobody else could approve, and to say beside the setting how
+    /// many can approve. Needs a system administrator (<c>system.manage</c> at system scope), the
+    /// only accounts that may change the requirement of either scope (403 otherwise); an unknown
+    /// space is 404.
     /// </summary>
     [HttpGet("approvers")]
     [HttpGet("approvers/{spaceId:guid}")]
@@ -395,9 +397,8 @@ public class AdminKeyCeremonyController : ControllerBase
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
         var userId = _currentUser.User.Id;
-        if (!await _groupAuth.IsSystemAdminAsync(userId)
-            && !await _groupAuth.HasScopeCapabilityAsync(userId, spaceId, Capabilities.CaManage))
-            return StatusCode(403, new { error = "You need ca.manage for this scope." });
+        if (!await _groupAuth.IsSystemAdminAsync(userId))
+            return StatusCode(403, new { error = "Only a system administrator may read who can approve key ceremonies." });
 
         var policy = await new ModularCA.Database.EffectivePolicyResolver(_db).ResolveAsync(spaceId);
         if (!policy.Found)

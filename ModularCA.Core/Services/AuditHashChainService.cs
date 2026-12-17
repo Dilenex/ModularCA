@@ -768,193 +768,495 @@ public class AuditHashChainService
     }
 
     /// <summary>
-    /// Verifies the hash chain for a tenant. Walks the oldest <paramref name="limit"/> records
-    /// sequentially, recomputes hashes, and returns any broken links. When the chain holds more
-    /// records than that, the result says so (<see cref="HashChainVerificationResult.Truncated"/>)
-    /// rather than implying the unexamined records are clean. A walk that begins at the anchor a
-    /// retention prune marker declared starts an epoch there instead of reporting a break, but only
-    /// for a marker this walk examined and verified (see <see cref="EvaluatePruneMarkers"/>): a
-    /// marker beyond <paramref name="limit"/> is not honoured, so a truncated walk of a pruned chain
-    /// reports the oldest record's link until the limit covers the marker. A record after a seal,
-    /// other than a prune marker, is a break; null <paramref name="tenantId"/> is the instance chain.
+    /// The most breaks a verification lists unless the caller asks for another number.
+    /// <see cref="HashChainVerificationResult.BreakCount"/> counts every break found.
     /// </summary>
-    public async Task<HashChainVerificationResult> VerifyAsync(
-        AuditDbContext db, Guid? tenantId, int limit = 10000, CancellationToken ct = default)
-    {
-        var total = await db.AuditLogs.CountAsync(a => a.TenantId == tenantId && a.RecordHash != null, ct);
+    public const int DefaultMaxBreaksReported = 100;
 
-        var records = await db.AuditLogs
+    /// <summary>The most walks one verification makes when the chain was pruned while it was being read.</summary>
+    private const int MaxVerifyAttempts = 3;
+
+    /// <summary>
+    /// How many records verification reads per query. Settable so tests can put batch boundaries
+    /// where they want them.
+    /// </summary>
+    internal int VerifyBatchSize { get; set; } = 5000;
+
+    /// <summary>
+    /// Test seam: runs before each batch of a walk after the first, with the number of batches
+    /// already read, so a test can append or prune while a verification is under way.
+    /// </summary>
+    internal Func<int, Task>? BeforeNextVerifyBatch { get; set; }
+
+    private readonly ConcurrentDictionary<string, PruneActivity> _prunes = new();
+
+    /// <summary>
+    /// Marks a retention prune of one chain as running in this process until the returned scope
+    /// is disposed. Verification of that chain waits for running prunes to finish before it starts
+    /// a walk, and walks again when a prune ran while it was reading and it found breaks. Nothing
+    /// here waits: the prune and every audit write go on as before.
+    /// </summary>
+    /// <param name="tenantId">The chain being pruned, or null for the instance chain.</param>
+    /// <returns>A scope that ends the mark when disposed.</returns>
+    public IDisposable BeginPrune(Guid? tenantId)
+    {
+        var activity = _prunes.GetOrAdd(LockKey(tenantId), _ => new PruneActivity());
+        activity.Begin();
+        return new PruneScope(activity);
+    }
+
+    /// <summary>
+    /// Verifies the hash chain for a tenant: reads it oldest first in batches of
+    /// <see cref="VerifyBatchSize"/>, keyset-paged on the chain's order, recomputes each hash,
+    /// checks each link and returns the breaks. Memory does not grow with the chain: only the link
+    /// state, the oldest record and the listed breaks are kept between batches.
+    /// <para>
+    /// The walk ends at the record that was the chain's last when it began, so records appended
+    /// meanwhile are neither read nor reported. With <paramref name="limit"/> the walk stops after
+    /// that many records, and the result says so (<see cref="HashChainVerificationResult.Truncated"/>)
+    /// rather than implying the unexamined records are clean; without it the whole chain is read.
+    /// </para>
+    /// <para>
+    /// The oldest record links to a deleted record after retention pruned the chain. Its link is
+    /// excused only by a prune marker that declares that record and that link, with a cutoff not
+    /// later than its timestamp, whose own hash recomputes and which links to the record walked
+    /// before it. The walk judges this when it reaches the marker, wherever the marker sits, and
+    /// reports the oldest record's link at the end when no marker excused it. A marker past a
+    /// <paramref name="limit"/> is not walked, so it is believed only when, in addition, the record
+    /// just before it and the record just after it link to it.
+    /// </para>
+    /// <para>
+    /// A retention prune that runs while the chain is read can delete records the walk has not yet
+    /// reached, which reads as a gap. A walk that found breaks is therefore repeated, up to
+    /// <see cref="MaxVerifyAttempts"/> walks in all, when a prune of the chain ran in this process
+    /// meanwhile (<see cref="BeginPrune"/>) or the chain up to the walk's end lost records; a
+    /// repeated walk waits for this process's running prunes of the chain to finish first. A real
+    /// break is stored and shows again in every walk. A record after a seal, other than a prune
+    /// marker, is a break; null <paramref name="tenantId"/> is the instance chain.
+    /// </para>
+    /// </summary>
+    /// <param name="db">The audit context.</param>
+    /// <param name="tenantId">The chain, or null for the instance chain.</param>
+    /// <param name="limit">The most records to read, or null for the whole chain; at least 1 when given.</param>
+    /// <param name="maxBreaks">The most breaks to list; all are counted.</param>
+    /// <param name="ct">Cancellation token, checked between batches and passed to every query.</param>
+    public async Task<HashChainVerificationResult> VerifyAsync(
+        AuditDbContext db, Guid? tenantId, int? limit = null, int maxBreaks = DefaultMaxBreaksReported,
+        CancellationToken ct = default)
+    {
+        if (limit is < 1)
+            throw new ArgumentOutOfRangeException(nameof(limit), limit, "The limit must be at least 1.");
+        maxBreaks = Math.Max(0, maxBreaks);
+        var activity = _prunes.GetOrAdd(LockKey(tenantId), _ => new PruneActivity());
+
+        for (var attempt = 1; ; attempt++)
+        {
+            var generation = await activity.WaitIdleAsync(ct);
+            var walk = await WalkAsync(db, tenantId, limit, maxBreaks, ct);
+            if (walk.Result.BreakCount == 0 || walk.End is not { } end || attempt == MaxVerifyAttempts)
+                return walk.Result;
+
+            var prunedMeanwhile = activity.Generation != generation
+                || await UpTo(db, tenantId, end).CountAsync(ct) < walk.CountAtStart;
+            if (!prunedMeanwhile)
+                return walk.Result;
+        }
+    }
+
+    /// <summary>A position in a chain's order: timestamp, then id.</summary>
+    private readonly record struct ChainKey(DateTime Timestamp, Guid Id);
+
+    /// <summary>One walk's result, the end it was fixed to, and how many records were up to that end when it began.</summary>
+    private sealed record ChainWalk(HashChainVerificationResult Result, ChainKey? End, int CountAtStart);
+
+    /// <summary>
+    /// One walk of <see cref="VerifyAsync"/>: fixes the end at the chain's last record, then reads
+    /// up to it in batches, carrying the link state across batch boundaries.
+    /// </summary>
+    private async Task<ChainWalk> WalkAsync(
+        AuditDbContext db, Guid? tenantId, int? limit, int maxBreaks, CancellationToken ct)
+    {
+        var head = await db.AuditLogs.AsNoTracking()
             .Where(a => a.TenantId == tenantId && a.RecordHash != null)
-            .OrderBy(a => a.Timestamp)
-            .ThenBy(a => a.Id)
-            .Take(limit)
-            .ToListAsync(ct);
+            .OrderByDescending(a => a.Timestamp).ThenByDescending(a => a.Id)
+            .Select(a => new { a.Timestamp, a.Id })
+            .FirstOrDefaultAsync(ct);
+        if (head == null)
+            return new ChainWalk(new HashChainVerificationResult { ChainId = tenantId }, null, 0);
+        var end = new ChainKey(head.Timestamp, head.Id);
+        var countAtStart = await UpTo(db, tenantId, end).CountAsync(ct);
 
         var breaks = new List<HashChainBreak>();
-        var prunedAtOldest = EvaluatePruneMarkers(records, breaks);
+        var breakCount = 0;
+        void Report(AuditLogEntity record, string issue)
+        {
+            breakCount++;
+            if (breaks.Count < maxBreaks)
+                breaks.Add(new HashChainBreak { RecordId = record.Id, Timestamp = record.Timestamp, Issue = issue });
+        }
+
+        var batchSize = Math.Max(1, VerifyBatchSize);
+        var walked = 0;
+        var batches = 0;
         var unverifiable = 0;
         var epochs = 0;
-        var pruned = false;
         var sealedChain = false;
         DateTime? verifiableSince = null;
         string? expectedPreviousHash = null;
+        string? previousRecordHash = null;
+        AuditLogEntity? first = null;
+        var startPending = false;
+        var startExcused = false;
+        ChainKey? last = null;
 
-        for (var i = 0; i < records.Count; i++)
+        while (true)
         {
-            var record = records[i];
+            var take = limit is int cap ? Math.Min(batchSize, cap - walked) : batchSize;
+            if (take <= 0)
+                break;
+            if (batches > 0 && BeforeNextVerifyBatch != null)
+                await BeforeNextVerifyBatch(batches);
+            ct.ThrowIfCancellationRequested();
 
-            // Nothing but retention's prune markers may follow a seal.
-            if (sealedChain && record.ActionType != ChainPrunedAction)
+            var range = UpTo(db, tenantId, end);
+            if (last is { } after)
+                range = After(range, after);
+            var batch = await Project(range.OrderBy(a => a.Timestamp).ThenBy(a => a.Id).Take(take)).ToListAsync(ct);
+            batches++;
+
+            foreach (var record in batch)
             {
-                breaks.Add(new HashChainBreak
-                {
-                    RecordId = record.Id,
-                    Timestamp = record.Timestamp,
-                    Issue = "Record written after the chain was sealed",
-                });
-            }
-            if (record.ActionType == ChainSealedAction && record.HashVersion is not null)
-                sealedChain = true;
+                var i = walked++;
+                first ??= record;
 
-            // The oldest surviving record after a retention prune links to a deleted record. The
-            // prune marker declared exactly this record and link, so the walk resumes from it.
-            if (i == 0 && prunedAtOldest)
+                if (record.ActionType == ChainPrunedAction
+                    && ReadPruneDetails(record.DetailsJson) is { AnchorRecordId: Guid anchorId, AnchorPreviousHash: not null } details
+                    && await LocateAnchorAsync(db, tenantId, end, anchorId, record, first, ct) is { } anchor)
+                {
+                    var fault = !anchor.Before
+                        ? "it does not come after the anchor record it names"
+                        : details.Cutoff > anchor.Timestamp
+                            ? $"its cutoff {details.Cutoff:O} is later than the anchor's timestamp {anchor.Timestamp:O}"
+                            : null;
+                    if (fault != null)
+                        Report(record, $"Prune marker not honoured: {fault} (anchor {anchorId})");
+                    else if (anchorId == first.Id && startPending
+                             && first.PreviousRecordHash == details.AnchorPreviousHash
+                             && record.HashVersion is not null
+                             && record.RecordHash == ComputeHash(record, record.PreviousRecordHash)
+                             && record.PreviousRecordHash == previousRecordHash)
+                        startExcused = true;
+                }
+
+                // Nothing but retention's prune markers may follow a seal.
+                if (sealedChain && record.ActionType != ChainPrunedAction)
+                    Report(record, "Record written after the chain was sealed");
+                if (record.ActionType == ChainSealedAction && record.HashVersion is not null)
+                    sealedChain = true;
+
+                // The oldest surviving record after a retention prune links to a deleted record.
+                // Whether a prune marker excuses that is known only when the walk reaches the
+                // marker, so the stored link is followed now and judged at the end of the walk.
+                if (i == 0 && record.PreviousRecordHash != null)
+                {
+                    startPending = true;
+                    expectedPreviousHash = record.PreviousRecordHash;
+                }
+
+                // A restart marker is a genesis by declaration: its own hash must still recompute,
+                // and every record after it chains from it, but it is not expected to link to what
+                // came before. Counted, so an unexpected one is visible in the report.
+                if (record.ActionType == ChainRestartAction && record.HashVersion is not null
+                    && record.PreviousRecordHash is null)
+                {
+                    epochs++;
+                    verifiableSince = record.Timestamp;
+                    expectedPreviousHash = null;
+                }
+                else if (verifiableSince is null && record.HashVersion is not null)
+                {
+                    // No restart yet, but this record is the first that can be recomputed.
+                    verifiableSince = record.Timestamp;
+                }
+
+                if (record.PreviousRecordHash != expectedPreviousHash)
+                    Report(record, $"PreviousRecordHash mismatch: stored '{record.PreviousRecordHash}', expected '{expectedPreviousHash}'");
+
+                // A record written before the canonical form was versioned cannot be re-hashed: the
+                // timestamp it was hashed from carried precision the column did not keep. Its place in
+                // the chain is still checked above, because PreviousRecordHash is a stored value and
+                // links fine; only the recomputation is skipped.
+                if (record.HashVersion is null)
+                {
+                    unverifiable++;
+                }
+                else
+                {
+                    var recomputed = ComputeHash(record, record.PreviousRecordHash);
+                    if (record.RecordHash != recomputed)
+                        Report(record, $"RecordHash tampered: stored '{record.RecordHash}', recomputed '{recomputed}'");
+                }
+
+                expectedPreviousHash = record.RecordHash;
+                previousRecordHash = record.RecordHash;
+                last = new ChainKey(record.Timestamp, record.Id);
+            }
+
+            if (batch.Count < take)
+                break;
+        }
+
+        var truncated = limit is int bound && walked >= bound && last is { } stop
+            && await After(UpTo(db, tenantId, end), stop).AnyAsync(ct);
+
+        var pruned = false;
+        if (startPending)
+        {
+            if (!startExcused && truncated)
+                startExcused = await MarkerBeyondWalkExcusesAsync(db, tenantId, end, last!.Value, first!, ct);
+            if (startExcused)
             {
                 epochs++;
                 pruned = true;
-                expectedPreviousHash = record.PreviousRecordHash;
             }
-
-            // A restart marker is a genesis by declaration: its own hash must still recompute,
-            // and every record after it chains from it, but it is not expected to link to what
-            // came before. Counted, so an unexpected one is visible in the report.
-            if (record.ActionType == ChainRestartAction && record.HashVersion is not null
-                && record.PreviousRecordHash is null)
+            else
             {
-                epochs++;
-                verifiableSince = record.Timestamp;
-                expectedPreviousHash = null;
-            }
-            else if (verifiableSince is null && record.HashVersion is not null)
-            {
-                // No restart yet, but this record is the first that can be recomputed.
-                verifiableSince = record.Timestamp;
-            }
-
-            // A record written before the canonical form was versioned cannot be re-hashed: the
-            // timestamp it was hashed from carried precision the column did not keep. Its place in
-            // the chain is still checked, because PreviousRecordHash is a stored value and links
-            // fine; only the recomputation is skipped.
-            if (record.HashVersion is null)
-            {
-                unverifiable++;
-                if (record.PreviousRecordHash != expectedPreviousHash)
+                breakCount++;
+                if (maxBreaks > 0)
                 {
-                    breaks.Add(new HashChainBreak
+                    breaks.Insert(0, new HashChainBreak
                     {
-                        RecordId = record.Id,
-                        Timestamp = record.Timestamp,
-                        Issue = $"PreviousRecordHash mismatch: stored '{record.PreviousRecordHash}', expected '{expectedPreviousHash}'"
+                        RecordId = first!.Id,
+                        Timestamp = first.Timestamp,
+                        Issue = $"PreviousRecordHash mismatch: stored '{first.PreviousRecordHash}', expected ''",
                     });
+                    if (breaks.Count > maxBreaks)
+                        breaks.RemoveAt(breaks.Count - 1);
                 }
-                expectedPreviousHash = record.RecordHash;
-                continue;
             }
-
-            if (record.PreviousRecordHash != expectedPreviousHash)
-            {
-                breaks.Add(new HashChainBreak
-                {
-                    RecordId = record.Id,
-                    Timestamp = record.Timestamp,
-                    Issue = $"PreviousRecordHash mismatch: stored '{record.PreviousRecordHash}', expected '{expectedPreviousHash}'"
-                });
-            }
-
-            var recomputed = ComputeHash(record, record.PreviousRecordHash);
-            if (record.RecordHash != recomputed)
-            {
-                breaks.Add(new HashChainBreak
-                {
-                    RecordId = record.Id,
-                    Timestamp = record.Timestamp,
-                    Issue = $"RecordHash tampered: stored '{record.RecordHash}', recomputed '{recomputed}'"
-                });
-            }
-
-            expectedPreviousHash = record.RecordHash;
         }
 
-        return new HashChainVerificationResult
+        return new ChainWalk(new HashChainVerificationResult
         {
             ChainId = tenantId,
-            RecordsVerified = records.Count - unverifiable,
+            RecordsVerified = walked - unverifiable,
             UnverifiableRecords = unverifiable,
             Epochs = epochs,
             Pruned = pruned,
             Sealed = sealedChain,
             VerifiableSince = verifiableSince,
             Breaks = breaks,
-            FirstRecord = records.FirstOrDefault()?.Timestamp,
-            LastRecord = records.LastOrDefault()?.Timestamp,
-            TotalRecords = total,
-            Truncated = total > records.Count,
-        };
+            BreakCount = breakCount,
+            FirstRecord = first?.Timestamp,
+            LastRecord = last?.Timestamp,
+            TotalRecords = truncated ? Math.Max(countAtStart, walked) : walked,
+            Truncated = truncated,
+        }, end, countAtStart);
     }
 
     /// <summary>
-    /// Decides whether the oldest walked record is the anchor of an honoured prune marker. A marker
-    /// is honoured only when it was walked here, its hash recomputes, it links to the record walked
-    /// before it, it comes after the anchor it names, and its cutoff is not later than the anchor's
-    /// timestamp. A marker naming a walked anchor that fails the ordering or cutoff rule is added to
-    /// <paramref name="breaks"/>; hash and link failures are already reported by the walk itself. A
-    /// marker whose anchor is not among the walked records (deleted by a later prune, or beyond the
-    /// limit) neither starts an epoch nor is reported.
+    /// Where the anchor a prune marker names sits: its timestamp and whether it comes before the
+    /// marker in the chain's order, or null when it is not a hashed record of the chain up to
+    /// <paramref name="end"/> (deleted by a later prune, say). The oldest walked record and the
+    /// marker itself are known without a query.
     /// </summary>
-    private static bool EvaluatePruneMarkers(List<AuditLogEntity> records, List<HashChainBreak> breaks)
+    private static async Task<(DateTime Timestamp, bool Before)?> LocateAnchorAsync(
+        AuditDbContext db, Guid? tenantId, ChainKey end, Guid anchorId, AuditLogEntity marker, AuditLogEntity first,
+        CancellationToken ct)
     {
-        if (records.Count == 0)
-            return false;
+        if (anchorId == marker.Id)
+            return (marker.Timestamp, false);
+        if (anchorId == first.Id)
+            return (first.Timestamp, true);
 
-        var position = new Dictionary<Guid, int>(records.Count);
-        for (var i = 0; i < records.Count; i++)
-            position.TryAdd(records[i].Id, i);
+        var found = await UpTo(db, tenantId, end)
+            .Where(a => a.Id == anchorId)
+            .Select(a => new { a.Timestamp })
+            .FirstOrDefaultAsync(ct);
+        if (found == null)
+            return null;
+        if (found.Timestamp != marker.Timestamp)
+            return (found.Timestamp, found.Timestamp < marker.Timestamp);
+        var before = await Before(UpTo(db, tenantId, end), new ChainKey(marker.Timestamp, marker.Id))
+            .AnyAsync(a => a.Id == anchorId, ct);
+        return (found.Timestamp, before);
+    }
 
-        var honoured = false;
-        for (var i = 0; i < records.Count; i++)
+    /// <summary>
+    /// For a walk that stopped at its limit with the oldest record's link unexcused: whether a prune
+    /// marker past the stop excuses it. Such a marker was not walked, so it is believed only when it
+    /// declares the oldest record and the hash that record links to, its cutoff is not later than
+    /// that record's timestamp, its own hash recomputes, the record just before it is the one it
+    /// links to, and the record just after it (up to <paramref name="end"/>), if any, links to it.
+    /// </summary>
+    private static async Task<bool> MarkerBeyondWalkExcusesAsync(
+        AuditDbContext db, Guid? tenantId, ChainKey end, ChainKey stop, AuditLogEntity first, CancellationToken ct)
+    {
+        var candidates = await After(UpTo(db, tenantId, end), stop)
+            .Where(a => a.ActionType == ChainPrunedAction)
+            .OrderBy(a => a.Timestamp).ThenBy(a => a.Id)
+            .Select(a => new { a.Id, a.DetailsJson })
+            .ToListAsync(ct);
+
+        foreach (var candidate in candidates)
         {
-            var marker = records[i];
-            if (marker.ActionType != ChainPrunedAction)
+            if (ReadPruneDetails(candidate.DetailsJson) is not { AnchorRecordId: Guid anchorId, AnchorPreviousHash: not null } details
+                || anchorId != first.Id
+                || details.AnchorPreviousHash != first.PreviousRecordHash
+                || details.Cutoff > first.Timestamp)
                 continue;
-            var details = ReadPruneDetails(marker.DetailsJson);
-            if (details is not { AnchorRecordId: Guid anchorId, AnchorPreviousHash: not null }
-                || !position.TryGetValue(anchorId, out var anchorAt))
+
+            var id = candidate.Id;
+            var marker = await Project(UpTo(db, tenantId, end).Where(a => a.Id == id)).FirstOrDefaultAsync(ct);
+            if (marker is null || marker.HashVersion is null || marker.RecordHash != ComputeHash(marker, marker.PreviousRecordHash))
                 continue;
-            var anchor = records[anchorAt];
 
-            var hashVerifies = marker.HashVersion is not null && marker.RecordHash == ComputeHash(marker, marker.PreviousRecordHash);
-            var linkVerifies = i > 0 && marker.PreviousRecordHash == records[i - 1].RecordHash;
-            string? fault = null;
-            if (anchorAt >= i)
-                fault = "it does not come after the anchor record it names";
-            else if (details.Cutoff > anchor.Timestamp)
-                fault = $"its cutoff {details.Cutoff:O} is later than the anchor's timestamp {anchor.Timestamp:O}";
-
-            if (fault != null)
-            {
-                breaks.Add(new HashChainBreak
-                {
-                    RecordId = marker.Id,
-                    Timestamp = marker.Timestamp,
-                    Issue = $"Prune marker not honoured: {fault} (anchor {anchorId})",
-                });
+            var at = new ChainKey(marker.Timestamp, marker.Id);
+            var preceding = await Before(UpTo(db, tenantId, end), at)
+                .OrderByDescending(a => a.Timestamp).ThenByDescending(a => a.Id)
+                .Select(a => a.RecordHash)
+                .FirstOrDefaultAsync(ct);
+            if (preceding == null || preceding != marker.PreviousRecordHash)
                 continue;
-            }
 
-            if (hashVerifies && linkVerifies && anchorAt == 0 && anchor.PreviousRecordHash == details.AnchorPreviousHash)
-                honoured = true;
+            var following = await After(UpTo(db, tenantId, end), at)
+                .OrderBy(a => a.Timestamp).ThenBy(a => a.Id)
+                .Select(a => new { a.PreviousRecordHash })
+                .FirstOrDefaultAsync(ct);
+            if (following != null && following.PreviousRecordHash != marker.RecordHash)
+                continue;
+
+            return true;
         }
-        return honoured;
+        return false;
+    }
+
+    /// <summary>
+    /// The chain's hashed records up to and including <paramref name="end"/>, untracked. The
+    /// timestamp bound is stated on its own as well, so PostgreSQL can range-scan the chain index.
+    /// </summary>
+    private static IQueryable<AuditLogEntity> UpTo(AuditDbContext db, Guid? tenantId, ChainKey end)
+    {
+        var endTimestamp = end.Timestamp;
+        var endId = end.Id;
+        return db.AuditLogs.AsNoTracking()
+            .Where(a => a.TenantId == tenantId && a.RecordHash != null
+                && a.Timestamp <= endTimestamp
+                && (a.Timestamp < endTimestamp || a.Id.CompareTo(endId) <= 0));
+    }
+
+    /// <summary>The records of <paramref name="query"/> after <paramref name="key"/> in the chain's order.</summary>
+    private static IQueryable<AuditLogEntity> After(IQueryable<AuditLogEntity> query, ChainKey key)
+    {
+        var timestamp = key.Timestamp;
+        var id = key.Id;
+        return query.Where(a => a.Timestamp >= timestamp && (a.Timestamp > timestamp || a.Id.CompareTo(id) > 0));
+    }
+
+    /// <summary>The records of <paramref name="query"/> before <paramref name="key"/> in the chain's order.</summary>
+    private static IQueryable<AuditLogEntity> Before(IQueryable<AuditLogEntity> query, ChainKey key)
+    {
+        var timestamp = key.Timestamp;
+        var id = key.Id;
+        return query.Where(a => a.Timestamp <= timestamp && (a.Timestamp < timestamp || a.Id.CompareTo(id) < 0));
+    }
+
+    /// <summary>The columns verification needs: every hashed field and the hash columns; the badge columns are left out.</summary>
+    private static IQueryable<AuditLogEntity> Project(IQueryable<AuditLogEntity> query) =>
+        query.Select(a => new AuditLogEntity
+        {
+            Id = a.Id,
+            Timestamp = a.Timestamp,
+            ActorUserId = a.ActorUserId,
+            ActorUsername = a.ActorUsername,
+            ActionType = a.ActionType,
+            TargetEntityType = a.TargetEntityType,
+            TargetEntityId = a.TargetEntityId,
+            DetailsJson = a.DetailsJson,
+            SourceIp = a.SourceIp,
+            Success = a.Success,
+            ErrorMessage = a.ErrorMessage,
+            CertificateAuthorityId = a.CertificateAuthorityId,
+            TenantId = a.TenantId,
+            SpaceId = a.SpaceId,
+            RecordHash = a.RecordHash,
+            HashVersion = a.HashVersion,
+            PreviousRecordHash = a.PreviousRecordHash,
+        });
+
+    /// <summary>
+    /// The retention prunes of one chain running in this process: how many, and a generation that
+    /// moves whenever one starts or ends, so a verification can tell one ran while it was reading.
+    /// </summary>
+    private sealed class PruneActivity
+    {
+        private readonly object _gate = new();
+        private int _active;
+        private long _generation;
+        private TaskCompletionSource _idle = Idle();
+
+        private static TaskCompletionSource Idle()
+        {
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            done.SetResult();
+            return done;
+        }
+
+        /// <summary>The current generation.</summary>
+        public long Generation { get { lock (_gate) return _generation; } }
+
+        /// <summary>Counts a prune as started.</summary>
+        public void Begin()
+        {
+            lock (_gate)
+            {
+                if (_active++ == 0)
+                    _idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _generation++;
+            }
+        }
+
+        /// <summary>Counts a prune as ended, and releases the waiters when it was the last.</summary>
+        public void End()
+        {
+            TaskCompletionSource? released = null;
+            lock (_gate)
+            {
+                _generation++;
+                if (--_active == 0)
+                    released = _idle;
+            }
+            released?.TrySetResult();
+        }
+
+        /// <summary>Waits until no prune is running and returns the generation at that moment.</summary>
+        public async Task<long> WaitIdleAsync(CancellationToken ct)
+        {
+            while (true)
+            {
+                Task idle;
+                lock (_gate)
+                {
+                    if (_active == 0)
+                        return _generation;
+                    idle = _idle.Task;
+                }
+                await idle.WaitAsync(ct);
+            }
+        }
+    }
+
+    /// <summary>Ends one prune's mark on its chain, once.</summary>
+    private sealed class PruneScope(PruneActivity activity) : IDisposable
+    {
+        private int _disposed;
+
+        /// <summary>Ends the mark.</summary>
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                activity.End();
+        }
     }
 
     /// <summary>Reads a prune marker's details, or null when they are not a prune declaration.</summary>
@@ -1075,7 +1377,10 @@ public sealed class AuditChainLease : IDisposable, IAsyncDisposable
 /// <summary>Result of a hash chain verification run.</summary>
 public class HashChainVerificationResult
 {
+    /// <summary>The chain verified, or null for the instance chain.</summary>
     public Guid? ChainId { get; set; }
+
+    /// <summary>Records the run read whose hash it recomputed.</summary>
     public int RecordsVerified { get; set; }
 
     /// <summary>
@@ -1102,12 +1407,17 @@ public class HashChainVerificationResult
     /// </summary>
     public bool Sealed { get; set; }
 
-    /// <summary>Every hashed record in the tenant's chain, whether or not this run examined it.</summary>
+    /// <summary>
+    /// The hashed records of the chain up to the record that was its last when the run began:
+    /// those the run read when it read to that end, else the count taken when it began, whether
+    /// or not the run examined them. Records appended during the run are not included.
+    /// </summary>
     public int TotalRecords { get; set; }
 
     /// <summary>
-    /// True when the chain holds more records than the run examined. A truncated run with no
-    /// breaks says nothing about the records it never looked at.
+    /// True when the run stopped at the caller's limit before the record that was the chain's last
+    /// when it began. A truncated run with no breaks says nothing about the records it never
+    /// looked at.
     /// </summary>
     public bool Truncated { get; set; }
 
@@ -1116,8 +1426,21 @@ public class HashChainVerificationResult
     /// record written under the versioned canonical form. Null when nothing is verifiable yet.
     /// </summary>
     public DateTime? VerifiableSince { get; set; }
+
+    /// <summary>
+    /// The breaks found, oldest record first, up to the number the caller allowed
+    /// (<see cref="AuditHashChainService.DefaultMaxBreaksReported"/> unless it asked for another);
+    /// <see cref="BreakCount"/> counts them all.
+    /// </summary>
     public List<HashChainBreak> Breaks { get; set; } = new();
+
+    /// <summary>Every break found, including those beyond the listed <see cref="Breaks"/>.</summary>
+    public int BreakCount { get; set; }
+
+    /// <summary>The timestamp of the oldest record read.</summary>
     public DateTime? FirstRecord { get; set; }
+
+    /// <summary>The timestamp of the newest record read.</summary>
     public DateTime? LastRecord { get; set; }
 }
 

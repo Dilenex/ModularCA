@@ -155,7 +155,7 @@ public class AdminRevokedSerialController(
         if (recorded.Count > 0)
             _ = alerts.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical,
                 $"{recorded.Count} serial(s) recorded as revoked without a certificate by {currentUser.User.Username}",
-                new { CertificateAuthorityId = caId, Count = recorded.Count });
+                new { CertificateAuthorityId = caId, Count = recorded.Count }, caId);
 
         var journalRefusal = outcomes.FirstOrDefault(o => o.JournalRefused)?.Refusal;
         return Ok(new
@@ -300,7 +300,7 @@ public class AdminRevokedSerialController(
         if (recorded > 0)
             _ = alerts.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical,
                 $"All {recorded} serial(s) missing from the CRL recorded as revoked without a certificate by {currentUser.User.Username}",
-                new { CertificateAuthorityId = caId, Count = recorded, All = true });
+                new { CertificateAuthorityId = caId, Count = recorded, All = true }, caId);
 
         var journalRefusal = refused.FirstOrDefault(o => o.JournalRefused)?.Refusal;
         return Ok(new
@@ -402,7 +402,7 @@ public class AdminRevokedSerialController(
             HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: caId, spaceId: spaceId);
         _ = alerts.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical,
             $"Serial {t.SerialNumber} recorded as revoked without a certificate by {currentUser.User.Username}",
-            new { t.SerialNumber, CertificateAuthorityId = caId, Reason = t.RevocationReason });
+            new { t.SerialNumber, CertificateAuthorityId = caId, Reason = t.RevocationReason }, caId);
 
         return Ok(new
         {
@@ -465,7 +465,7 @@ public class AdminRevokedSerialController(
                 HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: caId, spaceId: spaceId);
             _ = alerts.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical,
                 $"Certificate {c.CertificateId} adopted and revoked by {currentUser.User.Username}",
-                new { c.CertificateId, Reason = c.RevocationReason });
+                new { c.CertificateId, Reason = c.RevocationReason }, caId);
         }
 
         return Ok(new

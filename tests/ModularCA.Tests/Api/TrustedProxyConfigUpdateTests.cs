@@ -53,7 +53,7 @@ public sealed class TrustedProxyConfigUpdateTests
 
     private static Task<IActionResult> PutHttp(object controller, string? cidrs)
         => (Task<IActionResult>)controller.GetType().GetMethod("UpdateHttp")!.Invoke(controller,
-            [new HttpConfig { Port = 8080, TrustedProxyCidrs = cidrs! }])!;
+            [new HttpUpdateRequest { TrustedProxyCidrs = cidrs }])!;
 
     private static Task<IActionResult> PutSecurity(object controller, bool behindProxy)
         => (Task<IActionResult>)controller.GetType().GetMethod("UpdateSecurity")!.Invoke(controller,

@@ -1561,7 +1561,7 @@ public class PostgresUpgradeHarnessTests
     /// </summary>
     [Trait("Category", "PostgreSQL")]
     [Trait(TestTier.Name, TestTier.Slow)]
-    [Collection(PostgresLane.Three)]
+    [Collection(PostgresLane.Six)]
     public sealed class RemoveBootstrapCaKeyCopies
     {
         /// <summary>The migration before <c>RemoveBootstrapCaKeyCopies</c>.</summary>

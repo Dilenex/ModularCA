@@ -107,13 +107,13 @@ public class CertHealthScoreService : ICertHealthScoreService
 
     /// <summary>
     /// Runs all scoring rules against a single certificate entity and its active vulnerabilities.
-    /// The score is 100 less the points of each factor that applies, floored at 0; a factor that
+    /// The score is 100 less the points of each factor that applies, kept between 0 and 100; a factor that
     /// is switched off (the public TLS validity one, by default) is not among them. A revoked
     /// certificate is not graded: it gets no grade and <see cref="CertHealthScore.Graded"/> false,
     /// so summaries leave it out. An expired one is graded.
     /// </summary>
     /// <param name="cert">The certificate.</param>
-    /// <param name="vulnerabilities">Its unresolved compliance findings.</param>
+    /// <param name="vulnerabilities">Its unresolved compliance findings, accepted ones included: accepting a finding leaves the weakness in place.</param>
     /// <param name="infrastructure">
     /// True for a certificate a CA issued to itself (<see cref="InfrastructureCertificates"/>).
     /// Like a CA certificate, it is not scored on its validity period or on missing subject
@@ -361,7 +361,7 @@ public class CertHealthScoreService : ICertHealthScoreService
 
         // --- Compute final score ---
         int totalDeductions = factors.Sum(f => f.Points);
-        int score = Math.Max(0, 100 - totalDeductions);
+        int score = Math.Clamp(100 - totalDeductions, 0, 100);
         bool graded = !cert.Revoked;
 
         return new CertHealthScore

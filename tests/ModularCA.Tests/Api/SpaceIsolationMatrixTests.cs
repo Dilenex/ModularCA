@@ -289,6 +289,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminKeyCeremonyController", "List", "/api/v1/admin/ceremonies"),
         Get("Admin.AdminCertificateController", "ListCertificates", "/api/v1/admin/certificates", ("page", 1), ("pageSize", 100)),
         Get("Admin.AdminCertificateController", "GetLifecycleSummary", "/api/v1/admin/certificates/lifecycle-summary"),
+        Get("Admin.AdminCertificateController", "GetInventorySummary", "/api/v1/admin/certificates/inventory-summary"),
         Get("Admin.AdminPostQuantumReadinessController", "GetReadiness", "/api/v1/admin/post-quantum/readiness"),
         Get("Admin.AdminPqcOnlyController", "Get", "/api/v1/admin/pqc-only"),
         Get("Admin.AdminWhitelistController", "GetAll", "/api/v1/admin/whitelists"),
@@ -463,6 +464,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminCertSignRequestController", "RetrievePendingRequests", "/api/v1/admin/requests", ("spaceId", s.SpaceId)),
         Get("Admin.AdminCertificateController", "ListCertificates", "/api/v1/admin/certificates", ("page", 1), ("pageSize", 100), ("spaceId", s.SpaceId)),
         Get("Admin.AdminCertificateController", "GetLifecycleSummary", "/api/v1/admin/certificates/lifecycle-summary", ("spaceId", s.SpaceId)),
+        Get("Admin.AdminCertificateController", "GetInventorySummary", "/api/v1/admin/certificates/inventory-summary", ("spaceId", s.SpaceId)),
     ];
 
     /// <summary>Naming space B in a space route or a <c>spaceId</c> filter gets a user of A nothing of B or of the instance.</summary>

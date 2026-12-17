@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { apiGet, apiPostWithMfa } from '../api/client';
@@ -28,6 +29,8 @@ export function formatDate(d: string | null) {
 }
 export const usagePercent = (used: number, max: number) => (!max || max <= 0 ? 0 : Math.min(100, Math.round((used / max) * 100)));
 export const usageBarColor = (p: number) => (p > 80 ? 'bg-crit' : p >= 60 ? 'bg-warn' : 'bg-ok');
+/** A CA's own page, where the quota table's names lead. */
+export const caPagePath = (caId: string): string => `/authorities/manage/${encodeURIComponent(caId)}`;
 export const usageTextColor = (p: number) => (p > 80 ? 'text-crit' : p >= 60 ? 'text-warn' : 'text-ok');
 // 0 = unlimited by convention across space and CA quotas.
 
@@ -80,10 +83,16 @@ export interface InstanceSummary {
     certificateAuthorities: Ca[];
 }
 
+/**
+ * The quota table's grid, packed left: a bounded name column and the numbers right after it, the
+ * spare width left empty at the end.
+ */
+const QUOTA_GRID = 'grid grid-cols-[minmax(10rem,16rem)_5rem_5rem_5rem_9.5rem_5rem_6.5rem] gap-3 max-md:min-w-[840px]';
+
 /** Column headings for CaQuotaRow, on the same grid. */
 export const CaQuotaHeader: React.FC = () => (
-    <div className="px-3 py-2 max-md:min-w-[700px] border-b border-line grid grid-cols-[1fr_70px_70px_70px_150px_70px_70px] gap-2 text-[10px] text-ink-muted font-semibold uppercase tracking-wide bg-sunken">
-        <span>CA</span><span>Max</span><span>Issued</span><span>Left</span><span>Usage</span><span>Pend</span><span>Max Pend</span>
+    <div className={`px-3 py-2 border-b border-line ${QUOTA_GRID} text-[10px] text-ink-muted font-semibold uppercase tracking-wide bg-sunken`}>
+        <span>CA</span><span>Max</span><span>Issued</span><span>Left</span><span>Usage</span><span>Pending</span><span>Max Pending</span>
     </div>
 );
 
@@ -105,9 +114,11 @@ export const CaQuotaRow: React.FC<{
     const pct = usagePercent(issued, liveMax);
 
     return (
-        <div className="px-3 py-2 max-md:min-w-[700px] grid grid-cols-[1fr_70px_70px_70px_150px_70px_70px] gap-2 items-center border-b border-line last:border-b-0 text-xs">
+        <div className={`px-3 py-2 ${QUOTA_GRID} items-center border-b border-line last:border-b-0 text-xs`}>
             <div className="min-w-0">
-                <span className="text-ink truncate block">{ca.label || ca.name}</span>
+                {readOnly
+                    ? <Link to={caPagePath(ca.id)} className="text-ink truncate block underline decoration-dotted hover:decoration-solid" title={`Open ${ca.name}`}>{ca.label || ca.name}</Link>
+                    : <span className="text-ink truncate block">{ca.label || ca.name}</span>}
                 <span className="text-[10px] text-ink-muted">{ca.type}{ca.isSshCa ? ' · SSH' : ''}{!ca.isEnabled ? ' · disabled' : ''}</span>
             </div>
 
@@ -250,8 +261,8 @@ const SpacesAndQuotas: React.FC = () => {
                     {[
                         { label: 'Spaces', value: totals.totalSpaces, cls: 'text-ink' },
                         { label: 'Total CAs', value: totals.totalCAs, cls: 'text-ink' },
-                        { label: 'CAs at Limit', value: totals.casAtLimit, cls: 'text-crit' },
-                        { label: 'CAs Near Limit (>80%)', value: totals.casNearLimit, cls: 'text-warn' },
+                        { label: 'CAs at Limit', value: totals.casAtLimit, cls: totals.casAtLimit > 0 ? 'text-crit' : 'text-ink' },
+                        { label: 'CAs Near Limit (>80%)', value: totals.casNearLimit, cls: totals.casNearLimit > 0 ? 'text-warn' : 'text-ink' },
                     ].map((t) => (
                         <div key={t.label} className="bg-raised border border-line rounded-lg p-4">
                             <div className="text-xs text-ink-muted uppercase tracking-wider">{t.label}</div>

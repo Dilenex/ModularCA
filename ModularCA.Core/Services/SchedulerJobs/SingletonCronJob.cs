@@ -109,7 +109,8 @@ public abstract class SingletonCronJob : ISchedulerJob
     /// <item><description><c>RunAll</c>: one run per owed occurrence, the oldest first, one per tick.</description></item>
     /// </list>
     /// A job with no history runs at once under <c>RunOnce</c> and <c>RunAll</c>, and under
-    /// <c>SkipMissed</c> at the first occurrence it sees within the grace.
+    /// <c>SkipMissed</c> at the first occurrence it sees within the grace. A job that waits for
+    /// another (<see cref="WaitsForAnotherJobAsync"/>) does not run this tick and writes nothing.
     /// </summary>
     public async Task TickAsync(CancellationToken cancellationToken)
     {
@@ -152,11 +153,17 @@ public abstract class SingletonCronJob : ISchedulerJob
             return;
 
         var policy = Config.Scheduler.MissedRunPolicy;
-        if (IsPolicy(policy, "SkipMissed") && !SeenInTime(schedule, due, now, SkipMissedGrace(Config)))
+        if (!OwesRunNow(schedule, state, now, Config))
         {
             Logger.LogDebug(
                 "SingletonCronJob({JobName}): occurrences missed while the job did not tick are skipped; waiting for {Next:o}",
                 Name, Utc(schedule.GetNextOccurrence(now)));
+            return;
+        }
+
+        if (await WaitsForAnotherJobAsync(now, cancellationToken))
+        {
+            Logger.LogDebug("SingletonCronJob({JobName}): due, and waiting for the job it follows", Name);
             return;
         }
 
@@ -192,6 +199,19 @@ public abstract class SingletonCronJob : ISchedulerJob
     }
 
     /// <summary>
+    /// Whether a tick at <paramref name="now"/> runs a job with <paramref name="schedule"/> and
+    /// <paramref name="state"/>, as <see cref="TickAsync"/> decides before any wait: an occurrence
+    /// is due (or the job has no history), and <c>SkipMissed</c> does not skip it.
+    /// </summary>
+    internal static bool OwesRunNow(CrontabSchedule schedule, SchedulerJobStateEntity? state, DateTime now, SystemConfig config)
+    {
+        var due = DueOccurrence(schedule, state);
+        if (due > now)
+            return false;
+        return !IsPolicy(config.Scheduler.MissedRunPolicy, "SkipMissed") || SeenInTime(schedule, due, now, SkipMissedGrace(config));
+    }
+
+    /// <summary>
     /// The time the next tick will run the job, for display: the owed occurrence (in the past
     /// while the job waits for a poll), or the next occurrence after <paramref name="now"/> when
     /// it has no history or <c>SkipMissed</c> skips what it owes.
@@ -204,6 +224,38 @@ public abstract class SingletonCronJob : ISchedulerJob
             return owed;
         return Utc(schedule.GetNextOccurrence(now));
     }
+
+    /// <summary>
+    /// How long after an occurrence fell due a job may still show no new start before it counts as
+    /// overdue: <see cref="SkipMissedGrace"/> (the poll, a lease handover and a job ahead in the
+    /// same cycle) plus <paramref name="timeoutSeconds"/>, the job's own timeout: a run records
+    /// when it started only once it ends, and it ends by then.
+    /// </summary>
+    public static TimeSpan OverdueGrace(SystemConfig config, int timeoutSeconds)
+        => SkipMissedGrace(config) + TimeSpan.FromSeconds(Math.Max(0, timeoutSeconds));
+
+    /// <summary>
+    /// The occurrence an enabled job has missed, judged from the schedule and its last real start:
+    /// the first occurrence of <paramref name="schedule"/> after <c>LastRunUtc</c>, when that fell
+    /// due more than <paramref name="grace"/> before <paramref name="now"/>. Null when it is not
+    /// overdue, and for a job that has never started, which nothing has fallen due to yet. Whether
+    /// the job is off or held by the instance mode is the caller's to decide.
+    /// </summary>
+    public static DateTime? OverdueSince(CrontabSchedule schedule, SchedulerJobStateEntity? state, DateTime now, TimeSpan grace)
+    {
+        if (state?.LastRunUtc is not { } last)
+            return null;
+        var expected = Utc(schedule.GetNextOccurrence(last));
+        return expected + grace < now ? expected : null;
+    }
+
+    /// <summary>
+    /// Whether this job waits, this tick, for another to run first. Called when an occurrence is
+    /// due and before the job runs; a job that waits writes no state and is asked again on the next
+    /// poll. No job waits unless it says so.
+    /// </summary>
+    protected virtual Task<bool> WaitsForAnotherJobAsync(DateTime now, CancellationToken cancellationToken)
+        => Task.FromResult(false);
 
     /// <summary>
     /// Whether an occurrence the job owes fell due within <paramref name="grace"/> before

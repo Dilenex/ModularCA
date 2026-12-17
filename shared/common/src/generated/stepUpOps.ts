@@ -56,6 +56,7 @@ export const StepUpOps = {
     ChangeBackupEncryptionMode: 'change-backup-encryption-mode',
     DownloadBackup: 'download-backup',
     UploadBackup: 'upload-backup',
+    DeleteBackupUpload: 'delete-backup-upload',
     CreateCa: 'create-ca',
     UpdateCa: 'update-ca',
     RevokeCa: 'revoke-ca',

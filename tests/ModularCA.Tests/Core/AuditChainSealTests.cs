@@ -148,7 +148,7 @@ public class AuditChainSealTests
         var controller = Activator.CreateInstance(
             ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminAuditController"),
             mainDb, null, null, db, chain)!;
-        var verify = (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("VerifyAllChains")!.Invoke(controller, [10000])!;
+        var verify = (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("VerifyAllChains")!.Invoke(controller, [null, CancellationToken.None])!;
         var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await verify);
         using var report = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(ok.Value));
         var chains = report.RootElement.EnumerateArray().ToList();
@@ -345,7 +345,7 @@ public class AuditChainSealTests
             ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminAuditController"),
             mainDb, null, null, db, chain)!;
         Task<Microsoft.AspNetCore.Mvc.IActionResult> Verify(Guid? chainId) =>
-            (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("VerifyHashChain")!.Invoke(controller, [chainId, 10000])!;
+            (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod("VerifyHashChain")!.Invoke(controller, [chainId, null, CancellationToken.None])!;
 
         Assert.IsType<Microsoft.AspNetCore.Mvc.NotFoundObjectResult>(await Verify(Guid.NewGuid()));
         Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await Verify(null));

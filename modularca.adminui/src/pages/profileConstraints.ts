@@ -2,13 +2,18 @@ import type { NamedUsage, ProfilePairConstraints, ServerKeyOption } from '@share
 import { periodRangeText } from '@shared/periodText';
 import { DEFAULT_EKU_ALIASES } from './profiles/profileFormCore';
 import { DEFAULT_EKU_LABELS, KEY_USAGE_LABELS } from './profiles/usageLabels';
+import { patternInWords } from './requestFieldRules';
+import { isMlKem } from '@shared/mlKem';
+import { isCompositeMlDsa } from '@shared/compositeMlDsa';
 
 /** One fact a profile imposes, as a label and its value. */
 export interface ConstraintLine {
     label: string;
     value: string;
-    /** `warn` for a line the reader must act on. */
-    tone?: 'warn';
+    /** `warn` for a line the reader must act on; `muted` for one that only explains. */
+    tone?: 'warn' | 'muted';
+    /** Shown on hover: the pattern behind a rule given in words. */
+    title?: string;
 }
 
 /** The facts one profile contributes, under the name of what they are about. */
@@ -71,13 +76,13 @@ export function namesGroup(profile: RequestProfileRules): ConstraintGroup {
     const forbidden = fields((r) => is(r.requirement, 'forbidden') && !r.fixedValue);
     const fixed = rules.filter((r) => r.fixedValue).map((r) => `${r.field} = ${r.fixedValue}`).join(', ');
     const defaults = rules.filter((r) => r.defaultValue && !r.fixedValue).map((r) => `${r.field} = ${r.defaultValue}`).join(', ');
-    const patterns = rules.filter((r) => r.regex).map((r) => `${r.field}: ${r.regex}`);
+    const patterns = rules.filter((r) => r.regex && !r.fixedValue).map((r) => ({ value: `${r.field}: ${patternInWords(r.regex!)}`, title: r.regex! }));
 
     if (required) lines.push({ label: 'Required', value: required });
     if (forbidden) lines.push({ label: 'Not allowed', value: forbidden });
     if (fixed) lines.push({ label: 'Set by the profile', value: fixed });
     if (defaults) lines.push({ label: 'Filled in if left out', value: defaults });
-    for (const pattern of patterns) lines.push({ label: 'Must match', value: pattern });
+    for (const pattern of patterns) lines.push({ label: 'Must be', ...pattern });
     if (lines.length === 0) lines.push({ label: 'Subject', value: 'No rule' });
 
     const san = profile.sanRules;
@@ -90,7 +95,7 @@ export function namesGroup(profile: RequestProfileRules): ConstraintGroup {
         });
         lines.push({ label: 'SANs', value: `${types.join(', ')}${san.required ? '; at least one' : ''}` });
         for (const [type, rule] of Object.entries(san.rules ?? {})) {
-            if (rule.regex) lines.push({ label: 'Must match', value: `${type}: ${rule.regex}` });
+            if (rule.regex) lines.push({ label: 'Must be', value: `${type}: ${patternInWords(rule.regex)}`, title: rule.regex });
         }
     }
 
@@ -113,9 +118,64 @@ export function issuerGroup(signingProfileName: string, constraints: ProfilePair
     return { title: 'Issuing CA', from: signingProfileName, lines };
 }
 
-/** What the certificate profile gives the certificate and how long it may live. */
-export function certificateGroup(certProfileName: string, constraints: ProfilePairConstraints): ConstraintGroup {
-    return { title: 'Certificate', from: certProfileName, lines: usageLines(constraints.keyUsages, constraints.extendedKeyUsages, constraints.validityPeriodMin, constraints.validityPeriodMax).concat(
+/** The key usages only a key that can encipher may carry, by their names with the separators taken out. */
+const ENCIPHERMENT = ['keyencipherment', 'dataencipherment'];
+/** Every key usage RFC 5280 defines but keyEncipherment: what an ML-KEM key cannot do. */
+const NOT_KEY_ESTABLISHMENT = ['digitalsignature', 'nonrepudiation', 'contentcommitment', 'dataencipherment', 'keyagreement', 'keycertsign', 'crlsign', 'encipheronly', 'decipheronly'];
+
+const usageKey = (usage: string): string => usage.replace(/[^a-z0-9]/gi, '').toLowerCase();
+
+/**
+ * The key usages a key of `algorithm` cannot perform, by their names with the separators taken
+ * out, as the server leaves them out of an end-entity certificate
+ * (`SubjectKeyUsageRules.UnusableMaskForAlgorithm`): none for RSA, the encipherment usages for
+ * ECDSA, those and keyAgreement for a signature-only key (Ed25519, Ed448, ML-DSA, SLH-DSA,
+ * Composite ML-DSA), and every usage but keyEncipherment for ML-KEM. Null for an algorithm the
+ * server does not judge.
+ *
+ * @param algorithm The key algorithm as the key options or a parsed CSR name it.
+ */
+export function unusableKeyUsages(algorithm: string | null | undefined): string[] | null {
+    const name = (algorithm ?? '').trim().toUpperCase();
+    if (!name) return null;
+    if (isMlKem(name)) return NOT_KEY_ESTABLISHMENT;
+    if (isCompositeMlDsa(name)) return [...ENCIPHERMENT, 'keyagreement'];
+    if (name === 'RSA') return [];
+    if (name === 'ECDSA' || name === 'EC') return ENCIPHERMENT;
+    if (['ED25519', 'ED448', 'ML-DSA', 'SLH-DSA', 'DILITHIUM'].includes(name) || name.startsWith('ML-DSA-') || name.startsWith('SLH-DSA-'))
+        return [...ENCIPHERMENT, 'keyagreement'];
+    return null;
+}
+
+/**
+ * The profile's key usages a certificate for a key of `algorithm` carries, and those it leaves
+ * out. With no algorithm, or one the server does not judge, every usage is kept.
+ *
+ * @param keyUsages The certificate profile's key usages, as the server names them.
+ * @param algorithm The chosen key's algorithm, or null before a key is chosen.
+ */
+export function keyUsagesForKey(keyUsages: readonly string[], algorithm: string | null | undefined): { kept: string[]; leftOut: string[] } {
+    const unusable = unusableKeyUsages(algorithm);
+    if (!unusable) return { kept: [...keyUsages], leftOut: [] };
+    return {
+        kept: keyUsages.filter((u) => !unusable.includes(usageKey(u))),
+        leftOut: keyUsages.filter((u) => unusable.includes(usageKey(u))),
+    };
+}
+
+/**
+ * What the certificate profile gives the certificate and how long it may live. With the chosen
+ * key's algorithm the key usage line holds only the usages that key can perform, as issuance
+ * writes them, and a line names those left out.
+ */
+export function certificateGroup(certProfileName: string, constraints: ProfilePairConstraints, keyAlgorithm?: string | null): ConstraintGroup {
+    const { kept, leftOut } = keyUsagesForKey(constraints.keyUsages, keyAlgorithm);
+    const lines = usageLines(kept, constraints.extendedKeyUsages, constraints.validityPeriodMin, constraints.validityPeriodMax);
+    if (leftOut.length > 0) {
+        if (kept.length === 0) lines[0] = { label: 'Key usage', value: 'None this key can perform, so the request would be refused', tone: 'warn' };
+        lines.splice(1, 0, { label: 'Left out for this key', value: leftOut.map(keyUsageWords).join(', '), tone: 'muted' });
+    }
+    return { title: 'Certificate', from: certProfileName, lines: lines.concat(
         { label: 'Wildcard names', value: constraints.allowWildcard ? 'Allowed' : 'Not allowed' }) };
 }
 

@@ -26,7 +26,7 @@ export const adminCertificates: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Paginated result with total, totalPages, page, pageSize, and items array of certificate info models. Each item carries replaced and, when the caller may view the successor, replacedBySerial; retiredAt, retiredBy, retiredReason, expiryWarningDismissedAt and expiryWarningDismissedBy; and expiryWarningAt and expiryAlertAt, when its expiry warning and alert start (set from its certificate profile at issuance; both equal notAfter when the profile never warns).',
+        responseDescription: 'Paginated result with total, totalPages, page, pageSize, and items array of certificate info models. Each item carries replaced and, when the caller may view the successor, replacedBySerial; retiredAt, retiredBy, retiredReason, expiryWarningDismissedAt and expiryWarningDismissedBy; and expiryWarningAt and expiryAlertAt, when its expiry warning and alert start (set from its certificate profile at issuance; both equal notAfter when the profile never warns). From 0.4.7 each item also carries certProfileName: the certificate profile it was issued under, as its row names it or else as the request it was issued from names it; null for an adopted certificate, or when the profile no longer exists. With no status the list holds every status; the console\'s Leaf Certificates page asks for status=active itself when its address names no filter.',
     },
     {
         method: 'GET',
@@ -243,15 +243,33 @@ export const adminCertificates: ApiEndpoint[] = [
         category: 'Admin Certificates',
         queryParams: [
             { name: 'caId', type: 'Guid', required: false, description: 'Only certificates issued by this CA (same semantics as the certificate list)' },
-            { name: 'from', type: 'DateTime', required: false, description: 'Minimum NotAfter to include' },
-            { name: 'to', type: 'DateTime', required: false, description: 'Maximum NotAfter to include' },
+            { name: 'from', type: 'DateTime', required: false, description: 'Minimum NotAfter to include. An ISO 8601 time with Z or an offset is that instant; a date alone is midnight UTC' },
+            { name: 'to', type: 'DateTime', required: false, description: 'Maximum NotAfter to include (inclusive). The console sends the last millisecond of the local day it means' },
             { name: 'granularity', type: 'string', required: false, description: '"month" (default) or "day"' },
             { name: 'spaceId', type: 'Guid', required: false, description: 'Only certificates issued by CAs of this space. The pre-0.4.0 tenantId is refused (400).' },
+            { name: 'timeZone', type: 'string', required: false, description: 'An IANA time zone name, such as America/Denver: each certificate is counted on the day and month its NotAfter falls on there, across daylight saving changes. Absent, the buckets are UTC. An unknown name is refused (400)' },
         ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'granularity, sparse buckets by NotAfter (period, year, month, day, active, expiringSoon, expired, revoked, total) and their totals. expiringSoon counts valid certificates in their expiry warning (past their expiryWarningAt; before 0.4.3, those expiring within 30 days), active the other valid ones.',
+        responseDescription: 'granularity, timeZone (the zone the buckets follow: the one asked for, or UTC), sparse buckets by NotAfter (period, year, month, day, active, expiringSoon, expired, revoked, total) and their totals. expiringSoon counts valid certificates in their expiry warning (past their expiryWarningAt; before 0.4.3, those expiring within 30 days), active the other valid ones.',
+    },
+    {
+        method: 'GET',
+        path: '/api/v1/admin/certificates/inventory-summary',
+        summary: 'The counts behind Certificate Inventory, over every certificate the caller may view, counted on the server.',
+        auth: 'Authorize (CaAuditor)',
+        category: 'Admin Certificates',
+        queryParams: [
+            { name: 'caId', type: 'Guid', required: false, description: 'Only certificates issued by this CA (same semantics as the certificate list)' },
+            { name: 'spaceId', type: 'Guid', required: false, description: 'Only certificates issued by CAs of this space. The pre-0.4.0 tenantId is refused (400).' },
+            { name: 'timeZone', type: 'string', required: false, description: 'An IANA time zone name, such as America/Denver, whose local days and months the expiring bands and the timeline follow. Absent, they are UTC. An unknown name is refused (400)' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'generatedAt, timeZone (the zone counted in: the one asked for, or UTC); total, active, expired (not revoked) and revoked; expiring0To30Days, expiring31To60Days and expiring61To90Days, active certificates by whole local days from today (0 to 30 ends with the last moment of the 30th day); keys, active certificates by keyAlgorithm and keySize as the certificate list names them, with count; expiryTimeline, 12 entries from the current local month (period, year, month, count), active certificates only, so the current month leaves out those already expired; byCa (caId, caLabel, caName, total, active, inExpiryWarning, revoked), with a caId of null for certificates whose issuer resolves to no CA; recentlyIssued and recentlyRevoked, 10 each (certificateId, serialNumber, subjectDN, issuer, notBefore, notAfter, revocationReason, revocationDate).',
+        notes: 'New in 0.4.7. Scoped exactly like the certificate list, so each count equals the list filtered the same way: total with any status, active, expired and revoked with that status, the bands with status=active and the same local days, and a CA\'s inExpiryWarning with status=expiring and its caId. Counted with grouped queries; the key counts read each certificate once and remember its key.',
     },
     {
         method: 'GET',

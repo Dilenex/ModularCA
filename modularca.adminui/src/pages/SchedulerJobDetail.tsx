@@ -20,10 +20,10 @@ import {
 import { inputClass as inputCls, labelClass as labelCls, FieldHint } from '@shared/components/forms';
 import { actionButton } from '@shared/components/actionButtons';
 import { useVisibleInterval } from '../hooks/useVisibleInterval';
-import { readCron } from './cronReading';
-import { CONTINUOUS_JOBS, schedulerJobInfo } from './schedulerJobCatalog';
-import { CronText, JobDescription, JobResultBadge, NO_RUN, RunTime } from './schedulerUi';
-import { SCHEDULES_REFRESH_MS } from './schedulesModel';
+import { readCron, scheduleText } from './cronReading';
+import { CONTINUOUS_JOBS, followsNote, schedulerJobInfo } from './schedulerJobCatalog';
+import { CronText, JobDescription, JobResultBadge, NO_RUN, OverdueBadge, RunTime } from './schedulerUi';
+import { SCHEDULES_REFRESH_MS, parseUtc } from './schedulesModel';
 
 const CRON_5_FIELD = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s*$/;
 
@@ -45,6 +45,7 @@ const SchedulerJobDetail: React.FC = () => {
     const { requireStepUp } = useStepUp();
 
     const [job, setJob] = useState<SchedulerJob | null>(null);
+    const [allJobs, setAllJobs] = useState<SchedulerJob[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [now, setNow] = useState<number>(Date.now());
@@ -68,6 +69,7 @@ const SchedulerJobDetail: React.FC = () => {
             if (seq !== latest.current) return;
             const j = jobs.find((x) => x.name === name) || null;
             setJob(j);
+            setAllJobs(jobs);
             if (j) {
                 const seeded = { cron: j.cronExpression || '', timeout: String(j.timeoutSeconds ?? '') };
                 setCron(seeded.cron);
@@ -161,13 +163,15 @@ const SchedulerJobDetail: React.FC = () => {
     );
 
     const toggleable = !CONTINUOUS_JOBS.has(job.name);
-    const editReading = readCron(cron);
+    const editUtc = readCron(cron);
+    const editLocal = scheduleText(cron)?.text;
+    const editReading = editUtc && editLocal && editLocal !== editUtc ? `${editLocal} (${editUtc})` : editUtc;
 
     return (
         <DetailPage
             breadcrumbs={[{ label: 'Schedules', to: '/schedules' }, { label: friendly }]}
             title={<>{friendly}{friendly !== job.name && <span className="ml-2 text-xs font-normal data-mono text-ink-muted">{job.name}</span>}</>}
-            status={<StatusBadge status={job.enabled ? 'enabled' : 'disabled'} />}
+            status={<span className="inline-flex items-center gap-1"><StatusBadge status={job.enabled ? 'enabled' : 'disabled'} /><OverdueBadge overdueSinceUtc={job.overdueSinceUtc} /></span>}
             subtitle={info.description ? <JobDescription name={job.name} /> : undefined}
             backTo="/schedules"
             editable
@@ -196,7 +200,8 @@ const SchedulerJobDetail: React.FC = () => {
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                             <DetailField label="Internal Name" value={job.name} mono />
                             <DetailField label="Status" value={job.enabled ? 'Enabled' : 'Disabled'} />
-                            <DetailField label="Schedule" value={<CronText expression={job.cronExpression} />} />
+                            <DetailField label="Schedule" value={<CronText expression={job.cronExpression} at={job.nextRunUtc} suffix={followsNote(job.name, allJobs)} />} />
+                            <DetailField label="Cron Expression" value={job.cronExpression || '-'} mono />
                             <DetailField label="Timeout" value={`${job.timeoutSeconds}s`} />
                             <DetailField label="Last Run" value={job.lastRunUtc ? <RunTime iso={job.lastRunUtc} now={now} withYear /> : 'Never'} />
                             <DetailField label="Last Result" value={<span className="inline-flex"><JobResultBadge result={job.lastResult} /></span>} />
@@ -214,7 +219,7 @@ const SchedulerJobDetail: React.FC = () => {
                         )}
                         <FieldHint className="mt-3">
                             The cron expression and timeout are changed here: switch to <strong>Edit</strong> above.
-                            The cron expression is evaluated in UTC; run times show in your time zone, with UTC on hover.
+                            The cron expression is evaluated in UTC; the schedule and run times show in your time zone, with UTC on hover.
                             A change is saved to config.yaml and takes effect on the scheduler&apos;s next poll.
                         </FieldHint>
                     </DetailSection>
@@ -260,7 +265,7 @@ const SchedulerJobDetail: React.FC = () => {
                     title={`Disable ${friendly}?`}
                     message={<>
                         {friendly} (<span className="font-mono">{job.name}</span>) will stop running on its schedule
-                        (<span className="font-mono">{job.cronExpression}</span>) until someone enables it again.
+                        ({scheduleText(job.cronExpression, { at: parseUtc(job.nextRunUtc) })?.text ?? job.cronExpression}) until someone enables it again.
                         Nothing else will notice; whatever this job does simply stops happening.
                         {info.disableNote && <> {info.disableNote}</>}
                     </>}

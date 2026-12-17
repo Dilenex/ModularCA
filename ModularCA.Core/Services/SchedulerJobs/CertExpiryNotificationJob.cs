@@ -11,7 +11,7 @@ using ModularCA.Shared.Utils;
 namespace ModularCA.Core.Services.SchedulerJobs;
 
 /// <summary>
-/// Scheduled job that tells administrators, by e-mail and security alert, about non-revoked,
+/// Scheduled job that tells administrators, by e-mail or webhook and by security alert, about non-revoked,
 /// non-CA certificates in their expiry warning: once when the soft warning starts, once at each
 /// reminder (<c>CertExpiryNotification.WarningDaysBeforeExpiry</c>) that falls inside the
 /// warning, and once when the alert starts. Retired certificates, those whose expiry warning
@@ -37,6 +37,10 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// <para>
 /// The same run reminds administrators of SSH CA keys due for review. An SSH CA key has no
 /// expiry; its review date is advisory, and the reminder is all this job does about it.
+/// </para>
+/// <para>
+/// It also tells each account whose local password nears its expiry, at each of
+/// <see cref="PasswordExpiryLeadDays"/> (<see cref="ProcessPasswordExpiryAsync"/>).
 /// </para>
 /// </summary>
 public class CertExpiryNotificationJob : SingletonCronJob
@@ -91,8 +95,13 @@ public class CertExpiryNotificationJob : SingletonCronJob
     public Task RunAsync(CancellationToken cancellationToken) => ExecuteAsync(cancellationToken);
 
     /// <summary>
-    /// Executes the certificate expiry notification check (<see cref="ProcessCertificatesAsync"/>),
-    /// then sends the SSH CA key review reminders (<see cref="ProcessSshCaKeyReviewsAsync"/>).
+    /// Raises the CA certificate alerts (<see cref="AlertOnCaCertificatesAsync"/>), then runs the
+    /// certificate expiry notification check (<see cref="ProcessCertificatesAsync"/>), the SSH
+    /// CA key review reminders (<see cref="ProcessSshCaKeyReviewsAsync"/>) and the password expiry
+    /// notices (<see cref="ProcessPasswordExpiryAsync"/>), each only when a channel takes its event
+    /// (<see cref="INotificationService.TakesEventAsync"/>): e-mail, or a webhook endpoint
+    /// subscribed to it. Each records its notices as sent, so a notice that would reach nobody is
+    /// not scanned for, and is sent once a channel is set up.
     /// </summary>
     protected override async Task ExecuteAsync(CancellationToken cancellationToken)
     {
@@ -105,20 +114,131 @@ public class CertExpiryNotificationJob : SingletonCronJob
         // CA certificates go to the security alert channels, which do not need e-mail.
         await AlertOnCaCertificatesAsync(cancellationToken);
 
-        if (!_config.Email.Enabled)
+        var certificates = await _notifications.TakesEventAsync(CertExpiringEvent, cancellationToken);
+        var sshKeys = await _notifications.TakesEventAsync(SshCaKeyReviewDueEvent, cancellationToken);
+        var passwords = await _notifications.TakesEventAsync(NotificationEvents.PasswordExpiring, cancellationToken);
+        if (!certificates && !sshKeys && !passwords)
             return;
 
         // Expiry scans may pull large cert sets — bump the command
         // timeout to 5 minutes for this run so the scheduler job never throws on 30s.
-        _db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
+        if (_db.Database.IsRelational())
+            _db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
 
-        await ProcessCertificatesAsync(cancellationToken);
+        if (certificates)
+            await ProcessCertificatesAsync(cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
-        await ProcessSshCaKeyReviewsAsync(cancellationToken);
+        if (sshKeys)
+            await ProcessSshCaKeyReviewsAsync(cancellationToken);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (passwords)
+            await ProcessPasswordExpiryAsync(cancellationToken);
     }
 
-    /// <summary>The event type of the SSH CA key review reminder, in the notification log and to webhooks.</summary>
+    /// <summary>
+    /// The days before a local password expires on which its account is told: one notice at each
+    /// that falls inside the password's lifetime (fewer days than the policy's <c>MaxAgeDays</c>).
+    /// </summary>
+    public static readonly IReadOnlyList<int> PasswordExpiryLeadDays = [14, 7, 1];
+
+    /// <summary>The notification log event of the password expiry notice <paramref name="days"/> days before expiry.</summary>
+    public static string PasswordExpiryStageEvent(int days) => $"PasswordExpiring_{days}d";
+
+    /// <summary>
+    /// Tells each account whose local password expires within the longest of
+    /// <see cref="PasswordExpiryLeadDays"/> that it does (<see cref="INotificationService.NotifyPasswordExpiringAsync"/>):
+    /// one notice per stage reached, for the latest, every stage reached logged with it, so none is
+    /// sent twice. A stage's log row is keyed by the account and its expiry date, so a new password
+    /// (a new expiry date) starts the stages again. Nothing is sent while the password policy sets
+    /// no maximum age, and nothing to an account that does not sign in with a local password: a
+    /// service identity, an inactive account, one marked never to expire, one with no local
+    /// password, a Directory account, or an account that follows the instance while LDAP sign-in
+    /// is on. A password already expired gets no notice; signing in asks for a new one.
+    /// </summary>
+    /// <returns>How many notices were sent.</returns>
+    internal async Task<int> ProcessPasswordExpiryAsync(CancellationToken cancellationToken)
+    {
+        var policy = await _db.PasswordPolicies.AsNoTracking().FirstOrDefaultAsync(cancellationToken);
+        if (policy == null || policy.MaxAgeDays <= 0)
+            return 0;
+        var lead = PasswordExpiryLeadDays.Where(d => d < policy.MaxAgeDays).OrderByDescending(d => d).ToList();
+        if (lead.Count == 0)
+            return 0;
+
+        var now = TimeProvider.GetUtcNow().UtcDateTime;
+        var horizon = now.AddDays(lead[0]);
+        var ldapSignIn = _config.LdapAuth.Enabled;
+        var due = await _db.Users.AsNoTracking()
+            .Where(u => u.IsActive && !u.IsServiceIdentity && !u.PasswordNeverExpires && u.PasswordHash != ""
+                && u.PasswordExpirationDate != null && u.PasswordExpirationDate > now && u.PasswordExpirationDate <= horizon
+                && (u.PasswordSource == PasswordSource.Local || (u.PasswordSource == PasswordSource.Inherit && !ldapSignIn)))
+            .OrderBy(u => u.PasswordExpirationDate)
+            .Select(u => new { u.Id, u.Username, u.Email, Expires = u.PasswordExpirationDate!.Value })
+            .ToListAsync(cancellationToken);
+        if (due.Count == 0)
+            return 0;
+
+        var targets = due.Select(u => u.Id.ToString()).ToList();
+        var logged = (await _db.NotificationLogs.AsNoTracking()
+                .Where(n => targets.Contains(n.TargetEntityId) && n.EventType.StartsWith("PasswordExpiring_"))
+                .Select(n => new { n.EventType, n.TargetEntityId, n.NotificationDate })
+                .ToListAsync(cancellationToken))
+            .Select(n => (n.EventType, n.TargetEntityId, n.NotificationDate))
+            .ToHashSet();
+
+        var sent = 0;
+        foreach (var user in due)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var target = user.Id.ToString();
+            var key = DateTime.SpecifyKind(user.Expires.Date, DateTimeKind.Utc);
+            var reached = lead.Where(d => user.Expires.AddDays(-d) <= now).ToList();
+            if (reached.Count == 0 || logged.Contains((PasswordExpiryStageEvent(reached[^1]), target, key)))
+                continue;
+
+            var rows = reached
+                .Select(PasswordExpiryStageEvent)
+                .Where(e => !logged.Contains((e, target, key)))
+                .Select(e => new NotificationLogEntity { EventType = e, TargetEntityId = target, NotificationDate = key, CreatedAtUtc = now })
+                .ToList();
+            _db.NotificationLogs.AddRange(rows);
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (PostgresErrorUtil.IsUniqueViolation(ex))
+            {
+                foreach (var row in rows)
+                    _db.Entry(row).State = EntityState.Detached;
+                continue;
+            }
+
+            try
+            {
+                await _notifications.NotifyPasswordExpiringAsync(user.Username, user.Email, user.Expires, now);
+                sent++;
+            }
+            catch (Exception ex)
+            {
+                // Logged as sent, so not retried: a mail server that keeps failing must not turn into a flood.
+                _logger.LogWarning(ex, "Failed to send the password expiry notice for user {UserId}", user.Id);
+            }
+        }
+
+        if (sent > 0)
+            _logger.LogInformation("Sent {Count} password expiry notice(s)", sent);
+        return sent;
+    }
+
+    /// <summary>
+    /// The event type a certificate expiry notice is sent under, to e-mail preferences and webhooks
+    /// (<see cref="INotificationService.NotifyCertExpiryStageAsync"/>).
+    /// </summary>
+    public const string CertExpiringEvent = "CertExpiring";
+
     /// <summary>The security alert raised for a CA certificate in its expiry warning or alert.</summary>
     public const string CaCertificateExpiringAlert = "CaCertificateExpiring";
 
@@ -129,7 +249,7 @@ public class CertExpiryNotificationJob : SingletonCronJob
     /// Raises a security alert for every enabled X.509 CA whose current certificate is in its
     /// expiry warning (a warning), in its expiry alert or expired (critical): the instants are
     /// the ones stored on the certificate, which the console's notices use too. One alert for
-    /// each such CA on each run of the job; the alert service's cooldown and severity floor
+    /// each such CA on each run of the job; the alert service's cooldown (each CA's own) and severity floor
     /// apply. This is what tells a monitoring system now that the health answer no longer turns
     /// not ready for an expiring CA certificate. Returns how many alerts were raised.
     /// </summary>
@@ -150,11 +270,13 @@ public class CertExpiryNotificationJob : SingletonCronJob
                 expired
                     ? $"The certificate of CA '{ca.Name}' expired on {ca.NotAfter:yyyy-MM-dd}. It issues nothing until its certificate is renewed."
                     : $"The certificate of CA '{ca.Name}' expires on {ca.NotAfter:yyyy-MM-dd}. Renew it from the CA's page.",
-                new { CaId = ca.Id, ca.Label, ca.SerialNumber, ca.NotAfter });
+                new { CaId = ca.Id, ca.Label, ca.SerialNumber, ca.NotAfter },
+                ca.Id);
         }
         return cas.Count;
     }
 
+    /// <summary>The event type of the SSH CA key review reminder, in the notification log and to webhooks.</summary>
     public const string SshCaKeyReviewDueEvent = "SshCaKeyReviewDue";
 
     /// <summary>
@@ -350,7 +472,8 @@ public class CertExpiryNotificationJob : SingletonCronJob
                         ExpiryDate = cert.NotAfter,
                         DaysRemaining = daysRemaining,
                         step.Stage,
-                    });
+                    },
+                    cert.IssuerCertificateId);
                 sent++;
             }
             catch (Exception ex)

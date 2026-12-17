@@ -5,6 +5,7 @@ import {
     TEXT, algorithmLabel, caLongLivedClassical, caTags, familyLabel, formatCount, formatDay, instanceKeyAlgorithm, instanceKeyRows, isoDay,
     longLivedClassical, policyRuleLabels, policySentence, protocolState, readinessQuery, referenceHeader, referenceSentence, sealedSecretsSentence,
     storedKeyRows, summaryFigures, tlsSessionSummary, tlsSessionsSentence, wholeDate, type ReadinessReport, type TlsSession,
+    keySignerRows, nextSteps, sectionLines, PQ_ANCHORS, type KeySignerCounts,
     pqcOnlyBeforeModeText, pqcOnlyBreachNotices, pqcOnlyBreachRows, pqcOnlyBreachScanSentence, pqcOnlyC14, pqcOnlyConsoleCertificateText,
     pqcOnlyScopeName, pqcOnlyScopeState, pqcOnlyStoppedReason, pqcOnlyStoppedRows, type PqcOnlyGroup, type PqcOnlyScope,
 } from '@adminui/pages/postQuantumReadinessModel';
@@ -19,7 +20,7 @@ const counts = (total = 0, within1Year = 0, oneToThreeYears = 0, beyond3Years = 
 /** A whole-instance report, as the API writes one. */
 function report(over: Partial<ReadinessReport['summary']> = {}): ReadinessReport {
     return {
-        schemaVersion: 2,
+        schemaVersion: 3,
         generatedAt: '2026-12-03T12:00:00Z',
         scope: { visibility: 'instance', caId: null, spaceId: null },
         summary: {
@@ -29,7 +30,7 @@ function report(over: Partial<ReadinessReport['summary']> = {}): ReadinessReport
         cas: { basis: '', total: 6, classical: 3, postQuantum: 1, composite: 1, unknown: 1, items: [] },
         certificates: {
             basis: '', oneYearFrom: '2027-12-03T12:00:00Z', threeYearsFrom: '2029-12-03T12:00:00Z', referenceDate: '2027-06-01T00:00:00Z',
-            referenceSource: 'sunsetRule', all: counts(), classical: counts(), postQuantum: counts(), unknown: counts(), bySubjectKey: [], bySigningAlgorithm: [],
+            referenceSource: 'sunsetRule', all: counts(), classical: counts(), postQuantum: counts(), unknown: counts(), bySubjectKey: [], bySigningAlgorithm: [], byKeyAndSigner: [],
         },
         storedKeys: { basis: '', awaitingRewrap: 2, onCertificates: 1, onRequests: 1, rsaWrapped: 1, wrapNotKnown: 1 },
         instanceKeys: { basis: '', items: [], sealedSecrets: { basis: '', onRecord: 2, underSignerKeyAlone: null } },
@@ -40,7 +41,7 @@ function report(over: Partial<ReadinessReport['summary']> = {}): ReadinessReport
 }
 
 describe('the figures at the top of the readiness page', () => {
-    it('are the four of the roadmap, with a composite counted as post-quantum and named beside it', () => {
+    it('are four, with a composite counted as post-quantum and named beside it', () => {
         const figures = summaryFigures(report());
         expect(figures.map((f) => f.key)).toEqual(['cas', 'certificates', 'longLived', 'storedKeys']);
         expect(figures[0]).toMatchObject({ label: 'CAs', value: '3 classical · 2 post-quantum', sub: 'post-quantum includes composite: 1; not read: 1', tone: 'neutral' });
@@ -188,7 +189,7 @@ describe('the rows of the readiness tables', () => {
     it('lay the stored keys out as rows, with only the RSA-wrapped count able to be amber', () => {
         const rows = storedKeyRows({ basis: '', awaitingRewrap: 5, onCertificates: 3, onRequests: 2, rsaWrapped: 4, wrapNotKnown: 1 });
         expect(rows.map((r) => [r.label, r.count, r.warn])).toEqual([
-            ['Awaiting the re-wrap', 5, false], ['Of those, on certificates', 3, false], ['Of those, on requests', 2, false],
+            ['Waiting to be re-encrypted', 5, false], ['Of those, on certificates', 3, false], ['Of those, on requests', 2, false],
             ['Still wrapped with RSA-OAEP', 4, true], ['Wrapping CA not on record', 1, false],
         ]);
         expect(storedKeyRows({ basis: '', awaitingRewrap: 0, onCertificates: 0, onRequests: 0, rsaWrapped: 0, wrapNotKnown: 0 }).some((r) => r.warn)).toBe(false);
@@ -250,7 +251,7 @@ describe('the sentences under the readiness tables', () => {
 });
 
 describe('the length and the wording of what the readiness page itself says', () => {
-    const sections = [TEXT.cas, TEXT.bySubjectKey, TEXT.bySigningAlgorithm, TEXT.policy, TEXT.storedKeys, TEXT.instanceKeys, TEXT.ssh, TEXT.protocols];
+    const sections = [TEXT.cas, TEXT.certificates, TEXT.policy, TEXT.storedKeys, TEXT.instanceKeys, TEXT.ssh, TEXT.protocols];
 
     it('keeps the scoped notice between 20 and 40 words, and informational', () => {
         expect(words(TEXT.scopedNotice)).toBeGreaterThanOrEqual(20);
@@ -269,11 +270,12 @@ describe('the length and the wording of what the readiness page itself says', ()
         const page = source('pages/PostQuantumReadiness.tsx');
         // The PQC Only section adds one section with three tables of its own.
         expect(page.split('<DataTable<').length - 1).toBe(sections.length + 3);
-        expect(page.split('<Section title={TEXT.').length - 1).toBe(sections.length + 1);
+        // Classical by Design folds to a line of its own instead of a Section; PQC Only is one.
+        expect(page.match(/<Section (id=\{[^}]+\} )?title=\{TEXT\./g)!.length).toBe(sections.length);
     });
 
     it('is spelled the American way', () => {
-        const text = [TEXT.intro, TEXT.scopedNotice, TEXT.dateHint, ...sections.flatMap((s) => [s.title, s.says, s.empty]), source('pages/postQuantumReadinessModel.ts')].join(' ');
+        const text = [TEXT.intro, TEXT.scopedNotice, TEXT.dateHint, ...Object.values(TEXT.nextSteps), ...sections.flatMap((s) => [s.title, s.says, s.empty]), source('pages/postQuantumReadinessModel.ts')].join(' ');
         expect(text).not.toMatch(/colour|behaviour|licence|enrolment|authoris|organis|recognis|favour|honour/i);
     });
 });
@@ -298,7 +300,7 @@ describe('the place of the readiness page in the console', () => {
 /** A scope of the PQC Only group. */
 function scope(over: Partial<PqcOnlyScope> = {}): PqcOnlyScope {
     return {
-        spaceId: 'b', name: 'Lab', on: true, since: '2026-12-04T00:00:00Z', source: 'space', stoppedCaCount: 0, stoppedCas: [],
+        spaceId: 'b', name: 'Lab', on: true, since: '2026-12-04T12:00:00Z', source: 'space', stoppedCaCount: 0, stoppedCas: [],
         classicalBeforeMode: 0, classicalBeforeModeLastExpiry: null, breaches: 0, breachItems: [], ...over,
     };
 }
@@ -306,8 +308,8 @@ function scope(over: Partial<PqcOnlyScope> = {}): PqcOnlyScope {
 function group(scopes: PqcOnlyScope[]): PqcOnlyGroup {
     return {
         basis: '', anyOn: scopes.some((s) => s.on), scopes,
-        consoleCertificate: { certificateId: 'c', serialNumber: '01', subject: 'CN=console.example.test', key: 'ECDSA P-256', caName: 'Lab Issuing', notAfter: '2027-03-01T00:00:00Z', issuedInMode: true },
-        breachScan: { basis: '', enabled: true, lastRunAt: '2026-12-05T02:00:00Z' },
+        consoleCertificate: { certificateId: 'c', serialNumber: '01', subject: 'CN=console.example.test', key: 'ECDSA P-256', caName: 'Lab Issuing', notAfter: '2027-03-01T12:00:00Z', issuedInMode: true },
+        breachScan: { basis: '', enabled: true, lastRunAt: '2026-12-05T12:00:00Z' },
     };
 }
 
@@ -344,7 +346,7 @@ describe('the PQC Only group of the readiness page', () => {
         expect(pqcOnlyScopeState(scope({ source: 'instance' }))).toBe('On since Dec 4, 2026 (instance)');
         expect(pqcOnlyScopeState(scope({ spaceId: null, source: 'instance' }))).toBe('On since Dec 4, 2026');
         expect(pqcOnlyScopeState(scope({ on: false, since: null }))).toBe('Off');
-        expect(pqcOnlyBeforeModeText(scope({ classicalBeforeMode: 1200, classicalBeforeModeLastExpiry: '2028-01-02T00:00:00Z' }))).toBe('1,200, the last expiring Jan 2, 2028');
+        expect(pqcOnlyBeforeModeText(scope({ classicalBeforeMode: 1200, classicalBeforeModeLastExpiry: '2028-01-02T12:00:00Z' }))).toBe('1,200, the last expiring Jan 2, 2028');
         expect(pqcOnlyBeforeModeText(scope())).toBe('None');
         expect(pqcOnlyBeforeModeText(scope({ on: false }))).toBe('—');
     });
@@ -361,9 +363,155 @@ describe('the PQC Only group of the readiness page', () => {
     });
 
     it('says where the breaches come from and shows the console certificate', () => {
-        expect(pqcOnlyBreachScanSentence({ basis: '', enabled: true, lastRunAt: '2026-12-05T02:00:00Z' })).toBe('Breaches are found by the compliance scan, last run Dec 5, 2026.');
+        expect(pqcOnlyBreachScanSentence({ basis: '', enabled: true, lastRunAt: '2026-12-05T12:00:00Z' })).toBe('Breaches are found by the compliance scan, last run Dec 5, 2026.');
         expect(pqcOnlyBreachScanSentence({ basis: '', enabled: true, lastRunAt: null })).toBe('Breaches are found by the compliance scan, which has not run yet.');
         expect(pqcOnlyBreachScanSentence({ basis: '', enabled: false, lastRunAt: null })).toContain('switched off');
         expect(pqcOnlyConsoleCertificateText(group([]).consoleCertificate!)).toBe('CN=console.example.test: ECDSA P-256 from Lab Issuing, expires Mar 1, 2027.');
+    });
+});
+
+/** A report with nothing left to move: no classical CA or certificate, nothing waiting, nothing unread. */
+function calm(over: Partial<ReadinessReport> = {}): ReadinessReport {
+    const r = report({ casClassical: 0, casComposite: 0, casUnknown: 0, liveCertificatesClassical: 0, liveCertificatesUnknown: 0, classicalCertificatesBeyond3Years: 0, storedKeysRsaWrapped: 0 });
+    return {
+        ...r,
+        storedKeys: { basis: '', awaitingRewrap: 0, onCertificates: 0, onRequests: 0, rsaWrapped: 0, wrapNotKnown: 0 },
+        instanceKeys: { basis: '', items: [], sealedSecrets: { basis: '', onRecord: 2, underSignerKeyAlone: 0 } },
+        ...over,
+    };
+}
+
+const ca = (id: string, name: string, family: 'classical' | 'postQuantum' = 'classical') => ({
+    id, name, label: null, spaceId: null, kind: 'root' as const, isSystemSigning: false, enabled: true, keyAlgorithm: 'RSA 4096', family,
+    postQuantumHalf: null, classicalHalf: null, signedByAlgorithm: 'RSA 4096', signedByFamily: family, notAfter: null, liveCertificates: 0, keyStorage: 'File',
+});
+
+describe('the next steps at the top of the readiness page', () => {
+    it('says nothing is left to move only when nothing is, and says so for a scope', () => {
+        expect(nextSteps(calm())).toEqual({ headline: 'Nothing left to move', done: true, steps: [] });
+        expect(nextSteps(calm({ scope: { visibility: 'scoped', caId: null, spaceId: null }, storedKeys: null, instanceKeys: null })))
+            .toEqual({ headline: 'Nothing left to move in this scope', done: true, steps: [] });
+    });
+
+    it('never says nothing is left while the report is loading or did not load', () => {
+        expect(nextSteps(null)).toMatchObject({ headline: 'Reading the report...', done: false, steps: [] });
+        expect(nextSteps(null, true)).toMatchObject({ headline: 'Not known: the report did not load', done: false, steps: [] });
+    });
+
+    it('names a classical CA to re-key and links to its page, or lists several', () => {
+        const one = nextSteps(calm({ summary: { ...calm().summary, casClassical: 1 }, cas: { ...calm().cas, items: [ca('a b', 'Old Root'), ca('p', 'New Root', 'postQuantum')] } }));
+        expect(one.done).toBe(false);
+        expect(one.steps).toEqual([{ key: 'cas', tone: 'warning', text: '1 classical CA: re-key it to a post-quantum key', to: '/authorities/manage/a%20b', linkText: 'Old Root' }]);
+        const two = nextSteps(calm({ summary: { ...calm().summary, casClassical: 2 }, cas: { ...calm().cas, items: [ca('a', 'Root A'), ca('b', 'Root B')] } }));
+        expect(two.steps[0]).toMatchObject({ text: '2 classical CAs: re-key them to a post-quantum key', to: '/authorities/manage', linkText: 'Certificate Authorities' });
+        expect(two.steps[0].links).toEqual([{ text: 'Root A', to: '/authorities/manage/a' }, { text: 'Root B', to: '/authorities/manage/b' }]);
+    });
+
+    it('puts a breach of PQC Only first, in red, and never says nothing is left beside it', () => {
+        const r = calm({
+            summary: { ...calm().summary, liveCertificatesClassical: 3 },
+            pqcOnly: group([scope({ breaches: 2 }), scope({ spaceId: 'off', on: false, breaches: 5 })]),
+        });
+        const next = nextSteps(r);
+        expect(next.done).toBe(false);
+        expect(next.steps.map((s) => [s.key, s.tone])).toEqual([['breaches', 'critical'], ['certificates', 'warning']]);
+        expect(next.steps[0]).toMatchObject({ text: '2 certificates break PQC Only: revoke them', to: '/intel/compliance' });
+    });
+
+    it('says breaches are not looked for while PQC Only is on and the scan is off or has never run', () => {
+        const off = group([scope()]);
+        off.breachScan = { basis: '', enabled: false, lastRunAt: null };
+        expect(nextSteps(calm({ pqcOnly: off })).steps).toEqual([
+            { key: 'scan-off', tone: 'warning', text: 'The compliance scan is off, so breaches of PQC Only are not looked for: turn it on', to: '/settings?tab=Certificates', linkText: 'Compliance Scan in Settings' },
+        ]);
+        const never = group([scope()]);
+        never.breachScan = { basis: '', enabled: true, lastRunAt: null };
+        expect(nextSteps(calm({ pqcOnly: never })).steps.map((s) => [s.key, s.tone])).toEqual([['scan-never', 'unknown']]);
+        // With the mode off everywhere there is nothing a breach could break.
+        const modeOff = group([scope({ on: false, since: null })]);
+        modeOff.breachScan = { basis: '', enabled: false, lastRunAt: null };
+        expect(nextSteps(calm({ pqcOnly: modeOff })).done).toBe(true);
+        expect(nextSteps(calm({ pqcOnly: group([scope()]) })).done).toBe(true);
+    });
+
+    it('lists stored keys and sealed secrets that wait, and what could not be read', () => {
+        const r = calm({
+            summary: { ...calm().summary, casUnknown: 1, liveCertificatesUnknown: 2 },
+            storedKeys: { basis: '', awaitingRewrap: 3, onCertificates: 2, onRequests: 1, rsaWrapped: 3, wrapNotKnown: 0 },
+            instanceKeys: {
+                basis: '', sealedSecrets: { basis: '', onRecord: 4, underSignerKeyAlone: null },
+                items: [{ key: 'systemSigningKey', algorithm: null, family: 'unknown', signedByAlgorithm: null, signedByFamily: null, notAfter: null, inUse: true, source: 'certificate', restsOnIt: '' },
+                    { key: 'webTlsKey', algorithm: null, family: 'unknown', signedByAlgorithm: null, signedByFamily: null, notAfter: null, inUse: false, source: 'certificate', restsOnIt: '' }],
+            },
+        });
+        const next = nextSteps(r);
+        expect(next.done).toBe(false);
+        expect(next.steps.map((s) => [s.key, s.tone])).toEqual([
+            ['stored-keys', 'warning'], ['cas-unknown', 'unknown'], ['certificates-unknown', 'unknown'], ['instance-key-systemSigningKey', 'unknown'], ['sealed-unknown', 'unknown'],
+        ]);
+        expect(next.steps[0]).toMatchObject({ text: '3 stored keys are waiting to be re-encrypted: the next start of the node does it while the signer is unlocked', to: '/audit?actionType=StoredKeyRewrapRun' });
+        expect(next.steps[3]).toMatchObject({ text: 'The system signing key could not be read', to: `#${PQ_ANCHORS.instanceKeys}` });
+        const sealed = nextSteps(calm({ instanceKeys: { basis: '', items: [], sealedSecrets: { basis: '', onRecord: 4, underSignerKeyAlone: 1 } } }));
+        expect(sealed.steps).toEqual([expect.objectContaining({ key: 'sealed-secrets', tone: 'warning', to: '/audit?actionType=SealedSecretResealRun' })]);
+    });
+
+    it('keeps each step short, plainly worded and American', () => {
+        const r = calm({
+            summary: { ...calm().summary, casClassical: 2, casUnknown: 1, liveCertificatesClassical: 1200, liveCertificatesUnknown: 1 },
+            storedKeys: { basis: '', awaitingRewrap: 1, onCertificates: 1, onRequests: 0, rsaWrapped: 1, wrapNotKnown: 0 },
+            pqcOnly: group([scope({ breaches: 1 })]),
+        });
+        const steps = nextSteps(r).steps;
+        expect(steps.length).toBeGreaterThan(4);
+        for (const step of steps) {
+            expect(words(step.text), step.text).toBeLessThanOrEqual(30);
+            expect(step.text).not.toMatch(/colour|behaviour|licence|enrolment|authoris|organis|roadmap/i);
+        }
+        expect(steps.find((s) => s.key === 'certificates')!.text).toBe("1,200 live certificates are classical: reissue them under a post-quantum CA with Bulk Reissue, on each CA's page");
+    });
+});
+
+describe('the sections that shrink to one line', () => {
+    it('shrink when they have nothing to report, and stay whole otherwise', () => {
+        const quiet = calm({ cas: { ...calm().cas, items: [] }, pqcOnly: group([scope({ on: false, since: null })]) });
+        expect(sectionLines(quiet)).toEqual({
+            pqcOnly: 'off for the instance and every space in view', cas: 'none in this scope', certificates: 'none in this scope',
+            policy: 'no forbidden algorithm and no sunset rule', storedKeys: 'none waiting to be re-encrypted', ssh: 'none in this scope',
+        });
+        const busy = report();
+        busy.cas.items = [ca('a', 'Root')];
+        busy.certificates.all = counts(4, 1, 1, 2);
+        busy.algorithmPolicy.rules = [{ kind: 'forbidden', algorithm: 'SHA1WithRSA', family: 'classical', date: null, inEffect: true, liveCertificatesAfter: null }];
+        busy.sshCas.items = [{ keyType: 'ssh-ed25519', algorithm: 'Ed25519', family: 'classical', count: 1, enabled: 1 }];
+        busy.pqcOnly = group([scope()]);
+        expect(sectionLines(busy)).toEqual({ pqcOnly: null, cas: null, certificates: null, policy: null, storedKeys: null, ssh: null });
+        // A scoped view has no stored keys to speak of, so it has no line for them either.
+        expect(sectionLines(calm({ storedKeys: null })).storedKeys).toBeNull();
+    });
+
+    it('shows one certificate table, by key and the key that signed it', () => {
+        const row: KeySignerCounts = { ...counts(3, 0, 1, 2), algorithm: 'ML-DSA-65', family: 'postQuantum', postQuantumHalf: null, classicalHalf: null,
+            signedByAlgorithm: 'RSA 4096', signedByFamily: 'classical', signedByPostQuantumHalf: null, signedByClassicalHalf: null, exposure: 'classical' };
+        expect(keySignerRows({ byKeyAndSigner: [row] })).toEqual([row]);
+        expect(keySignerRows({})).toEqual([]);
+        const page = source('pages/PostQuantumReadiness.tsx');
+        expect(page).toContain("header: 'Signed With'");
+        expect(page).not.toContain('by-key');
+        expect(page).not.toContain('by-signer');
+        // The date box sits in the certificate section it counts for, and says what it is for.
+        expect(page.indexOf('id="pq-outlives"')).toBeGreaterThan(page.indexOf('title={TEXT.certificates.title} says={TEXT.certificates.says}'));
+        expect(words(TEXT.dateHint)).toBeLessThanOrEqual(40);
+        expect(TEXT.dateHint).toMatch(/^For a deadline/);
+    });
+
+    it('names no internal plan item, and words the key columns as agreed', () => {
+        const page = source('pages/PostQuantumReadiness.tsx');
+        const model = source('pages/postQuantumReadinessModel.ts');
+        for (const text of [page, model]) {
+            expect(text).not.toMatch(/roadmap/i);
+            expect(text).not.toMatch(/\bQ\d+\.\d+/);
+        }
+        expect(page).toContain("header: 'What It Protects'");
+        expect(storedKeyRows({ basis: '', awaitingRewrap: 1, onCertificates: 1, onRequests: 0, rsaWrapped: 0, wrapNotKnown: 0 })[0].label).toBe('Waiting to be re-encrypted');
     });
 });

@@ -218,7 +218,7 @@ public sealed class PostQuantumReadinessEndpointTests : IDisposable
     /// removed means the version has to change.
     /// </summary>
     [Fact]
-    public async Task The_document_carries_the_field_names_of_schema_version_2()
+    public async Task The_document_carries_the_field_names_of_schema_version_3()
     {
         var json = JsonSerializer.Serialize(await ReportAsync(_instanceViewer), new JsonSerializerOptions(JsonSerializerDefaults.Web));
         using var document = JsonDocument.Parse(json);
@@ -226,7 +226,7 @@ public sealed class PostQuantumReadinessEndpointTests : IDisposable
         static string[] Names(JsonElement element) => element.EnumerateObject().Select(p => p.Name).ToArray();
         string[] counts = ["total", "within1Year", "oneToThreeYears", "beyond3Years", "afterReferenceDate"];
 
-        Assert.Equal(2, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(3, root.GetProperty("schemaVersion").GetInt32());
         Assert.Equal(
             ["schemaVersion", "generatedAt", "scope", "summary", "cas", "certificates", "storedKeys", "instanceKeys", "sshCas", "protocols", "algorithmPolicy", "pqcOnly"],
             Names(root));
@@ -248,12 +248,16 @@ public sealed class PostQuantumReadinessEndpointTests : IDisposable
             Names(root.GetProperty("cas").GetProperty("items")[0]));
         Assert.Equal(
             ["basis", "oneYearFrom", "threeYearsFrom", "referenceDate", "referenceSource", "all", "classical", "postQuantum", "unknown",
-             "bySubjectKey", "bySigningAlgorithm", "byFamily"],
+             "bySubjectKey", "bySigningAlgorithm", "byFamily", "byKeyAndSigner"],
             Names(root.GetProperty("certificates")));
         Assert.Equal(counts, Names(root.GetProperty("certificates").GetProperty("all")));
         Assert.Equal(["algorithm", "family", "postQuantumHalf", "classicalHalf", .. counts],
             Names(root.GetProperty("certificates").GetProperty("bySubjectKey")[0]));
         Assert.Equal(["subjectKeyFamily", "signedByFamily", "exposure", .. counts], Names(root.GetProperty("certificates").GetProperty("byFamily")[0]));
+        Assert.Equal(
+            ["algorithm", "family", "postQuantumHalf", "classicalHalf", "signedByAlgorithm", "signedByFamily", "signedByPostQuantumHalf", "signedByClassicalHalf",
+             "exposure", .. counts],
+            Names(root.GetProperty("certificates").GetProperty("byKeyAndSigner")[0]));
         Assert.Equal(["basis", "awaitingRewrap", "onCertificates", "onRequests", "rsaWrapped", "wrapNotKnown"], Names(root.GetProperty("storedKeys")));
         Assert.Equal(["basis", "items", "sealedSecrets"], Names(root.GetProperty("instanceKeys")));
         Assert.Equal(["key", "algorithm", "family", "signedByAlgorithm", "signedByFamily", "notAfter", "inUse", "source", "restsOnIt"],
@@ -262,7 +266,7 @@ public sealed class PostQuantumReadinessEndpointTests : IDisposable
         Assert.Equal(["basis", "total", "classical", "items"], Names(root.GetProperty("sshCas")));
         Assert.Equal(["keyType", "algorithm", "family", "count", "enabled"], Names(root.GetProperty("sshCas").GetProperty("items")[0]));
         Assert.Equal(["basis", "items"], Names(root.GetProperty("protocols")));
-        Assert.Equal(["key", "name", "classicalBecause", "roadmapItem", "waitsOn", "state", "count", "countOf", "tlsSessions"],
+        Assert.Equal(["key", "name", "classicalBecause", "waitsOn", "state", "count", "countOf", "tlsSessions"],
             Names(root.GetProperty("protocols").GetProperty("items")[0]));
         Assert.Equal(["basis", "enforced", "rules", "earliestClassicalSunset", "certificatesOutlivingClassicalSunset"], Names(root.GetProperty("algorithmPolicy")));
         // "scope" was added with the rule scopes (0.4.7): a field added within the schema version.

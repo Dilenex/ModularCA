@@ -21,7 +21,8 @@ export const adminScheduler: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Array of { name, cronExpression, enabled, timeoutSeconds, lastRunUtc, lastResult (success|failed|cancelled|null), lastDurationMs, lastError, consecutiveFailureCount, nextRunUtc }. lastRunUtc is when the last run started. nextRunUtc is when the scheduler will next run the job under the current cron and missed-run policy; it is in the past while a run that is owed waits for the next poll.',
+        responseDescription: 'Array of { name, cronExpression, enabled, timeoutSeconds, lastRunUtc, lastResult (success|failed|cancelled|null), lastDurationMs, lastError, consecutiveFailureCount, nextRunUtc, overdueSinceUtc }. lastRunUtc is when the last run started. nextRunUtc is when the scheduler will next run the job under the current cron and missed-run policy; it is in the past while a run that is owed waits for the next poll. overdueSinceUtc (from 0.4.7) is the occurrence an enabled job has missed: the first occurrence after its last start, once more than a grace has passed since it fell due (15 minutes plus the scheduler lease TTL, plus the job\'s own timeout, so a job that is waiting for the poll or still running is not overdue). It is null when the job is not overdue, and always for a job that is off, held by the instance\'s mode, or has never started. The console shows an amber Overdue badge for it.',
+        notes: 'From 0.4.7 Backup verification follows Backup creation on their shared Backup.Schedule: while backups are created on schedule, verification waits while the backup still owes a run, then checks the archive that run wrote, or reports it missing or stale when the run failed. No schedule changes.',
     },
     {
         method: 'PUT',

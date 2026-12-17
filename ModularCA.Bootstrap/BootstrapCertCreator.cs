@@ -170,7 +170,7 @@ public static class BootstrapCertCreator
 
         // Populate the IssuerCertificateId FK. For self-signed
         // roots (where the caller passes no issuer), point at the row we just saved.
-        // For child rows (e.g. the system signing CA issued by the root), the caller
+        // For child rows (the Issuing CA issued by the root), the caller
         // provides the parent's CertificateId.
         certEntity.IssuerCertificateId = issuerCertificateId ?? certEntity.CertificateId;
         db.SaveChanges();

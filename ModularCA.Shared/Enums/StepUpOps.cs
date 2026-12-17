@@ -106,6 +106,8 @@ public static class StepUpOps
     public const string DownloadBackup = "download-backup";
     /// <summary>Uploading a backup archive into the backup directory, from which it can then be restored.</summary>
     public const string UploadBackup = "upload-backup";
+    /// <summary>Deleting an archive uploaded from the console; the instance's own backups are never deleted this way.</summary>
+    public const string DeleteBackupUpload = "delete-backup-upload";
 
     // CA management
     public const string CreateCa = "create-ca";
@@ -339,7 +341,7 @@ public static class StepUpOps
         CreateRole, UpdateRole, DeleteRole,
         AssignRole, UnassignRole,
         ResetPassword, ResetMfa, ChangePassword, ChangeEmail,
-        CreateBackup, RestoreBackup, SetBackupPassword, ChangeBackupEncryptionMode, DownloadBackup, UploadBackup,
+        CreateBackup, RestoreBackup, SetBackupPassword, ChangeBackupEncryptionMode, DownloadBackup, UploadBackup, DeleteBackupUpload,
         CreateCa, UpdateCa, RevokeCa, ReissueInfrastructureCerts, RenewCaCertificate, RekeyCa, CreateSshCa, DisableSshCa,
         UpdateSigningProfile, DeleteSigningProfile,
         UpdateCertProfile, DeleteCertProfile,

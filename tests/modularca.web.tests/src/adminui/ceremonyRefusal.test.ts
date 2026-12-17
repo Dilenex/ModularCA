@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError, parseProblem } from '@shared-auth/api/problem';
 import {
     CEREMONY_NO_APPROVER, CEREMONY_QUORUM_UNREACHABLE, INSTANCE_CEREMONY_SETTINGS_PATH, USERS_PATH,
-    ceremonyRefusalAdvice, ceremonyRefusalLinks, readCeremonyRefusal, requirementWarning, spaceCeremonySettingsPath, stuckCeremonyNotice,
+    approverCountHint, ceremonyRefusalAdvice, ceremonyRefusalLinks, readCeremonyRefusal, requirementWarning, spaceCeremonySettingsPath, stuckCeremonyNotice,
     type CeremonyRefusal,
 } from '@adminui/pages/ceremonyRefusal';
 
@@ -176,5 +176,24 @@ describe('the warning before a requirement is saved', () => {
         expect(requirementWarning({ ...draft, eligibleApprovers: 1 })).toBeNull();
         expect(requirementWarning({ ...draft, approvals: 2, eligibleApprovers: 2 })).toBeNull();
         expect(requirementWarning({ ...draft, eligibleApprovers: null })).toBeNull();
+    });
+});
+
+describe('how many can approve, beside the approvals setting', () => {
+    it('counts the administrators besides whoever starts a ceremony', () => {
+        expect(approverCountHint(0)).toBe('No one besides whoever starts a key ceremony can approve it here.');
+        expect(approverCountHint(1)).toBe('1 administrator besides whoever starts a key ceremony can approve it here.');
+        expect(approverCountHint(3)).toBe('3 administrators besides whoever starts a key ceremony can approve it here.');
+    });
+
+    it('says nothing while the count is not known', () => {
+        expect(approverCountHint(null)).toBeNull();
+        expect(approverCountHint(Number.NaN)).toBeNull();
+    });
+
+    it('stands beside the warning, which still warns and does not block', () => {
+        const draft = { required: true, wasRequired: true, approvals: 3, eligibleApprovers: 2, scope: 'this space' };
+        expect(approverCountHint(draft.eligibleApprovers)).toContain('2 administrators');
+        expect(requirementWarning(draft)).toContain('would need 3 approvals and only 2 other administrators can approve');
     });
 });

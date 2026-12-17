@@ -14,7 +14,7 @@ import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { ceremonyLink, ceremonyPath } from '../pages/ceremonyLinks';
 import {
     PQC_ONLY_N1, PQC_ONLY_N10, PQC_ONLY_N11, PQC_ONLY_PREVIEW_CHANGED, acknowledgedAfterStale, allAcknowledged, pqcOnlyC4, pqcOnlyDate, pqcOnlyN3,
-    pqcOnlyPath, pqcOnlyPreviewPath, pqcOnlyReasonLabel, pqcOnlyW2, stalePreviewOf,
+    pqcOnlyCanPreview, pqcOnlyPath, pqcOnlyPreviewPath, pqcOnlyReasonLabel, pqcOnlySetBy, pqcOnlyW2, stalePreviewOf,
 } from '../pages/pqcOnly';
 
 const date = (iso: string | null | undefined) => pqcOnlyDate(iso);
@@ -149,7 +149,8 @@ export const PqcOnlyCard: React.FC<{ spaceId: string | null; onChanged?: (state:
     const toggleAck = (code: string, on: boolean) =>
         setAcknowledged((prev) => (on ? [...prev.filter((c) => c !== code), code] : prev.filter((c) => c !== code)));
 
-    const source = !since ? 'Off' : instance ? 'This instance' : space!.source === 'instance' ? 'The instance' : space!.source === 'both' ? 'This space and the instance' : 'This space';
+    const source = pqcOnlySetBy(state, spaceId) ?? 'Off';
+    const canPreview = pqcOnlyCanPreview(state, spaceId);
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4 space-y-4">
@@ -181,13 +182,13 @@ export const PqcOnlyCard: React.FC<{ spaceId: string | null; onChanged?: (state:
             )}
             {error && <InlineNotice notice={error} />}
 
-            {state.canChange && !own && !impact && (
+            {canPreview && !impact && (
                 <div>
                     <button type="button" onClick={preview} disabled={busy} className={actionButton}>{busy ? 'Reading...' : 'Preview turning on'}</button>
                 </div>
             )}
 
-            {state.canChange && !own && impact && (
+            {canPreview && impact && (
                 <div className="space-y-3 border-t border-line pt-3">
                     {impact.alreadyInMode
                         ? <p className="text-xs text-ink-muted">This space is already in PQC Only through the instance. Turning on its own flag keeps it in the mode if the instance leaves it, and changes nothing now.</p>

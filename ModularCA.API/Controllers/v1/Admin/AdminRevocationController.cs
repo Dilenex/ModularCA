@@ -115,7 +115,7 @@ public class AdminRevocationController(
             "Certificate", certId.ToString(), new { request.Reason, result.PreviousReason },
             HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: caInfoById?.CaId, spaceId: caInfoById?.SpaceId);
-        _ = _alertService.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical, $"Certificate {certId} revoked by {_currentUser.User?.Username}", new { CertificateId = certId, request.Reason });
+        _ = _alertService.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical, $"Certificate {certId} revoked by {_currentUser.User?.Username}", new { CertificateId = certId, request.Reason }, caInfoById?.CaId);
         return Ok(new
         {
             message = "Certificate revoked.",
@@ -208,7 +208,7 @@ public class AdminRevocationController(
             "Certificate", CertificateUtil.SerialForAudit(request.SerialNumber), new { request.Reason, result.PreviousReason },
             HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: caInfoBySn?.CaId, spaceId: caInfoBySn?.SpaceId);
-        _ = _alertService.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical, $"Certificate {request.SerialNumber} revoked by {_currentUser.User?.Username}", new { request.SerialNumber, request.Reason });
+        _ = _alertService.RaiseAlertAsync("CertificateRevoked", AlertSeverity.Critical, $"Certificate {request.SerialNumber} revoked by {_currentUser.User?.Username}", new { request.SerialNumber, request.Reason }, caInfoBySn?.CaId);
         return Ok(new
         {
             message = "Certificate revoked.",
@@ -385,7 +385,7 @@ public class AdminRevocationController(
             "Certificate", certId.ToString(),
             sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: caInfoHoldId?.CaId, spaceId: caInfoHoldId?.SpaceId);
-        _ = _alertService.RaiseAlertAsync("CertificateHold", AlertSeverity.Critical, $"Certificate {certId} placed on hold by {_currentUser.User?.Username}", new { CertificateId = certId });
+        _ = _alertService.RaiseAlertAsync("CertificateHold", AlertSeverity.Critical, $"Certificate {certId} placed on hold by {_currentUser.User?.Username}", new { CertificateId = certId }, caInfoHoldId?.CaId);
         return Ok(new
         {
             message = "Certificate placed on hold.",
@@ -444,7 +444,7 @@ public class AdminRevocationController(
             "Certificate", CertificateUtil.SerialForAudit(request.SerialNumber),
             sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: caInfoHoldSn?.CaId, spaceId: caInfoHoldSn?.SpaceId);
-        _ = _alertService.RaiseAlertAsync("CertificateHold", AlertSeverity.Critical, $"Certificate {request.SerialNumber} placed on hold by {_currentUser.User?.Username}", new { request.SerialNumber });
+        _ = _alertService.RaiseAlertAsync("CertificateHold", AlertSeverity.Critical, $"Certificate {request.SerialNumber} placed on hold by {_currentUser.User?.Username}", new { request.SerialNumber }, caInfoHoldSn?.CaId);
         return Ok(new
         {
             message = "Certificate placed on hold.",
@@ -622,7 +622,7 @@ public class AdminRevocationController(
         _ = _alertService.RaiseAlertAsync(
             "KeyCeremonyInitiated", AlertSeverity.Critical,
             $"CA revocation ceremony created for {ca.Name} by {_currentUser.User.Username}",
-            new { CeremonyId = ceremony.Id, CertificateId = cert.CertificateId, cert.SerialNumber });
+            new { CeremonyId = ceremony.Id, CertificateId = cert.CertificateId, cert.SerialNumber }, ca.Id);
 
         return Ok(new
         {

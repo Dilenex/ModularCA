@@ -19,7 +19,7 @@ import {
 } from '@shared/validators';
 import {
     AppliesTag, ConfigChips, ConfigInput, ConfigNumber, ConfigSelect, ConfigTextarea, ConfigToggle, FieldBadges, GroupHeading, LiveTag, MovedPointer,
-    RestartTag, SaveButton, ScheduleMovedNote, SectionHeader, SettingsMetaContext, badgeTone, cardClass, listBlocked,
+    RestartTag, SaveButton, ScheduleMovedNote, SectionHeader, SettingsMetaContext, Switch, badgeTone, cardClass, listBlocked,
 } from '../components/SettingsFields';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { isInPqcOnly } from './pqcOnly';
@@ -48,11 +48,22 @@ import {
     NIST_PASSWORD_PRESET, NIST_PRESET_SUMMARY, RECOMMENDED_SESSION_HOURS, hoursPhrase, refreshTokenRule, sessionMaximumAdvice,
     type PasswordPolicyGuidance,
 } from './tighterDefaults';
+import {
+    type ConfigSaveScope, type SecurityPolicyCard, changedRateLimits, configCardBody, configSaveScope, disablesCeremonyRequirement, rebaseConfig, rebaseFields,
+    securityPolicyBody, securityPolicyCardDirty, SECURITY_POLICY_CARDS,
+} from './settingsCardSaves';
+import {
+    type LogSinkState, type SinkLine, METRICS_HINT, SINK_FLAGS, SYSLOG_FACILITIES, eventLogLine, eventLogSummary, featureFlagLine, flagChange, metricsLine,
+    syslogBody, syslogLine, syslogProblem, syslogSummary,
+} from './settingsSinks';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
     return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
+
+/** The line under a sink switch: what is sent now, amber when the switch is on and nothing is. */
+const SinkStatus: React.FC<{ line: SinkLine }> = ({ line }) => <FieldHint tone={line.tone}>{line.text}</FieldHint>;
 
 /** Mirrors PasswordPolicyBounds on the server. */
 const PASSWORD_MIN_LENGTH_FLOOR = 8;
@@ -115,6 +126,10 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     const [presetFilled, setPresetFilled] = useState<{ id: PolicyPresetId; date: string; removed: number } | null>(null);
     const [presetCounts, setPresetCounts] = useState<PresetPreviewCounts | null>(null);
     const [confirmPolicySave, setConfirmPolicySave] = useState(false);
+    /* The startup feature flags the Metrics, Syslog and Event Log cards switch, as stored (null
+       until read, or when this account cannot read them), and their unsaved edits. */
+    const [flags, setFlags] = useState<Record<string, boolean> | null>(null);
+    const [flagEdits, setFlagEdits] = useState<Record<string, boolean>>({});
 
     // Restarting the server is the most destructive control on this page, and it was the
     // one place in adminui still using a native window.confirm — ConfirmModal is used in
@@ -227,14 +242,16 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     const [presetApplying, setPresetApplying] = useState(false);
 
     /* Security Policy (DB) state — runtime-tunable session/lockout/MFA/OCSP knobs, shown on the
-       Security and Certificates tabs. Loaded from /admin/security-policy; saved with step-up MFA.
+       Security and Certificates tabs. Loaded from /admin/security-policy; each card saves its own
+       fields (settingsCardSaves) with step-up MFA.
        Distinct from the yaml-backed middleware Security section which uses saveSection('security', ...).
        The instance's key ceremony, validity ceiling and user quorum on the same row are edited on
        Spaces Policy. */
     const [securityPolicy, setSecurityPolicy] = useState<any>(null);
     const [securityPolicyLoading, setSecurityPolicyLoading] = useState(false);
     const [securityPolicyError, setSecurityPolicyError] = useState<NoticeInput | null>(null);
-    const [securityPolicySaving, setSecurityPolicySaving] = useState(false);
+    /* The card whose Save is in flight, or null. */
+    const [securityPolicySaving, setSecurityPolicySaving] = useState<SecurityPolicyCard | null>(null);
     /* How many system super-administrators exist, to suggest leaving single-administrator
        settings once there are several; null until known. */
     const [systemSuperCount, setSystemSuperCount] = useState<number | null>(null);
@@ -246,8 +263,10 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
        stamps its own key; `dirty` is true when any live buffer differs from its snapshot. */
     const saved = useRef<Record<string, string>>({});
     const snap = (key: string, value: any) => { saved.current[key] = JSON.stringify(value); };
+    /** What the server last returned under `key`, or null. */
+    const savedValue = (key: string): any => { try { return JSON.parse(saved.current[key] ?? 'null'); } catch { return null; } };
     /** The config as the server last returned it, or null. */
-    const savedConfig = (): any => { try { return JSON.parse(saved.current.config ?? 'null'); } catch { return null; } };
+    const savedConfig = (): any => savedValue('config');
     const differs = (key: string, value: any) => value != null && saved.current[key] !== undefined && saved.current[key] !== JSON.stringify(value);
 
     // Where each setting is kept and when a change takes effect. The page works without it:
@@ -261,10 +280,16 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             .catch(() => setSettingsMeta(new Map()));
     };
 
-    const load = () => {
+    /* After a section Save, `scope` says what it wrote: that takes the stored values and unsaved
+       edits in other cards stay. Without it the stored config replaces the form. */
+    const load = (scope: ConfigSaveScope | null = null) => {
         setLoading(true);
         apiGet<any>('/api/v1/admin/config')
-            .then((c) => { setConfig(c); snap('config', c); })
+            .then((c) => {
+                const base = savedConfig();
+                setConfig((current: any) => rebaseConfig(current, base, c, scope));
+                snap('config', c);
+            })
             .catch((err) => setError(errorNotice(err, 'The request failed.')))
             .finally(() => setLoading(false));
         loadSettingsMeta();
@@ -325,8 +350,21 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             .finally(() => setRateLimitsLoading(false));
     };
 
+    const loadFlags = () => {
+        apiGet<any>('/api/v1/admin/features', { toast: false })
+            .then((data) => {
+                const list: any[] = Array.isArray(data) ? data : (data?.items || data?.features || []);
+                const stored: Record<string, boolean> = {};
+                for (const f of list) if (typeof f?.name === 'string') stored[f.name] = !!f.enabled;
+                setFlags(stored);
+                setFlagEdits({});
+            })
+            .catch(() => setFlags(null));
+    };
+
     useEffect(() => {
         load();
+        if (tab === 'General' || tab === 'Logging') loadFlags();
         if (tab === 'Security') {
             loadPolicy();
             loadSecurityPolicy();
@@ -337,7 +375,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
 
     // Unsaved-changes guard: the browser asks before a reload / tab close while any field on
     // the page differs from what the server last returned. In-app navigation is not guarded.
-    const dirty = differs('config', config) || differs('policy', policy) || differs('securityPolicy', securityPolicy) || differs('rateLimits', rateLimits);
+    const dirty = differs('config', config) || differs('policy', policy) || differs('securityPolicy', securityPolicy) || differs('rateLimits', rateLimits)
+        || Object.keys(flagEdits).some((name) => flags?.[name] !== undefined && flags[name] !== flagEdits[name]);
     useEffect(() => {
         if (!dirty) return;
         const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
@@ -359,7 +398,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
         try {
             const result = await apiPutWithMfa(`/api/v1/admin/config/${endpoint}`, data, requireStepUp, `update-config`);
             setSuccessMsg(result.message || 'Saved');
-            load();
+            load(configSaveScope(endpoint, data));
             return true;
         } catch (err: any) {
             if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to save');
@@ -376,6 +415,49 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
         const body: Record<string, any> = {};
         for (const f of fields) body[f] = config.security[f];
         return saveSection('security', body, sectionKey);
+    };
+
+    /** A startup flag as the card shows it: the unsaved edit, else what is stored; null when it could not be read. */
+    const flagValue = (name: string): boolean | null => (name in flagEdits ? flagEdits[name] : flags?.[name] ?? null);
+    const storedFlag = (name: string): boolean | null => flags?.[name] ?? null;
+
+    /**
+     * Saves a card that holds settings and one startup flag: the settings first, when the card
+     * changed any (`body` has fields), then the flag when it changed, through the feature flag
+     * endpoint and its own step-up, as the Features tab switches it.
+     */
+    const saveWithFlag = async (sectionKey: string, endpoint: string | null, body: Record<string, any> | null, flagName: string) => {
+        if (endpoint && body && Object.keys(body).length > 0 && !(await saveSection(endpoint, body, sectionKey))) return;
+        const change = flagChange(flagName, flagValue(flagName), storedFlag(flagName));
+        if (!change) return;
+        setSaving(sectionKey);
+        try {
+            await apiPutWithMfa(`/api/v1/admin/features/${change.name}`, { enabled: change.enabled }, requireStepUp, StepUpOps.UpdateFeatureFlag, change.name);
+            setFlags((current) => ({ ...(current ?? {}), [change.name]: change.enabled }));
+            setFlagEdits((current) => { const next = { ...current }; delete next[change.name]; return next; });
+            setSuccessMsg(`Switched ${change.enabled ? 'on' : 'off'}. It takes effect when the node next starts.`);
+        } catch (err: any) {
+            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to save the switch');
+        } finally {
+            setSaving(null);
+        }
+    };
+
+    /** A card's switch for a startup flag, beside its label, with what is sent now under it. */
+    const flagSwitch = (flagName: string, label: string, line: SinkLine, hint?: string) => {
+        const value = flagValue(flagName);
+        return (
+            <div className="flex items-start gap-3">
+                <Switch checked={!!value} disabled={value === null} label={label} onChange={(v) => setFlagEdits((current) => ({ ...current, [flagName]: v }))} />
+                <div className="min-w-0">
+                    <span className="block text-xs leading-4 text-ink-muted pt-1">{label} <RestartTag /></span>
+                    {hint && <FieldHint>{hint}</FieldHint>}
+                    {value === null
+                        ? <FieldHint>The switch could not be read: reading and changing it needs permission to manage feature flags.</FieldHint>
+                        : <SinkStatus line={line} />}
+                </div>
+            </div>
+        );
     };
 
     /* A preset only fills the two lists; the counts of what it would stop come from reads that exist already. */
@@ -404,6 +486,9 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     const toggle = (key: string) => setExpanded(expanded === key ? null : key);
     const update = (section: string, field: string, value: any) => {
         setConfig({ ...config, [section]: { ...config[section], [field]: value } });
+    };
+    const updateSyslog = (field: string, value: any) => {
+        setConfig({ ...config, logging: { ...config.logging, syslog: { ...config.logging?.syslog, [field]: value } } });
     };
 
     if (loading) return <div className="p-4 text-sm text-ink-muted">Loading...</div>;
@@ -470,47 +555,57 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
         policyProblems.push(`Password history can remember at most ${PASSWORD_HISTORY_MAX} passwords.`);
 
     /* --- Security Policy (DB) helpers --- */
-    const handleSaveSecurityPolicy = async () => {
-        setSecurityPolicySaving(true);
+    /* Takes the stored row: the card just saved shows the stored values, and every other card
+       keeps its unsaved edits. */
+    const takeStoredSecurityPolicy = (card: SecurityPolicyCard, stored: any) => {
+        const base = savedValue('securityPolicy');
+        setSecurityPolicy((current: any) => rebaseFields(current, base, stored, SECURITY_POLICY_CARDS[card]));
+        snap('securityPolicy', stored);
+    };
+    /** Saves one card's fields of the security policy, and only those. */
+    const handleSaveSecurityPolicy = async (card: SecurityPolicyCard) => {
+        setSecurityPolicySaving(card);
         try {
+            const body = securityPolicyBody(card, securityPolicy);
             // A super turning the instance's ceremony requirement off applies it directly, so the
             // server asks for the disable-ceremony-requirement step-up instead (KC-07).
-            const wasRequired = saved.current.securityPolicy ? JSON.parse(saved.current.securityPolicy).requireKeyCeremony !== false : true;
-            const op = user?.isSuper && wasRequired && securityPolicy.requireKeyCeremony === false
+            const op = disablesCeremonyRequirement(body, savedValue('securityPolicy'), !!user?.isSuper)
                 ? StepUpOps.DisableCeremonyRequirement : StepUpOps.UpdateConfig;
-            const result = await apiPutWithMfa<any>('/api/v1/admin/security-policy', securityPolicy, requireStepUp, op);
+            const result = await apiPutWithMfa<any>('/api/v1/admin/security-policy', body, requireStepUp, op);
             // 202 + ceremonyId: a non-super change to the instance's key-ceremony policy waits for
-            // an InstancePolicyChange ceremony; everything else was saved. Reload to show which.
-            if (result?.ceremonyId) {
-                showToast('info', `Instance policy change ceremony started. Approve it at ${ceremonyLink(result.ceremonyId)}`);
-                loadSecurityPolicy();
+            // an InstancePolicyChange ceremony; the rest was saved. The answer carries the stored row.
+            const stored = result?.ceremonyId ? result?.policy : result;
+            if (stored && typeof stored === 'object') {
+                takeStoredSecurityPolicy(card, stored);
             } else {
-                snap('securityPolicy', securityPolicy);
-                showToast('success', 'Security policy updated');
+                const fresh = await apiGet<any>('/api/v1/admin/security-policy');
+                takeStoredSecurityPolicy(card, fresh);
             }
+            if (result?.ceremonyId) showToast('info', `Instance policy change ceremony started. Approve it at ${ceremonyLink(result.ceremonyId)}`);
+            else showToast('success', 'Security policy updated');
         } catch (err: any) {
             if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to save security policy');
         } finally {
-            setSecurityPolicySaving(false);
+            setSecurityPolicySaving(null);
         }
     };
-    const updateSecurityPolicyField = (key: string, value: any) => setSecurityPolicy({ ...securityPolicy, [key]: value });
-    /* Each card that saves the security policy sends the whole row, as it always has; the
-       endpoint applies a partial update, so values sent back unchanged change nothing. */
-    const wholeRowNote = 'This Save writes every security-policy field on this tab, including unsaved edits in other cards.';
+    const updateSecurityPolicyField = (key: string, value: any) => setSecurityPolicy((current: any) => ({ ...current, [key]: value }));
+    /** The Save button of a security-policy card: enabled by that card's own unsaved edits only. */
+    const securityPolicySave = (card: SecurityPolicyCard, label: string) => (
+        <SaveButton saving={securityPolicySaving === card} onClick={() => handleSaveSecurityPolicy(card)} label={label}
+            disabled={securityPolicySaving !== null || !securityPolicyCardDirty(card, securityPolicy, savedValue('securityPolicy'))} />
+    );
 
     /* --- Rate Limits helpers --- */
     const updateRateLimitField = (protocol: string, key: 'maxRequests' | 'windowMinutes', value: any) => {
         setRateLimits(rateLimits.map((r) => r.protocol === protocol ? { ...r, [key]: value } : r));
     };
+    /* Only the protocols changed here are sent; the endpoint leaves the others as stored. */
+    const rateLimitChanges = changedRateLimits(rateLimits, savedValue('rateLimits'));
     const handleSaveRateLimits = async () => {
         setRateLimitsSaving(true);
         try {
-            const payload: Record<string, { maxRequests: number; windowMinutes: number }> = {};
-            for (const row of rateLimits) {
-                payload[row.protocol] = { maxRequests: row.maxRequests, windowMinutes: row.windowMinutes };
-            }
-            await apiPutWithMfa('/api/v1/admin/rate-limit-policy', payload, requireStepUp, StepUpOps.UpdateConfig);
+            await apiPutWithMfa('/api/v1/admin/rate-limit-policy', rateLimitChanges, requireStepUp, StepUpOps.UpdateConfig);
             snap('rateLimits', rateLimits);
             showToast('success', 'Rate limit policy updated');
         } catch (err: any) {
@@ -579,7 +674,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                         <div>ACME directory: <code className="mono text-ink-muted">https://{config.https.publicDomain}{config.https.publicPort && config.https.publicPort !== 443 ? `:${config.https.publicPort}` : ''}/acme/{'<label>'}/directory</code></div>
                                     </div>
                                 )}
-                                <SaveButton saving={saving === 'baseurl'} onClick={() => saveSection('https', config.https, 'baseurl')} />
+                                <SaveButton saving={saving === 'baseurl'} onClick={() => saveSection('https', configCardBody('publicDomain', config.https), 'baseurl')} />
                             </div>
                         )}
                     </div>
@@ -604,7 +699,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                         hint="Publishes the interactive API documentation at /swagger to anyone who can reach the port. Leave off in production." />
                                 </div>
                                 <p className="text-[10px] text-ink-muted">Trusted Proxy CIDRs moved to the <strong>Reverse Proxy</strong> card (Security tab).</p>
-                                <SaveButton saving={saving === 'http'} onClick={() => saveSection('http', config.http, 'http')} blockedReason={httpBlocked} />
+                                <SaveButton saving={saving === 'http'} onClick={() => saveSection('http', configCardBody('http', config.http), 'http')} blockedReason={httpBlocked} />
                             </div>
                         )}
                     </div>
@@ -627,19 +722,20 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         )}
                     </div>
 
-                    {/* Metrics */}
+                    {/* Metrics: the Metrics.Enabled feature flag (the same switch as on the Features tab) and the path. */}
                     <div className={cardClass}>
                         <SectionHeader fields={CARD_FIELDS.metrics} title="Metrics" expanded={expanded === 'metrics'} onToggle={() => toggle('metrics')}
-                            description={config.metrics?.enabled ? `Enabled at ${config.metrics.path}` : 'Disabled'} tag="restart" />
+                            description={storedFlag(SINK_FLAGS.metrics) === false ? 'Off' : `${storedFlag(SINK_FLAGS.metrics) ? 'On at' : 'Path'} ${config.metrics?.path || '/metrics'}`} tag="restart" />
                         {expanded === 'metrics' && (
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <ConfigToggle label="Enabled" checked={config.metrics.enabled} path="metrics.enabled" onChange={(v) => update('metrics', 'enabled', v)}
-                                        hint="Serves Prometheus metrics at the path below. Anyone who can reach the port can scrape them; restrict at the network or with an IP access list." />
+                                    {flagSwitch(SINK_FLAGS.metrics, 'Serve metrics', metricsLine(flagValue(SINK_FLAGS.metrics), savedConfig()?.metrics?.path, config.logSinks as LogSinkState | null), METRICS_HINT)}
                                     <ConfigInput label="Path" value={config.metrics.path} path="metrics.path" onChange={(v) => update('metrics', 'path', v)}
                                         hint="Route the scrape endpoint is mounted on. Prometheus defaults to /metrics." />
                                 </div>
-                                <SaveButton saving={saving === 'metrics'} onClick={() => saveSection('metrics', config.metrics, 'metrics')} />
+                                <SaveButton saving={saving === 'metrics'} label="Save Metrics"
+                                    disabled={config.metrics?.path === savedConfig()?.metrics?.path && !flagChange(SINK_FLAGS.metrics, flagValue(SINK_FLAGS.metrics), storedFlag(SINK_FLAGS.metrics))}
+                                    onClick={() => saveWithFlag('metrics', 'metrics', config.metrics?.path !== savedConfig()?.metrics?.path ? { path: config.metrics?.path ?? '' } : null, SINK_FLAGS.metrics)} />
                             </div>
                         )}
                     </div>
@@ -715,7 +811,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                 <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
                                     Two independent layers defend against password guessing. <strong>Account lockout</strong> disables an
                                     account after repeated failures. The <strong>per-username rate limit</strong> throttles attempts in the
-                                    request pipeline. Each has its own Save. The lockout Save writes every security-policy field on this tab.
+                                    request pipeline. Each has its own Save.
                                 </div>
 
                                 {/* Account Lockout — the security policy, read on every login */}
@@ -732,7 +828,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                             <ConfigNumber label="Login Response Delay (ms)" value={securityPolicy.loginResponseDelayMs} onChange={(v) => updateSecurityPolicyField('loginResponseDelayMs', v)}
                                                 hint="Minimum time a login response takes, so an unknown username and a wrong password are indistinguishable by timing. 0 disables the padding." />
                                         </div>
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Lockout" />
+                                        {securityPolicySave('lockout', 'Save Lockout')}
                                     </>
                                 )}
 
@@ -862,7 +958,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                         <div className="bg-warn-soft border border-warn/40 rounded p-3 text-xs text-warn">
                                             Users must acknowledge this banner before reaching the login page. Stored on the
                                             <code className="bg-sunken px-1 rounded mx-1">SecurityPolicy</code>row; step-up MFA required to save.
-                                            Leave empty to skip the banner step entirely. {wholeRowNote}
+                                            Leave empty to skip the banner step entirely.
                                         </div>
                                         <ConfigInput
                                             label="Banner Title"
@@ -878,7 +974,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                             rows={8}
                                             hint="Newlines render verbatim on the acknowledgment page. Leave title blank to use the default 'System Use Notification' heading."
                                         />
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Login Banner" />
+                                        {securityPolicySave('loginBanner', 'Save Login Banner')}
                                     </>
                                 )}
                             </div>
@@ -972,8 +1068,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                             <ConfigToggle label="Require mTLS OCSP Check" checked={securityPolicy.requireMtlsOcspCheck ?? false} onChange={(v) => updateSecurityPolicyField('requireMtlsOcspCheck', v)}
                                                 hint="Client certificates presented for mTLS login are checked for revocation against the issuing CA. Off means a revoked certificate still logs in until it expires." />
                                         </div>
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Revocation Check" />
-                                        <FieldHint>{wholeRowNote}</FieldHint>
+                                        {securityPolicySave('revocationCheck', 'Save Revocation Check')}
                                     </>
                                 )}
                             </div>
@@ -991,7 +1086,6 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
                                     How long a sign-in lasts, and the rules that tie it to where it was issued. Each group has its own Save.
-                                    Session Limits writes every security-policy field on this tab; the other two write only their own fields.
                                 </div>
                                 {/* Session limits — the security policy row */}
                                 <div className="flex items-center gap-2"><h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wide">Session Limits</h4><LiveTag /></div>
@@ -1019,7 +1113,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                                 )}
                                             </div>
                                         </div>
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Session Limits" />
+                                        {securityPolicySave('sessionLimits', 'Save Session Limits')}
                                     </>
                                 )}
 
@@ -1127,8 +1221,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                             <ConfigNumber label="Step-Up Failure Window (sec)" value={securityPolicy.stepUpFailureWindowSeconds} onChange={(v) => updateSecurityPolicyField('stepUpFailureWindowSeconds', v)}
                                                 hint="Sliding window, in seconds, over which those failures are counted." />
                                         </div>
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Step-up and MFA" />
-                                        <FieldHint>{wholeRowNote}</FieldHint>
+                                        {securityPolicySave('stepUp', 'Save Step-up and MFA')}
                                     </>
                                 )}
                             </div>
@@ -1145,10 +1238,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         {expanded === 'reverseProxy' && (
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
-                                    Settings for running behind a load balancer or reverse proxy. The proxy mode flag lives in the
-                                    <strong> security</strong> section and its Save writes only that flag. The trusted CIDRs live in the
-                                    <strong> http</strong> section, so that Save writes the whole HTTP section, including any unsaved edits
-                                    on the General → HTTP card.
+                                    Settings for running behind a load balancer or reverse proxy. Each Save writes only its own field,
+                                    so unsaved edits on the General → HTTP card are kept.
                                 </div>
                                 <ConfigToggle label="Behind Reverse Proxy" checked={config.security.behindReverseProxy ?? false} path="security.behindReverseProxy" onChange={(v) => update('security', 'behindReverseProxy', v)}
                                     hintTone={config.security.behindReverseProxy && !config.http.trustedProxyCidrs ? 'warn' : 'muted'}
@@ -1158,7 +1249,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                 <SaveButton saving={saving === 'securityProxy'} onClick={() => saveSecurityFields(['behindReverseProxy'], 'securityProxy')} label="Save Proxy Mode" />
                                 <ConfigInput label="Trusted Proxy CIDRs" value={config.http.trustedProxyCidrs} path="http.trustedProxyCidrs" onChange={(v) => update('http', 'trustedProxyCidrs', v)} placeholder="10.0.0.0/8, 172.16.0.0/12"
                                     hint="Only proxies in these ranges may set forwarded headers. Empty means loopback only, and is refused while Behind Reverse Proxy is on. Each entry is address/prefix, e.g. 10.0.1.5/32. Name the actual proxy subnet, not RFC1918 wholesale." />
-                                <SaveButton saving={saving === 'http'} onClick={() => saveSection('http', config.http, 'http')} label="Save Trusted Proxy CIDRs" blockedReason={httpBlocked} />
+                                <SaveButton saving={saving === 'trustedProxies'} onClick={() => saveSection('http', configCardBody('trustedProxies', config.http), 'trustedProxies')} label="Save Trusted Proxy CIDRs" />
                             </div>
                         )}
                     </div>
@@ -1194,7 +1285,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                                 </div>
                                             ))}
                                         </div>
-                                        <SaveButton saving={rateLimitsSaving} onClick={handleSaveRateLimits} label="Save Rate Limits" />
+                                        <SaveButton saving={rateLimitsSaving} onClick={handleSaveRateLimits} label="Save Rate Limits" disabled={Object.keys(rateLimitChanges).length === 0} />
                                     </>
                                 )}
                             </div>
@@ -1221,8 +1312,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                         {securityPolicy.allowSystemSuperSelfApproval && (
                                             <InlineNotice severity="warning" notice="While on, a system super-administrator can approve a certificate request they submitted themselves, and that one approval completes it whatever the profile asks. Nobody else checks the request." />
                                         )}
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save Self-approval" />
-                                        <FieldHint>{wholeRowNote}</FieldHint>
+                                        {securityPolicySave('selfApproval', 'Save Self-approval')}
                                     </>
                                 )}
                             </div>
@@ -1463,7 +1553,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                         {securityPolicy.allowCaDirectSigning && (
                                             <InlineNotice severity="warning" notice="While on, a CA without a delegated responder certificate signs OCSP answers with its own CA key, so every status query uses the key that signs certificates. A delegated responder keeps the CA key out of that path." />
                                         )}
-                                        <SaveButton saving={securityPolicySaving} onClick={handleSaveSecurityPolicy} label="Save OCSP Responder" />
+                                        {securityPolicySave('ocspResponder', 'Save OCSP Responder')}
                                     </>
                                 )}
                             </div>
@@ -1503,18 +1593,19 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                     <ConfigToggle label="Enabled" checked={config.certManager?.enabled ?? false} path="certManager.enabled" onChange={(v) => update('certManager', 'enabled', v)}
-                                        hint="Opens /api/v1/integration/cert-manager/sign to any caller presenting the API key; that caller can obtain certificates without a human approval." />
-                                    <ConfigInput label="API Key" value={config.certManager?.apiKey} path="certManager.apiKey" onChange={(v) => update('certManager', 'apiKey', v)} type="password"
-                                        hint="The one key every client shares, sent in X-API-Key. Named keys below are the better choice: each cluster gets its own, and one can be revoked alone. This key keeps working beside them." />
+                                        hint="Opens /api/v1/integration/cert-manager/sign to any caller presenting an API key; that caller can obtain certificates without a human approval." />
+                                    <div />
                                     <ConfigInput label="Default Cert Profile ID" value={config.certManager?.defaultCertProfileId} path="certManager.defaultCertProfileId" onChange={(v) => update('certManager', 'defaultCertProfileId', v)}
                                         hint="Certificate profile applied when a signing request names none." />
                                     <ConfigInput label="Default Signing Profile ID" value={config.certManager?.defaultSigningProfileId} path="certManager.defaultSigningProfileId" onChange={(v) => update('certManager', 'defaultSigningProfileId', v)}
                                         hint="Decides which CA signs when the request names no signing profile." />
                                 </div>
-                                <SaveButton saving={saving === 'certManager'} onClick={() => saveSection('cert-manager', config.certManager, 'certManager')} />
-                                <div className="pt-4 border-t border-line">
-                                    <ApiKeysPanel integration="cert-manager" />
+                                <ApiKeysPanel integration="cert-manager" />
+                                <div className="pt-4 border-t border-line grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <ConfigInput label="Shared API Key" value={config.certManager?.apiKey} path="certManager.apiKey" onChange={(v) => update('certManager', 'apiKey', v)} type="password"
+                                        hint="The one key every client shares, sent in X-API-Key. Named keys above are the better choice: each cluster gets its own, and one can be revoked alone. This key keeps working beside them." />
                                 </div>
+                                <SaveButton saving={saving === 'certManager'} onClick={() => saveSection('cert-manager', config.certManager, 'certManager')} />
                             </div>
                         )}
                     </div>
@@ -1527,14 +1618,14 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                     <ConfigToggle label="Enabled" checked={config.integrationApi?.enabled ?? false} path="integrationApi.enabled" onChange={(v) => update('integrationApi', 'enabled', v)}
-                                        hint="Opens the infrastructure-as-code endpoints (Terraform, Ansible) to any caller presenting the API key." />
-                                    <ConfigInput label="API Key" value={config.integrationApi?.apiKey} path="integrationApi.apiKey" onChange={(v) => update('integrationApi', 'apiKey', v)} type="password"
-                                        hint="The one key every client shares, sent in X-API-Key. Named keys below are the better choice: each tool gets its own, and one can be revoked alone. This key keeps working beside them." />
+                                        hint="Opens the infrastructure-as-code endpoints (Terraform, Ansible) to any caller presenting an API key." />
+                                </div>
+                                <ApiKeysPanel integration="integration" />
+                                <div className="pt-4 border-t border-line grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <ConfigInput label="Shared API Key" value={config.integrationApi?.apiKey} path="integrationApi.apiKey" onChange={(v) => update('integrationApi', 'apiKey', v)} type="password"
+                                        hint="The one key every client shares, sent in X-API-Key. Named keys above are the better choice: each tool gets its own, and one can be revoked alone. This key keeps working beside them." />
                                 </div>
                                 <SaveButton saving={saving === 'integrationApi'} onClick={() => saveSection('integration-api', config.integrationApi, 'integrationApi')} />
-                                <div className="pt-4 border-t border-line">
-                                    <ApiKeysPanel integration="integration" />
-                                </div>
                             </div>
                         )}
                     </div>
@@ -1615,7 +1706,54 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     CLEF JSON for your log shipper; otherwise the readable template. Override only if something other than
                                     the obvious consumer is reading stdout.
                                 </div>
-                                <SaveButton saving={saving === 'appLog'} onClick={() => saveSection('logging', config.logging, 'appLog')} label="Save Application Log" />
+                                <SaveButton saving={saving === 'appLog'} onClick={() => saveSection('logging', configCardBody('appLog', config.logging), 'appLog')} label="Save Application Log" />
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Syslog forwarding: the Syslog.Enabled feature flag and where records go. Both are read when the node starts. */}
+                    <div className={cardClass}>
+                        <SectionHeader fields={CARD_FIELDS.syslog} title="Syslog forwarding" expanded={expanded === 'syslog'} onToggle={() => toggle('syslog')}
+                            description={syslogSummary(storedFlag(SINK_FLAGS.syslog), savedConfig()?.logging?.syslog, config.logSinks as LogSinkState | null)} tag="restart" />
+                        {expanded === 'syslog' && (
+                            <div className="p-4 border-t border-line space-y-4">
+                                {flagSwitch(SINK_FLAGS.syslog, 'Forward to syslog', syslogLine(flagValue(SINK_FLAGS.syslog), savedConfig()?.logging?.syslog, config.logSinks as LogSinkState | null),
+                                    'Sends each log record (RFC 5424) to the relay below. Nothing is sent while no host is set.')}
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <ConfigInput label="Host" value={config.logging?.syslog?.host} path="logging.syslog.host" onChange={(v) => updateSyslog('host', v)} placeholder="siem.example.com"
+                                        hint="Host name or IP address of the syslog relay, with no scheme or port. Empty means nothing is sent." />
+                                    <ConfigNumber label="Port" value={config.logging?.syslog?.port} path="logging.syslog.port" onChange={(v) => updateSyslog('port', v)} fallback={514}
+                                        hint="514 is the usual port for syslog over UDP." />
+                                    <ConfigSelect label="Protocol" value={String(config.logging?.syslog?.protocol || 'UDP').toUpperCase()} options={['UDP', 'TCP']} path="logging.syslog.protocol" onChange={(v) => updateSyslog('protocol', v)}
+                                        hint="UDP sends without knowing whether a record arrived; TCP keeps a connection open. Neither is encrypted." />
+                                    <ConfigInput label="App Name" value={config.logging?.syslog?.appName} path="logging.syslog.appName" onChange={(v) => updateSyslog('appName', v)} placeholder="ModularCA"
+                                        hint="The name each record carries, up to 48 characters without spaces." />
+                                    <ConfigSelect label="Facility" value={config.logging?.syslog?.facility || 'Local0'} options={[...SYSLOG_FACILITIES]} path="logging.syslog.facility" onChange={(v) => updateSyslog('facility', v)}
+                                        hint="The syslog facility the relay files the records under." />
+                                </div>
+                                <SaveButton saving={saving === 'syslog'} label="Save Syslog"
+                                    disabled={Object.keys(syslogBody(config.logging?.syslog, savedConfig()?.logging?.syslog)).length === 0 && !flagChange(SINK_FLAGS.syslog, flagValue(SINK_FLAGS.syslog), storedFlag(SINK_FLAGS.syslog))}
+                                    blockedReason={syslogProblem(config.logging?.syslog)}
+                                    onClick={() => saveWithFlag('syslog', 'syslog', syslogBody(config.logging?.syslog, savedConfig()?.logging?.syslog), SINK_FLAGS.syslog)} />
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Windows Event Log: the EventLog.Enabled feature flag; the source and log name are in this host's config.yaml. */}
+                    <div className={cardClass}>
+                        <SectionHeader title="Windows Event Log" expanded={expanded === 'eventLog'} onToggle={() => toggle('eventLog')}
+                            description={eventLogSummary(storedFlag(SINK_FLAGS.eventLog), config.logSinks as LogSinkState | null)} tag="restart" />
+                        {expanded === 'eventLog' && (
+                            <div className="p-4 border-t border-line space-y-4">
+                                {flagSwitch(SINK_FLAGS.eventLog, 'Write to the Windows Event Log', eventLogLine(flagValue(SINK_FLAGS.eventLog), config.logSinks as LogSinkState | null, config.logging?.eventLog?.logName))}
+                                <div className="space-y-2">
+                                    <DetailField label="Source" value={config.logging?.eventLog?.source || 'ModularCA'} />
+                                    <DetailField label="Log Name" value={config.logging?.eventLog?.logName || 'Application'} />
+                                    <p className="text-xs text-ink-muted">The source and log name are set in this host&apos;s config.yaml and take effect when the node next starts.</p>
+                                </div>
+                                <SaveButton saving={saving === 'eventLog'} label="Save Switch"
+                                    disabled={!flagChange(SINK_FLAGS.eventLog, flagValue(SINK_FLAGS.eventLog), storedFlag(SINK_FLAGS.eventLog))}
+                                    onClick={() => saveWithFlag('eventLog', null, null, SINK_FLAGS.eventLog)} />
                             </div>
                         )}
                     </div>
@@ -1665,6 +1803,8 @@ const FeatureFlagsTab: React.FC = () => {
     const [features, setFeatures] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
+    /* The configuration, for what the syslog, Event Log and metrics switches do now; null when this account cannot read it. */
+    const [sinkConfig, setSinkConfig] = useState<any>(null);
 
     const load = () => {
         setLoading(true);
@@ -1672,6 +1812,9 @@ const FeatureFlagsTab: React.FC = () => {
             .then((data) => setFeatures(Array.isArray(data) ? data : (data.items || data.features || [])))
             .catch((err) => setError(errorNotice(err, 'The request failed.')))
             .finally(() => setLoading(false));
+        apiGet<any>('/api/v1/admin/config', { toast: false })
+            .then(setSinkConfig)
+            .catch(() => setSinkConfig(null));
     };
 
     useEffect(() => { load(); }, []);
@@ -1700,31 +1843,24 @@ const FeatureFlagsTab: React.FC = () => {
             {features.length === 0 && (
                 <div className="p-4 text-sm text-ink-muted text-center">No feature flags configured</div>
             )}
-            {features.map((f) => (
-                <div key={f.name} className="px-4 py-3 flex items-center justify-between gap-3 border-b border-line last:border-b-0">
-                    <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                            <span className="text-sm text-ink">{featureFlagTitle(f.name)}</span>
-                            {f.requiresRestart && <RestartTag />}
-                        </div>
-                        <div className="text-[11px] text-ink-muted">
-                            <code className="mono">{f.name}</code>{f.description && <span> · {f.description}</span>}
+            {features.map((f) => {
+                const line = featureFlagLine(f.name, !!f.enabled, sinkConfig);
+                return (
+                    <div key={f.name} className="px-4 py-3 flex items-start gap-3 border-b border-line last:border-b-0">
+                        <Switch checked={!!f.enabled} onChange={() => handleToggle(f)} labelledBy={`flag-${f.name}`} />
+                        <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                                <span id={`flag-${f.name}`} className="text-sm text-ink">{featureFlagTitle(f.name)}</span>
+                                {f.requiresRestart && <RestartTag />}
+                            </div>
+                            <div className="text-[11px] text-ink-muted">
+                                <code className="mono">{f.name}</code>{f.description && <span> · {f.description}</span>}
+                            </div>
+                            {line && <SinkStatus line={line} />}
                         </div>
                     </div>
-                    <button
-                        type="button"
-                        role="switch"
-                        aria-checked={!!f.enabled}
-                        aria-label={featureFlagTitle(f.name)}
-                        onClick={() => handleToggle(f)}
-                        className={`relative flex-shrink-0 w-11 h-6 rounded-full transition-colors ${f.enabled ? 'bg-accent' : 'bg-ink-faint'}`}
-                    >
-                        <span
-                            className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${f.enabled ? 'translate-x-5' : 'translate-x-0'}`}
-                        />
-                    </button>
-                </div>
-            ))}
+                );
+            })}
         </div>
     );
 };

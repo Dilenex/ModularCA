@@ -157,7 +157,7 @@ internal sealed class LiveCertificateGroup
 }
 
 /// <summary>
-/// Builds the post-quantum readiness report (roadmap Q0.3): what on this instance is classical,
+/// Builds the post-quantum readiness report: what on this instance is classical,
 /// what is post-quantum, and what cannot move yet. It reads and changes nothing.
 /// </summary>
 /// <remarks>
@@ -341,6 +341,7 @@ public sealed class PostQuantumReadinessService
         var bySubjectKey = new Dictionary<string, ReadinessAlgorithmCounts>(StringComparer.Ordinal);
         var bySigning = new Dictionary<string, ReadinessAlgorithmCounts>(StringComparer.Ordinal);
         var byFamily = new Dictionary<(string, string), ReadinessFamilyCounts>();
+        var byKeyAndSigner = new Dictionary<(string, string), ReadinessKeySignerCounts>();
         var liveByCa = new Dictionary<Guid, int>();
         var outlivingSunset = 0;
         var afterRule = sunsets.ToDictionary(s => s.Rule, _ => 0);
@@ -375,6 +376,21 @@ public sealed class PostQuantumReadinessService
                     AfterReferenceDate = reference != null ? 0 : null,
                 };
             Add(cell, group);
+            var keyName = KeyAlgorithmName(group.KeyAlgorithm);
+            var signedBy = issuer?.Algorithm ?? ReadinessAlgorithmCounts.NotRecorded;
+            if (!byKeyAndSigner.TryGetValue((keyName, signedBy), out var pair))
+            {
+                var keyHalves = AlgorithmFamily.CompositeHalves(group.KeyAlgorithm);
+                var signerHalves = AlgorithmFamily.CompositeHalves(issuer?.AlgorithmName);
+                byKeyAndSigner[(keyName, signedBy)] = pair = new ReadinessKeySignerCounts
+                {
+                    Algorithm = keyName, Family = subjectFamily, PostQuantumHalf = keyHalves?.PostQuantum, ClassicalHalf = keyHalves?.Classical,
+                    SignedByAlgorithm = signedBy, SignedByFamily = signedByFamily,
+                    SignedByPostQuantumHalf = signerHalves?.PostQuantum, SignedByClassicalHalf = signerHalves?.Classical,
+                    Exposure = exposure, AfterReferenceDate = reference != null ? 0 : null,
+                };
+            }
+            Add(pair, group);
 
             if (group.IssuerCertificateId is Guid owned && owners.TryGetValue(owned, out var owner))
                 liveByCa[owner.CaId] = liveByCa.GetValueOrDefault(owner.CaId) + group.Total;
@@ -483,6 +499,8 @@ public sealed class PostQuantumReadinessService
                 BySubjectKey = Sorted(bySubjectKey.Values),
                 BySigningAlgorithm = Sorted(bySigning.Values),
                 ByFamily = byFamily.Values.OrderBy(c => FamilyOrder(c.SubjectKeyFamily)).ThenBy(c => FamilyOrder(c.SignedByFamily)).ToList(),
+                ByKeyAndSigner = byKeyAndSigner.Values.OrderBy(r => FamilyOrder(r.Exposure)).ThenByDescending(r => r.Total)
+                    .ThenBy(r => r.Algorithm, StringComparer.Ordinal).ThenBy(r => r.SignedByAlgorithm, StringComparer.Ordinal).ToList(),
             },
             StoredKeys = storedKeys == null ? null : new ReadinessStoredKeyGroup
             {
@@ -500,7 +518,7 @@ public sealed class PostQuantumReadinessService
             SshCas = new ReadinessSshGroup
             {
                 Basis = "The SSH CA keys of this instance, by the key type each row records. Every SSH CA key type the product offers is classical: "
-                    + "no post-quantum SSH key type exists in it (roadmap Q4.3, which waits on an OpenSSH release that ships one).",
+                    + "no post-quantum SSH key type exists in it, and none will until an OpenSSH release ships one.",
                 Total = sshKeys.Count,
                 Classical = sshKeys.Count,
                 Items = sshKeys.GroupBy(k => (Type: (k.KeyType ?? string.Empty).ToLowerInvariant(), k.KeySize))
@@ -609,7 +627,8 @@ public sealed class PostQuantumReadinessService
     /// each one's certificate and the walk of its recorded chain (<see cref="PqcOnlyGuard.ChainFindingAsync"/>);
     /// the live certificates issued before the mode that it would not issue now; and the
     /// unresolved <see cref="PqcOnlyBreachScan.FindingType"/> findings of certificates whose
-    /// issuing CA or own CA is in the scope and in view. The system signing CA is outside the
+    /// issuing CA or own CA is in the scope and in view, accepted ones included: accepting a breach
+    /// stops its alert, not its listing here. The system signing CA is outside the
     /// mode (D6) and is not listed.
     /// </summary>
     private async Task<ReadinessPqcOnlyGroup> PqcOnlyAsync(PostQuantumReadinessScope scope, bool narrowed, List<PqcCa> visibleCas, List<PqcCa> allCas,
@@ -689,7 +708,8 @@ public sealed class PostQuantumReadinessService
             before[spaceKey] = (classical.Sum(g => g.Count), classical.Count == 0 ? null : classical.Max(g => g.Last));
         }
 
-        // The breaches the last compliance scan found, in the scopes of the CAs in view.
+        // The breaches the last compliance scan found, in the scopes of the CAs in view. Unresolved
+        // takes in accepted breaches, which stay listed.
         var visibleIds = visibleCas.Select(ca => ca.Id).ToHashSet();
         var breaches = await (from finding in _db.CertComplianceFindings.AsNoTracking()
                               join certificate in _db.Certificates.AsNoTracking() on finding.CertificateId equals certificate.CertificateId
@@ -716,7 +736,7 @@ public sealed class PostQuantumReadinessService
             }
         }
 
-        var lastScan = await _db.SchedulerJobStates.AsNoTracking().Where(s => s.JobName == "Compliance").Select(s => s.LastRunUtc).FirstOrDefaultAsync(ct);
+        var scan = await ComplianceScanStatus.ReadAsync(_db, _config, ct);
         var scopes = policies.Select(p =>
         {
             var key = p.SpaceId ?? Guid.Empty;
@@ -758,9 +778,9 @@ public sealed class PostQuantumReadinessService
             {
                 Basis = "A breach is a certificate in a scope in the mode, issued at or after its start, whose key, signature or recorded path is not post-quantum, "
                     + "read from the certificates themselves. The compliance scan finds them among the live certificates and raises a critical alert; "
-                    + "the counts here are its unresolved findings, as of its last run.",
-                Enabled = _config.ComplianceScan.Enabled,
-                LastRunAt = lastScan,
+                    + "the counts here are its unresolved findings, as of its last run, accepted ones included.",
+                Enabled = scan.Enabled,
+                LastRunAt = scan.LastRunAt,
             },
         };
     }
@@ -937,13 +957,13 @@ public sealed class PostQuantumReadinessService
                     Key = "webTlsKey", Algorithm = webTls?.Algorithm, Family = webTls?.Family ?? AlgorithmFamily.Unknown,
                     SignedByAlgorithm = webTls?.SignedByAlgorithm, SignedByFamily = webTls?.SignedByFamily, NotAfter = webTls?.NotAfter,
                     InUse = webTls != null, Source = "certificate",
-                    RestsOnIt = "The certificate browsers and API clients verify. It may be RSA, ECDSA or ML-DSA; only some browsers open the console over an ML-DSA one (roadmap Q1.6).",
+                    RestsOnIt = "The certificate browsers and API clients verify. It may be RSA, ECDSA or ML-DSA; only some browsers open the console over an ML-DSA one.",
                 },
                 new ReadinessInstanceKey
                 {
                     Key = "signerChannelIdentity", Algorithm = "ECDSA P-256", Family = AlgorithmFamily.Classical, InUse = _config.Signer.IsRemote,
                     Source = "construction",
-                    RestsOnIt = "Mutual TLS between a node and a remote signer; each side pins the other's key (roadmap Q5.1).",
+                    RestsOnIt = "Mutual TLS between a node and a remote signer; each side pins the other's key. The signer offers no post-quantum identity yet.",
                 },
                 new ReadinessInstanceKey
                 {
@@ -980,7 +1000,7 @@ public sealed class PostQuantumReadinessService
         {
             Key = "tlsKeyExchange", Name = "TLS key exchange (console, signer, database)",
             ClassicalBecause = "Not set by the product: the operating system's TLS library chooses the group.",
-            RoadmapItem = "Q0.2, Q2.4", WaitsOn = "Platforms that offer a post-quantum group, then the setting that requires one (Q2.4).",
+            WaitsOn = "Platforms that offer a post-quantum group, then a setting that requires one.",
             State = _tls == null ? ReadinessProtocol.StateNotMeasured
                 : sessions == null ? ReadinessProtocol.StateNotVisible
                 : sessions.Any(s => s.State is TlsObservation.StateObserved or TlsObservation.StateNoTls) ? ReadinessProtocol.StateMeasured
@@ -1000,13 +1020,13 @@ public sealed class PostQuantumReadinessService
             .ToDictionary(g => g.Key, g => g.Count());
         int? passkeys = scope.InstanceWide ? await _db.Fido2Credentials.AsNoTracking().CountAsync(ct) : null;
 
-        ReadinessProtocol OnCas(string key, string protocol, string name, string because, string item, string waitsOn)
+        ReadinessProtocol OnCas(string key, string protocol, string name, string because, string waitsOn)
         {
             var count = enabledOn.GetValueOrDefault(protocol);
             var on = count > 0 && switchedOn.Contains(ModularCA.Shared.Enrollment.ProtocolCompatibility.FeatureFlagName(protocol));
             return new ReadinessProtocol
             {
-                Key = key, Name = name, ClassicalBecause = because, RoadmapItem = item, WaitsOn = waitsOn,
+                Key = key, Name = name, ClassicalBecause = because, WaitsOn = waitsOn,
                 State = on ? ReadinessProtocol.StateEnabled : ReadinessProtocol.StateDisabled, Count = count, CountOf = "CAs that enable it",
             };
         }
@@ -1014,26 +1034,26 @@ public sealed class PostQuantumReadinessService
         var hsmOn = keysOnToken > 0 || (scope.InstanceWide && _config.Hsm.Enabled);
         return new ReadinessProtocolGroup
         {
-            Basis = "A fixed list, from the post-quantum roadmap. A protocol served per CA is enabled when its instance-wide switch is on and "
+            Basis = "A fixed list of what cannot be post-quantum yet. A protocol served per CA is enabled when its instance-wide switch is on and "
                 + "at least one CA in view enables it. TLS key exchange is what the first handshake of each kind of connection negotiated "
                 + "since the process that answered started; another node of the instance reports its own.",
             Items =
             [
                 OnCas("scep", "SCEP", "SCEP", "RSA only, by the protocol: a client encrypts its request to the CA certificate with RSA key transport.",
-                    "Q4.4", "Nothing: no fix exists. Point devices to EST or CMP."),
+                    "Nothing: no fix exists. Point devices to EST or CMP."),
                 OnCas("acmeAccountKeys", "ACME", "ACME account keys",
                     "Clients sign with RS256, PS256, ES256 or ES384. The server also accepts ML-DSA-44, -65 and -87 account keys (RFC 9964), which few clients can make yet.",
-                    "Q4.1", "ACME clients that sign with ML-DSA."),
+                    "ACME clients that sign with ML-DSA."),
                 new ReadinessProtocol
                 {
                     Key = "dpop", Name = "DPoP session binding", ClassicalBecause = "ES256, with a key the browser holds.",
-                    RoadmapItem = "Q4.2", WaitsOn = "Browsers (WebCrypto) and authenticators.", State = ReadinessProtocol.StateEnabled,
+                    WaitsOn = "Browsers (WebCrypto) and authenticators.", State = ReadinessProtocol.StateEnabled,
                 },
                 new ReadinessProtocol
                 {
                     Key = "passkeys", Name = "WebAuthn passkeys",
                     ClassicalBecause = "A classical COSE algorithm, agreed between the WebAuthn library and the authenticator.",
-                    RoadmapItem = "Q4.2", WaitsOn = "Browsers (WebCrypto) and authenticators.",
+                    WaitsOn = "Browsers (WebCrypto) and authenticators.",
                     State = _config.WebAuthn.Enabled ? ReadinessProtocol.StateEnabled : ReadinessProtocol.StateDisabled,
                     Count = passkeys, CountOf = passkeys == null ? null : "Passkeys registered",
                 },
@@ -1042,13 +1062,13 @@ public sealed class PostQuantumReadinessService
                 {
                     Key = "hsm", Name = "HSM-held keys (PKCS#11)",
                     ClassicalBecause = "RSA, ECDSA and EdDSA mechanisms only: a post-quantum CA key cannot be kept on a token.",
-                    RoadmapItem = "Q5.3", WaitsOn = "HSMs that implement PKCS#11 3.2.",
+                    WaitsOn = "HSMs that implement PKCS#11 3.2.",
                     State = hsmOn ? ReadinessProtocol.StateEnabled : scope.InstanceWide ? ReadinessProtocol.StateDisabled : ReadinessProtocol.StateNotVisible,
                     Count = keysOnToken, CountOf = "CA and SSH CA keys on a token",
                 },
                 OnCas("windowsAutoenrollment", "MSAE", "Windows autoenrollment and CMC",
                     "RSA and ECC templates. CMC refuses a composite key: no standard defines a composite signature in CMS.",
-                    "Q4.6", "Windows clients."),
+                    "Windows clients."),
             ],
         };
     }

@@ -17,6 +17,15 @@ namespace ModularCA.Shared.Models.Csr
         public string? RejectionReason { get; set; }
         public Guid? IssuedCertificateId { get; set; }
 
+        /// <summary>The serial of the certificate issued from the request, or null when none was issued or its row is gone.</summary>
+        public string? IssuedCertificateSerial { get; set; }
+
+        /// <summary>
+        /// What the issued certificate is now: "active", "revoked" or "expired" (expired and not
+        /// revoked), as the certificate list reads its status. Null with no issued certificate.
+        /// </summary>
+        public string? IssuedCertificateStatus { get; set; }
+
         /// <summary>
         /// Validity window the submitter asked for, or null to let the profile decide. Surfaced
         /// so an issuer can see what will be applied before approving, since issuance falls back
@@ -38,6 +47,15 @@ namespace ModularCA.Shared.Models.Csr
 
         /// <summary>The request profile the request was made under, or null for one older than the column.</summary>
         public Guid? RequestProfileId { get; set; }
+
+        /// <summary>The name of that request profile, or null when there is none.</summary>
+        public string? RequestProfileName { get; set; }
+
+        /// <summary>The name of the certificate profile, or null when there is none.</summary>
+        public string? CertificateProfileName { get; set; }
+
+        /// <summary>The CA that would issue the certificate, by its signing profile; null when the profile names none.</summary>
+        public string? CertificateAuthorityName { get; set; }
 
         /// <summary>The approvals the request has.</summary>
         public int ApprovalCount { get; set; }

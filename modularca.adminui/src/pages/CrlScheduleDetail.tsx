@@ -14,6 +14,7 @@ import { StepUpOps } from '@shared/generated';
 import { FieldHint, inputClass as inputCls, labelClass as labelCls } from '@shared/components/forms';
 import { OVERLAP_HINT, toTimeSpan } from './Distribution';
 import { actionButton, actionButtonDanger } from '@shared/components/actionButtons';
+import { CronText } from './schedulerUi';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -164,8 +165,8 @@ const CrlScheduleDetail: React.FC = () => {
                             <DetailField label="Name" value={s.name} />
                             <DetailField label="CA" value={s.caName || s.caId || '-'} />
                             <DetailField label="Status" value={s.enabled ? 'Enabled' : 'Disabled'} />
-                            <DetailField label="Update interval (cron)" value={s.updateInterval || s.cronExpression} mono />
-                            <DetailField label="Delta Interval" value={s.deltaInterval || '-'} mono />
+                            <DetailField label="Update Schedule" value={<CronText expression={s.updateInterval || s.cronExpression} at={s.nextUpdateUtc || s.nextUpdate} hour12 />} />
+                            <DetailField label="Delta Schedule" value={s.deltaInterval ? <CronText expression={s.deltaInterval} hour12 /> : '-'} />
                             <DetailField label="Overlap Period" value={s.overlapPeriod ? String(s.overlapPeriod) : '-'} />
                             <DetailField label="Description" value={s.description || '-'} />
                             <DetailField label="Last Generated" value={formatDate(s.lastGenerated || s.lastRun)} />
@@ -179,11 +180,13 @@ const CrlScheduleDetail: React.FC = () => {
                                 <div>
                                     <label className={labelCls}>Update interval (cron)</label>
                                     <input type="text" value={form.updateInterval} onChange={(e) => setForm({ ...form, updateInterval: e.target.value })} placeholder="0 */6 * * *" className={`${inputCls} font-mono`} />
-                                    <FieldHint>A five-field cron expression saying when a fresh CRL is signed and published.</FieldHint>
+                                    {form.updateInterval.trim() && <p className="text-xs text-ink-muted mt-1"><CronText expression={form.updateInterval} hour12 /></p>}
+                                    <FieldHint>A five-field cron expression, evaluated in UTC, saying when a fresh CRL is signed and published.</FieldHint>
                                 </div>
                                 <div>
                                     <label className={labelCls}>Delta Interval (cron)</label>
                                     <input type="text" value={form.deltaInterval} onChange={(e) => setForm({ ...form, deltaInterval: e.target.value })} placeholder="0 * * * *" className={`${inputCls} font-mono`} />
+                                    {form.deltaInterval.trim() && <p className="text-xs text-ink-muted mt-1"><CronText expression={form.deltaInterval} hour12 /></p>}
                                 </div>
                                 <div>
                                     <label className={labelCls}>Overlap Period</label>

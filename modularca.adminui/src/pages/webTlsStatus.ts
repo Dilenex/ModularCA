@@ -74,6 +74,41 @@ export function keyDisplay(keyAlgorithm: string | null | undefined, keySize: str
     return { algorithm, sizeLabel: keySizeLabel(algorithm), size: size && size !== '0' ? size : '-' };
 }
 
+/**
+ * The key on one line of the card: the parameter set alone for ML-DSA, which already names the
+ * family ("ML-DSA-65"), otherwise the family and its size ("ECDSA P-384", "RSA 3072 bits").
+ * Null when the row records no algorithm.
+ */
+export function keyLine(keyAlgorithm: string | null | undefined, keySize: string | null | undefined): string | null {
+    const key = keyDisplay(keyAlgorithm, keySize);
+    if (!key) return null;
+    if (key.size.startsWith(`${key.algorithm}-`)) return key.size;
+    return key.size === '-' ? key.algorithm : `${key.algorithm} ${key.size}`;
+}
+
+/** The issuer fields of GET /api/v1/admin/webtls. */
+export interface WebTlsIssuerFields {
+    issuerName?: string | null;
+    issuerCaId?: string | null;
+    issuerIsRoot?: boolean | null;
+}
+
+/** The issuer line of the card: its name, and the CA page to link when a CA of this instance issued it. */
+export function issuerLine(status: WebTlsIssuerFields): { name: string; to: string | null } {
+    const name = status.issuerName?.trim() || '-';
+    return { name, to: status.issuerCaId ? `/authorities/manage/${encodeURIComponent(status.issuerCaId)}` : null };
+}
+
+/** The information note when a root CA signs the console's certificate itself. */
+export const ROOT_SIGNED_NOTE =
+    'A root CA signs this certificate directly. An intermediate CA is the usual choice: it keeps the root\'s key out of '
+    + 'daily use, and a compromised issuer can be replaced without a new root.';
+
+/** The note for the card: ROOT_SIGNED_NOTE when the issuing CA of this instance is a root, otherwise none. */
+export function issuerNote(status: WebTlsIssuerFields): string | null {
+    return status.issuerCaId && status.issuerIsRoot === true ? ROOT_SIGNED_NOTE : null;
+}
+
 /** The subject fields the card lists: the common name always, the others only when set. */
 export function subjectFields(status: WebTlsStatusFields): { label: string; value: string }[] {
     const fields: { label: string; value: string | null | undefined }[] = [

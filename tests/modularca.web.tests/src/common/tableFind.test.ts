@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findRows } from '@shared/tableFind';
+import { findRows, rowCountLabel } from '@shared/tableFind';
 
 interface Ca { name: string; type: string; space: string | null; children: number }
 
@@ -40,5 +40,19 @@ describe('table quick-find', () => {
     it('reads numbers and skips empty values and columns without text', () => {
         expect(names(findRows(rows, columns, '2'))).toEqual(['Staging CA R2']);
         expect(names(findRows(rows, columns, 'signing'))).toEqual(['System Signing CA']);
+    });
+});
+
+describe('the row count in a table header', () => {
+    it('stands in brackets after a title', () => {
+        expect(rowCountLabel(true, 3, 3)).toBe('(3)');
+        expect(rowCountLabel(true, 25, 25, 140)).toBe('(140)');
+        expect(rowCountLabel(true, 2, 3)).toBe('(2 of 3)');
+    });
+
+    it('says what it counts when the table has no title', () => {
+        expect(rowCountLabel(false, 0, 0)).toBe('0 rows');
+        expect(rowCountLabel(false, 1, 1)).toBe('1 row');
+        expect(rowCountLabel(false, 1, 3)).toBe('1 of 3 rows');
     });
 });

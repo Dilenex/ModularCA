@@ -421,6 +421,14 @@ export interface CertificateCsrRequestModel {
     isCA: boolean;
 }
 
+/** From `ModularCA.Shared/Models/CertificateInventorySummaryModel.cs`. */
+export interface CertificateExpiryMonthModel {
+    period: string;
+    year: number;
+    month: number;
+    count: number;
+}
+
 /** From `ModularCA.Shared/Models/CertificateExportOptions.cs`. */
 export interface CertificateExportOptions {
     format: string;
@@ -466,6 +474,7 @@ export interface CertificateInfoModel {
     revocationDate?: string | null;
     signingProfileId: string;
     certProfileId: string;
+    certProfileName?: string | null;
     issuerCertificateId?: string | null;
     replaced: boolean;
     replacedBySerial?: string | null;
@@ -484,6 +493,54 @@ export interface CertificateInfoModel {
     expiryWarningDismissedBy?: string | null;
     expiryWarningAt?: string | null;
     expiryAlertAt?: string | null;
+}
+
+/** From `ModularCA.Shared/Models/CertificateInventorySummaryModel.cs`. */
+export interface CertificateInventoryByCaModel {
+    caId?: string | null;
+    caLabel?: string | null;
+    caName?: string | null;
+    total: number;
+    active: number;
+    inExpiryWarning: number;
+    revoked: number;
+}
+
+/** From `ModularCA.Shared/Models/CertificateInventorySummaryModel.cs`. */
+export interface CertificateInventoryItemModel {
+    certificateId: string;
+    serialNumber: string;
+    subjectDN: string;
+    issuer: string;
+    notBefore: string;
+    notAfter: string;
+    revocationReason?: string | null;
+    revocationDate?: string | null;
+}
+
+/** From `ModularCA.Shared/Models/CertificateInventorySummaryModel.cs`. */
+export interface CertificateInventorySummaryModel {
+    generatedAt: string;
+    timeZone: string;
+    total: number;
+    active: number;
+    expired: number;
+    revoked: number;
+    expiring0To30Days: number;
+    expiring31To60Days: number;
+    expiring61To90Days: number;
+    keys: CertificateKeyCountModel[];
+    expiryTimeline: CertificateExpiryMonthModel[];
+    byCa: CertificateInventoryByCaModel[];
+    recentlyIssued: CertificateInventoryItemModel[];
+    recentlyRevoked: CertificateInventoryItemModel[];
+}
+
+/** From `ModularCA.Shared/Models/CertificateInventorySummaryModel.cs`. */
+export interface CertificateKeyCountModel {
+    keyAlgorithm: string;
+    keySize: string;
+    count: number;
 }
 
 /** From `ModularCA.Shared/Models/CertificateLifecycleSummaryModel.cs`. */
@@ -630,11 +687,16 @@ export interface CertRequestDto {
     requestorUsername?: string | null;
     rejectionReason?: string | null;
     issuedCertificateId?: string | null;
+    issuedCertificateSerial?: string | null;
+    issuedCertificateStatus?: string | null;
     requestedNotBefore?: string | null;
     requestedNotAfter?: string | null;
     keyHeld: boolean;
     heldKeyDeliveredAt?: string | null;
     requestProfileId?: string | null;
+    requestProfileName?: string | null;
+    certificateProfileName?: string | null;
+    certificateAuthorityName?: string | null;
     approvalCount: number;
     requiredCount?: number | null;
     renewalOfCertificateId?: string | null;
@@ -1081,6 +1143,25 @@ export interface HttpsConfig {
     publicPort?: number | null;
 }
 
+/** From `ModularCA.Shared/Models/Config/HttpsUpdateRequest.cs`. */
+export interface HttpsUpdateRequest {
+    publicDomain?: string | null;
+    publicPort?: number | null;
+    mode?: string | null;
+    port?: number | null;
+    renewalWindow?: string | null;
+}
+
+/** From `ModularCA.Shared/Models/Config/HttpUpdateRequest.cs`. */
+export interface HttpUpdateRequest {
+    port?: number | null;
+    publicPort?: number | null;
+    corsOrigins?: string | null;
+    enableCors?: boolean | null;
+    swaggerEnabled?: boolean | null;
+    trustedProxyCidrs?: string | null;
+}
+
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
 export interface HubConfig {
     affiliationTokenSha256: string;
@@ -1279,6 +1360,18 @@ export interface LoggingUpdateRequest {
     retentionDays?: number | null;
     maxFileSizeMb?: number | null;
     verboseErrors?: boolean | null;
+}
+
+/** From `ModularCA.Shared/Models/Config/LogSinkState.cs`. */
+export interface LogSinkState {
+    known: boolean;
+    syslogFlagEnabled: boolean;
+    syslogSending: boolean;
+    syslogTarget?: string | null;
+    eventLogFlagEnabled: boolean;
+    eventLogSupported: boolean;
+    eventLogWriting: boolean;
+    metricsServing: boolean;
 }
 
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
@@ -1517,6 +1610,17 @@ export interface ProfilePairConstraints {
     validityPeriodMin?: string | null;
     validityPeriodMax?: string | null;
     allowWildcard: boolean;
+}
+
+/** From `ModularCA.Shared/Models/ProtocolActivityModel.cs`. */
+export interface ProtocolActivityModel {
+    since: string;
+    hours: number;
+    est: number;
+    scep: number;
+    cmp: number;
+    acme: number;
+    msae: number;
 }
 
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
@@ -2075,6 +2179,15 @@ export interface SyslogConfig {
     protocol: string;
     appName: string;
     facility: string;
+}
+
+/** From `ModularCA.Shared/Models/Config/SyslogUpdateRequest.cs`. */
+export interface SyslogUpdateRequest {
+    host?: string | null;
+    port?: number | null;
+    protocol?: string | null;
+    appName?: string | null;
+    facility?: string | null;
 }
 
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */

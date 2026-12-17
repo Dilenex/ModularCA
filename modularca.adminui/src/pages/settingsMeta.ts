@@ -57,6 +57,17 @@ export function fieldBadges(setting: SettingDescription | undefined): FieldBadge
     return badges;
 }
 
+/**
+ * A field's badges inside a card whose header already says when its changes apply
+ * (`cardApplies`): the field's own Live or Restart tag is left out when it says the same, so the
+ * card says it once. A field that differs from its card keeps its tag.
+ */
+export function fieldBadgesUnderCard(setting: SettingDescription | undefined, cardApplies: 'live' | 'restart' | null): FieldBadge[] {
+    const badges = fieldBadges(setting);
+    if (!setting || !cardApplies || setting.source === 'environment' || setting.applies !== cardApplies) return badges;
+    return badges.filter((b) => b.label !== (cardApplies === 'live' ? 'Live' : 'Restart'));
+}
+
 /** Whether a field cannot be changed from the console: an environment variable decides it. */
 export function fieldLocked(setting: SettingDescription | undefined): boolean {
     return setting?.source === 'environment';
@@ -70,7 +81,7 @@ export function fieldLocked(setting: SettingDescription | undefined): boolean {
 export const CARD_FIELDS: Record<string, readonly string[]> = {
     baseurl: ['https.publicDomain', 'https.publicPort'],
     http: ['http.port', 'http.publicPort', 'http.corsOrigins', 'http.enableCors', 'http.swaggerEnabled'],
-    metrics: ['metrics.enabled', 'metrics.path'],
+    metrics: ['metrics.path'],
     loginProtection: ['security.maxPerUsernameLoginFailures', 'security.perUsernameLoginFailureWindowMinutes'],
     tokenBinding: [
         'tokens.refreshTokenDays', 'security.bindJwtToIp', 'security.bindRefreshTokenToIp', 'security.bindRefreshTokenToFingerprint',
@@ -97,6 +108,7 @@ export const CARD_FIELDS: Record<string, readonly string[]> = {
     tsa: ['tsa.policyOid'],
     policySync: ['policySync.enabled', 'policySync.policyDirectory', 'policySync.syncOnStartup'],
     appLog: ['logging.minLevel', 'logging.filePath', 'logging.retentionDays', 'logging.maxFileSizeMb', 'logging.consoleFormat'],
+    syslog: ['logging.syslog.host', 'logging.syslog.port', 'logging.syslog.protocol', 'logging.syslog.appName', 'logging.syslog.facility'],
     networkAudit: ['networkAudit.enabled', 'networkAudit.logAllRequests', 'networkAudit.excludePaths'],
 };
 

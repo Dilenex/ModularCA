@@ -4,7 +4,7 @@ import {
     PQC_ONLY_CANNOT_ADD, PQC_ONLY_N1, PQC_ONLY_N10, PQC_ONLY_N11, PQC_ONLY_N15, PQC_ONLY_N8, PQC_ONLY_NEW_PROFILE_NEEDS_KEYS,
     PQC_ONLY_PREVIEW_CHANGED, PQC_ONLY_Q1, PQC_ONLY_R1, PQC_ONLY_REASON_LABELS, PQC_ONLY_SCEP_DISABLED, PQC_ONLY_W12,
     acknowledgedAfterStale, allAcknowledged, certProfileOwner, certProfilePqcView, combineCeilings, isInPqcOnly, missingAcknowledgments, pqcChainVerdict,
-    pqcOnlyC4, pqcOnlyCeiling, pqcOnlyColumnText, pqcOnlyN3, pqcOnlyN5, pqcOnlyN9, pqcOnlyPath, pqcOnlyPreviewPath, pqcOnlySince,
+    pqcOnlyC4, pqcOnlyCanPreview, pqcOnlyCeiling, pqcOnlyColumnText, pqcOnlyN3, pqcOnlySetBy, pqcOnlyN5, pqcOnlyN9, pqcOnlyPath, pqcOnlyPreviewPath, pqcOnlySince,
     pqcOnlyW2, pqcOnlyW6, pqcOnlyW7, pqcOptionState, requestProfileInPqcOnly, signingProfilePqcView, spacesInPqcOnly, stalePreviewOf,
 } from '@adminui/pages/pqcOnly';
 import { parentAllows, PRESETS } from '@adminui/pages/profiles/keyPolicy';
@@ -19,7 +19,7 @@ const state = (over: Partial<PqcOnlyState> = {}): PqcOnlyState => ({
     instanceSince: null,
     instanceTurnOffCeremonyId: null,
     spaces: [
-        { spaceId: 'a', name: 'Alpha', ownSince: '2026-12-01T00:00:00Z', since: '2026-12-01T00:00:00Z', source: 'space', turnOffCeremonyId: null },
+        { spaceId: 'a', name: 'Alpha', ownSince: '2026-12-01T12:00:00Z', since: '2026-12-01T12:00:00Z', source: 'space', turnOffCeremonyId: null },
         { spaceId: 'b', name: 'Beta', ownSince: null, since: null, source: null, turnOffCeremonyId: null },
     ],
     canChange: true,
@@ -75,20 +75,20 @@ describe('where PQC Only applies', () => {
     });
 
     it('puts every space in the mode with the instance, from the earlier start', () => {
-        const s = state({ instanceSince: '2026-11-01T00:00:00Z' });
+        const s = state({ instanceSince: '2026-11-01T12:00:00Z' });
         expect(isInPqcOnly(s, 'b')).toBe(true);
         expect(isInPqcOnly(s, null)).toBe(true);
-        expect(pqcOnlySince(s, 'b')).toBe('2026-11-01T00:00:00Z');
-        expect(pqcOnlySince(s, 'a')).toBe('2026-11-01T00:00:00Z');
-        expect(pqcOnlySince(state({ instanceSince: '2026-12-31T00:00:00Z' }), 'a')).toBe('2026-12-01T00:00:00Z');
+        expect(pqcOnlySince(s, 'b')).toBe('2026-11-01T12:00:00Z');
+        expect(pqcOnlySince(s, 'a')).toBe('2026-11-01T12:00:00Z');
+        expect(pqcOnlySince(state({ instanceSince: '2026-12-31T12:00:00Z' }), 'a')).toBe('2026-12-01T12:00:00Z');
         expect(spacesInPqcOnly(s)).toEqual(['Alpha', 'Beta']);
     });
 
     it('fills the spaces list column', () => {
         expect(pqcOnlyColumnText(state(), 'a')).toBe('Dec 1, 2026');
         expect(pqcOnlyColumnText(state(), 'b')).toBe('Off');
-        const byInstance = state({ instanceSince: '2026-11-01T00:00:00Z' });
-        byInstance.spaces[1] = { ...byInstance.spaces[1], since: '2026-11-01T00:00:00Z', source: 'instance' };
+        const byInstance = state({ instanceSince: '2026-11-01T12:00:00Z' });
+        byInstance.spaces[1] = { ...byInstance.spaces[1], since: '2026-11-01T12:00:00Z', source: 'instance' };
         expect(pqcOnlyColumnText(byInstance, 'b')).toBe('Nov 1, 2026 (instance)');
     });
 
@@ -206,7 +206,7 @@ describe('a profile in a PQC Only scope', () => {
         const view = certProfilePqcView(state(), [], { certificateAuthorityId: null, spaceId: null }, null);
         expect(view.inScope).toBe(false);
         expect(view.spacesReadingThroughMode).toEqual(['Alpha']);
-        const instanceOn = certProfilePqcView(state({ instanceSince: '2026-11-01T00:00:00Z' }), [], { certificateAuthorityId: null, spaceId: null }, null);
+        const instanceOn = certProfilePqcView(state({ instanceSince: '2026-11-01T12:00:00Z' }), [], { certificateAuthorityId: null, spaceId: null }, null);
         expect(instanceOn.inScope).toBe(true);
         expect(instanceOn.spacesReadingThroughMode).toEqual([]);
     });
@@ -225,7 +225,7 @@ describe('a profile in a PQC Only scope', () => {
         const cas = [{ id: 'caA', spaceId: 'a' }, { id: 'caB', spaceId: 'b' }];
         expect(requestProfileInPqcOnly(state(), cas, 'caA')).toBe(true);
         expect(requestProfileInPqcOnly(state(), cas, 'caB')).toBe(false);
-        expect(requestProfileInPqcOnly(state({ instanceSince: '2026-11-01T00:00:00Z' }), cas, '')).toBe(false);
+        expect(requestProfileInPqcOnly(state({ instanceSince: '2026-11-01T12:00:00Z' }), cas, '')).toBe(false);
     });
 });
 
@@ -255,5 +255,32 @@ describe('turning PQC Only on after the preview went stale', () => {
         const n = PQC_ONLY_PREVIEW_CHANGED.trim().split(/\s+/).length;
         expect(n).toBeGreaterThanOrEqual(20);
         expect(n).toBeLessThanOrEqual(40);
+    });
+});
+
+describe('the PQC Only card of a space the instance already puts in the mode', () => {
+    const inherited = state({ instanceSince: '2026-11-01T00:00:00Z' });
+
+    it('offers no preview of turning on, to anyone', () => {
+        expect(pqcOnlyCanPreview(inherited, 'b')).toBe(false);
+        expect(pqcOnlyCanPreview(inherited, 'a')).toBe(false);
+        expect(pqcOnlyCanPreview(inherited, null)).toBe(false);
+    });
+
+    it('says the mode is inherited', () => {
+        expect(pqcOnlySetBy(inherited, 'b')).toBe('Inherited from the instance');
+        expect(pqcOnlySetBy(inherited, 'a')).toBe('This space, and inherited from the instance');
+        expect(pqcOnlySetBy(inherited, null)).toBe('This instance');
+    });
+
+    it('still offers the preview where the space and the instance are off, to who may change it', () => {
+        expect(pqcOnlyCanPreview(state(), 'b')).toBe(true);
+        expect(pqcOnlyCanPreview(state(), 'a')).toBe(false);
+        expect(pqcOnlyCanPreview(state(), null)).toBe(true);
+        expect(pqcOnlyCanPreview(state({ canChange: false }), 'b')).toBe(false);
+        expect(pqcOnlyCanPreview(state(), 'unknown')).toBe(false);
+        expect(pqcOnlyCanPreview(null, 'b')).toBe(false);
+        expect(pqcOnlySetBy(state(), 'a')).toBe('This space');
+        expect(pqcOnlySetBy(state(), 'b')).toBeNull();
     });
 });

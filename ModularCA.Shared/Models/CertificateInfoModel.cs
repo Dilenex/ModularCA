@@ -63,6 +63,13 @@ namespace ModularCA.Shared.Models
         public Guid CertProfileId { get; set; }
 
         /// <summary>
+        /// The name of the certificate profile the certificate was issued under: the one its row
+        /// names, or that of the request it was issued from. Null when there is none, as for an
+        /// adopted certificate, or when the profile no longer exists. Filled by the certificate list only.
+        /// </summary>
+        public string? CertProfileName { get; set; }
+
+        /// <summary>
         /// FK to the issuing CA's <see cref="CertificateId"/>.
         /// Populated by the issuance path so <c>CertificateStore.SaveCertificateAsync</c>
         /// can persist it directly instead of relying on the CRL service's

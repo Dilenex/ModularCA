@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
+import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { apiGet, apiPost } from '../api/client';
-import { recordTableProps } from '../components/RecordDrawer';
+import { RecordDrawer, recordTableProps } from '../components/RecordDrawer';
 import type { RecordDescriptor } from '@shared/records';
 import { useScope } from '../context/ScopeContext';
 import { useLatestRequest } from '@shared/hooks/useLatestRequest';
@@ -16,6 +18,8 @@ import { runWithOneStepUp } from '@shared-auth/api/stepUpBatch';
 import { useStepUp } from '../components/StepUpMfaContext';
 import type { ValidityCeilingPreflight } from '@shared/generated';
 import { describeValidUntilLimit, toDateInputValue, validityCeilingUrl, validUntilLimit, validUntilNotAfter } from './validUntil';
+import { dnDisplayName } from './listDisplay';
+import { issuedCertificatePath, issuedCertificateStatus } from './requestQueue';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -81,7 +85,13 @@ export interface ApprovalRecord {
 }
 
 const STATUS_FILTERS = ['All', 'Pending', 'Approved', 'Issued', 'Rejected', 'Cancelled'] as const;
+const filterLabel = (f: string) => (f === 'Cancelled' ? 'Canceled' : f);
 
+/**
+ * Pending Requests: the certificate requests in the console's scope, by status, with approve,
+ * deny and issue for the ticked rows, and approve and deny in a request's side panel too, through
+ * the same dialogs and step-up. The server sends the whole list, so the find box searches all of it.
+ */
 const CertificateRequests: React.FC = () => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
@@ -226,13 +236,15 @@ const CertificateRequests: React.FC = () => {
     const record: RecordDescriptor<any> = {
         kind: 'certificate-request',
         key: csrId,
-        title: (c) => c.subjectName || c.subject || 'Certificate Request',
+        title: (c) => dnDisplayName(c.subjectName || c.subject || '') || 'Certificate Request',
         status: (c) => { const st = csrStatus(c); return { label: csrStatusLabel(c), tone: st === 'active' ? 'ok' : st === 'revoked' ? 'bad' : st === 'pending' ? 'warn' : 'neutral' }; },
         columns: [
             { key: 'status', header: 'Status', card: 'status', defaultWidth: 180, minWidth: 120, truncate: false, exportValue: (c) => csrStatusLabel(c), render: (c) => <StatusBadge status={csrStatus(c)} label={csrStatusLabel(c)} /> },
-            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectName || c.subject || '', render: (c) => <span className="text-sm text-ink truncate">{c.subjectName || c.subject}</span> },
+            { key: 'subject', header: 'Subject', defaultWidth: 240, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectName || c.subject || '', sortValue: (c) => dnDisplayName(c.subjectName || c.subject || ''), render: (c) => <span className="text-sm text-ink truncate" title={c.subjectName || c.subject || undefined}>{dnDisplayName(c.subjectName || c.subject || '')}</span> },
+            { key: 'requestedBy', header: 'Requested By', defaultWidth: 150, sortable: true, exportValue: (c) => c.requestorUsername || '', render: (c) => <span className="text-xs text-ink-muted truncate">{c.requestorUsername || '-'}</span> },
+            { key: 'ca', header: 'CA', defaultWidth: 170, sortable: true, exportValue: (c) => c.certificateAuthorityName || '', render: (c) => <span className="text-xs text-ink-muted truncate">{c.certificateAuthorityName || '-'}</span> },
             { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 110, sortable: true, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '')}</span> },
-            { key: 'size', header: 'Size', defaultWidth: 80, exportValue: (c) => (c.keySize ?? ''), render: (c) => <span className="text-xs text-ink-muted">{c.keySize}</span> },
+            { key: 'size', header: 'Size', defaultWidth: 80, defaultHidden: true, exportValue: (c) => (c.keySize ?? ''), render: (c) => <span className="text-xs text-ink-muted" title={c.keySize ? undefined : 'The algorithm fixes the key size'}>{c.keySize || '-'}</span> },
             { key: 'submitted', header: 'Submitted', card: 'fact', defaultWidth: 160, sortable: true, sortValue: (c) => c.submittedAt ? new Date(c.submittedAt) : null, exportValue: (c) => formatDate(c.submittedAt), render: (c) => <span className="text-xs text-ink-muted">{formatDate(c.submittedAt)}</span> },
         ],
         sections: [
@@ -240,14 +252,36 @@ const CertificateRequests: React.FC = () => {
                 { label: 'Subject', value: (c) => c.subjectName || c.subject },
                 { label: 'SANs', value: (c) => parseJsonSafe(c.subjectAlternativeNames) },
                 { label: 'Submitted', value: (c) => formatDate(c.submittedAt) },
+                { label: 'Requested By', value: (c) => c.requestorUsername },
+                { label: 'Certificate', value: (c) => {
+                    const path = issuedCertificatePath(c);
+                    if (!path) return null;
+                    const status = issuedCertificateStatus(c);
+                    return (
+                        <span className="inline-flex items-center gap-2 flex-wrap">
+                            <Link to={path} className="data-mono text-accent-ink hover:underline">{displaySerial(c.issuedCertificateSerial)}</Link>
+                            {status && <StatusBadge status={status} />}
+                        </span>
+                    );
+                } },
+            ] },
+            { title: 'Issuance', fields: [
+                { label: 'Certificate Authority', value: (c) => c.certificateAuthorityName },
+                { label: 'Request Profile', value: (c) => c.requestProfileName },
+                { label: 'Certificate Profile', value: (c) => c.certificateProfileName },
             ] },
             { title: 'Key', fields: [
                 { label: 'Key Algorithm', value: (c) => algorithmDisplay(c.keyAlgorithm) },
                 { label: 'Key Size', value: (c) => c.keySize },
                 { label: 'Signature Algorithm', value: (c) => c.signatureAlgorithm },
             ] },
-            { fields: [{ label: 'Next', value: (c) => matchesFilter(c, 'Pending') ? 'Open the full page to approve, reject or cancel.'
+            { fields: [{ label: 'Next', value: (c) => matchesFilter(c, 'Pending') ? 'Approve or deny it above. Open the full page to cancel it.'
                 : matchesFilter(c, 'Approved') ? 'Open the full page to issue or cancel.' : null }] },
+        ],
+        // The row actions' dialogs and step-up, for the one request in the panel.
+        actions: [
+            { label: 'Approve', tone: 'primary', enabled: canApprove, run: (c) => openBulk('approve', [c]) },
+            { label: 'Deny', tone: 'danger', enabled: canApprove, run: (c) => openBulk('deny', [c]) },
         ],
         audit: { tab: 'General', target: (c) => ({ type: 'CertificateRequest', id: csrId(c) }) },
         page: { path: (c) => `/certificates/requests/${csrId(c)}` },
@@ -256,7 +290,7 @@ const CertificateRequests: React.FC = () => {
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <div className="flex items-center justify-between flex-wrap gap-2">
-                <h1 className="text-xl font-semibold text-ink">Pending Requests</h1>
+                <h1 className="text-xl font-semibold text-ink">{filterLabel(statusFilter)} Requests</h1>
                 {/* The six filters are wider than a phone: they scroll within their own row there,
                     and the row wraps under the heading, so the page itself never scrolls sideways. */}
                 <div className="flex gap-2 items-center flex-wrap max-w-full min-w-0">
@@ -264,7 +298,7 @@ const CertificateRequests: React.FC = () => {
                         {STATUS_FILTERS.map((f) => (
                             <button key={f} onClick={() => setStatusFilter(f)} aria-pressed={statusFilter === f}
                                 className={`shrink-0 px-3 py-1.5 text-xs font-medium transition-colors ${statusFilter === f ? 'bg-accent text-on-accent' : 'bg-sunken text-ink hover:bg-hover'}`}>
-                                {f === 'Cancelled' ? 'Canceled' : f}
+                                {filterLabel(f)}
                             </button>
                         ))}
                     </div>
@@ -280,6 +314,9 @@ const CertificateRequests: React.FC = () => {
                 error={error}
                 empty={statusFilter === 'Pending' ? 'Nothing is waiting for approval.' : 'No request has this status.'}
                 {...recordTableProps(record)}
+                // The panel follows the list as it reloads, so an approval made from it shows there.
+                renderDrawer={(row: any) => <RecordDrawer descriptor={record} row={requests.find((r) => csrId(r) === csrId(row)) ?? row} />}
+                findable
                 selectable
                 bulkActions={[
                     { label: 'Approve', variant: 'primary', enabledFor: canApprove, onClick: (rows) => openBulk('approve', rows) },

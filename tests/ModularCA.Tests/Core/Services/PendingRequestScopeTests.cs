@@ -46,6 +46,29 @@ public class PendingRequestScopeTests
     }
 
     [Fact]
+    public async Task A_request_names_its_ca_and_its_profiles()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (service, caA, _) = Seed(db);
+        var requestProfile = new RequestProfileEntity { Id = Guid.NewGuid(), Name = "Web servers" };
+        var certProfile = new CertProfileEntity { Id = Guid.NewGuid(), Name = "TLS Server" };
+        db.RequestProfiles.Add(requestProfile);
+        db.CertProfiles.Add(certProfile);
+        var one = db.CertificateRequests.Single(r => r.Subject == "CN=one");
+        one.RequestProfileId = requestProfile.Id;
+        one.CertProfileId = certProfile.Id;
+        db.CertificateRequests.Add(new CertRequestEntity { Id = Guid.NewGuid(), Subject = "CN=bare", CSR = "-" });
+        db.SaveChanges();
+
+        var all = await service.GetPendingRequests(null);
+
+        var named = all.Single(r => r.SubjectName == "CN=one");
+        Assert.Equal(("A", "Web servers", "TLS Server"), (named.CertificateAuthorityName, named.RequestProfileName, named.CertificateProfileName));
+        var bare = all.Single(r => r.SubjectName == "CN=bare");
+        Assert.Equal((null, null, null), (bare.CertificateAuthorityName, bare.RequestProfileName, bare.CertificateProfileName));
+    }
+
+    [Fact]
     public async Task An_empty_ca_list_yields_nothing()
     {
         using var db = InMemoryDbContextFactory.Create();
@@ -79,6 +102,48 @@ public class PendingRequestScopeTests
         Assert.Equal("left-the-company (deleted)", all.Single(r => r.SubjectName == "CN=by-gone").RequestorUsername);
         Assert.Equal("still-here", all.Single(r => r.SubjectName == "CN=by-here").RequestorUsername);
         Assert.Null(all.Single(r => r.SubjectName == "CN=one").RequestorUsername);
+    }
+
+    /// <summary>
+    /// An issued request names its certificate's serial and what the certificate is now, so the
+    /// queue does not keep calling a revoked certificate's request simply "Issued".
+    /// </summary>
+    [Fact]
+    public async Task An_issued_request_names_its_certificate_and_its_current_status()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (service, _, _) = Seed(db);
+        var active = new CertificateEntity { CertificateId = Guid.NewGuid(), SerialNumber = "0A", SubjectDN = "CN=active", Issuer = "CN=A", Pem = "x", NotAfter = DateTime.UtcNow.AddDays(30) };
+        var revoked = new CertificateEntity { CertificateId = Guid.NewGuid(), SerialNumber = "0B", SubjectDN = "CN=revoked", Issuer = "CN=A", Pem = "x", NotAfter = DateTime.UtcNow.AddDays(30), Revoked = true };
+        var expired = new CertificateEntity { CertificateId = Guid.NewGuid(), SerialNumber = "0C", SubjectDN = "CN=expired", Issuer = "CN=A", Pem = "x", NotAfter = DateTime.UtcNow.AddDays(-1) };
+        db.Certificates.AddRange(active, revoked, expired);
+        db.CertificateRequests.AddRange(
+            new CertRequestEntity { Id = Guid.NewGuid(), Subject = "CN=active", CSR = "-", Status = "Issued", IssuedCertificateId = active.CertificateId },
+            new CertRequestEntity { Id = Guid.NewGuid(), Subject = "CN=revoked", CSR = "-", Status = "Issued", IssuedCertificateId = revoked.CertificateId },
+            new CertRequestEntity { Id = Guid.NewGuid(), Subject = "CN=expired", CSR = "-", Status = "Issued", IssuedCertificateId = expired.CertificateId },
+            new CertRequestEntity { Id = Guid.NewGuid(), Subject = "CN=gone", CSR = "-", Status = "Issued", IssuedCertificateId = Guid.NewGuid() });
+        db.SaveChanges();
+
+        var all = await service.GetPendingRequests(null);
+
+        Assert.Equal(("0A", "active"), (all.Single(r => r.SubjectName == "CN=active").IssuedCertificateSerial, all.Single(r => r.SubjectName == "CN=active").IssuedCertificateStatus));
+        Assert.Equal(("0B", "revoked"), (all.Single(r => r.SubjectName == "CN=revoked").IssuedCertificateSerial, all.Single(r => r.SubjectName == "CN=revoked").IssuedCertificateStatus));
+        Assert.Equal(("0C", "expired"), (all.Single(r => r.SubjectName == "CN=expired").IssuedCertificateSerial, all.Single(r => r.SubjectName == "CN=expired").IssuedCertificateStatus));
+        var gone = all.Single(r => r.SubjectName == "CN=gone");
+        Assert.Equal(((string?)null, (string?)null), (gone.IssuedCertificateSerial, gone.IssuedCertificateStatus));
+        var pending = all.Single(r => r.SubjectName == "CN=one");
+        Assert.Equal(((string?)null, (string?)null), (pending.IssuedCertificateSerial, pending.IssuedCertificateStatus));
+    }
+
+    [Theory]
+    [InlineData(true, 10, "revoked")]
+    [InlineData(true, -10, "revoked")]
+    [InlineData(false, -10, "expired")]
+    [InlineData(false, 10, "active")]
+    public void A_certificate_status_reads_as_the_certificate_list_reads_it(bool revoked, int daysLeft, string expected)
+    {
+        var now = new DateTime(2026, 12, 16, 12, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(expected, CsrService.IssuedCertificateStatusOf(revoked, now.AddDays(daysLeft), now));
     }
 
 }

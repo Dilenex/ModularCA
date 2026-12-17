@@ -1,5 +1,8 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModularCA.Core.Services;
+using ModularCA.Database;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Models.Config;
 using System.Buffers.Binary;
@@ -24,7 +27,10 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// body below is purely the per-tick verification work. By design this job shares
 /// <c>Backup.Schedule</c> with <c>BackupCreationJob</c>: operators set a single backup
 /// cadence and both jobs evaluate the same cron expression on each poll cycle, with the
-/// per-job <c>Enabled</c> / <c>VerifyOnSchedule</c> flags gating actual execution. The
+/// per-job <c>Enabled</c> / <c>VerifyOnSchedule</c> flags gating actual execution. While
+/// scheduled backups are created, the verification follows the backup: it waits while
+/// <c>BackupCreation</c> still owes a run (<see cref="WaitsForAnotherJobAsync"/>), so it checks the
+/// archive that run wrote, or reports the backup missing or stale when the run failed. The
 /// <c>RunAsync(ct)</c> entry point is retained as the operator-facing manual-run path:
 /// <c>SchedulerJobRegistry.RunNowAsync</c> calls it directly when an operator clicks
 /// "Run Now" in the admin Schedules page — bypassing the cron past-due gate that
@@ -72,6 +78,28 @@ public class BackupVerificationJob : SingletonCronJob
         (_config.Backup.Enabled && _config.Backup.VerifyOnSchedule)
             ? _config.Backup.Schedule
             : string.Empty;
+
+    /// <summary>
+    /// The verification follows the backup: while scheduled backups are created
+    /// (<see cref="BackupConfig.Enabled"/> and <see cref="BackupConfig.CreateOnSchedule"/>), it waits
+    /// as long as <c>BackupCreation</c>, on the same schedule, owes a run that a tick now would start
+    /// (<see cref="SingletonCronJob.OwesRunNow"/>). The backup's run writes its state whether it
+    /// succeeds or fails, so the wait ends with it, and a failed backup is still followed by a
+    /// verification that reports the archive missing or stale.
+    /// </summary>
+    protected override async Task<bool> WaitsForAnotherJobAsync(DateTime now, CancellationToken cancellationToken)
+    {
+        if (!_config.Backup.Enabled || !_config.Backup.CreateOnSchedule || string.IsNullOrWhiteSpace(_config.Backup.Schedule))
+            return false;
+        var schedule = NCrontab.CrontabSchedule.TryParse(_config.Backup.Schedule);
+        if (schedule == null)
+            return false;
+        await using var scope = ServiceProvider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
+        var backup = await db.SchedulerJobStates.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.JobName == BackupCreationJob.JobName, cancellationToken);
+        return OwesRunNow(schedule, backup, now, _config);
+    }
 
     /// <summary>
     /// Manual-run shim. <c>SchedulerJobRegistry.RunNowAsync</c> calls this when an

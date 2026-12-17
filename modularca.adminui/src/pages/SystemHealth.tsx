@@ -1,15 +1,12 @@
 import { TourHeading } from '../components/tour/WalkthroughButton';
-import React, { useState, useEffect } from 'react';
-import type { NoticeInput } from '@shared/notifications/notice';
-import { InlineNotice } from '@shared/components/InlineNotice';
-import { errorNotice } from '@shared-auth/api/notices';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Chevron } from '@shared/components/Chevron';
-import { apiGet, apiPost, apiPut, apiDelete, getToken } from '../api/client';
+import { apiGet, getToken } from '../api/client';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { APP_VERSION } from '../version';
-import type { CertificateLifecycleSummaryModel } from '@shared/generated';
-import { Link } from 'react-router-dom';
+import type { CertificateLifecycleSummaryModel, InstanceModeStatus, ProtocolActivityModel } from '@shared/generated';
+import { Link, useLocation } from 'react-router-dom';
 import { OCSP_REFUSED_CONSEQUENCE, ocspRows, ocspStatus, type CaOcspRow } from './ocspReadiness';
 import { protocolFindings, systemProfileFindings, type ProtocolFinding } from './protocolAdvisories';
 import { sshKeyReadiness } from './sshKeyCustody';
@@ -19,15 +16,15 @@ import { advisoryBadgeStatus, advisoryTitle } from './caLifecycle';
 import { journalBadge, journalRefusedLinks, journalRestored, journalSummary, type JournalTone } from './journalHealth';
 import { InstanceModeCard } from '../components/InstanceModeCard';
 import { useScrollToHash } from '../hooks/useScrollToHash';
-
-function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-
-function daysUntil(d: string): number {
-    return Math.ceil((new Date(d).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-}
+import { useTour } from '../components/tour/TourProvider';
+import { PROTOCOL_ACTIVITY_HOURS, PROTOCOL_LABELS, protocolActivityPath, protocolActivityTiles, readProtocolActivity } from './protocolActivity';
+import { listDate } from './listDisplay';
+import { INSTANCE_MODE_CHANGED_EVENT, modeName } from './instanceMode';
+import {
+    NEEDS_ATTENTION_ANCHOR, PROTOCOL_ACTIVITY_ANCHOR, SYSTEM_STATUS_ANCHOR, attentionItems, backupView, cardOfHash, cardStates, certificateLine,
+    crlLine, fetched, healthHeadline, healthyCards, keystoreFacts,
+    type AttentionTone, type Fetched, type HealthCardId, type HealthHeadline, type HealthInputs, type AttentionItem,
+} from './systemHealthModel';
 
 function formatUptime(ms: number): string {
     const seconds = Math.floor(ms / 1000);
@@ -53,49 +50,35 @@ const healthBadgeStatus = (status: string): 'active' | 'expired' | 'revoked' => 
 
 // /health/ready is the full, authorized readiness payload — the bare /health is a
 // minimal anonymous shim with no checks. It needs the bearer token and returns 503
-// when degraded/unhealthy, so we read the JSON body regardless of status code (a
-// degraded node still has a payload worth showing).
+// when degraded/unhealthy, so we read the JSON body of a 503 too (a degraded node still
+// has a payload worth showing). Any other refusal is a failed read, never a status.
 async function fetchHealthReady(): Promise<any> {
     const token = getToken();
     const res = await fetch('/health/ready', {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
+    if (!res.ok && res.status !== 503) throw new Error(`HTTP ${res.status}`);
     return res.json();
 }
 
-/* ─── Enhanced Health Check Card ─── */
-const HealthCheckCard: React.FC = () => {
-    const [health, setHealth] = useState<any>(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<NoticeInput | null>(null);
-    const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
+const Unavailable: React.FC<{ what: string; error: string }> = ({ what, error }) => (
+    <div className="text-xs text-crit" role="status">Unavailable: could not load {what} ({error}).</div>
+);
 
-    const fetchHealth = () => {
-        setLoading(true);
-        fetchHealthReady()
-            .then((data) => {
-                setHealth(data);
-                setError(null);
-                setLastRefresh(new Date());
-            })
-            .catch((err) => setError(errorNotice(err, 'The request failed.')))
-            .finally(() => setLoading(false));
-    };
+const Loading: React.FC = () => <div className="text-sm text-ink-muted">Loading...</div>;
 
-    useEffect(() => {
-        fetchHealth();
-        const interval = setInterval(fetchHealth, 30000);
-        return () => clearInterval(interval);
-    }, []);
-
-    const sshKeys = sshKeyReadiness(health?.checks?.signer?.sshKeys);
+/* ─── Health Checks Card ─── */
+const HealthCheckCard: React.FC<{ health: Fetched<any> | null; checkedAt: number; onRefresh: () => void }> = ({ health, checkedAt, onRefresh }) => {
+    const data = health?.ok ? health.value : null;
+    const sshKeys = sshKeyReadiness(data?.checks?.signer?.sshKeys);
 
     // The signer's journal: its own row, because its states are more than healthy and degraded.
-    const journal = health?.checks?.journal;
+    const journal = data?.checks?.journal;
     const journalState = journalBadge(journal);
     const journalLine = journalSummary(journal);
     const journalLinks = [...journalRestored(journal), ...journalRefusedLinks(journal)];
     const journalDot: Record<JournalTone, string> = { ok: 'bg-ok', neutral: 'bg-ink-faint', info: 'bg-info', warn: 'bg-warn', crit: 'bg-crit' };
+    const keystore = keystoreFacts(data?.checks?.keystore);
 
     const renderCheckRow = (label: string, check: any) => {
         if (!check) return null;
@@ -132,27 +115,25 @@ const HealthCheckCard: React.FC = () => {
                 <h2 className="text-sm font-semibold text-ink">Health Checks</h2>
                 <div className="flex items-center gap-3">
                     <span className="text-xs text-ink-muted">Auto-refresh 30s</span>
-                    <button onClick={fetchHealth} className="text-xs text-accent-ink hover:underline transition-colors">Refresh</button>
+                    <button onClick={onRefresh} className="text-xs text-accent-ink hover:underline transition-colors">Refresh</button>
                 </div>
             </div>
 
-            {loading && !health && <div className="text-sm text-ink-muted">Checking...</div>}
-            {error && !health && <InlineNotice notice={error} />}
+            {!health && <div className="text-sm text-ink-muted">Checking...</div>}
+            {health && !health.ok && <Unavailable what="the readiness check (/health/ready)" error={health.error} />}
 
-            {health && (
+            {data && (
                 <div className="space-y-1">
-                    <div className="flex items-center gap-2 mb-3">
-                        <HealthDot status={health.status} />
-                        <span className="text-lg font-bold text-ink capitalize">{health.status}</span>
-                        {health.totalDurationMs !== undefined && (
-                            <span className="text-xs text-ink-muted ml-2">({Math.round(health.totalDurationMs)}ms)</span>
-                        )}
+                    <div className="flex items-center gap-2 mb-2 text-xs text-ink-muted">
+                        <span>The server reports</span>
+                        <StatusBadge status={healthBadgeStatus(data.status)} label={data.status} />
+                        {data.totalDurationMs !== undefined && <span>({Math.round(data.totalDurationMs)}ms)</span>}
                     </div>
 
-                    {health.checks?.database && renderCheckRow('Database', health.checks.database)}
-                    {health.checks?.auditDatabase && renderCheckRow('Audit Database', health.checks.auditDatabase)}
-                    {health.checks?.keystore && renderCheckRow('Keystore', health.checks.keystore)}
-                    {health.checks?.signer && renderCheckRow('Signer', health.checks.signer)}
+                    {data.checks?.database && renderCheckRow('Database', data.checks.database)}
+                    {data.checks?.auditDatabase && renderCheckRow('Audit Database', data.checks.auditDatabase)}
+                    {data.checks?.keystore && renderCheckRow('Keystore', data.checks.keystore)}
+                    {data.checks?.signer && renderCheckRow('Signer', data.checks.signer)}
                     {journalState && (
                         <div className="flex items-center gap-3 py-2 border-b border-line last:border-b-0">
                             <span className={`inline-block w-2.5 h-2.5 rounded-full ${journalDot[journalState.tone]}`} />
@@ -161,28 +142,28 @@ const HealthCheckCard: React.FC = () => {
                             {journalState.hint && <span className="text-xs text-ink-muted">{journalState.hint}</span>}
                         </div>
                     )}
-                    {health.checks?.tlsCertificate && renderCheckRow('TLS Certificate', health.checks.tlsCertificate)}
-                    {health.checks?.diskSpace && renderCheckRow('Disk Space', health.checks.diskSpace)}
+                    {data.checks?.tlsCertificate && renderCheckRow('TLS Certificate', data.checks.tlsCertificate)}
+                    {data.checks?.diskSpace && renderCheckRow('Disk Space', data.checks.diskSpace)}
 
                     {/* TLS Certificate details */}
-                    {health.checks?.tlsCertificate?.expiresAt && (
+                    {data.checks?.tlsCertificate?.expiresAt && (
                         <div className="mt-2 p-2 bg-sunken rounded text-xs">
                             <span className="text-ink-muted">TLS Cert Expires: </span>
-                            <span className={health.checks.tlsCertificate.daysRemaining <= 30 ? 'text-warn font-semibold' : 'text-ink'}>
-                                {formatDate(health.checks.tlsCertificate.expiresAt)}
-                                {health.checks.tlsCertificate.daysRemaining <= 30 && ' -- Renew soon!'}
+                            <span className={data.checks.tlsCertificate.daysRemaining <= 30 ? 'text-warn font-semibold' : 'text-ink'}>
+                                {listDate(data.checks.tlsCertificate.expiresAt)}
+                                {data.checks.tlsCertificate.daysRemaining <= 30 && ' -- Renew soon!'}
                             </span>
                         </div>
                     )}
 
                     {/* Signer details: the signer's own account of its state. Locked means nothing can be issued. */}
-                    {health.checks?.signer?.unlocked !== undefined && (
+                    {data.checks?.signer?.unlocked !== undefined && (
                         <div className="mt-2 p-2 bg-sunken rounded text-xs space-y-1">
                             <div>
                                 <span className="text-ink-muted">Signer: </span>
-                                <span className={health.checks.signer.unlocked ? 'text-ink' : 'text-crit font-semibold'}>
-                                    {health.checks.signer.unlocked
-                                        ? `unlocked, ${health.checks.signer.keyCount} key(s) on the ${health.checks.signer.backend} backend`
+                                <span className={data.checks.signer.unlocked ? 'text-ink' : 'text-crit font-semibold'}>
+                                    {data.checks.signer.unlocked
+                                        ? `unlocked, ${data.checks.signer.keyCount} key(s) on the ${data.checks.signer.backend} backend`
                                         : 'locked -- the keystore did not unlock; enrollment answers 503 until it does'}
                                 </span>
                             </div>
@@ -220,19 +201,21 @@ const HealthCheckCard: React.FC = () => {
                         </div>
                     )}
 
-                    {/* Keystore details */}
-                    {health.checks?.keystore?.caSigners !== undefined && (
+                    {/* Keystore details: each count says what it counts, and where the CAs are managed. */}
+                    {keystore.length > 0 && (
                         <div className="mt-2 p-2 bg-sunken rounded text-xs space-y-1">
-                            <div><span className="text-ink-muted">CA Signers: </span><span className="text-ink">{health.checks.keystore.caSigners}</span></div>
-                            <div><span className="text-ink-muted">Trusted Certs: </span><span className="text-ink">{health.checks.keystore.trustedCerts}</span></div>
-                            {health.checks.keystore.expiringCaCerts > 0 && (
-                                <div className="text-warn">Warning: {health.checks.keystore.expiringCaCerts} CA cert(s) expiring within 30 days</div>
+                            {keystore.map((f) => (
+                                <div key={f.label}><span className="text-ink-muted">{f.label}: </span><span className="text-ink">{f.value}</span><span className="text-ink-muted">, {f.hint}</span></div>
+                            ))}
+                            <div className="text-ink-muted">The CAs are managed under <Link to="/authorities/manage" className="text-accent-ink hover:underline">Certificate Authorities</Link>.</div>
+                            {data.checks.keystore.expiringCaCerts > 0 && (
+                                <div className="text-warn">Warning: {data.checks.keystore.expiringCaCerts} CA cert(s) expiring within 30 days</div>
                             )}
                         </div>
                     )}
 
                     <div className="text-xs text-ink-muted mt-2">
-                        Last checked: {lastRefresh.toLocaleTimeString()}
+                        Last checked: {new Date(checkedAt).toLocaleTimeString()}
                     </div>
                 </div>
             )}
@@ -241,39 +224,23 @@ const HealthCheckCard: React.FC = () => {
 };
 
 /* ─── System Status Card ─── */
-const SystemStatusCard: React.FC = () => {
-    // Real server uptime: fetched once from /health/ready (uptimeSeconds at fetch
-    // time), then ticked locally. Re-reads on mount, so a page refresh shows the
-    // actual server uptime instead of restarting a page-local stopwatch.
-    const [serverUptimeMs, setServerUptimeMs] = useState<number | null>(null);
-    const [uptimeError, setUptimeError] = useState<string | null>(null);
-    const [fetchedAt, setFetchedAt] = useState(Date.now());
+const SystemStatusCard: React.FC<{ health: Fetched<any> | null; fetchedAt: number }> = ({ health, fetchedAt }) => {
+    // Real server uptime: uptimeSeconds of the last /health/ready answer, ticked locally since then.
     const [now, setNow] = useState(Date.now());
-
     useEffect(() => {
-        let active = true;
-        fetchHealthReady()
-            .then((data) => {
-                if (!active) return;
-                if (typeof data?.uptimeSeconds === 'number') {
-                    setServerUptimeMs(data.uptimeSeconds * 1000);
-                    setFetchedAt(Date.now());
-                } else {
-                    setUptimeError('readiness payload carried no uptime');
-                }
-            })
-            .catch((err: any) => { if (active) setUptimeError(err?.message || 'request failed'); });
         const interval = setInterval(() => setNow(Date.now()), 1000);
-        return () => { active = false; clearInterval(interval); };
+        return () => clearInterval(interval);
     }, []);
 
-    const serverUptime = serverUptimeMs != null ? serverUptimeMs + (now - fetchedAt) : null;
+    const seconds = health?.ok && typeof health.value?.uptimeSeconds === 'number' ? health.value.uptimeSeconds : null;
+    const uptime = seconds != null ? seconds * 1000 + (now - fetchedAt) : null;
+    const uptimeError = !health ? null : !health.ok ? health.error : seconds == null ? 'readiness payload carried no uptime' : null;
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
             <h2 className="text-sm font-semibold text-ink mb-3">System Status</h2>
             <DetailField label="Application" value={`ModularCA v${APP_VERSION}`} />
-            <DetailField label="Server Uptime" value={serverUptime != null ? formatUptime(serverUptime) : uptimeError ? `Unavailable: could not load /health/ready (${uptimeError})` : '—'} />
+            <DetailField label="Server Uptime" value={uptime != null ? formatUptime(uptime) : uptimeError ? `Unavailable: could not load /health/ready (${uptimeError})` : '—'} />
             <DetailField label="Current Time" value={new Date(now).toLocaleString()} />
         </div>
     );
@@ -282,117 +249,48 @@ const SystemStatusCard: React.FC = () => {
 /** A count tile is plain; amber is kept for a count that asks for action. */
 const countTone = (attention: boolean) => attention ? 'bg-warn-soft text-warn border-warn/40' : 'bg-sunken text-ink border-line';
 
-/* ─── Certificate Statistics Card ─── */
-const CertStatsCard: React.FC = () => {
-    const [stats, setStats] = useState<{ total: number; active: number; revoked: number; expired: number; expiring: number } | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<NoticeInput | null>(null);
-
-    useEffect(() => {
-        // The server's counts over every certificate. Counting the rows of the list endpoint
-        // counted its first page, so an instance with more than 25 certificates read "Total 25".
-        apiGet<CertificateLifecycleSummaryModel>('/api/v1/admin/certificates/lifecycle-summary')
-            .then((s) => setStats({ total: s.total, active: s.active, revoked: s.revoked, expired: s.expired, expiring: s.inExpiryWarning }))
-            .catch((err) => setError(errorNotice(err, 'The request failed.')))
-            .finally(() => setLoading(false));
-    }, []);
-
-    const statItems = stats ? [
-        { label: 'Total', value: stats.total, color: countTone(false) },
-        { label: 'Active', value: stats.active, color: countTone(false) },
-        { label: 'Revoked', value: stats.revoked, color: countTone(false) },
-        { label: 'Expired', value: stats.expired, color: countTone(false) },
-        { label: 'In expiry warning', value: stats.expiring, color: countTone(stats.expiring > 0) },
-    ] : [];
-
-    return (
-        <div className="bg-raised border border-line rounded-lg p-4">
-            <h2 className="text-sm font-semibold text-ink mb-1">Certificate Statistics</h2>
-            <p className="text-xs text-ink-muted mb-3">End-entity certificates this instance issued. <Link to="/intel/inventory" className="text-accent-ink hover:underline">Certificate Inventory</Link> breaks them down.</p>
-            {loading && <div className="text-sm text-ink-muted">Loading...</div>}
-            {error && <InlineNotice notice={error} />}
-            {stats && (
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                    {statItems.map((s) => (
-                        <div key={s.label} className={`rounded border p-3 text-center ${s.color}`}>
-                            <div className="text-2xl font-bold">{s.value}</div>
-                            <div className="text-xs mt-1">{s.label}</div>
-                        </div>
-                    ))}
-                </div>
-            )}
-        </div>
-    );
-};
-
-/**
- * A fetch that failed, kept apart from a fetch that returned nothing. On the page whose job is
- * spotting broken subsystems, a dead endpoint must never read as "zero traffic" or "no
- * schedules"; the caller renders an explicit "Unavailable" state for it instead.
- */
-type Fetched<T> = { ok: true; value: T } | { ok: false; error: string };
-
-function fetched<T>(p: Promise<T>): Promise<Fetched<T>> {
-    return p.then((value) => ({ ok: true as const, value })).catch((err: any) => ({ ok: false as const, error: err?.message || 'request failed' }));
-}
-
-const Unavailable: React.FC<{ what: string; error: string }> = ({ what, error }) => (
-    <div className="text-xs text-crit" role="status">Unavailable: could not load {what} ({error}).</div>
+/* ─── Certificates line ─── */
+const CertificatesLine: React.FC<{ certificates: Fetched<CertificateLifecycleSummaryModel> | null }> = ({ certificates }) => (
+    <div className="bg-raised border border-line rounded-lg px-4 py-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
+        <h2 className="text-sm font-semibold text-ink">Certificates</h2>
+        {!certificates && <span className="text-ink-muted">Loading...</span>}
+        {certificates && !certificates.ok && <Unavailable what="the certificate counts" error={certificates.error} />}
+        {certificates?.ok && (
+            <span className={certificates.value.inExpiryWarning > 0 ? 'text-warn' : 'text-ink'}>{certificateLine(certificates.value)}</span>
+        )}
+        <span className="text-ink-muted">End-entity certificates this instance issued.</span>
+        <Link to="/intel/inventory" className="text-accent-ink hover:underline">Certificate Inventory</Link>
+    </div>
 );
 
 /* ─── Scheduler Status Card ─── */
-const SchedulerStatusCard: React.FC = () => {
-    const [schedules, setSchedules] = useState<Fetched<any[]> | null>(null);
-    const [features, setFeatures] = useState<Fetched<any[]> | null>(null);
-    const [loading, setLoading] = useState(true);
-
-    useEffect(() => {
-        Promise.all([
-            fetched(apiGet<any>('/api/v1/admin/crl-schedules').then((d) => (Array.isArray(d) ? d : (d.items || d.schedules || [])) as any[])),
-            fetched(apiGet<any>('/api/v1/admin/features').then((d) => (Array.isArray(d) ? d : (d.items || d.features || [])) as any[])),
-        ]).then(([s, f]) => {
-            setSchedules(s);
-            setFeatures(f);
-        }).finally(() => setLoading(false));
-    }, []);
-
+const SchedulerStatusCard: React.FC<{ schedules: Fetched<any[]> | null; features: Fetched<any[]> | null }> = ({ schedules, features }) => {
     const featureList = features?.ok ? features.value : [];
     const enabledCount = featureList.filter((f) => f.enabled).length;
     const disabledCount = featureList.filter((f) => !f.enabled).length;
-
-    const crl = schedules?.ok ? schedules.value : [];
-    const crlOn = crl.filter((c) => c.enabled).length;
-    // The enabled schedule that has waited longest: the newest run would hide a CRL that stopped being generated.
-    const enabledRuns = crl.filter((c) => c.enabled).map((c) => (c.lastGenerated || c.lastRun || '') as string);
-    const neverRun = enabledRuns.filter((r) => !r).length;
-    const oldestCrl = enabledRuns.filter(Boolean).sort()[0] as string | undefined;
+    const crl = schedules?.ok ? crlLine(schedules.value) : null;
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
             <h2 className="text-sm font-semibold text-ink mb-3">Schedules and Features</h2>
-            {loading && <div className="text-sm text-ink-muted">Loading...</div>}
-            {!loading && (
-                <div className="space-y-2 text-xs">
-                    {!schedules || !schedules.ok ? (
-                        <Unavailable what="CRL schedules" error={schedules?.error || 'no response'} />
-                    ) : (
-                        <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-ink">{crl.length === 0 ? 'No CRL schedule is set.' : `${crlOn} of ${crl.length} CRL schedules on.`}</span>
-                            {oldestCrl && <span className="text-ink-muted">{crlOn > 1 ? 'Oldest last CRL' : 'Last CRL'} {formatDate(oldestCrl)}.</span>}
-                            {neverRun > 0 && <span className="text-warn">{neverRun} {neverRun === 1 ? 'has' : 'have'} not generated a CRL yet.</span>}
-                            <Link to="/schedules" className="text-accent-ink hover:underline">Schedules</Link>
-                        </div>
-                    )}
-                    {!features || !features.ok ? (
-                        <Unavailable what="feature flags" error={features?.error || 'no response'} />
-                    ) : (
-                        <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-ink">{enabledCount} features on, {disabledCount} off.</span>
-                            <Link to="/settings?tab=Features" className="text-accent-ink hover:underline">Settings</Link>
-                        </div>
-                    )}
-                </div>
-            )}
+            {(!schedules || !features) && <Loading />}
+            <div className="space-y-2 text-xs">
+                {schedules && !schedules.ok && <Unavailable what="CRL schedules" error={schedules.error} />}
+                {crl && (
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-ink">{crl.text}</span>
+                        {crl.warn && <span className="text-warn">{crl.warn}.</span>}
+                        <Link to="/schedules" className="text-accent-ink hover:underline">Schedules</Link>
+                    </div>
+                )}
+                {features && !features.ok && <Unavailable what="feature flags" error={features.error} />}
+                {features?.ok && (
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-ink">{enabledCount} features on, {disabledCount} off.</span>
+                        <Link to="/settings?tab=Features" className="text-accent-ink hover:underline">Settings</Link>
+                    </div>
+                )}
+            </div>
         </div>
     );
 };
@@ -406,7 +304,7 @@ const OcspRespondersCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ hi
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
             <h2 className="text-sm font-semibold text-ink mb-3">OCSP Responders</h2>
-            {!rows && <div className="text-sm text-ink-muted">Loading...</div>}
+            {!rows && <Loading />}
             {rows && !rows.ok && <Unavailable what="OCSP responder state" error={rows.error} />}
             {rows?.ok && rows.value.length === 0 && <div className="text-sm text-ink-muted">No certificate authority serves OCSP.</div>}
             {rows?.ok && rows.value.length > 0 && (
@@ -434,7 +332,7 @@ const ProtocolFindingsCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ 
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
             <h2 className="text-sm font-semibold text-ink mb-3">Enrollment Protocols</h2>
-            {!findings && <div className="text-sm text-ink-muted">Loading...</div>}
+            {!findings && <Loading />}
             {findings && !findings.ok && <Unavailable what="protocol configurations" error={findings.error} />}
             {findings?.ok && findings.value.length === 0 && <div className={`text-sm text-ink-muted ${systemProfiles.length > 0 ? 'mb-3' : ''}`}>Every enabled protocol can run on its CA.</div>}
             {findings?.ok && findings.value.length > 0 && (
@@ -472,115 +370,60 @@ const ProtocolFindingsCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ 
 };
 
 /* ─── Protocol Activity Card ─── */
-const ProtocolActivityCard: React.FC = () => {
-    type Counts = { est: Fetched<number>; scep: Fetched<number>; cmp: Fetched<number>; acme: Fetched<number>; msae: Fetched<number> };
-    const [counts, setCounts] = useState<Counts | null>(null);
-    const [loading, setLoading] = useState(true);
-
-    useEffect(() => {
-        // A failed audit endpoint is reported as such, never as a count of zero: on this page a
-        // silent zero is indistinguishable from "the protocol is idle", which is the wrong answer.
-        const fetchCount = (path: string): Promise<Fetched<number>> =>
-            fetched(apiGet<any>(path).then((d) => {
-                const items = Array.isArray(d) ? d : (d.items || d.entries || d.logs || []);
-                return items.length as number;
-            }));
-
-        Promise.all([
-            fetchCount('/api/v1/admin/audit/est?pageSize=100'),
-            fetchCount('/api/v1/admin/audit/scep?pageSize=100'),
-            fetchCount('/api/v1/admin/audit/cmp?pageSize=100'),
-            fetchCount('/api/v1/admin/audit/acme?pageSize=100'),
-            fetchCount('/api/v1/admin/audit/msae?pageSize=100'),
-        ]).then(([est, scep, cmp, acme, msae]) => {
-            setCounts({ est, scep, cmp, acme, msae });
-        }).finally(() => setLoading(false));
-    }, []);
-
-    const protocols = counts ? [
-        { label: 'EST', value: counts.est, color: countTone(false) },
-        { label: 'SCEP', value: counts.scep, color: countTone(false) },
-        { label: 'CMP', value: counts.cmp, color: countTone(false) },
-        { label: 'ACME', value: counts.acme, color: countTone(false) },
-        { label: 'MSAE', value: counts.msae, color: countTone(false) },
-    ] : [];
-    const failed = protocols.filter((p) => !p.value.ok);
-
-    return (
-        <div className="bg-raised border border-line rounded-lg p-4">
-            <h2 className="text-sm font-semibold text-ink mb-3">Protocol Activity</h2>
-            {loading && <div className="text-sm text-ink-muted">Loading...</div>}
-            {counts && (
+const ProtocolActivityCard: React.FC<{ activity: Fetched<ProtocolActivityModel> | null }> = ({ activity }) => (
+    <div className="bg-raised border border-line rounded-lg p-4">
+        <h2 className="text-sm font-semibold text-ink mb-3">Protocol Activity, last {PROTOCOL_ACTIVITY_HOURS} hours</h2>
+        {!activity && <Loading />}
+        {activity?.ok && (
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                {protocolActivityTiles(activity.value).map((p) => (
+                    <Link key={p.label} to={p.to} title={`Open the ${p.label} audit records of the last ${PROTOCOL_ACTIVITY_HOURS} hours`}
+                        className={`block rounded border p-3 text-center transition-colors hover:bg-hover ${countTone(false)}`}>
+                        <div className="text-2xl font-bold">{p.count}</div>
+                        <div className="text-xs mt-1">{p.label}</div>
+                    </Link>
+                ))}
+            </div>
+        )}
+        {/* A failed load is reported as such, never as a count of zero, which would read as an idle protocol. */}
+        {activity && !activity.ok && (
+            <>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                    {protocols.map((p) => (
-                        p.value.ok ? (
-                            <div key={p.label} className={`rounded border p-3 text-center ${p.color}`}>
-                                <div className="text-2xl font-bold">{p.value.value}</div>
-                                <div className="text-xs mt-1">{p.label}</div>
-                            </div>
-                        ) : (
-                            <div key={p.label} className="rounded border border-dashed border-crit/40 bg-crit-soft p-3 text-center text-crit" title={p.value.error}>
-                                <div className="text-sm font-semibold">Unavailable</div>
-                                <div className="text-xs mt-1">{p.label}</div>
-                            </div>
-                        )
+                    {PROTOCOL_LABELS.map((label) => (
+                        <div key={label} className="rounded border border-dashed border-crit/40 bg-crit-soft p-3 text-center text-crit" title={activity.error}>
+                            <div className="text-sm font-semibold">Unavailable</div>
+                            <div className="text-xs mt-1">{label}</div>
+                        </div>
                     ))}
                 </div>
-            )}
-            {failed.length > 0 && (
-                <div className="mt-3 space-y-0.5">
-                    {failed.map((p) => <Unavailable key={p.label} what={`${p.label} audit entries`} error={p.value.ok ? '' : p.value.error} />)}
+                <div className="mt-3">
+                    <Unavailable what="protocol audit counts" error={activity.error} />
                 </div>
-            )}
-        </div>
-    );
-};
+            </>
+        )}
+    </div>
+);
 
-/* ─── Disaster Recovery Status Card ─── */
-const DrStatusCard: React.FC = () => {
-    const [drStatus, setDrStatus] = useState<any>(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<NoticeInput | null>(null);
-
-    useEffect(() => {
-        const fetchDrStatus = () => {
-            apiGet<any>('/api/v1/admin/backup/dr-status')
-                .then((data) => { setDrStatus(data); setError(null); })
-                .catch((err) => setError(errorNotice(err, 'The request failed.')))
-                .finally(() => setLoading(false));
-        };
-        fetchDrStatus();
-        const interval = setInterval(fetchDrStatus, 30000);
-        return () => clearInterval(interval);
-    }, []);
-
-    const readiness: string = drStatus?.readiness || drStatus?.drReadiness || 'Unknown';
-    const badge: 'active' | 'expired' | 'revoked' = readiness === 'Ready' ? 'active' : readiness === 'Warning' ? 'expired' : 'revoked';
-    const age = drStatus?.lastBackupAgeHours;
-    const count = drStatus?.backupCount;
-
+/* ─── Backups Card ─── */
+const BackupsCard: React.FC<{ backups: Fetched<any> | null }> = ({ backups }) => {
+    const view = backups?.ok ? backupView(backups.value) : null;
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
-            <h2 className="text-sm font-semibold text-ink mb-3">Disaster Recovery</h2>
-
-            {loading && !drStatus && <div className="text-sm text-ink-muted">Checking DR status...</div>}
-            {error && !drStatus && <InlineNotice notice={error} />}
-
-            {drStatus && (
-                <div className="space-y-3">
-                    <div className="flex items-center gap-2 flex-wrap text-xs">
-                        <StatusBadge status={badge} label={readiness} />
-                        <span className="text-ink">
-                            {drStatus.lastBackupTimestamp ? `Last backup ${formatDate(drStatus.lastBackupTimestamp)}` : 'No backup has been made'}
-                        </span>
-                        {typeof age === 'number' && <span className={age > 24 ? 'text-warn' : 'text-ink-muted'}>{age} hours ago</span>}
-                        {typeof count === 'number' && <span className="text-ink-muted">· {count} {count === 1 ? 'archive' : 'archives'} kept</span>}
+            <h2 className="text-sm font-semibold text-ink mb-3">Backups</h2>
+            {!backups && <Loading />}
+            {backups && !backups.ok && <Unavailable what="the backup status" error={backups.error} />}
+            {view && (
+                <div className="space-y-2 text-xs">
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <StatusBadge status={view.badge.status} label={view.badge.label} />
+                        <span className="text-ink">{view.last}</span>
+                        {view.count !== null && view.count > 0 && <span className="text-ink-muted">{view.count} {view.count === 1 ? 'archive' : 'archives'} kept.</span>}
                         <Link to="/backup" className="text-accent-ink hover:underline">Backup &amp; Restore</Link>
                     </div>
-
-                    {drStatus.issues && drStatus.issues.length > 0 && (
+                    <p className="text-ink-muted max-w-3xl">{view.where}</p>
+                    {view.issues.length > 0 && (
                         <ul className="bg-crit-soft border border-crit/40 rounded px-3 py-2 space-y-1 max-w-3xl">
-                            {drStatus.issues.map((issue: string, i: number) => (
+                            {view.issues.map((issue, i) => (
                                 <li key={i} className="text-xs text-crit">{issue}</li>
                             ))}
                         </ul>
@@ -594,32 +437,29 @@ const DrStatusCard: React.FC = () => {
 /* ─── Security Baseline Card ─── */
 /* The three sets of defaults a new install starts with (NIST SP 800-63B sessions and passwords,
    SP 800-57 CA keys), where this instance differs. An install made before 0.4.5 keeps what it has
-   stored: this card says so and links to where the change is made; it changes nothing. The two
-   policies need a system administrator to read, so for anyone else those rows are left out. */
-const SecurityBaselineCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ hierarchy }) => {
-    const [securityPolicy, setSecurityPolicy] = useState<Fetched<any> | null>(null);
-    const [guidance, setGuidance] = useState<Fetched<PasswordPolicyGuidance> | null>(null);
-    const [sshKeys, setSshKeys] = useState<Fetched<any[]> | null>(null);
-
-    useEffect(() => {
-        fetched(apiGet<any>('/api/v1/admin/security-policy', { toast: false })).then(setSecurityPolicy);
-        fetched(apiGet<PasswordPolicyGuidance>('/api/v1/admin/password-policy/guidance', { toast: false })).then(setGuidance);
-        fetched(apiGet<any[]>('/api/v1/admin/ssh/ca-keys', { toast: false }).then((d) => (Array.isArray(d) ? d : []))).then(setSshKeys);
-    }, []);
-
+   stored: this card says so and links to where the change is made; it changes nothing. */
+const SecurityBaselineCard: React.FC<{
+    hierarchy: Fetched<any[]> | null; securityPolicy: Fetched<any> | null; guidance: Fetched<PasswordPolicyGuidance> | null; sshKeys: Fetched<any[]> | null;
+}> = ({ hierarchy, securityPolicy, guidance, sshKeys }) => {
     const loading = !hierarchy || !securityPolicy || !guidance || !sshKeys;
     const sessionAdvice = securityPolicy?.ok ? sessionMaximumAdvice(securityPolicy.value?.maxSessionLifetimeHours) : null;
     const passwordDifferences = guidance?.ok && !guidance.value.nist80063B.meets ? guidance.value.nist80063B.differences : [];
     const blocklistMissing = guidance?.ok && guidance.value.bundledBlocklist.inUse && !guidance.value.bundledBlocklist.available;
     const keys: CaKeyFinding[] = hierarchy?.ok ? caKeyFindings(hierarchy.value, sshKeys?.ok ? sshKeys.value : []) : [];
-    const nothing = !loading && !sessionAdvice && passwordDifferences.length === 0 && !blocklistMissing && keys.length === 0;
+    const failed = [hierarchy, securityPolicy, guidance, sshKeys].some((r) => r && !r.ok);
+    const nothing = !loading && !failed && !sessionAdvice && passwordDifferences.length === 0 && !blocklistMissing && keys.length === 0;
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
             <h2 className="text-sm font-semibold text-ink mb-3">Security Baseline</h2>
-            {loading && <div className="text-sm text-ink-muted">Loading...</div>}
-            {hierarchy && !hierarchy.ok && <Unavailable what="certificate authorities" error={hierarchy.error} />}
-            {nothing && hierarchy?.ok && (
+            {loading && <Loading />}
+            <div className="space-y-1 mb-2">
+                {hierarchy && !hierarchy.ok && <Unavailable what="certificate authorities" error={hierarchy.error} />}
+                {sshKeys && !sshKeys.ok && <Unavailable what="SSH CA keys" error={sshKeys.error} />}
+                {securityPolicy && !securityPolicy.ok && <Unavailable what="the security policy" error={securityPolicy.error} />}
+                {guidance && !guidance.ok && <Unavailable what="the password policy guidance" error={guidance.error} />}
+            </div>
+            {nothing && (
                 <div className="text-sm text-ink-muted">
                     Session lifetime, password policy and CA keys are at the baseline a new install starts with (NIST SP 800-63B and SP 800-57), and no CA's certificate or key raises a notice.
                 </div>
@@ -665,37 +505,153 @@ const SecurityBaselineCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ 
     );
 };
 
+/* ─── Needs attention ─── */
+const TONE_BADGE: Record<AttentionTone, { status: 'revoked' | 'held' | 'disabled' | 'pending'; label: string }> = {
+    crit: { status: 'revoked', label: 'Critical' },
+    warn: { status: 'held', label: 'Warning' },
+    unknown: { status: 'disabled', label: 'Not known' },
+    notice: { status: 'pending', label: 'Notice' },
+};
+
+const HEADLINE_DOT: Record<HealthHeadline['tone'], string> = { ok: 'bg-ok', warn: 'bg-warn', crit: 'bg-crit', unknown: 'bg-ink-faint', loading: 'bg-ink-faint' };
+
+const NeedsAttention: React.FC<{ headline: HealthHeadline; items: AttentionItem[]; ready: boolean }> = ({ headline, items, ready }) => (
+    <div className="bg-raised border border-line rounded-lg overflow-hidden">
+        <div className="px-4 py-3 border-b border-line flex items-center gap-2">
+            <span className={`inline-block w-2.5 h-2.5 rounded-full ${HEADLINE_DOT[headline.tone]}`} aria-hidden="true" />
+            <h2 className="text-lg font-bold text-ink">{headline.text}</h2>
+        </div>
+        {items.length === 0 && (
+            <div className="px-4 py-3 text-sm text-ink-muted">{ready ? 'Nothing needs attention.' : 'Checking...'}</div>
+        )}
+        {items.length > 0 && (
+            <ul>
+                {items.map((item) => (
+                    <li key={item.key} className="flex items-baseline gap-2 px-4 py-2 border-b border-line last:border-b-0 text-xs flex-wrap">
+                        <StatusBadge {...TONE_BADGE[item.tone]} />
+                        <span className="text-ink">{item.text}.</span>
+                        <Link to={item.to} className="text-accent-ink hover:underline">{item.linkText}</Link>
+                    </li>
+                ))}
+            </ul>
+        )}
+    </div>
+);
+
 /* ─── System Health Page ─── */
 const SystemHealth: React.FC = () => {
-    // One read of the CA hierarchy feeds both the OCSP and the enrollment-protocol findings.
+    const [health, setHealth] = useState<Fetched<any> | null>(null);
+    const [healthAt, setHealthAt] = useState(Date.now());
+    const [backups, setBackups] = useState<Fetched<any> | null>(null);
     const [hierarchy, setHierarchy] = useState<Fetched<any[]> | null>(null);
+    const [sshKeys, setSshKeys] = useState<Fetched<any[]> | null>(null);
+    const [securityPolicy, setSecurityPolicy] = useState<Fetched<any> | null>(null);
+    const [guidance, setGuidance] = useState<Fetched<PasswordPolicyGuidance> | null>(null);
+    const [crlSchedules, setCrlSchedules] = useState<Fetched<any[]> | null>(null);
+    const [features, setFeatures] = useState<Fetched<any[]> | null>(null);
+    const [certificates, setCertificates] = useState<Fetched<CertificateLifecycleSummaryModel> | null>(null);
+    const [activity, setActivity] = useState<Fetched<ProtocolActivityModel> | null>(null);
+    const [mode, setMode] = useState<Fetched<InstanceModeStatus> | null>(null);
+
+    const loadHealth = useCallback(() => {
+        fetched(fetchHealthReady()).then((h) => { setHealth(h); setHealthAt(Date.now()); });
+    }, []);
+    const loadMode = useCallback(() => {
+        fetched(apiGet<InstanceModeStatus>('/api/v1/admin/instance-mode', { toast: false })).then(setMode);
+    }, []);
 
     useEffect(() => {
-        fetched(apiGet<any[]>('/api/v1/admin/authorities/hierarchy').then((d) => (Array.isArray(d) ? d : []))).then(setHierarchy);
+        loadHealth();
+        const loadBackups = () => fetched(apiGet<any>('/api/v1/admin/backup/dr-status')).then(setBackups);
+        loadBackups();
+        const interval = setInterval(() => { loadHealth(); loadBackups(); }, 30000);
+        return () => clearInterval(interval);
+    }, [loadHealth]);
+
+    useEffect(() => {
+        loadMode();
+        window.addEventListener(INSTANCE_MODE_CHANGED_EVENT, loadMode);
+        return () => window.removeEventListener(INSTANCE_MODE_CHANGED_EVENT, loadMode);
+    }, [loadMode]);
+
+    useEffect(() => {
+        const list = (d: any, ...keys: string[]): any[] => (Array.isArray(d) ? d : keys.map((k) => d?.[k]).find(Array.isArray) ?? []);
+        // One read of the CA hierarchy feeds the OCSP, enrollment-protocol and CA key findings.
+        fetched(apiGet<any[]>('/api/v1/admin/authorities/hierarchy').then((d) => list(d))).then(setHierarchy);
+        fetched(apiGet<any[]>('/api/v1/admin/ssh/ca-keys', { toast: false }).then((d) => list(d))).then(setSshKeys);
+        fetched(apiGet<any>('/api/v1/admin/security-policy', { toast: false })).then(setSecurityPolicy);
+        fetched(apiGet<PasswordPolicyGuidance>('/api/v1/admin/password-policy/guidance', { toast: false })).then(setGuidance);
+        fetched(apiGet<any>('/api/v1/admin/crl-schedules').then((d) => list(d, 'items', 'schedules'))).then(setCrlSchedules);
+        fetched(apiGet<any>('/api/v1/admin/features').then((d) => list(d, 'items', 'features'))).then(setFeatures);
+        // The server's counts over every certificate, not the first page of the list endpoint.
+        fetched(apiGet<CertificateLifecycleSummaryModel>('/api/v1/admin/certificates/lifecycle-summary')).then(setCertificates);
+        // A failed load is reported as such, never as a count of zero.
+        fetched(apiGet<unknown>(protocolActivityPath()).then(readProtocolActivity)).then(setActivity);
     }, []);
-    // The mode banner links to the mode panel (#instance-mode).
-    useScrollToHash(true);
+
+    const inputs: HealthInputs = { health, hierarchy, sshKeys, securityPolicy, guidance, backups, crlSchedules, features, certificates, activity, mode };
+    const items = attentionItems(inputs);
+    const states = cardStates(inputs, items);
+    const headline = healthHeadline(health, items);
+    const ready = Object.values(inputs).every((read) => read !== null);
+
+    // Cards with nothing to say fold into one line. It opens for a link that points into it and
+    // while a walkthrough runs, so neither looks for a card that is not on the page.
+    const { hash } = useLocation();
+    const { active: touring } = useTour();
+    const [healthyOpen, setHealthyOpen] = useState<boolean | null>(null);
+    useEffect(() => setHealthyOpen(null), [hash]);
+    const hashCard = cardOfHash(hash);
+    const healthy = healthyCards(states);
+    const healthyShown = healthyOpen ?? (touring || (hashCard !== null && states[hashCard] === 'healthy'));
+    useScrollToHash(ready);
+
+    // The mode stays at the top while it restricts anything, or while it cannot be read.
+    const modeTop = mode !== null && (!mode.ok || modeName(mode.value.mode) !== 'full');
+    const modeCard = <div data-tour="health-mode"><InstanceModeCard /></div>;
+
+    const card = (id: HealthCardId) => {
+        switch (id) {
+            case 'checks': return <div key={id} id="health-checks" className="scroll-mt-4" data-tour="health-checks"><HealthCheckCard health={health} checkedAt={healthAt} onRefresh={loadHealth} /></div>;
+            case 'ocsp': return <div key={id} id="ocsp-responders" className="scroll-mt-4" data-tour="health-ocsp"><OcspRespondersCard hierarchy={hierarchy} /></div>;
+            case 'protocols': return <div key={id} id="enrollment-protocols" className="scroll-mt-4"><ProtocolFindingsCard hierarchy={hierarchy} /></div>;
+            case 'baseline': return <div key={id} id="security-baseline" className="scroll-mt-4" data-tour="health-baseline"><SecurityBaselineCard hierarchy={hierarchy} securityPolicy={securityPolicy} guidance={guidance} sshKeys={sshKeys} /></div>;
+            case 'backups': return <div key={id} id="backups" className="scroll-mt-4" data-tour="health-dr"><BackupsCard backups={backups} /></div>;
+            case 'certificates': return <div key={id} id="certificate-statistics" className="scroll-mt-4"><CertificatesLine certificates={certificates} /></div>;
+            case 'schedules': return <div key={id} id="schedules-and-features" className="scroll-mt-4"><SchedulerStatusCard schedules={crlSchedules} features={features} /></div>;
+        }
+    };
+    const backupLine = backups?.ok ? backupView(backups.value).badge.label.toLowerCase() : null;
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <TourHeading title="System Health" tourId="admin-health" />
-            {/* The plain wrappers are what the page's walkthrough points at. */}
-            <div data-tour="health-mode"><InstanceModeCard /></div>
-            <div data-tour="health-checks"><HealthCheckCard /></div>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-                <div data-tour="health-ocsp"><OcspRespondersCard hierarchy={hierarchy} /></div>
-                <ProtocolFindingsCard hierarchy={hierarchy} />
+            <div id={NEEDS_ATTENTION_ANCHOR} className="scroll-mt-4" data-tour="health-attention">
+                <NeedsAttention headline={headline} items={items} ready={ready} />
             </div>
-            <div data-tour="health-baseline"><SecurityBaselineCard hierarchy={hierarchy} /></div>
-            <div data-tour="health-dr"><DrStatusCard /></div>
+            {modeTop && modeCard}
+
+            {(Object.keys(states) as HealthCardId[]).filter((id) => states[id] !== 'healthy').map(card)}
+
+            {healthy.length > 0 && (
+                <div className="bg-raised border border-line rounded-lg overflow-hidden">
+                    <button type="button" onClick={() => setHealthyOpen(!healthyShown)} aria-expanded={healthyShown}
+                        className="w-full px-4 py-2.5 flex items-center gap-2 text-left hover:bg-hover transition-colors">
+                        <span className="text-ink-muted text-xs"><Chevron open={healthyShown} className="w-3 h-3" /></span>
+                        <StatusBadge status="active" label="Healthy" />
+                        <span className="text-xs text-ink">
+                            {healthy.map((c) => (c.id === 'backups' && backupLine ? `${c.label} (${backupLine}, kept on this host only)` : c.label)).join(', ')}
+                        </span>
+                    </button>
+                    {healthyShown && <div className="p-4 border-t border-line space-y-4">{healthy.map((c) => card(c.id))}</div>}
+                </div>
+            )}
+
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <SystemStatusCard />
-                <CertStatsCard />
+                <div id={SYSTEM_STATUS_ANCHOR} className="scroll-mt-4"><SystemStatusCard health={health} fetchedAt={healthAt} /></div>
+                <div id={PROTOCOL_ACTIVITY_ANCHOR} className="scroll-mt-4"><ProtocolActivityCard activity={activity} /></div>
             </div>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <SchedulerStatusCard />
-                <ProtocolActivityCard />
-            </div>
+            {!modeTop && modeCard}
         </div>
     );
 };

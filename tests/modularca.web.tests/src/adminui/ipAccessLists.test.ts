@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
-    PRECEDENCE_LINE, PRECEDENCE_STEPS, SELF_LOCKOUT_CODE, appliesTo, cidrSummary, enforcementBanner, evaluationText, isLockoutRefusal, lockedSurfaces,
-    lockoutFromRefusal, lockoutMessage, ruleStatus, scopeLabel, sendWithLockoutAck, stepText, testTargets, type EvaluationAnswer, type LockoutAnswer,
+    BUILT_IN_BADGE, DEFAULT_RULE_NAME, OPEN_TO_EVERY_ADDRESS, PRECEDENCE_LINE, PRECEDENCE_STEPS, SELF_LOCKOUT_CODE, appliesTo, cidrSummary, enforcementState,
+    evaluationText, inOpenArea, isLockoutRefusal, lockedSurfaces, lockoutFromRefusal, lockoutMessage, openAreas, protocolLabel, rulePaths, ruleStatus, scopeLabel,
+    sendWithLockoutAck, stepText, testTargets, warnsOpen, type AreaRule, type EvaluationAnswer, type LockoutAnswer,
 } from '@adminui/pages/ipAccessLists';
 
 /**
@@ -17,7 +18,10 @@ const refusal = (lockout?: LockoutAnswer) => ({ problem: { status: 409, code: SE
 describe('the address list in a few words', () => {
     it('shows the first three entries and how many more', () => {
         const summary = cidrSummary(['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '::1/128']);
-        expect(summary).toEqual({ kind: 'list', shown: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'], more: 2, text: '10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 +2 more' });
+        expect(summary).toEqual({
+            kind: 'list', shown: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'], more: 2, rest: ['127.0.0.0/8', '::1/128'],
+            text: '10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 +2 more',
+        });
         expect(cidrSummary(['10.0.0.0/8', 'fd00::/8']).text).toBe('10.0.0.0/8, fd00::/8');
     });
 
@@ -35,21 +39,85 @@ describe('the address list in a few words', () => {
     });
 });
 
-describe('the enforcement banner', () => {
-    it('is green while enforcing and amber while the master switch is off', () => {
-        expect(enforcementBanner(true).severity).toBe('success');
-        expect(enforcementBanner(true).title).toBe('Enforcing');
-        expect(enforcementBanner(false).severity).toBe('warning');
-        expect(enforcementBanner(false).title).toBe('Not enforcing: the master switch is off');
-        expect(enforcementBanner(false).detail).toMatch(/every address reaches every endpoint/);
+describe('an area open to every address', () => {
+    const any = ['0.0.0.0/0', '::/0'];
+
+    it('is warned about for the admin console, the setup wizard and Everything else', () => {
+        expect(OPEN_TO_EVERY_ADDRESS).toBe('Open to every address');
+        for (const scope of ['Admin', 'Setup', 'System']) expect(warnsOpen({ scope, isEnabled: true, cidrs: any })).toBe(true);
     });
 
-    it('is 20 to 40 words, title included', () => {
-        for (const on of [true, false]) {
-            const { title, detail } = enforcementBanner(on);
-            expect(words(`${title} ${detail}`)).toBeGreaterThanOrEqual(20);
-            expect(words(`${title} ${detail}`)).toBeLessThanOrEqual(40);
-        }
+    it('stays neutral for the rules meant to be public', () => {
+        for (const scope of ['Auth', 'Public', 'Protocol', 'Api', 'ShortUrl', 'Ca']) expect(warnsOpen({ scope, isEnabled: true, cidrs: any })).toBe(false);
+    });
+
+    it('is not warned about while disabled or when the list is narrower', () => {
+        expect(warnsOpen({ scope: 'Admin', isEnabled: false, cidrs: any })).toBe(false);
+        expect(warnsOpen({ scope: 'Admin', isEnabled: true, cidrs: ['0.0.0.0/0'] })).toBe(false);
+        expect(warnsOpen({ scope: 'Admin', isEnabled: true, cidrs: ['10.0.0.0/8'] })).toBe(false);
+        expect(warnsOpen({ scope: 'Admin', isEnabled: true, cidrs: [] })).toBe(false);
+    });
+
+    const internal = ['10.0.0.0/8'];
+    const rule = (scope: string, isEnabled: boolean, cidrs: string[], extra: Partial<AreaRule> = {}): AreaRule => ({ scope, isEnabled, cidrs, ...extra });
+
+    it('finds the areas every address reaches as the matcher decides it', () => {
+        expect([...openAreas([rule('System', true, internal), rule('Admin', true, internal), rule('Setup', true, internal)])]).toEqual([]);
+        expect([...openAreas([rule('System', true, any), rule('Admin', true, internal)])]).toEqual(['Setup', 'System']);
+        expect([...openAreas([rule('System', false, internal), rule('Admin', true, internal)])]).toEqual(['Setup', 'System']);
+        expect([...openAreas([rule('System', true, internal), rule('Admin', false, internal)])]).toEqual([]);
+        expect([...openAreas([rule('System', true, internal), rule('Admin', true, any)])]).toEqual(['Admin']);
+        expect([...openAreas([rule('System', true, internal), rule('Admin', true, any, { protocol: 'OCSP' })])]).toEqual([]);
+    });
+
+    it('marks a row of an open area whose Addresses cell does not already say so', () => {
+        const admin = rule('Admin', false, internal);
+        const rules = [rule('System', false, internal), admin, rule('Setup', true, internal)];
+        const open = openAreas(rules);
+        expect(inOpenArea(admin, open)).toBe(true);
+        expect(inOpenArea(rules[2], open)).toBe(false);
+        expect(inOpenArea(rule('Admin', true, any), openAreas([rule('Admin', true, any)]))).toBe(false);
+        expect(inOpenArea(rule('Auth', false, internal), open)).toBe(false);
+    });
+});
+
+describe('the enforcement state', () => {
+    it('is one quiet line while enforcing and an amber notice while the master switch is off', () => {
+        const on = enforcementState(true);
+        expect(on).toEqual({ kind: 'quiet', text: 'Enforcing: each request is checked against the enabled rules below.' });
+        const off = enforcementState(false);
+        expect(off.kind).toBe('warning');
+        if (off.kind !== 'warning') return;
+        expect(off.title).toBe('Not enforcing: the master switch is off');
+        expect(off.detail).toMatch(/every address reaches every endpoint/);
+        expect(words(`${off.title} ${off.detail}`)).toBeGreaterThanOrEqual(20);
+        expect(words(`${off.title} ${off.detail}`)).toBeLessThanOrEqual(40);
+    });
+});
+
+describe("the owner's wording for built-in rules", () => {
+    it('names the catch-all Default and badges seeded rules Built-in', () => {
+        expect(DEFAULT_RULE_NAME).toBe('Default');
+        expect(BUILT_IN_BADGE).toBe('Built-in');
+    });
+});
+
+describe('the paths a rule covers', () => {
+    it('lists an area\'s paths', () => {
+        expect(rulePaths({ scope: 'Admin' })).toEqual(['/admin/', '/api/v1/admin/', '/docs/']);
+        expect(rulePaths({ scope: 'Auth' })).toEqual(['/auth/', '/api/v1/auth/']);
+        expect(rulePaths({ scope: 'System' })[0]).toMatch(/^Every path no other area covers/);
+        expect(rulePaths({ scope: 'Unknown' })).toEqual([]);
+    });
+
+    it("lists a protocol's paths, those naming a CA for a rule on one CA", () => {
+        expect(rulePaths({ scope: 'Protocol', protocol: 'CA' })).toEqual(['/ca/{label}', '/api/v1/public/ca/{label}']);
+        expect(rulePaths({ scope: 'Protocol', protocol: 'OCSP' })).toEqual(['/ocsp', '/api/v1/public/ocsp']);
+        expect(rulePaths({ scope: 'Protocol', protocol: 'OCSP', certificateAuthorityId: 'a' })).toEqual(['/ocsp/ca/{label}', '/api/v1/public/ocsp/ca/{label}']);
+        expect(rulePaths({ scope: 'Protocol', protocol: 'EST' })).toEqual(['/.well-known/est/{label}/', '/est/{label}/', '/api/v1/est/{label}/']);
+        expect(rulePaths({ scope: 'Ca', certificateAuthorityId: 'a' })).toContain('/acme/{label}/');
+        expect(rulePaths({ scope: 'Ca', certificateAuthorityId: 'a' })).toContain('/tsa/ca/{label}');
+        expect(rulePaths({ scope: 'Ca', certificateAuthorityId: 'a' })).not.toContain('/crl/{label}');
     });
 });
 
@@ -68,22 +136,25 @@ describe('what a rule applies to', () => {
         expect(appliesTo({ scope: 'Auth' })).toBe('Sign-in');
         expect(appliesTo({ scope: 'System' })).toBe('Everything else');
         expect(appliesTo({ scope: 'Public' })).toBe('Public portal');
-        expect(appliesTo({ scope: 'Protocol', protocol: 'OCSP', certificateAuthorityId: null })).toBe('OCSP on every CA');
-        expect(appliesTo({ scope: 'Protocol', protocol: 'ACME', certificateAuthorityId: 'a' })).toBe('ACME on one CA');
+        expect(appliesTo({ scope: 'Protocol', protocol: 'OCSP', certificateAuthorityId: null })).toBe('OCSP, every CA');
+        expect(appliesTo({ scope: 'Protocol', protocol: 'ACME', certificateAuthorityId: 'a' })).toBe('ACME, one CA');
+        expect(appliesTo({ scope: 'Protocol', protocol: 'CA', certificateAuthorityId: null })).toBe('CA certificate downloads, every CA');
+        expect(appliesTo({ scope: 'Protocol', protocol: 'CRL', certificateAuthorityId: null })).toBe('CRL downloads, every CA');
+        expect(protocolLabel('tsa')).toBe('Timestamping (TSA)');
         expect(appliesTo({ scope: 'Ca', certificateAuthorityId: 'a' })).toBe('Every protocol of one CA');
         expect(scopeLabel('Unknown')).toBe('Unknown');
     });
 
     it('is described under the title in one sentence, with the full order, the System fallback included, in a list', () => {
         expect(PRECEDENCE_LINE).toMatch(/most specific enabled rule for a request decides alone/);
-        expect(PRECEDENCE_LINE).toMatch(/no enabled rule covers is let in/);
+        expect(PRECEDENCE_LINE).toMatch(/no enabled rule covers, the Default rule included, is let in/);
         expect(PRECEDENCE_LINE.split(/[.;]\s/).length).toBeLessThanOrEqual(2);
         expect(PRECEDENCE_STEPS).toEqual([
             'This protocol on this CA.',
             'Any protocol on this CA.',
             'This protocol on every CA.',
             'The area of the path.',
-            'Everything else, for protocol, metrics and integration paths only.',
+            'The Default rule (Everything else), for every path.',
         ]);
     });
 });
@@ -175,7 +246,7 @@ describe('the test box', () => {
     it('says when no rule matched and the default lets the request in', () => {
         const text = evaluationText(answer({ decision: 'NotCovered', allowed: true, rule: null, steps: [{ scope: 'Setup', matched: false }] }));
         expect(text.headline).toBe('Allowed');
-        expect(text.reason).toBe('No enabled rule covers this path, so the default lets it in.');
+        expect(text.reason).toBe('No enabled rule covers this path, the Default rule included, so it is let in.');
     });
 
     it('puts the master switch and exempt paths ahead of the rules', () => {
@@ -186,8 +257,8 @@ describe('the test box', () => {
 
     it('describes each step of the walk', () => {
         const name = (id: string | null | undefined) => (id === 'c1' ? 'root-ca' : '?');
-        expect(stepText({ scope: 'Protocol', protocol: 'OCSP', certificateAuthorityId: 'c1', matched: false }, name)).toBe('OCSP on CA root-ca: no enabled rule');
-        expect(stepText({ scope: 'Protocol', protocol: 'OCSP', matched: true, ruleName: 'OCSP Public' }, name)).toBe('OCSP on every CA: rule "OCSP Public"');
+        expect(stepText({ scope: 'Protocol', protocol: 'OCSP', certificateAuthorityId: 'c1', matched: false }, name)).toBe('OCSP, CA root-ca: no enabled rule');
+        expect(stepText({ scope: 'Protocol', protocol: 'OCSP', matched: true, ruleName: 'OCSP Public' }, name)).toBe('OCSP, every CA: rule "OCSP Public"');
         expect(stepText({ scope: 'Ca', certificateAuthorityId: 'c1', matched: true, ruleName: null }, name)).toBe('every protocol of CA root-ca: a rule outside your scope');
         expect(stepText({ scope: 'System', matched: false }, name)).toBe('Everything else: no enabled rule');
     });
@@ -209,6 +280,12 @@ describe('the page source', () => {
     it('expands a row in place rather than through a drawer that repeats the row', () => {
         expect(page).toMatch(/renderExpanded=\{renderExpanded\}/);
         expect(page).not.toMatch(/recordTableProps/);
+    });
+
+    it('says a disabled rule hands its area to the Default rule, not that the area opens', () => {
+        expect(page).toMatch(/for an area with no other rule, that is the Default rule/);
+        expect(page).not.toMatch(/is let in from anywhere/);
+        expect(page).toMatch(/openWarn=\{warnsOpen\(wl\)\}/);
     });
 
     it('sends the writes without the global toast, so a lock-out refusal reaches the Save anyway dialog', () => {

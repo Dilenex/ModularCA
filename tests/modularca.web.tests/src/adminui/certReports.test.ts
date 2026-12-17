@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-    DISTRIBUTION_BAR, caCertificatesSentence, complianceAlgorithmLabel, distribution, expiryWindowCaption, keyAlgorithmInfo, notGradedSentence,
+    DISTRIBUTION_BAR, caCertificatesSentence, distribution, expiryWindowCaption, keyAlgorithmInfo, notGradedSentence,
 } from '@adminui/pages/certReports';
 import { referenceHeader } from '@adminui/pages/postQuantumReadinessModel';
 
@@ -28,12 +28,6 @@ describe('a key as the certificate reports name it', () => {
         expect(keyAlgorithmInfo('ML-DSA-65', '').algorithm).not.toMatch(/Unknown/);
     });
 
-    it('labels a compliance distribution row without an empty or unknown size', () => {
-        expect(complianceAlgorithmLabel({ algorithm: 'ML-DSA-65', keySize: '' })).toBe('ML-DSA-65');
-        expect(complianceAlgorithmLabel({ algorithm: 'ML-DSA-65', keySize: 'Unknown' })).toBe('ML-DSA-65');
-        expect(complianceAlgorithmLabel({ algorithm: 'RSA', keySize: '3072' })).toBe('RSA 3072');
-        expect(complianceAlgorithmLabel({ algorithm: 'ECDSA', keySize: 'P-256' })).toBe('ECDSA P-256');
-    });
 });
 
 describe('a distribution', () => {
@@ -43,14 +37,16 @@ describe('a distribution', () => {
         expect(distribution([null, null], (k) => k)).toEqual([]);
     });
 
-    it('is drawn in one neutral color on Certificate Inventory and Compliance', () => {
+    it('is drawn in one neutral color on Certificate Inventory, and Compliance no longer repeats the charts', () => {
         expect(DISTRIBUTION_BAR).toBe('bg-ink-faint');
-        for (const page of ['pages/CertInventory.tsx', 'pages/Compliance.tsx']) {
-            const text = source(page);
-            expect(text).toContain('${DISTRIBUTION_BAR}');
-            expect(text).not.toMatch(/bg-series-\d/);
-        }
-        expect(source('pages/Compliance.tsx')).not.toMatch(/h-full bg-(accent|warn) rounded/);
+        const inventory = source('pages/CertInventory.tsx');
+        expect(inventory).toContain('${DISTRIBUTION_BAR}');
+        expect(inventory).not.toMatch(/bg-series-\d/);
+        const compliance = source('pages/Compliance.tsx');
+        expect(compliance).not.toContain('DISTRIBUTION_BAR');
+        expect(compliance).not.toContain('Algorithm Distribution');
+        expect(compliance).not.toContain('Expiry Forecast');
+        expect(compliance).not.toContain('/api/v1/admin/compliance/report');
     });
 
     it('leaves the key size card out when no key has a size, and says no size is estimated', () => {
@@ -67,7 +63,7 @@ describe('the captions and sentences of the report pages', () => {
         expect(expiryWindowCaption(new Date(2027, 2, 1), new Date(2027, 2, 1), false))
             .toBe('Certificates that expire in Mar 2027, by their state today.');
         expect(expiryWindowCaption(new Date(2020, 0, 1), new Date(2030, 0, 1), true)).toBe('Every certificate in scope, by its state today.');
-        expect(source('pages/ExpiryCalendar.tsx')).toContain('expiryWindowCaption(monthSeq[0].date, monthSeq[monthSeq.length - 1].date, rangeMonths === 0 && !windowOverride)');
+        expect(source('pages/ExpiryCalendar.tsx')).toContain("expiryWindowCaption(firstDate, lastDate, range === 'all')");
     });
 
     it('say how many revoked certificates the health score leaves ungraded', () => {
@@ -96,7 +92,8 @@ describe('the scope of the report pages', () => {
     it('Compliance follows the console scope for its report, findings and export, with no CA id box', () => {
         const page = source('pages/Compliance.tsx');
         expect(page).toContain('useScope()');
-        expect(page).toContain("`/api/v1/admin/compliance?includeResolved=true${caQuery(true)}`");
+        expect(page).toContain('`/api/v1/admin/compliance?${query}${caQuery(true)}`');
+        expect(page).not.toContain('includeResolved');
         expect(page).toContain('`/api/v1/admin/compliance/summary${caQuery()}`');
         expect(page).not.toContain('CA Filter');
         expect(page).not.toContain('placeholder="CA ID');

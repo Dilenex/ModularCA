@@ -75,6 +75,8 @@ public sealed class CertExpiryNotificationJobTests
         var config = new SystemConfig();
         config.CertExpiryNotification.Enabled = true;
         config.Email.Enabled = true;
+        config.Email.SmtpHost = "smtp.example.test";
+        config.Email.FromAddress = "pki@example.test";
         config.CertExpiryNotification.WarningDaysBeforeExpiry = reminderDays;
         var clock = new Clock(T0);
         var mail = new Recorder();

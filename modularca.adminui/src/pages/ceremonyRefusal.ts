@@ -169,6 +169,18 @@ export interface RequirementDraft {
 }
 
 /**
+ * How many people can approve a key ceremony in a scope, said beside the approvals setting;
+ * null while the count is not known. `eligibleApprovers` is the server's count of the accounts
+ * other than the viewer that could approve: one fewer than all who could, as for any initiator.
+ */
+export function approverCountHint(eligibleApprovers: number | null): string | null {
+    if (eligibleApprovers === null || !Number.isFinite(eligibleApprovers)) return null;
+    const n = Math.max(0, Math.floor(eligibleApprovers));
+    if (n === 0) return 'No one besides whoever starts a key ceremony can approve it here.';
+    return `${n} administrator${n === 1 ? '' : 's'} besides whoever starts a key ceremony can approve it here.`;
+}
+
+/**
  * The warning to show before a requirement is saved that nobody, or too few, could satisfy.
  * It warns and does not block: null when the requirement is off, when enough people can
  * approve, or when the count is not known.

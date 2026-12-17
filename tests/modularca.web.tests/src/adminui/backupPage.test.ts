@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-    CLI_RESTORE_NOTE, ENCRYPTION_MODE_NAMES, MAX_UPLOAD_BYTES, RESTORE_NEEDS_NOTICE, RESTORE_WARNING, backupStatusLine, encryptionModeName,
-    latestBackup, storedUploadName, uploadProblem, verificationLabel, type BackupEntry,
+    CLI_RESTORE_NOTE, ENCRYPTION_MODE_NAMES, MAX_UPLOAD_BYTES, RESTORE_NEEDS_NOTICE, RESTORE_WARNING, UPLOADS_NOT_PRUNED, archivesOnHostNotice,
+    backupStatusLine, deleteUploadMessage, encryptionModeName, latestBackup, shortArchiveName, storedUploadName, uploadProblem, verificationLabel,
+    type BackupEntry,
 } from '@adminui/pages/backupPage';
 
 /**
@@ -48,7 +49,7 @@ describe('the status line', () => {
     it('gives the last backup, its check and the next scheduled run', () => {
         expect(backupStatusLine(latest, { enabled: true, nextRunUtc: '2026-12-16T02:00:00Z' }, date, size)).toEqual({
             last: 'Last backup <2026-12-02T02:00:00Z>, 2048 B',
-            verified: 'Header check passed',
+            verified: 'Header OK',
             next: 'Next scheduled backup <2026-12-16T02:00:00Z>',
         });
     });
@@ -56,7 +57,7 @@ describe('the status line', () => {
     it('says when the backup failed its check or has not been checked', () => {
         expect(backupStatusLine({ ...latest, verification: { state: 'failed', checkedAtUtc: null, issues: ['x'], source: 'job' } }, null, date, size).verified)
             .toBe('Check failed');
-        expect(backupStatusLine({ ...latest, verification: null }, null, date, size).verified).toBe('Not checked yet');
+        expect(backupStatusLine({ ...latest, verification: null }, null, date, size).verified).toBe('Not checked');
     });
 
     it('does not invent a next run: off when scheduled backups are off, and a pointer to Schedules when unknown', () => {
@@ -73,11 +74,11 @@ describe('the status line', () => {
 describe('the Verified column', () => {
     it('is green for a pass, red with the reasons for a failure, grey when not checked', () => {
         const passed = verificationLabel({ state: 'passed', checkedAtUtc: '2026-12-03T02:00:00Z', issues: null, source: 'job' }, date);
-        expect(passed).toMatchObject({ text: 'Passed', status: 'active' });
+        expect(passed).toMatchObject({ text: 'Header OK', status: 'active' });
         expect(passed.detail).toContain('<2026-12-03T02:00:00Z>');
 
         const failed = verificationLabel({ state: 'failed', checkedAtUtc: '2026-12-03T02:00:00Z', issues: ['Bad version', 'No ciphertext'], source: 'job' }, date);
-        expect(failed).toMatchObject({ text: 'Failed', status: 'revoked' });
+        expect(failed).toMatchObject({ text: 'Check failed', status: 'revoked' });
         expect(failed.detail).toContain('Bad version; No ciphertext');
 
         expect(verificationLabel({ state: 'unchecked', checkedAtUtc: null, issues: null, source: null }, date)).toMatchObject({ text: 'Not checked', status: 'disabled' });
@@ -89,6 +90,35 @@ describe('the Verified column', () => {
         const upload = verificationLabel({ state: 'passed', checkedAtUtc: '2026-12-03T02:00:00Z', issues: null, source: 'upload' }, date);
         expect(job.detail).toMatch(/Header checked.*Nothing was decrypted/);
         expect(upload.detail).toMatch(/when it was uploaded/);
+        expect([job.text, upload.text]).toEqual(['Header OK', 'Header OK']);
+        expect(job.text).not.toMatch(/passed/i);
+    });
+
+    it('says the contents were read only for a plain archive, which the job opens', () => {
+        const plain = verificationLabel({ state: 'passed', checkedAtUtc: '2026-12-03T02:00:00Z', issues: null, source: 'job' }, date, false);
+        expect(plain.text).toBe('Contents OK');
+    });
+
+    it('uses the same words in the top line and in the table', () => {
+        const v = { state: 'passed' as const, checkedAtUtc: '2026-12-03T02:00:00Z', issues: null, source: 'job' as const };
+        const row = backup('modularca-backup-b.enc', '2026-12-02T02:00:00Z', { verification: v });
+        expect(backupStatusLine(row, null, date, size).verified).toBe(verificationLabel(v, date).text);
+    });
+});
+
+describe('an archive name in the list', () => {
+    it('cuts the random part of a name the instance gave, keeping the date, the time and the extension', () => {
+        const name = 'modularca-backup-20261201-020000-0123456789abcdef0123456789abcdef.enc';
+        expect(shortArchiveName(name)).toBe('modularca-backup-20261201-020000-012345….enc');
+        expect(shortArchiveName('modularca-upload-20261201-020000-0123456789abcdef0123456789abcdef.enc')).toBe('modularca-upload-20261201-020000-012345….enc');
+    });
+
+    it('keeps a short name whole and cuts any other long name before its extension', () => {
+        expect(shortArchiveName('modularca-backup-20200101-000000.zip')).toBe('modularca-backup-20200101-000000.zip');
+        const long = `modularca-upload-${'x'.repeat(80)}.enc`;
+        const cut = shortArchiveName(long);
+        expect(cut.length).toBe(48);
+        expect(cut.endsWith('….enc')).toBe(true);
     });
 });
 
@@ -131,6 +161,20 @@ describe('the page notices', () => {
         expect(RESTORE_NEEDS_NOTICE).toMatch(/keystore passphrases/);
         expect(RESTORE_NEEDS_NOTICE).toMatch(/database credentials/);
         expect(RESTORE_NEEDS_NOTICE).toMatch(/web certificate's key/);
+    });
+
+    it('say the archives are only on this host and name the directory, in 20-40 words', () => {
+        const text = archivesOnHostNotice('/opt/modularca/backups');
+        expect(text).toContain('only on this host');
+        expect(text).toContain('/opt/modularca/backups');
+        expect(words(text)).toBeGreaterThanOrEqual(20);
+        expect(words(text)).toBeLessThanOrEqual(40);
+        expect(archivesOnHostNotice(null)).toContain('backup directory');
+    });
+
+    it('say uploads are not pruned, and name the file a deletion removes', () => {
+        expect(UPLOADS_NOT_PRUNED).toMatch(/not pruned automatically/);
+        expect(deleteUploadMessage('modularca-upload-x.enc')).toContain('modularca-upload-x.enc');
     });
 
     it('say the service is stopped for a command-line restore only', () => {

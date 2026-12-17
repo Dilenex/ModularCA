@@ -276,6 +276,21 @@ public sealed class IngressProxyHostTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_audit_chain_verifications_reach_the_node_through_their_own_route_and_other_paths_are_unchanged()
+    {
+        foreach (var path in new[] { "/api/v1/admin/audit/verify", "/api/v1/admin/audit/verify/chains", "/api/v1/admin/audit/verify/restart" })
+        {
+            var response = await _client.SendAsync(Request(_ingress.SecurePort, "one.test", path, path.EndsWith("restart") ? HttpMethod.Post : HttpMethod.Get));
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await JsonOf(response);
+            Assert.Equal("secure", body.GetProperty("node").GetString());
+            Assert.Equal(path, body.GetProperty("path").GetString());
+            Assert.Equal("one.test", body.GetProperty("forwardedHost").GetString());
+        }
+    }
+
+    [Fact]
     public async Task A_host_with_no_upstream_is_served_locally_and_no_node_sees_it()
     {
         var before = _secure.Paths.Count + _plain.Paths.Count;

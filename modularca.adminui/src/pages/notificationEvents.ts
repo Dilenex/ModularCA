@@ -6,7 +6,7 @@ import { parseIp } from '@shared/validators';
  * tests/modularca.web.tests can check it. What is said here follows the server:
  * NotificationService.SendNotification sends an event by email when email is on and the event's
  * switch is on, and posts it to every webhook endpoint that subscribes to it whatever the switch
- * says. CertExpiryNotificationJob is the exception noted on CertExpiring.
+ * says. Security alerts are sent as SecurityAlert:<type> under the one SecurityAlert switch.
  */
 
 /** Who an event's email goes to. */
@@ -15,35 +15,43 @@ export type EventRecipient = 'admins' | 'account';
 export interface NotificationEventInfo {
     /** The plain name, shown first. */
     title: string;
-    /** What raises the event in this version; null when nothing does. */
-    raisedBy: string | null;
-    /** `account`: the email goes to the address of the account concerned, not to the admin recipients. */
+    /** What raises the event in this version. */
+    raisedBy: string;
+    /**
+     * `account`: the email goes to the address of the account concerned, and to the event's own
+     * recipients as copies; never to the default admin recipients.
+     */
     recipient: EventRecipient;
-    /** Set when webhooks receive the event only while email is on, for the reason given. */
-    webhookNeedsEmail?: string;
 }
 
-/** Every event the server lists (BootstrapProfileSeeder seeds the rows), by its internal name. */
+/** Every event the server lists (NotificationEvents.All, which the bootstrap seeds), by its internal name. */
 export const NOTIFICATION_EVENTS: Readonly<Record<string, NotificationEventInfo>> = {
     AccountLocked: { title: 'Account locked', recipient: 'admins', raisedBy: 'An account reaching the failed sign-in limit, at password or TOTP sign-in, a protocol credential or a password change.' },
+    BulkReissueFinished: { title: 'Bulk reissue finished', recipient: 'admins', raisedBy: 'A bulk reissue finishing or being canceled, with what it reissued and what failed.' },
     CertExpiring: {
         title: 'Certificate expiring', recipient: 'admins',
         raisedBy: "The daily expiry scan, as a certificate's expiry warning starts, at each reminder inside it and as its alert starts; and auto-renewal, for a renewal that waits for approval.",
-        webhookNeedsEmail: 'The daily expiry scan runs only while email is on, so with email off webhooks receive this event only for renewals that wait for approval.',
     },
     CertIssued: { title: 'Certificate issued', recipient: 'admins', raisedBy: 'Auto-renewal issuing a replacement certificate. Other issuance does not raise it.' },
     CertRevoked: { title: 'Certificate revoked', recipient: 'admins', raisedBy: 'Each certificate revocation.' },
-    CrlGenerationFailed: { title: 'CRL generation failed', recipient: 'admins', raisedBy: null },
-    PasswordExpiring: { title: 'Password expiring', recipient: 'account', raisedBy: null },
-    PasswordReset: { title: 'Password reset', recipient: 'account', raisedBy: null },
+    CrlGenerationFailed: { title: 'CRL generation failed', recipient: 'admins', raisedBy: "A scheduled CRL generation that fails, once for each failed run, naming the CA and the error." },
+    CsrPendingApproval: { title: 'Request waiting for approval', recipient: 'admins', raisedBy: "A certificate request, from any enrollment protocol, that waits for an administrator's approval." },
+    PasswordExpiring: {
+        title: 'Password expiring', recipient: 'account',
+        raisedBy: "The daily expiry scan, 14, 7 and 1 days before an account's local password expires, while the password policy sets a maximum age. Not for directory or service accounts.",
+    },
+    PasswordReset: { title: 'Password reset', recipient: 'account', raisedBy: "An administrator resetting an account's password. The notice carries neither the password nor a link." },
+    SecurityAlert: {
+        title: 'Security alerts', recipient: 'admins',
+        raisedBy: 'Risky operations and failures, such as stale backups, failing jobs and configuration changes, at or above the minimum severity on the Security alerts tab.',
+    },
+    SshCaKeyReviewDue: { title: 'SSH CA key review due', recipient: 'admins', raisedBy: "The daily expiry scan, once for each SSH CA key whose review date is near or has passed." },
     TlsCertRenewed: { title: 'Web TLS certificate renewed', recipient: 'admins', raisedBy: 'The web TLS renewal job replacing the certificate the console and API are served with.' },
+    TlsRenewalFailed: { title: 'Web TLS renewal failed', recipient: 'admins', raisedBy: 'The web TLS renewal job failing to replace the certificate the console and API are served with.' },
 };
 
-/**
- * Events the server sends that have no row on this page: always to the admin recipients while
- * email is on, and to webhooks that subscribe to them.
- */
-export const UNLISTED_EVENTS: readonly string[] = ['CsrPendingApproval', 'TlsRenewalFailed', 'BulkReissueFinished', 'SshCaKeyReviewDue', 'SecurityAlert:<type>'];
+/** Events the daily expiry scan raises: none is sent while the scan is off. */
+export const DAILY_SCAN_EVENTS: readonly string[] = ['CertExpiring', 'PasswordExpiring', 'SshCaKeyReviewDue'];
 
 /** The plain name of an event, or the internal name for one this console does not know. */
 export const eventTitle = (eventType: string): string => NOTIFICATION_EVENTS[eventType]?.title ?? eventType;
@@ -59,7 +67,7 @@ export interface NotificationPreference {
 
 /** What the page knows of delivery: GET /api/v1/admin/notifications/delivery, or the same fields of GET /api/v1/admin/config. */
 export interface DeliveryState {
-    email?: { enabled?: boolean; smtpHost?: string | null; adminRecipients?: unknown } | null;
+    email?: { enabled?: boolean; smtpHost?: string | null; fromAddress?: string | null; adminRecipients?: unknown } | null;
     webhook?: { enabled?: boolean; endpoints?: { events?: string[] | null }[] | null } | null;
 }
 
@@ -68,27 +76,43 @@ const recipientsOf = (value: unknown): string[] => listFromValue(value).map((r) 
 /** The admin recipients, as a list. */
 export const adminRecipients = (state: DeliveryState | null | undefined): string[] => recipientsOf(state?.email?.adminRecipients);
 
-/** Whether email can send at all: on, with an SMTP server. */
+/** The From address earlier versions filled in. It is still used where it is stored, and the page asks for another. */
+export const OLD_DEFAULT_FROM = 'ca@example.com';
+
+/** Whether email can send at all: on, with an SMTP server and a From address. */
 export const emailReady = (state: DeliveryState | null | undefined): boolean =>
-    !!state?.email?.enabled && !!state.email.smtpHost?.trim();
+    !!state?.email?.enabled && !!state.email.smtpHost?.trim() && !!state.email.fromAddress?.trim();
 
 /** The endpoints webhooks would post to: none while webhooks are off. */
 export const activeEndpoints = (state: DeliveryState | null | undefined): { events?: string[] | null }[] =>
     state?.webhook?.enabled ? (state.webhook.endpoints ?? []) : [];
 
-/** Whether an endpoint takes an event: it lists none (every event) or names it, ignoring case. */
-export const endpointTakes = (endpoint: { events?: string[] | null }, eventType: string): boolean =>
-    !endpoint.events?.length || endpoint.events.some((e) => e.toLowerCase() === eventType.toLowerCase());
+/**
+ * Whether an endpoint takes an event: it lists none (every event) or names it, ignoring case.
+ * A typed event (`SecurityAlert:BackupStale`) is also taken by the name before its colon, as the
+ * server does; for the SecurityAlert row itself, an endpoint naming some alert types takes it in part.
+ */
+export const endpointTakes = (endpoint: { events?: string[] | null }, eventType: string): boolean => {
+    if (!endpoint.events?.length) return true;
+    const wanted = eventType.toLowerCase();
+    const base = wanted.includes(':') ? wanted.slice(0, wanted.indexOf(':')) : wanted;
+    return endpoint.events.some((e) => { const n = e.toLowerCase(); return n === wanted || n === base || n.startsWith(`${wanted}:`); });
+};
+
+/** Whether an endpoint takes only some types of a typed event such as SecurityAlert. */
+const takesSomeTypesOnly = (endpoint: { events?: string[] | null }, eventType: string): boolean =>
+    !!endpoint.events?.length && !endpoint.events.some((e) => e.toLowerCase() === eventType.toLowerCase())
+    && endpoint.events.some((e) => e.toLowerCase().startsWith(`${eventType.toLowerCase()}:`));
 
 /** Where an event's email goes. */
 export type ResolvedRecipients =
-    | { kind: 'account' }
+    | { kind: 'account'; copies: string[] }
     | { kind: 'override'; addresses: string[] }
     | { kind: 'admins'; addresses: string[] }
     | { kind: 'none' };
 
 export function resolveRecipients(pref: NotificationPreference, state: DeliveryState | null | undefined): ResolvedRecipients {
-    if (NOTIFICATION_EVENTS[pref.eventType]?.recipient === 'account') return { kind: 'account' };
+    if (NOTIFICATION_EVENTS[pref.eventType]?.recipient === 'account') return { kind: 'account', copies: recipientsOf(pref.recipients) };
     const override = recipientsOf(pref.recipients);
     if (override.length) return { kind: 'override', addresses: override };
     const admins = adminRecipients(state);
@@ -105,7 +129,7 @@ export interface EventChannel {
 }
 
 /** The state shown in an event's Status column. */
-export type EventDeliveryStatus = 'enabled' | 'no-delivery' | 'disabled' | 'not-raised';
+export type EventDeliveryStatus = 'enabled' | 'no-delivery' | 'disabled';
 
 export interface EventDelivery {
     status: EventDeliveryStatus;
@@ -115,20 +139,17 @@ export interface EventDelivery {
 /**
  * Which channels carry an event, and the status that follows: `enabled` when at least one does,
  * `no-delivery` when its email switch is on and none does, `disabled` when the switch is off and
- * no webhook takes it either, `not-raised` when nothing in this version raises it.
+ * no webhook takes it either.
  */
 export function eventDelivery(pref: NotificationPreference, state: DeliveryState | null | undefined): EventDelivery {
-    const info = NOTIFICATION_EVENTS[pref.eventType];
-    if (info && info.raisedBy === null) return { status: 'not-raised', channels: [] };
-
     const channels: EventChannel[] = [];
     const recipients = resolveRecipients(pref, state);
     if (pref.enabled && emailReady(state) && recipients.kind !== 'none') channels.push({ channel: 'email' });
 
-    const taking = activeEndpoints(state).filter((e) => endpointTakes(e, pref.eventType)).length;
-    if (taking > 0) {
-        const partial = info?.webhookNeedsEmail && !state?.email?.enabled ? 'only for renewals that wait for approval' : undefined;
-        channels.push({ channel: 'webhook', endpoints: taking, partial });
+    const taking = activeEndpoints(state).filter((e) => endpointTakes(e, pref.eventType));
+    if (taking.length > 0) {
+        const partial = taking.every((e) => takesSomeTypesOnly(e, pref.eventType)) ? 'some alert types only' : undefined;
+        channels.push({ channel: 'webhook', endpoints: taking.length, partial });
     }
 
     if (channels.length) return { status: 'enabled', channels };
@@ -152,6 +173,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 function emailBlocker(state: DeliveryState | null | undefined): string | null {
     if (!state?.email?.enabled) return 'email is off';
     if (!state.email.smtpHost?.trim()) return 'email has no SMTP server';
+    if (!state.email.fromAddress?.trim()) return 'email has no From address';
     if (adminRecipients(state).length === 0) return 'email has no admin recipient';
     return null;
 }
@@ -308,4 +330,4 @@ export function endpointsOriginText(kept: 'environment' | 'waiting' | 'stored' |
 }
 
 /** The event names an endpoint's filter may be given, for suggestions. */
-export const WEBHOOK_EVENT_SUGGESTIONS: readonly string[] = [...Object.keys(NOTIFICATION_EVENTS).filter((k) => NOTIFICATION_EVENTS[k].raisedBy !== null), ...UNLISTED_EVENTS.filter((e) => !e.includes('<'))];
+export const WEBHOOK_EVENT_SUGGESTIONS: readonly string[] = Object.keys(NOTIFICATION_EVENTS).sort();

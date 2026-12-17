@@ -46,6 +46,14 @@ public class PostgresLifecycleQueryTests
         OnPostgresAsync(CertificateLifecycleScenarios.Counts_do_not_depend_on_the_list_page);
 
     [RequiresEnvironmentFact(ServerVariable)]
+    public Task Expiry_histogram_counts_each_certificate_on_its_local_day() =>
+        OnPostgresAsync(CertificateLifecycleScenarios.Expiry_histogram_counts_each_certificate_on_its_local_day);
+
+    [RequiresEnvironmentFact(ServerVariable)]
+    public Task Inventory_summary_counts_every_certificate_in_scope_as_the_list_does() =>
+        OnPostgresAsync(CertificateLifecycleScenarios.Inventory_summary_counts_every_certificate_in_scope_as_the_list_does);
+
+    [RequiresEnvironmentFact(ServerVariable)]
     public Task A_retired_or_dismissed_certificate_needs_no_attention() =>
         OnPostgresAsync(CertificateLifecycleScenarios.A_retired_or_dismissed_certificate_needs_no_attention);
 

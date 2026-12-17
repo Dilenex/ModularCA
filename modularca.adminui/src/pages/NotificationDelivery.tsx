@@ -13,13 +13,14 @@ import { actionButton, actionButtonDanger } from '@shared/components/actionButto
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import {
-    AppliesTag, ConfigChips, ConfigInput, ConfigNumber, ConfigSelect, ConfigToggle, FieldBadges, SaveButton, cardClass, listBlocked, secretFieldProps,
+    AppliesTag, CardFieldsScope, ConfigChips, ConfigInput, ConfigNumber, ConfigSelect, ConfigToggle, FieldBadges, SaveButton, cardClass, listBlocked, secretFieldProps,
 } from '../components/SettingsFields';
 import { PAGE_CARD_FIELDS, type SettingsIndex, describeField, secretState } from './settingsMeta';
 import { alertDeliveryWarning } from './settingsText';
 import {
     type DeliveryState, type EndpointDraft, WEBHOOK_EVENT_SUGGESTIONS, draftsFromStored, endpointUrlProblem, endpointsBlockedReason, endpointsBody, endpointsOriginText,
     newDraft, secretNeedsReentry, testEmailBlockedReason, testWebhookBlockedReason,
+    OLD_DEFAULT_FROM,
 } from './notificationEvents';
 
 const EMAIL_FIELDS = PAGE_CARD_FIELDS.email;
@@ -103,6 +104,7 @@ const EmailCard: React.FC<{ config: any; delivery: DeliveryState | null; onSaved
     return (
         <div className={formCardClass}>
             <CardHeader title="Email" fields={EMAIL_FIELDS} description={email.enabled ? `${email.authMethod || 'Password'}, ${email.smtpHost || 'no SMTP server'}` : 'Off'} />
+            <CardFieldsScope fields={EMAIL_FIELDS}>
             <div className="p-4 space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <ConfigToggle label="Enabled" checked={!!email.enabled} path="email.enabled" onChange={(v) => update('enabled', v)}
@@ -134,8 +136,10 @@ const EmailCard: React.FC<{ config: any; delivery: DeliveryState | null; onSaved
                                 hint="Space-separated. Empty defaults to the Microsoft 365 SMTP scope. Google: https://mail.google.com/" />
                         </>
                     )}
-                    <ConfigInput label="From Address" value={email.fromAddress} path="email.fromAddress" onChange={(v) => update('fromAddress', v)} placeholder="ca@example.com"
-                        hint="Must be an address the mail server allows this account to send as, or messages are rejected." />
+                    <ConfigInput label="From Address" value={email.fromAddress} path="email.fromAddress" onChange={(v) => update('fromAddress', v)} placeholder="pki@your-domain.example"
+                        hint={String(email.fromAddress ?? '').trim() === OLD_DEFAULT_FROM
+                            ? <span className="text-warn">This is the example address earlier versions filled in. Set one of your own: most mail servers refuse it.</span>
+                            : 'Required: with none, no email is sent. Must be an address the mail server allows this account to send as, or messages are rejected.'} />
                     <ConfigInput label="From Name" value={email.fromName} path="email.fromName" onChange={(v) => update('fromName', v)} />
                     <div className="md:col-span-2">
                         <ConfigChips label="Admin Recipients" value={listFromValue(email.adminRecipients)} path="email.adminRecipients" onChange={(v) => update('adminRecipients', listToCsv(v))}
@@ -146,6 +150,7 @@ const EmailCard: React.FC<{ config: any; delivery: DeliveryState | null; onSaved
                 <SaveButton saving={saving} onClick={save} blockedReason={blocked} label="Save Email" />
                 <TestEmailControl delivery={delivery} dirty={dirty} />
             </div>
+            </CardFieldsScope>
         </div>
     );
 };
@@ -284,6 +289,7 @@ const WebhookCard: React.FC<{ config: any; delivery: DeliveryState | null; setti
         <div className={formCardClass}>
             <CardHeader title="Webhooks" fields={WEBHOOK_FIELDS}
                 description={stored.enabled ? `On, ${storedCount} endpoint${storedCount === 1 ? '' : 's'}` : 'Off'} />
+            <CardFieldsScope fields={WEBHOOK_FIELDS}>
             <div className="p-4 space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <ConfigToggle label="Enabled" checked={!!webhook.enabled} path="webhook.enabled" onChange={(v) => setWebhook({ ...webhook, enabled: v })}
@@ -324,6 +330,7 @@ const WebhookCard: React.FC<{ config: any; delivery: DeliveryState | null; setti
                     <ResultLine result={testSummary} />
                 </div>
             </div>
+            </CardFieldsScope>
             <ConfirmModal isOpen={confirmRemoval} title="Remove webhook endpoints"
                 message={`Saving removes ${removed} endpoint${removed === 1 ? '' : 's'} and ${removed === 1 ? 'its' : 'their'} signing secret${removed === 1 ? '' : 's'}. Events stop being posted there at once.`}
                 confirmLabel="Save and remove" tone="warn" loading={saving} onConfirm={save} onCancel={() => setConfirmRemoval(false)} />
@@ -430,10 +437,12 @@ export const SecurityAlertsTab: React.FC<{ config: any | null; onSaved: () => vo
     return (
         <div className={formCardClass}>
             <CardHeader title="Security alerts" fields={ALERT_FIELDS} description={alert.enabled ? `Min severity: ${alert.minimumSeverity || 'Warning'}` : 'Off'} />
+            <CardFieldsScope fields={ALERT_FIELDS}>
             <div className="p-4 space-y-4">
                 <p className="text-xs text-ink-muted max-w-3xl">
                     Alerts for risky operations and failures (stale backups, failing jobs, configuration changes, expiring CA certificates). They are sent
-                    as SecurityAlert events: by email to the admin recipients, and to webhook endpoints that take them.
+                    as SecurityAlert events: by email while the Security alerts event is on (on the Events tab, with its own recipients if set), and to
+                    webhook endpoints that take them.
                 </p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <ConfigToggle label="Enabled" checked={!!alert.enabled} path="alert.enabled" onChange={(v) => update('enabled', v)}
@@ -441,11 +450,12 @@ export const SecurityAlertsTab: React.FC<{ config: any | null; onSaved: () => vo
                     <ConfigSelect label="Minimum Severity" value={alert.minimumSeverity || 'Warning'} options={['Critical', 'Warning', 'Info']} path="alert.minimumSeverity" onChange={(v) => update('minimumSeverity', v)}
                         hint="Alerts below this severity are not sent. Info includes routine events and is noisy; Critical alone would drop backup and scheduler warnings until they escalate." />
                     <ConfigNumber label="Cooldown Minutes" value={alert.cooldownMinutes} path="alert.cooldownMinutes" onChange={(v) => update('cooldownMinutes', v)} fallback={5}
-                        hint="Repeat alerts of the same type within this window are suppressed, so a flapping condition sends one message rather than hundreds." />
+                        hint="Repeat alerts of the same type within this window are suppressed, counted for each CA apart, so a flapping condition sends one message rather than hundreds." />
                 </div>
                 {warning && <InlineNotice severity="warning" notice={warning} />}
                 <SaveButton saving={saving} onClick={save} label="Save Security Alerts" />
             </div>
+            </CardFieldsScope>
         </div>
     );
 };

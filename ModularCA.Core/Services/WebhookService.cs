@@ -21,6 +21,14 @@ public interface IWebhookService
     Task PostEventAsync(string eventType, object payload);
 
     /// <summary>
+    /// Whether <see cref="PostEventAsync"/> would post <paramref name="eventType"/> anywhere:
+    /// webhooks are enabled and at least one endpoint subscribes to it (an endpoint with no
+    /// events listed takes every event). It says nothing about whether a delivery succeeds.
+    /// </summary>
+    /// <param name="eventType">The event type identifier.</param>
+    bool TakesEvent(string eventType);
+
+    /// <summary>
     /// Posts one event to one endpoint, once, whatever events the endpoint subscribes to, and
     /// says what happened: for the console's test of an endpoint. The destination is checked
     /// as a delivery checks it (<see cref="WebhookService.IsUrlSafeForSsrfAsync"/>) before
@@ -91,14 +99,24 @@ public class WebhookService : IWebhookService
         await Task.WhenAll(tasks);
     }
 
+    /// <inheritdoc />
+    public bool TakesEvent(string eventType)
+    {
+        var webhookConfig = _config.Webhook;
+        return webhookConfig.Enabled && webhookConfig.Endpoints.Any(ep => EndpointMatchesEvent(ep, eventType));
+    }
+
     /// <summary>
-    /// Determines whether an endpoint is subscribed to the given event type.
-    /// An empty Events list means the endpoint receives all events.
+    /// Determines whether an endpoint is subscribed to the given event type, ignoring case. An
+    /// empty Events list means the endpoint receives all events. A typed event
+    /// (<c>SecurityAlert:BackupStale</c>) is taken by its own name and by the name before the
+    /// colon (<c>SecurityAlert</c>), which takes every type.
     /// </summary>
-    private static bool EndpointMatchesEvent(WebhookEndpoint endpoint, string eventType)
+    internal static bool EndpointMatchesEvent(WebhookEndpoint endpoint, string eventType)
     {
         return endpoint.Events.Count == 0
-            || endpoint.Events.Contains(eventType, StringComparer.OrdinalIgnoreCase);
+            || endpoint.Events.Contains(eventType, StringComparer.OrdinalIgnoreCase)
+            || endpoint.Events.Contains(NotificationEvents.PreferenceKey(eventType), StringComparer.OrdinalIgnoreCase);
     }
 
     /// <inheritdoc />

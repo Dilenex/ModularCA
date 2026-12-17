@@ -277,6 +277,35 @@ public class ComplianceReportService : IComplianceReportService
         Revoked = certs.Count(c => c.Revoked)
     };
 
+    /// <summary>
+    /// The counts of <see cref="InventoryOf"/>, end-entity and CA certificates apart, taken in the
+    /// database with one grouped query instead of loading the rows. The Compliance page shows them
+    /// under its findings.
+    /// </summary>
+    /// <param name="certs">The certificates to count, as <see cref="ScopedCertificatesAsync"/> gives them.</param>
+    /// <param name="now">The instant the states are taken at.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The end-entity counts and the CA certificate counts.</returns>
+    public static async Task<(CertificateInventory EndEntity, CertificateInventory CaCertificates)> InventoryCountsAsync(
+        IQueryable<CertificateEntity> certs, DateTime now, CancellationToken ct = default)
+    {
+        // State: 2 revoked, 1 expired, 0 active, in the order StatusOf decides them.
+        var groups = await certs
+            .GroupBy(c => new { c.IsCA, State = c.Revoked ? 2 : c.NotAfter < now ? 1 : 0 })
+            .Select(g => new { g.Key.IsCA, g.Key.State, Count = g.Count() })
+            .ToListAsync(ct);
+
+        CertificateInventory Of(bool ca)
+        {
+            int Count(int state) => groups.Where(g => g.IsCA == ca && g.State == state).Sum(g => g.Count);
+            var inventory = new CertificateInventory { Active = Count(0), Expired = Count(1), Revoked = Count(2) };
+            inventory.Total = inventory.Active + inventory.Expired + inventory.Revoked;
+            return inventory;
+        }
+
+        return (Of(false), Of(true));
+    }
+
     /// <summary>A certificate's state: Revoked, else Expired, else Active.</summary>
     private static string StatusOf(CertificateEntity c, DateTime now)
         => c.Revoked ? "Revoked" : c.NotAfter < now ? "Expired" : "Active";

@@ -559,7 +559,7 @@ public abstract class RestoreDrillTests(ITestOutputHelper output)
 /// <summary>The drill onto two roles and two empty databases made by hand.</summary>
 [Trait("Category", "PostgreSQL")]
 [Trait(TestTier.Name, TestTier.Slow)]
-[Collection(RestoreDrillCollection.EmptyDatabases)]
+[Collection(RestoreDrillCollection.One)]
 public sealed class RestoreDrillOntoEmptyDatabasesTests(ITestOutputHelper output) : RestoreDrillTests(output)
 {
     /// <summary>The drill.</summary>
@@ -571,7 +571,7 @@ public sealed class RestoreDrillOntoEmptyDatabasesTests(ITestOutputHelper output
 /// <summary>The drill onto a complete new install with a root of its own, which the restore replaces.</summary>
 [Trait("Category", "PostgreSQL")]
 [Trait(TestTier.Name, TestTier.Slow)]
-[Collection(RestoreDrillCollection.FreshInstall)]
+[Collection(RestoreDrillCollection.Two)]
 public sealed class RestoreDrillOntoFreshInstallTests(ITestOutputHelper output) : RestoreDrillTests(output)
 {
     /// <summary>The drill.</summary>
@@ -581,30 +581,25 @@ public sealed class RestoreDrillOntoFreshInstallTests(ITestOutputHelper output) 
 }
 
 /// <summary>
-/// The collections of the two restore drills. They start when every other collection of the run
-/// that may run in parallel has finished, the PostgreSQL lanes included, and run beside each
-/// other (<see cref="PhasedTestFramework"/>): the drill installs, starts and restores whole
-/// nodes, and with the rest of the suite loading the same PostgreSQL server, its install hit
-/// Npgsql command timeouts.
+/// The three collections of the tests that install, start or restore whole nodes. They start when
+/// every other collection of the run that may run in parallel has finished, the PostgreSQL lanes
+/// included, and run beside each other (<see cref="PhasedTestFramework"/>): with the rest of the
+/// suite loading the same PostgreSQL server, an install hit Npgsql command timeouts, and so it did
+/// with a fourth install beside three. A new test goes in the collection with the least in it.
 /// </summary>
 internal static class RestoreDrillCollection
 {
-    /// <summary>What both collection names start with.</summary>
+    /// <summary>What each collection name starts with.</summary>
     public const string Prefix = "Restore drill ";
 
-    /// <summary>The collection of <see cref="RestoreDrillOntoEmptyDatabasesTests"/>.</summary>
-    public const string EmptyDatabases = Prefix + "onto empty databases";
+    /// <summary>The drill onto empty databases, and the composite setup.</summary>
+    public const string One = Prefix + "1";
 
-    /// <summary>The collection of <see cref="RestoreDrillOntoFreshInstallTests"/>.</summary>
-    public const string FreshInstall = Prefix + "onto a fresh install";
+    /// <summary>The drill onto a fresh install, and the unattended drill.</summary>
+    public const string Two = Prefix + "2";
 
-    /// <summary>
-    /// The collection of <see cref="UnattendedRestoreDrillTests"/>, and of
-    /// <c>PostgresCompositeSetupTests</c>, which restores nothing but installs and starts a whole
-    /// node as the drills do. The two run one after the other: a fourth install beside the three
-    /// drills brought the command timeouts back.
-    /// </summary>
-    public const string Unattended = Prefix + "with nobody at the instance";
+    /// <summary>The Issuing CA setups, and the PQC Only setup.</summary>
+    public const string Three = Prefix + "3";
 }
 
 /// <summary>One finished run of the node: its exit status and what it wrote, line by line.</summary>
@@ -1101,6 +1096,7 @@ internal sealed class DrillHost
         start.UseShellExecute = false;
         start.CreateNoWindow = true;
         start.StandardOutputEncoding = start.StandardErrorEncoding = Encoding.UTF8;
+        start.Environment.Remove(TestUtils.RsaModulusCheck.Variable);
         foreach (var name in start.Environment.Keys.Where(k => k.StartsWith("MODULARCA", StringComparison.OrdinalIgnoreCase)).ToList())
             start.Environment.Remove(name);
         if (Incarnation is not null)

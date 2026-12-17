@@ -239,7 +239,22 @@ public sealed class PqcOnlyGuaranteeTests
         Assert.DoesNotContain(b.StoppedCas, ca => ca.CaId == g.PqIssuingB.Id);
         Assert.False(report.PqcOnly.Scopes.Single(s => s.SpaceId == g.SpaceA).On);
 
-        // Turned off, the findings are resolved by the next scan.
+        // A breach may be accepted like any other finding: the next scan raises no alert for it and
+        // writes no second row, and the readiness report still lists it.
+        var accepted = findings[0];
+        accepted.AcceptedAt = DateTime.UtcNow;
+        accepted.AcceptReason = "Replacement scheduled";
+        p.W.Db.SaveChanges();
+        var quiet = new RecordingAlertService();
+        await Job(p, config, quiet).RunAsync(CancellationToken.None);
+        Assert.Empty(quiet.Raised);
+        Assert.Equal(findings.Count, p.W.Db.CertComplianceFindings.Count(f => f.Type == PqcOnlyBreachScan.FindingType && !f.IsResolved));
+        var afterAccept = await new PostQuantumReadinessService(p.W.Db, config).ReadAsync(PostQuantumReadinessScope.WholeInstance);
+        var bAfter = afterAccept.PqcOnly.Scopes.Single(s => s.SpaceId == g.SpaceB);
+        Assert.Equal(findings.Count, bAfter.Breaches);
+        Assert.Contains(bAfter.BreachItems, i => i.CertificateId == accepted.CertificateId);
+
+        // Turned off, the findings are resolved by the next scan, the accepted one too.
         p.SetSince(g.SpaceB, null);
         await Job(p, config, new RecordingAlertService()).RunAsync(CancellationToken.None);
         Assert.DoesNotContain(p.W.Db.CertComplianceFindings.ToList(), f => f.Type == PqcOnlyBreachScan.FindingType && !f.IsResolved);

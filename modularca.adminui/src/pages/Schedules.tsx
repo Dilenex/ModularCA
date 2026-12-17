@@ -27,9 +27,9 @@ import {
 } from '../api/scheduler';
 import { inputClass, labelClass, FieldHint } from '@shared/components/forms';
 import { useVisibleInterval } from '../hooks/useVisibleInterval';
-import { readCron } from './cronReading';
-import { CONTINUOUS_JOBS, schedulerJobInfo } from './schedulerJobCatalog';
-import { CronText, JobDescription, JobName, JobResultBadge, NO_RUN, RunTime } from './schedulerUi';
+import { scheduleText } from './cronReading';
+import { CONTINUOUS_JOBS, followsNote, schedulerJobInfo } from './schedulerJobCatalog';
+import { CronText, JobDescription, JobName, JobResultBadge, NO_RUN, OverdueBadge, RunTime } from './schedulerUi';
 import {
     SCHEDULES_REFRESH_MS,
     type SchedulerConfigForm,
@@ -167,20 +167,30 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
                 headerTitle: 'The internal name beside it is the one logs and config.yaml use',
                 render: (j) => <JobName name={j.name} />,
             },
-            { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, sortable: true, sortValue: (j) => j.enabled, exportValue: (j) => (j.enabled ? 'enabled' : 'disabled'), render: (j) => <StatusBadge status={j.enabled ? 'enabled' : 'disabled'} /> },
             {
-                key: 'cron', header: 'Schedule', defaultWidth: 280, headerTitle: 'Five-field cron, evaluated in UTC. Edit it on the job page.', exportValue: (j) => j.cronExpression,
+                key: 'status', header: 'Status', defaultWidth: 170, truncate: false, sortable: true,
+                sortValue: (j) => (j.overdueSinceUtc ? 2 : j.enabled ? 1 : 0),
+                exportValue: (j) => (j.enabled ? (j.overdueSinceUtc ? 'enabled, overdue' : 'enabled') : 'disabled'),
+                render: (j) => (
+                    <span className="inline-flex items-center gap-1">
+                        <StatusBadge status={j.enabled ? 'enabled' : 'disabled'} />
+                        <OverdueBadge overdueSinceUtc={j.overdueSinceUtc} />
+                    </span>
+                ),
+            },
+            {
+                key: 'cron', header: 'Schedule', defaultWidth: 280,
+                headerTitle: 'In your time zone. Hover for the schedule in UTC and its cron expression, which is evaluated in UTC. Edit it on the job page.',
+                exportValue: (j) => j.cronExpression,
                 render: (j) => {
-                    const reading = readCron(j.cronExpression);
+                    const text = scheduleText(j.cronExpression, { at: parseUtc(j.nextRunUtc) });
+                    const follows = followsNote(j.name, jobs);
                     return (
-                        <span className="inline-flex items-baseline gap-2 min-w-0">
-                            <Link to={jobPath(j.name)} onClick={(e) => e.stopPropagation()}
-                                title="Edit this schedule on the job page"
-                                className="data-mono text-ink underline decoration-dotted hover:text-ink">
-                                {j.cronExpression}
-                            </Link>
-                            {reading && <span className="text-xs text-ink-muted truncate">{reading}</span>}
-                        </span>
+                        <Link to={jobPath(j.name)} onClick={(e) => e.stopPropagation()}
+                            title={text ? `${text.title}. Edit it on the job page.` : 'Edit this schedule on the job page'}
+                            className={`${text?.raw ? 'data-mono ' : ''}text-ink truncate underline decoration-dotted hover:decoration-solid`}>
+                            {text?.text ?? NO_RUN}{follows ? `, ${follows}` : ''}
+                        </Link>
                     );
                 },
             },
@@ -222,7 +232,8 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
             { fields: [
                 { label: 'What It Does', value: (j) => (schedulerJobInfo(j.name).description ? <JobDescription name={j.name} /> : null) },
                 { label: 'Internal Name', value: (j) => j.name, mono: true },
-                { label: 'Schedule', value: (j) => <CronText expression={j.cronExpression} /> },
+                { label: 'Schedule', value: (j) => <CronText expression={j.cronExpression} at={j.nextRunUtc} suffix={followsNote(j.name, jobs)} /> },
+                { label: 'Cron Expression', value: (j) => j.cronExpression || null, mono: true },
                 { label: 'Timeout', value: (j) => `${j.timeoutSeconds}s` },
                 { label: 'Edit', value: (j) => <Link to={jobPath(j.name)} className="text-xs underline hover:text-ink">Change the cron expression or timeout on the job page</Link> },
             ] },
@@ -231,6 +242,7 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
                 { label: 'Last Result', value: (j) => <JobResultBadge result={j.lastResult} /> },
                 { label: 'Last Duration', value: (j) => (j.lastDurationMs != null ? `${j.lastDurationMs} ms` : null) },
                 { label: 'Next Run', value: (j) => (j.enabled ? <RunTime iso={j.nextRunUtc} now={now} withYear /> : `${NO_RUN} (disabled)`) },
+                { label: 'Overdue', value: (j) => (j.overdueSinceUtc ? <OverdueBadge overdueSinceUtc={j.overdueSinceUtc} /> : null) },
                 { label: 'Consecutive Failures', value: (j) => String(j.consecutiveFailureCount) },
                 { label: 'Last Error', value: (j) => (j.lastError ? <pre className="text-[11px] text-crit whitespace-pre-wrap break-words">{j.lastError}</pre> : null) },
             ] },
@@ -285,7 +297,7 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
                 message={confirmDisableJob ? (
                     <>
                         {friendly(confirmDisableJob)} (<span className="font-mono">{confirmDisableJob.name}</span>) will stop running on its schedule
-                        (<span className="font-mono">{confirmDisableJob.cronExpression}</span>) until someone enables it again.
+                        ({scheduleText(confirmDisableJob.cronExpression, { at: parseUtc(confirmDisableJob.nextRunUtc) })?.text ?? confirmDisableJob.cronExpression}) until someone enables it again.
                         Nothing else will notice; whatever this job does simply stops happening.
                         {disableNote && <> {disableNote}</>}
                     </>
@@ -318,8 +330,8 @@ const CrlDrawer: React.FC<{ entry: CrlScheduleEntry; now: number }> = ({ entry, 
         <DetailField label="CA" value={entry.caLabel || 'Unknown CA'} />
         <DetailField label="Name" value={entry.name} />
         <DetailField label="Status" value={entry.enabled ? 'Enabled' : 'Disabled'} />
-        <DetailField label="Update Interval" value={entry.updateInterval} mono />
-        <DetailField label="Delta Interval" value={entry.deltaInterval || ''} mono />
+        <DetailField label="Update Interval" value={<CronText expression={entry.updateInterval} at={entry.nextUpdateUtc} />} />
+        <DetailField label="Delta Interval" value={entry.deltaInterval ? <CronText expression={entry.deltaInterval} at={entry.nextDeltaRunUtc} /> : ''} />
         <DetailField label="Is Delta" value={entry.isDelta ? 'Yes' : 'No'} />
         <DetailField label="Last Generated" value={<RunTime iso={entry.lastGenerated || entry.lastUpdatedUtc} now={now} withYear />} />
         <DetailField label="Next Update" value={<RunTime iso={entry.nextUpdateUtc} now={now} withYear />} />
@@ -334,7 +346,7 @@ const LdapDrawer: React.FC<{ entry: LdapPublisherEntry; now: number }> = ({ entr
         <DetailField label="Host" value={`${entry.host}:${entry.port}`} mono />
         <DetailField label="Base DN" value={entry.baseDn} mono />
         <DetailField label="Status" value={entry.enabled ? 'Enabled' : 'Disabled'} />
-        <DetailField label="Update Interval" value={entry.updateInterval} mono />
+        <DetailField label="Update Interval" value={<CronText expression={entry.updateInterval} at={entry.nextUpdateUtc} />} />
         <DetailField label="Publishes" value={ldapFlags(entry) || 'None'} />
         <DetailField label="Last Updated" value={<RunTime iso={entry.lastUpdatedUtc} now={now} withYear />} />
         <DetailField label="Next Update" value={<RunTime iso={entry.nextUpdateUtc} now={now} withYear />} />
@@ -382,8 +394,8 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({ schedules, loading,
     const crlColumns: DataTableColumn<CrlScheduleEntry>[] = [
         { key: 'ca', header: 'CA', defaultWidth: 160, minWidth: 120, truncate: false, exportValue: (c) => c.caLabel, render: (c) => <span className="text-ink truncate">{c.caLabel || 'Unknown CA'}</span> },
         { key: 'name', header: 'Name', defaultWidth: 300, exportValue: (c) => c.name, render: (c) => <span className="text-ink truncate">{c.name}</span> },
-        { key: 'update', header: 'Update', defaultWidth: 130, exportValue: (c) => c.updateInterval, render: (c) => <span className="data-mono text-ink">{c.updateInterval}</span> },
-        { key: 'delta', header: 'Delta', defaultWidth: 100, exportValue: (c) => c.deltaInterval || '', render: (c) => <span className="data-mono text-ink">{c.deltaInterval || '-'}</span> },
+        { key: 'update', header: 'Update', defaultWidth: 220, headerTitle: 'In your time zone. Hover for the schedule in UTC and its cron expression.', exportValue: (c) => c.updateInterval, render: (c) => <CronText expression={c.updateInterval} at={c.nextUpdateUtc} className="truncate" /> },
+        { key: 'delta', header: 'Delta', defaultWidth: 200, headerTitle: 'In your time zone. Hover for the schedule in UTC and its cron expression.', exportValue: (c) => c.deltaInterval || '', render: (c) => (c.deltaInterval ? <CronText expression={c.deltaInterval} at={c.nextDeltaRunUtc} className="truncate" /> : <span className="text-ink-muted">-</span>) },
         { key: 'last', header: 'Last', defaultWidth: 220, exportValue: (c) => formatUtc(c.lastGenerated || c.lastUpdatedUtc), render: (c) => <RunTime iso={c.lastGenerated || c.lastUpdatedUtc} now={now} /> },
         { key: 'next', header: 'Next', defaultWidth: 220, exportValue: (c) => formatUtc(c.nextUpdateUtc), render: (c) => <RunTime iso={c.nextUpdateUtc} now={now} /> },
         { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (c) => (c.enabled ? 'enabled' : 'disabled'), render: (c) => <StatusBadge status={c.enabled ? 'enabled' : 'disabled'} /> },
@@ -398,7 +410,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({ schedules, loading,
         { key: 'ca', header: 'CA', defaultWidth: 150, minWidth: 120, truncate: false, exportValue: (l) => l.caLabel, render: (l) => <span className="text-ink truncate">{l.caLabel || 'Unknown CA'}</span> },
         { key: 'host', header: 'Host', defaultWidth: 170, exportValue: (l) => `${l.host}:${l.port}`, render: (l) => <span className="text-ink truncate">{l.host}:{l.port}</span> },
         { key: 'baseDn', header: 'Base DN', defaultWidth: 240, exportValue: (l) => l.baseDn, render: (l) => <span className="data-mono text-ink truncate">{l.baseDn}</span> },
-        { key: 'update', header: 'Update', defaultWidth: 130, exportValue: (l) => l.updateInterval, render: (l) => <span className="data-mono text-ink">{l.updateInterval}</span> },
+        { key: 'update', header: 'Update', defaultWidth: 220, headerTitle: 'In your time zone. Hover for the schedule in UTC and its cron expression.', exportValue: (l) => l.updateInterval, render: (l) => <CronText expression={l.updateInterval} at={l.nextUpdateUtc} className="truncate" /> },
         { key: 'last', header: 'Last', defaultWidth: 220, exportValue: (l) => formatUtc(l.lastUpdatedUtc), render: (l) => <RunTime iso={l.lastUpdatedUtc} now={now} /> },
         { key: 'next', header: 'Next', defaultWidth: 220, exportValue: (l) => formatUtc(l.nextUpdateUtc), render: (l) => <RunTime iso={l.nextUpdateUtc} now={now} /> },
         { key: 'publishes', header: 'Publishes', defaultWidth: 120, exportValue: (l) => ldapFlags(l), render: (l) => <span className="text-xs text-ink">{ldapFlags(l) || '-'}</span> },

@@ -21,6 +21,7 @@ import { NewButton } from '@shared/components/NewButton';
 import { LdapPublisherManager } from './LdapPublishers';
 import { StepUpOps } from '@shared/generated';
 import { type CrlScheduleRow, crlAvailability } from './crlAvailability';
+import { CronText } from './schedulerUi';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -35,8 +36,8 @@ const CrlScheduleDrawer: React.FC<{ schedule: any }> = ({ schedule: s }) => (
         <DetailField label="Name" value={s.name} />
         <DetailField label="CA" value={s.caName || s.caId || '-'} />
         <DetailField label="Status" value={s.enabled ? 'Enabled' : 'Disabled'} />
-        <DetailField label="Update interval (cron)" value={s.updateInterval || s.cronExpression} mono />
-        <DetailField label="Delta Interval" value={s.deltaInterval || '-'} mono />
+        <DetailField label="Update Schedule" value={<CronText expression={s.updateInterval || s.cronExpression} at={s.nextUpdateUtc || s.nextUpdate} hour12 />} />
+        <DetailField label="Delta Schedule" value={s.deltaInterval ? <CronText expression={s.deltaInterval} hour12 /> : '-'} />
         <DetailField label="Overlap Period" value={s.overlapPeriod ? String(s.overlapPeriod) : '-'} />
         <DetailField label="Description" value={s.description || '-'} />
         <DetailField label="Last Generated" value={formatDate(s.lastGenerated || s.lastRun)} />
@@ -166,7 +167,7 @@ const CrlSchedulesSection: React.FC = () => {
     const columns: DataTableColumn<any>[] = [
         { key: 'name', header: 'Name', defaultWidth: 240, minWidth: 140, truncate: false, exportValue: (s) => s.name, render: (s) => <span className="text-ink truncate">{s.name}</span> },
         { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (s) => (s.enabled ? 'enabled' : 'disabled'), render: (s) => <StatusBadge status={s.enabled ? 'enabled' : 'disabled'} /> },
-        { key: 'cron', header: 'Cron', defaultWidth: 140, exportValue: (s) => s.cronExpression || s.updateInterval, render: (s) => <span className="data-mono text-ink">{s.cronExpression || s.updateInterval}</span> },
+        { key: 'cron', header: 'Schedule', defaultWidth: 220, headerTitle: 'In your time zone. Hover for the schedule in UTC and its cron expression.', exportValue: (s) => s.cronExpression || s.updateInterval, render: (s) => <CronText expression={s.cronExpression || s.updateInterval} at={s.nextUpdateUtc || s.nextUpdate} hour12 className="truncate" /> },
         { key: 'ca', header: 'CA', defaultWidth: 160, exportValue: (s) => s.caName || s.caId || '', render: (s) => <span className="text-ink truncate">{s.caName || s.caId || '-'}</span> },
         { key: 'last', header: 'Last Generated', defaultWidth: 160, exportValue: (s) => formatDate(s.lastGenerated || s.lastRun), render: (s) => <span className="text-xs text-ink">{formatDate(s.lastGenerated || s.lastRun)}</span> },
         { key: 'next', header: 'Next Update', defaultWidth: 160, exportValue: (s) => formatDate(s.nextUpdateUtc || s.nextUpdate), render: (s) => <span className="text-xs text-ink">{formatDate(s.nextUpdateUtc || s.nextUpdate)}</span> },

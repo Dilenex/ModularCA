@@ -41,7 +41,7 @@ namespace ModularCA.Tests.PostQuantum.PqcOnly;
 /// </remarks>
 [Trait("Category", "PostgreSQL")]
 [Trait(TestTier.Name, TestTier.Slow)]
-[Collection(RestoreDrillCollection.Unattended)]
+[Collection(RestoreDrillCollection.Three)]
 public sealed class PostgresPqcOnlySetupTests(ITestOutputHelper output)
 {
     private const string ServerVariable = "MODULARCA_TEST_PG";

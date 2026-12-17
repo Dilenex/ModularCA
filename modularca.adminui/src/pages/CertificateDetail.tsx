@@ -9,6 +9,7 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { ThumbprintFields } from '../components/ThumbprintFields';
 import { COMPOSITE_EXPERIMENTAL_LABEL, algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import { actionButton, actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
 import CertificateReissueModal from '../components/CertificateReissueModal';
@@ -33,11 +34,6 @@ function certStatus(cert: any): 'active' | 'revoked' | 'expired' {
     if (cert.revoked) return 'revoked';
     if (new Date(cert.notAfter) < new Date()) return 'expired';
     return 'active';
-}
-function parseThumbprints(raw: any): { label: string; value: string }[] | null {
-    if (!raw) return null;
-    try { const obj = typeof raw === 'string' ? JSON.parse(raw) : raw; if (typeof obj === 'object' && obj !== null) return Object.entries(obj).map(([k, v]) => ({ label: k, value: String(v) })); } catch { /* not JSON */ }
-    return null;
 }
 function parseSans(raw: any): string[] | null {
     if (!raw) return null;
@@ -147,13 +143,20 @@ const CertificateDetail: React.FC = () => {
     const [addLevel, setAddLevel] = useState<'View' | 'Manage'>('View');
     const [aclBusy, setAclBusy] = useState(false);
 
+    const [loadedSerial, setLoadedSerial] = useState<string | undefined>();
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         setError(null);
-        apiGet<any>(`/api/v1/admin/certificates/${serial}`)
-            .then((data) => { if (!cancelled) { setCert(data); setLoading(false); } })
-            .catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load certificate')); setLoading(false); } });
+        apiGet<any>(`/api/v1/admin/certificates/${serial}`, { toast: false })
+            .then((data) => { if (!cancelled) { setCert(data); setLoadedSerial(serial); setLoading(false); } })
+            .catch((err) => {
+                if (cancelled) return;
+                setCert(null);
+                setLoadedSerial(undefined);
+                if (err?.status !== 404) setError(errorNotice(err, 'Failed to load certificate'));
+                setLoading(false);
+            });
         return () => { cancelled = true; };
     }, [serial, refresh]);
 
@@ -165,10 +168,14 @@ const CertificateDetail: React.FC = () => {
             .finally(() => setAclLoading(false));
     }, [serial]);
 
+    // The access list and the extensions are asked for once the certificate is there, so a wrong
+    // serial is reported once.
+    const found = !!serial && loadedSerial === serial;
     useEffect(() => {
+        if (!found) return;
         loadAcl();
         apiGet<any>('/api/v1/admin/users', { toast: false }).then((d) => setAllUsers(Array.isArray(d) ? d : (d.items || d.users || []))).catch(() => {});
-    }, [loadAcl]);
+    }, [loadAcl, found]);
 
     // ACL changes are step-up gated (granting Manage confers revoke/reissue rights).
     const setAccess = async (userId: string, level: 'View' | 'Manage') => {
@@ -194,6 +201,7 @@ const CertificateDetail: React.FC = () => {
     };
 
     useEffect(() => {
+        if (!found) return;
         let cancelled = false;
         setExt(null); setExtError(null); setExtLoading(true);
         apiGet<any>(`/api/v1/admin/certificates/${serial}/extensions`)
@@ -201,7 +209,7 @@ const CertificateDetail: React.FC = () => {
             .catch((err) => { if (!cancelled) setExtError(errorNotice(err, 'Failed to load extensions')); })
             .finally(() => { if (!cancelled) setExtLoading(false); });
         return () => { cancelled = true; };
-    }, [serial]);
+    }, [serial, found]);
 
     const handleDownloadPem = async () => {
         try {
@@ -272,13 +280,13 @@ const CertificateDetail: React.FC = () => {
     if (error) return (
         <div className="p-6 space-y-3">
             <InlineNotice notice={error} variant="line" />
-            <button onClick={() => navigate('/certificates')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Certificates</button>
+            <button onClick={() => navigate('/certificates')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Leaf Certificates</button>
         </div>
     );
     if (!cert) return (
         <div className="p-6 space-y-3">
-            <p className="text-sm text-ink-muted">Certificate not found.</p>
-            <button onClick={() => navigate('/certificates')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Certificates</button>
+            <p className="text-sm text-ink-muted [overflow-wrap:anywhere]">No certificate with serial {displaySerial(serial)} was found, or you do not have access to it.</p>
+            <button onClick={() => navigate('/certificates')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Leaf Certificates</button>
         </div>
     );
 
@@ -303,7 +311,6 @@ const CertificateDetail: React.FC = () => {
     const handling = expiryHandling(cert);
     const handlingNote = expiryHandlingNote(cert);
     const lifecycleToneValue = lifecycleTone(cert, !!cert.replaced || handling !== null);
-    const thumbprints = parseThumbprints(cert.thumbprints);
     const sans = parseSans(cert.subjectAlternativeNames);
     const cn = (cert.subjectDN || '').match(/CN=([^,]+)/)?.[1] || cert.serialNumber;
     const reissueTarget = {
@@ -314,7 +321,7 @@ const CertificateDetail: React.FC = () => {
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Certificates', to: '/certificates' }, { label: cn }]}
+            breadcrumbs={[{ label: 'Leaf Certificates', to: '/certificates' }, { label: cn }]}
             title={cn}
             status={status === 'expired' && cert.replaced ? <StatusBadge status="disabled" label="expired" /> : <StatusBadge status={status} />}
             subtitle={<span className="font-mono">{displaySerial(cert.serialNumber)}</span>}
@@ -418,8 +425,7 @@ const CertificateDetail: React.FC = () => {
                             <DetailField label="Signature Algorithm" value={algorithmField(cert.signatureAlgorithm)} />
                         </div>
                     </div>
-                    {thumbprints ? thumbprints.map((tp) => <DetailField key={tp.label} label={`Thumbprint (${tp.label})`} value={tp.value} mono />)
-                        : <DetailField label="Thumbprints" value={cert.thumbprints} mono />}
+                    <ThumbprintFields thumbprints={cert.thumbprints} />
                 </DetailSection>
 
                 <DetailSection title="Extensions">

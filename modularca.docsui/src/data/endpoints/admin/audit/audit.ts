@@ -1,4 +1,14 @@
-import type { ApiEndpoint } from '../../types';
+import type { ApiEndpoint, EndpointField } from '../../types';
+
+/** The query of each protocol and request audit list. */
+const protocolListParams: EndpointField[] = [
+    { name: 'from', type: 'datetime', required: false, description: 'Earliest timestamp to include' },
+    { name: 'to', type: 'datetime', required: false, description: 'Latest timestamp to include' },
+    { name: 'caId', type: 'guid', required: false, description: 'Records about one CA' },
+    { name: 'spaceId', type: 'guid', required: false, description: 'Records of one space: stamped with it, of one of its CAs, or (written without a CA id) carrying one of its CAs\' labels. It narrows the rows the caller may see and never widens them; a space the caller may not see answers with no rows. The pre-0.4.0 key for a space is refused with 400. Since 0.4.7' },
+    { name: 'page', type: 'int', required: false, description: 'Page number (default 1)' },
+    { name: 'pageSize', type: 'int', required: false, description: 'Page size (default 50)' },
+];
 
 export const adminAudit: ApiEndpoint[] = [
     {
@@ -62,13 +72,14 @@ export const adminAudit: ApiEndpoint[] = [
         category: 'Admin Audit',
         queryParams: [
             { name: 'chainId', type: 'guid', required: false, description: 'A retired chain, keyed by the id its space had; omit for the instance chain. Replaces tenantId, which is refused with 400' },
-            { name: 'limit', type: 'int', required: false, description: 'Most records to examine (default 10000, at most 100000)' },
+            { name: 'limit', type: 'int', required: false, description: 'Most records to examine, at least 1; omit it to read the whole chain' },
         ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'The chain\'s report: chain ("instance" or "retired"), chainId, spaceName, sealed, tailState, tailIssue, recordsVerified, unverifiableRecords, totalRecords, truncated, recordsNotExamined, epochs, pruned, breakCount, breaks and integrity ("Valid", "PartiallyVerifiable", "PartiallyChecked" or "TAMPERED").',
-        notes: 'A run that stops at limit before the end of the chain reports PartiallyChecked, never Valid. The walk starts at the oldest record, so a limit below the chain\'s length leaves the newest records unexamined. Every examined record is read and its hash recomputed; on a large log this is a heavy request.',
+        responseDescription: 'The chain\'s report: chain ("instance" or "retired"), chainId, spaceName, sealed, tailState, tailIssue, recordsVerified, unverifiableRecords, totalRecords, truncated, recordsNotExamined, epochs, pruned, breakCount, breaks (the first 100; breakCount counts them all) and integrity ("Valid", "PartiallyVerifiable", "PartiallyChecked" or "TAMPERED").',
+        notes: 'Without limit the whole chain is read, in batches, oldest first, up to the record that was the chain\'s last when the request began; records appended meanwhile are left for the next run. A run that stops at limit before that record reports PartiallyChecked, never Valid, and leaves the newest records unexamined. A prune marker past the limit still excuses the pruned start when its hash recomputes and the records on both sides of it link to it. Every examined record is read and its hash recomputed; on a large log this is a heavy request, and it stops when the request is aborted. A limit below 1 is refused with 400. '
+            + 'The answer comes only when the walk ends: through the ingress this route waits up to 30 minutes for it, where every other route gives up after 100 seconds without a byte (504). Since 0.4.7.',
     },
     {
         method: 'GET',
@@ -77,13 +88,14 @@ export const adminAudit: ApiEndpoint[] = [
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Audit',
         queryParams: [
-            { name: 'limit', type: 'int', required: false, description: 'Most records to examine per chain (default 10000, at most 100000)' },
+            { name: 'limit', type: 'int', required: false, description: 'Most records to examine per chain, at least 1; omit it to read every chain whole' },
         ],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Array of chain reports, the instance chain first, each shaped as GET /api/v1/admin/audit/verify returns.',
-        notes: 'A retired chain is listed when it has records or the instance chain\'s succession record names it, so a chain deleted outright still reports, as broken. The Audit Logs page calls this with limit=100000 only when a system administrator asks it to verify, never on load.',
+        notes: 'A retired chain is listed when it has records or the instance chain\'s succession record names it, so a chain deleted outright still reports, as broken. The Audit Logs page calls this without a limit only when a system administrator asks it to verify, never on load. '
+            + 'Through the ingress this route waits up to 30 minutes for the answer, as GET /api/v1/admin/audit/verify does. Since 0.4.7.',
     },
     {
         method: 'GET',
@@ -102,6 +114,7 @@ export const adminAudit: ApiEndpoint[] = [
         summary: 'Query EST protocol audit logs.',
         auth: 'Authorize (CaAuditor); rows are limited to the CAs where the caller holds audit.view, and a caller with audit.view for the instance sees every row',
         category: 'Admin Audit',
+        queryParams: protocolListParams,
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
@@ -113,6 +126,7 @@ export const adminAudit: ApiEndpoint[] = [
         summary: 'Query SCEP protocol audit logs.',
         auth: 'Authorize (CaAuditor); rows are limited to the CAs where the caller holds audit.view, and a caller with audit.view for the instance sees every row',
         category: 'Admin Audit',
+        queryParams: protocolListParams,
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
@@ -124,6 +138,7 @@ export const adminAudit: ApiEndpoint[] = [
         summary: 'Query CMP protocol audit logs.',
         auth: 'Authorize (CaAuditor); rows are limited to the CAs where the caller holds audit.view, and a caller with audit.view for the instance sees every row',
         category: 'Admin Audit',
+        queryParams: protocolListParams,
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
@@ -135,6 +150,7 @@ export const adminAudit: ApiEndpoint[] = [
         summary: 'Query ACME protocol audit logs.',
         auth: 'Authorize (CaAuditor); rows are limited to the CAs where the caller holds audit.view, and a caller with audit.view for the instance sees every row',
         category: 'Admin Audit',
+        queryParams: protocolListParams,
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
@@ -146,6 +162,7 @@ export const adminAudit: ApiEndpoint[] = [
         summary: 'Query network-level audit logs.',
         auth: 'Authorize (CaAuditor); rows are limited to the CAs where the caller holds audit.view, and a caller with audit.view for the instance sees every row',
         category: 'Admin Audit',
+        queryParams: [{ name: 'sourceIp', type: 'string', required: false, description: 'Exact source address' }, ...protocolListParams],
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
@@ -157,18 +174,28 @@ export const adminAudit: ApiEndpoint[] = [
         summary: 'Query MSAE (Windows autoenrollment) protocol audit logs.',
         auth: 'Authorize (CaAuditor)',
         category: 'Admin Audit',
-        queryParams: [
-            { name: 'from', type: 'datetime', required: false, description: 'Earliest timestamp to include' },
-            { name: 'to', type: 'datetime', required: false, description: 'Latest timestamp to include' },
-            { name: 'caId', type: 'guid', required: false, description: 'Records about one CA' },
-            { name: 'page', type: 'int', required: false, description: 'Page number (default 1)' },
-            { name: 'pageSize', type: 'int', required: false, description: 'Page size (default 50)' },
-        ],
+        queryParams: protocolListParams,
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: '{ total, totalPages, page, pageSize, items }, newest first. Each item has id, timestamp, operation, subjectDN, certificateSerial, keyAlgorithm, keySize, templateName, caLabel, sourceIp, success, errorMessage, certificateAuthorityId, and spaceId.',
         notes: 'A caller with audit.view on some CAs only sees the records of those CAs. Returns 503 when no audit database is configured.',
+    },
+    {
+        method: 'GET',
+        path: '/api/v1/admin/audit/protocol-activity',
+        summary: 'Count EST, SCEP, CMP, ACME and MSAE audit records of a recent period.',
+        auth: 'Authorize (CaAuditor); counts only the records the protocol lists show the caller: those of the CAs where the caller holds audit.view, or every record with audit.view for the instance',
+        category: 'Admin Audit',
+        queryParams: [
+            { name: 'hours', type: 'int', required: false, description: 'The period counted, in hours back from now: 1 to 720 (default 24)' },
+            { name: 'spaceId', type: 'guid', required: false, description: 'Count only the records of one space, as the protocol lists narrow to it, within the same fence. The pre-0.4.0 key for a space is refused with 400. Since 0.4.7' },
+        ],
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: '{ since, hours, est, scep, cmp, acme, msae }: since is the UTC start of the period, and each count is of records at or after it.',
+        notes: 'System Health shows these counts. Returns 400 when hours is outside 1 to 720, and 503 when no audit database is configured.',
     },
     {
         method: 'GET',

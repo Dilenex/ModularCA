@@ -1131,7 +1131,7 @@ Scheduler.JobTimeouts:                        # seconds, by job name
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">ProtocolCleanup</td>
                             <td className="py-2 pr-4 data-mono">ProtocolCleanup.Schedule<br />*/15 * * * *</td>
-                            <td className="py-2">Removes enrollment request rows a failed protocol issuance left behind (EST, MSAE, SCEP, CMP, ACME) after <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ProtocolCleanup.OrphanRequestGraceMinutes</code>, and sweeps expired SCEP and CMP transactions</td>
+                            <td className="py-2">Removes enrollment request rows a failed protocol issuance left behind (EST, MSAE, SCEP, CMP, ACME) after <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ProtocolCleanup.OrphanRequestGraceMinutes</code>, and sweeps expired SCEP and CMP transactions, held request keys that can no longer be delivered, and retired Kerberos realm keys</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">SshLoginNameSweep</td>
@@ -1415,7 +1415,7 @@ PUT  /api/v1/admin/config/ldap-auth
                     <li><span className="font-semibold">A user gets only the login names they hold.</span> Grant the accounts people use, on the SSH CA key&apos;s page under Login names, before they next ask for a certificate.</li>
                     <li><span className="font-semibold">A certificate follows its login names.</span> The <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SshLoginNameSweep</code> job runs every 15 minutes by default and revokes certificates whose holder no longer holds the name.</li>
                     <li><span className="font-semibold">The revocation list is always served.</span> The public KRL address answers 200 with a valid list, also when nothing is revoked, and answers 304 to a request that names its ETag, so a host can poll it often.</li>
-                    <li><span className="font-semibold">SSH has no menu entry of its own.</span> It is a tab on Authorities, All Certificates and Request Certificate. The old addresses under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin/ssh</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user/ssh</code> redirect to the new ones until 0.5.</li>
+                    <li><span className="font-semibold">SSH has no menu entry of its own.</span> It is a tab on Authorities, Leaf Certificates and Request Certificate. The old addresses under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin/ssh</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user/ssh</code> redirect to the new ones until 0.5.</li>
                     <li><span className="font-semibold">The SSH CA settings are gone.</span> An <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SshCa</code> section left in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code> is not used.</li>
                 </ul>
 

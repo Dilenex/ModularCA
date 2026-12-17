@@ -47,7 +47,7 @@ export const SSH_CA_KEYS_PATH = sshTab(AUTHORITIES_PATH);
 export const SSH_CA_KEY_ROUTE = '/authorities/ssh/:id';
 export const sshCaKeyPath = (id: string): string => `/authorities/ssh/${encodeURIComponent(id)}`;
 
-/** All Certificates, where the SSH tab lists the SSH certificates. */
+/** Leaf Certificates, where the SSH tab lists the SSH certificates. */
 export const CERTIFICATES_PATH = '/certificates';
 export const SSH_CERTIFICATES_PATH = sshTab(CERTIFICATES_PATH);
 

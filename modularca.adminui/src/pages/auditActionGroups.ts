@@ -1,3 +1,5 @@
+import { actionMatches } from './auditActionNames';
+
 /**
  * The audit Action filter's groups. The server lists action names without a category, so the
  * grouping lives here, following the sections of ModularCA.Shared/Enums/AuditActionType.cs. A
@@ -115,7 +117,7 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
             'RateLimitPolicyUpdated', 'LdapPublisherPolicyUpdated', 'LdapPublisherCreated', 'LdapPublisherUpdated', 'LdapPublisherDeleted',
             'CtLogCreated', 'CtLogUpdated', 'CtLogDeleted', 'WhitelistCreated', 'WhitelistUpdated', 'WhitelistDeleted',
             'ApiKeyCreated', 'ApiKeyRevoked', 'PolicySyncExecuted', 'PolicySyncImported', 'ComplianceFindingResolved',
-            'PqcOnlyTurnedOn', 'PqcOnlyTurnOffRequested', 'PqcOnlyTurnedOff',
+            'ComplianceFindingAccepted', 'ComplianceFindingReopened', 'PqcOnlyTurnedOn', 'PqcOnlyTurnOffRequested', 'PqcOnlyTurnedOff',
         ],
     },
     {
@@ -138,7 +140,8 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
         names: [
             'ApplicationRestarted', 'InstanceModeChanged', 'InstanceModeRefused', 'HubRequestServed', 'HubRequestRefused',
             'HubAffiliationTokenReplaced', 'UpdateStaged', 'UpdateStagingRefused', 'UpdateDiscarded', 'UpdateRequested', 'UpdateApplied',
-            'UpdateFailed', 'BackupCreated', 'BackupRestored', 'BackupListed', 'BackupDownloaded', 'BackupUploaded', 'BackupsPruned', 'CrlNumbersRaisedOnRestore',
+            'UpdateFailed', 'BackupCreated', 'BackupRestored', 'BackupListed', 'BackupDownloaded', 'BackupUploaded', 'BackupUploadDeleted', 'BackupsPruned',
+            'CrlNumbersRaisedOnRestore',
             'InstanceIncarnationChanged', 'InstanceIncarnationSourceLost', 'InstanceContinuityAcknowledged',
             'WebTlsTemporaryCertificateServed',
         ],
@@ -175,13 +178,13 @@ export function groupActionNames(names: readonly string[]): ActionGroup[] {
 }
 
 /**
- * The groups narrowed to the names that contain `text` (any case); a group whose label contains
- * the text keeps all its names. An empty text keeps everything.
+ * The groups narrowed to the names whose code name or plain name contains `text` (any case); a
+ * group whose label contains the text keeps all its names. An empty text keeps everything.
  */
 export function filterActionGroups(groups: readonly ActionGroup[], text: string): ActionGroup[] {
     const q = text.trim().toLowerCase();
     if (!q) return groups.map((g) => ({ label: g.label, names: [...g.names] }));
     return groups
-        .map((g) => ({ label: g.label, names: g.label.toLowerCase().includes(q) ? [...g.names] : g.names.filter((n) => n.toLowerCase().includes(q)) }))
+        .map((g) => ({ label: g.label, names: g.label.toLowerCase().includes(q) ? [...g.names] : g.names.filter((n) => actionMatches(n, q)) }))
         .filter((g) => g.names.length > 0);
 }

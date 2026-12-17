@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -25,6 +26,9 @@ namespace ModularCA.Core.Services;
 /// are tolerated — the service logs a warning, stays on an empty snapshot,
 /// and flips <see cref="IsWarm"/> to false so the middleware knows to fall
 /// back to <c>WhitelistDefaults.InternalOnlyCidrs</c> for setup paths.
+/// Every area falls back to the System catch-all when it has no enabled rule
+/// of its own; the first successful load logs one warning naming the admin,
+/// setup and catch-all areas that every address reaches.
 /// </summary>
 public class WhitelistService : IWhitelistService
 {
@@ -64,6 +68,58 @@ public class WhitelistService : IWhitelistService
     /// <inheritdoc />
     public bool HasSnapshot => _hasSnapshot;
 
+    // Set by the first successful load, so the open-areas warning is logged once per process.
+    private int _openAreasLogged;
+
+    /// <summary>
+    /// The areas the startup warning looks at, labeled as the console labels them: the admin
+    /// surface, the setup wizard and the System catch-all. Sign-in, the public portal and the
+    /// CRL, OCSP and CA-certificate rules are meant to be public and are left out.
+    /// </summary>
+    private static readonly (WhitelistScope Scope, string Label)[] WatchedAreas =
+    [
+        (WhitelistScope.Admin, "Admin console and API"),
+        (WhitelistScope.Setup, "Setup wizard"),
+        (WhitelistScope.System, "Everything else"),
+    ];
+
+    /// <summary>
+    /// The watched areas (admin, setup and the System catch-all) that every address reaches over
+    /// <paramref name="rows"/>, as the matcher decides it: the area's own enabled rule, else the
+    /// catch-all, admits both <c>0.0.0.0/0</c> and <c>::/0</c>, or no enabled rule covers the area
+    /// at all. Each entry is the area's label and the deciding rule's name. Logged once at startup.
+    /// </summary>
+    /// <param name="rows">The table rows to look at.</param>
+    /// <returns>One entry per open area, in the order admin, setup, catch-all; empty when none is open.</returns>
+    internal static IReadOnlyList<string> AreasOpenToEveryAddress(IReadOnlyList<WhitelistEntity> rows)
+        => AreasOpenToEveryAddress(ToRules(rows));
+
+    /// <summary>
+    /// <see cref="AreasOpenToEveryAddress(IReadOnlyList{WhitelistEntity})"/> over parsed rules.
+    /// </summary>
+    private static List<string> AreasOpenToEveryAddress(IReadOnlyList<WhitelistRule> rules)
+    {
+        var open = new List<string>();
+        foreach (var (scope, label) in WatchedAreas)
+        {
+            var rule = FindRule(rules, scope, null, null)
+                ?? (scope == WhitelistScope.System ? null : FindRule(rules, WhitelistScope.System, null, null));
+            if (rule == null)
+                open.Add($"{label} (no enabled rule)");
+            else if (AdmitsEveryAddress(rule.ParsedNetworks))
+                open.Add($"{label} (rule \"{rule.Name}\")");
+        }
+        return open;
+    }
+
+    /// <summary>
+    /// True when <paramref name="networks"/> hold an IPv4 and an IPv6 range of prefix length 0,
+    /// which together admit every address.
+    /// </summary>
+    private static bool AdmitsEveryAddress(IReadOnlyList<IpNetwork> networks)
+        => networks.Any(n => n.PrefixLength == 0 && n.Network.AddressFamily == AddressFamily.InterNetwork)
+        && networks.Any(n => n.PrefixLength == 0 && n.Network.AddressFamily == AddressFamily.InterNetworkV6);
+
     /// <inheritdoc />
     public async Task ReloadAsync(CancellationToken ct = default)
     {
@@ -102,6 +158,18 @@ public class WhitelistService : IWhitelistService
             _logger.LogInformation(
                 "WhitelistService reloaded with {Count} rules.",
                 newSnapshot.Count);
+
+            // Once per process, on the first load: name the areas every address reaches.
+            if (Interlocked.Exchange(ref _openAreasLogged, 1) == 0)
+            {
+                var open = AreasOpenToEveryAddress(newSnapshot);
+                if (open.Count > 0)
+                {
+                    _logger.LogWarning(
+                        "IP access lists: open to every address: {Areas}. Narrow these rules on the IP Access Lists page unless that is intended.",
+                        string.Join("; ", open));
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -144,8 +212,10 @@ public class WhitelistService : IWhitelistService
     /// <summary>
     /// The matcher. Derives the path's bucket, walks the lookup chain from most specific to most
     /// general over <paramref name="rules"/>, and returns the first enabled rule's verdict. Every
-    /// verdict the service gives, live or hypothetical, comes from here. <paramref name="trace"/>,
-    /// when given, receives each step probed.
+    /// area ends at the System catch-all, so a disabled or missing area rule hands the request to
+    /// it; <see cref="WhitelistDecision.NotCovered"/> comes back only when no step of the chain,
+    /// the catch-all included, has an enabled rule. Every verdict the service gives, live or
+    /// hypothetical, comes from here. <paramref name="trace"/>, when given, receives each step probed.
     /// </summary>
     private (WhitelistDecision Decision, PathBucket? Bucket, WhitelistStep? DecidedBy) Walk(
         IReadOnlyList<WhitelistRule> rules, string path, IPAddress? remoteIp, List<WhitelistStep>? trace)
@@ -171,7 +241,9 @@ public class WhitelistService : IWhitelistService
             return (WhitelistDecision.NotCovered, null, null);
 
         // Walk the candidate chain from most specific (Protocol) to most
-        // general (System), returning the first enabled rule's verdict.
+        // general (System), returning the first enabled rule's verdict. Only
+        // when the System catch-all is missing or disabled too is the request
+        // not covered.
         foreach (var candidate in BuildLookupChain(bucket))
         {
             var rule = FindRule(rules, candidate.Scope, candidate.CaId, candidate.Protocol);
@@ -350,7 +422,7 @@ public class WhitelistService : IWhitelistService
         if (StartsWith(path, "/api/v1/setup/") || StartsWith(path, "/setup/")
             || Equals(path, "/api/v1/setup") || Equals(path, "/setup"))
         {
-            return new PathBucket(WhitelistScope.Setup, null, null, false);
+            return new PathBucket(WhitelistScope.Setup, null, null);
         }
 
         // Admin surface — SPA routes and admin API. Seeded closed by default so
@@ -363,14 +435,14 @@ public class WhitelistService : IWhitelistService
             // internal-only by default.
             || StartsWith(path, "/docs/") || Equals(path, "/docs"))
         {
-            return new PathBucket(WhitelistScope.Admin, null, null, false);
+            return new PathBucket(WhitelistScope.Admin, null, null);
         }
 
         // Auth endpoints (login / refresh / MFA).
         if (StartsWith(path, "/api/v1/auth/") || StartsWith(path, "/auth/")
             || Equals(path, "/api/v1/auth") || Equals(path, "/auth"))
         {
-            return new PathBucket(WhitelistScope.Auth, null, null, false);
+            return new PathBucket(WhitelistScope.Auth, null, null);
         }
 
         // Signing protocols with a {label} segment. Two flavours: direct
@@ -397,17 +469,17 @@ public class WhitelistService : IWhitelistService
         // baked into issued certs must stay publicly reachable, so the
         // bootstrap seeder seeds a Protocol(null, "CRL") row with AllAddresses.
         if (StartsWith(path, "/api/v1/public/crl/") || Equals(path, "/api/v1/public/crl"))
-            return new PathBucket(WhitelistScope.Api, null, "CRL", true);
+            return new PathBucket(WhitelistScope.Api, null, "CRL");
         if (StartsWith(path, "/crl/") || Equals(path, "/crl"))
-            return new PathBucket(WhitelistScope.ShortUrl, null, "CRL", true);
+            return new PathBucket(WhitelistScope.ShortUrl, null, "CRL");
 
         // Public CA cert download — same tagging story as CRL. AIA points at
         // /ca/{label} so the endpoint must be reachable by any client that
         // sees one of this CA's issued certificates.
         if (StartsWith(path, "/api/v1/public/ca/") || Equals(path, "/api/v1/public/ca"))
-            return new PathBucket(WhitelistScope.Api, null, "CA", true);
+            return new PathBucket(WhitelistScope.Api, null, "CA");
         if (StartsWith(path, "/ca/") || Equals(path, "/ca"))
-            return new PathBucket(WhitelistScope.ShortUrl, null, "CA", true);
+            return new PathBucket(WhitelistScope.ShortUrl, null, "CA");
 
         // Relying-party surface. MUST stay below the CRL / CA / OCSP / TSA checks above:
         // those are also under /api/v1/public/, and matching them here first would strip their
@@ -417,7 +489,7 @@ public class WhitelistService : IWhitelistService
         if (StartsWith(path, "/public/") || Equals(path, "/public")
             || Equals(path, "/api/v1/public/info") || Equals(path, "/"))
         {
-            return new PathBucket(WhitelistScope.Public, null, null, false);
+            return new PathBucket(WhitelistScope.Public, null, null);
         }
 
         // Metrics + integration endpoints. These are /api/v1/-only (no
@@ -425,7 +497,7 @@ public class WhitelistService : IWhitelistService
         if (Equals(path, "/metrics") || StartsWith(path, "/metrics/")
             || StartsWith(path, "/api/v1/integration/"))
         {
-            return new PathBucket(WhitelistScope.Api, null, null, true);
+            return new PathBucket(WhitelistScope.Api, null, null);
         }
 
         // Anything else — SPA assets, favicon, static files,
@@ -433,7 +505,7 @@ public class WhitelistService : IWhitelistService
         // every request is subject to the operator's ACL. The System rule is
         // seeded with RFC1918 + loopback by default; operators can relax it
         // explicitly or add narrower scoped rules for paths they want public.
-        return new PathBucket(WhitelistScope.System, null, null, false);
+        return new PathBucket(WhitelistScope.System, null, null);
     }
 
     /// <summary>
@@ -453,7 +525,7 @@ public class WhitelistService : IWhitelistService
         if (StartsWith(path, estWellKnown))
         {
             var label = ExtractFirstSegment(path, estWellKnown);
-            return new PathBucket(WhitelistScope.ShortUrl, ResolveLabel(label), "EST", true);
+            return new PathBucket(WhitelistScope.ShortUrl, ResolveLabel(label), "EST");
         }
 
         foreach (var proto in SigningProtocols)
@@ -463,7 +535,7 @@ public class WhitelistService : IWhitelistService
             {
                 var label = ExtractFirstSegment(path, apiPrefix);
                 Guid? caId = ResolveLabel(label);
-                return new PathBucket(WhitelistScope.Api, caId, proto, true);
+                return new PathBucket(WhitelistScope.Api, caId, proto);
             }
 
             var shortPrefix = $"/{proto.ToLowerInvariant()}/";
@@ -471,7 +543,7 @@ public class WhitelistService : IWhitelistService
             {
                 var label = ExtractFirstSegment(path, shortPrefix);
                 Guid? caId = ResolveLabel(label);
-                return new PathBucket(WhitelistScope.ShortUrl, caId, proto, true);
+                return new PathBucket(WhitelistScope.ShortUrl, caId, proto);
             }
         }
         return null;
@@ -488,12 +560,12 @@ public class WhitelistService : IWhitelistService
         if (StartsWith(path, "/api/v1/public/ocsp"))
         {
             var label = ExtractOcspTsaLabel(path, "/api/v1/public/ocsp");
-            return new PathBucket(WhitelistScope.Api, ResolveLabel(label), "OCSP", true);
+            return new PathBucket(WhitelistScope.Api, ResolveLabel(label), "OCSP");
         }
         if (StartsWith(path, "/ocsp"))
         {
             var label = ExtractOcspTsaLabel(path, "/ocsp");
-            return new PathBucket(WhitelistScope.ShortUrl, ResolveLabel(label), "OCSP", true);
+            return new PathBucket(WhitelistScope.ShortUrl, ResolveLabel(label), "OCSP");
         }
         return null;
     }
@@ -508,12 +580,12 @@ public class WhitelistService : IWhitelistService
         if (StartsWith(path, "/api/v1/public/tsa"))
         {
             var label = ExtractOcspTsaLabel(path, "/api/v1/public/tsa");
-            return new PathBucket(WhitelistScope.Api, ResolveLabel(label), "TSA", true);
+            return new PathBucket(WhitelistScope.Api, ResolveLabel(label), "TSA");
         }
         if (StartsWith(path, "/tsa"))
         {
             var label = ExtractOcspTsaLabel(path, "/tsa");
-            return new PathBucket(WhitelistScope.ShortUrl, ResolveLabel(label), "TSA", true);
+            return new PathBucket(WhitelistScope.ShortUrl, ResolveLabel(label), "TSA");
         }
         return null;
     }
@@ -573,8 +645,10 @@ public class WhitelistService : IWhitelistService
     /// <item><description>Protocol(CaId, Protocol) — per-CA per-protocol, most specific.</description></item>
     /// <item><description>Ca(CaId) — per-CA any-protocol.</description></item>
     /// <item><description>Protocol(null, Protocol) — global per-protocol (applies to any CA serving this protocol).</description></item>
-    /// <item><description>Path-scope (Admin / Setup / Auth / Api / ShortUrl / System) — the bucket's own scope.</description></item>
-    /// <item><description>System — ultimate catch-all, only consulted when a protocol-family path falls off the end of its own chain.</description></item>
+    /// <item><description>Path-scope (Admin / Setup / Auth / Public / Api / ShortUrl / System) — the bucket's own scope.</description></item>
+    /// <item><description>System — the catch-all, consulted for every area whose chain found no enabled rule.
+    /// Before 0.4.7 the Admin, Auth, Setup and Public areas skipped it, so disabling one of their
+    /// rules let every address in rather than handing the area to the catch-all.</description></item>
     /// </list>
     /// </summary>
     private static IEnumerable<Candidate> BuildLookupChain(PathBucket bucket)
@@ -597,7 +671,7 @@ public class WhitelistService : IWhitelistService
         yield return new Candidate(bucket.Scope, null, null);
 
         // 5. System catch-all.
-        if (bucket.ConsultSystemFallback && bucket.Scope != WhitelistScope.System)
+        if (bucket.Scope != WhitelistScope.System)
             yield return new Candidate(WhitelistScope.System, null, null);
     }
 
@@ -645,8 +719,7 @@ public class WhitelistService : IWhitelistService
     private sealed record PathBucket(
         WhitelistScope Scope,
         Guid? CaId,
-        string? Protocol,
-        bool ConsultSystemFallback);
+        string? Protocol);
 
     /// <summary>
     /// A single scope triple to probe during chain walking.

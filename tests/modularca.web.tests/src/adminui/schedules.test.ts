@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { readCron } from '@adminui/pages/cronReading';
-import { CONTINUOUS_JOBS, SCHEDULER_JOB_CATALOG, hasFriendlyName, schedulerJobInfo } from '@adminui/pages/schedulerJobCatalog';
+import { readCron, readCronLocal, scheduleText, zoneName, zoneOffsetMinutes } from '@adminui/pages/cronReading';
+import { CONTINUOUS_JOBS, SCHEDULER_JOB_CATALOG, followsNote, hasFriendlyName, schedulerJobInfo } from '@adminui/pages/schedulerJobCatalog';
 import {
-    formatLocal, formatRelative, formatUtc, mergeConfigForm, parseUtc, sameConfigForm, schedulerStatus, schedulerStatusText, schedulesTab, shortInstanceId,
+    formatLocal, formatRelative, formatUtc, mergeConfigForm, overdueTitle, parseUtc, sameConfigForm, schedulerStatus, schedulerStatusText, schedulesTab, shortInstanceId,
     type SchedulerConfigForm,
 } from '@adminui/pages/schedulesModel';
 
@@ -227,5 +227,126 @@ describe('mergeConfigForm', () => {
         for (const key of Object.keys(server) as (keyof SchedulerConfigForm)[]) {
             expect(sameConfigForm(server, { ...server, [key]: 'x' }), key).toBe(false);
         }
+    });
+});
+
+describe('readCronLocal', () => {
+    const winter = new Date('2026-12-16T12:00:00Z');
+    const summer = new Date('2026-07-16T12:00:00Z');
+
+    it('reads a schedule in UTC as UTC', () => {
+        for (const expression of ['0 2 * * *', '0 4 * * 1-5', '15 6 * * 1', '0 3 1 * *', '0 */6 * * *', '5 * * * *', '*/15 * * * *'])
+            expect(readCronLocal(expression, { timeZone: 'UTC', at: winter }), expression).toBe(readCron(expression));
+    });
+
+    it.each([
+        ['0 2 * * *', 'Daily at 21:00 EST'],
+        ['0 2 * * 1', 'Weekly on Sunday at 21:00 EST'],
+        ['0 2 * * 0', 'Weekly on Saturday at 21:00 EST'],
+        ['0 2 * * 1-5', 'Sunday to Thursday at 21:00 EST'],
+        ['0 2 1 * *', 'Monthly on the last day at 21:00 EST'],
+        ['0 2 15 * *', 'Monthly on day 14 at 21:00 EST'],
+        ['0 6 15 * *', 'Monthly on day 15 at 01:00 EST'],
+        ['0 */6 * * *', 'Every 6 hours from 01:00 EST'],
+        ['5 * * * *', 'Every hour at :05'],
+        ['*/10 * * * *', 'Every 10 minutes'],
+    ])('reads %s in New York in winter as "%s"', (expression, reading) => {
+        expect(readCronLocal(expression, { timeZone: 'America/New_York', at: winter })).toBe(reading);
+    });
+
+    it('follows daylight saving: the same UTC schedule is an hour later in a New York summer', () => {
+        expect(readCronLocal('0 2 * * *', { timeZone: 'America/New_York', at: summer })).toBe('Daily at 22:00 EDT');
+        expect(readCronLocal('0 2 * * *', { timeZone: 'America/Los_Angeles', at: winter })).toBe('Daily at 18:00 PST');
+        expect(readCronLocal('0 2 * * *', { timeZone: 'America/Los_Angeles', at: summer })).toBe('Daily at 19:00 PDT');
+        expect(readCronLocal('0 2 * * *', { timeZone: 'Europe/London', at: summer })).toBe('Daily at 03:00 GMT+1');
+    });
+
+    it.each([
+        ['0 20 * * 5', 'Weekly on Saturday at 05:00 GMT+9'],
+        ['0 20 * * 6', 'Weekly on Sunday at 05:00 GMT+9'],
+        ['0 20 * * 1-5', 'Tuesday to Saturday at 05:00 GMT+9'],
+        ['0 20 15 * *', 'Monthly on day 16 at 05:00 GMT+9'],
+        ['5 */6 * * *', 'Every 6 hours from 03:05 GMT+9'],
+        ['0 2 * * *', 'Daily at 11:00 GMT+9'],
+    ])('reads %s in Tokyo, a day ahead, as "%s"', (expression, reading) => {
+        expect(readCronLocal(expression, { timeZone: 'Asia/Tokyo', at: winter })).toBe(reading);
+    });
+
+    it('moves the minute in a zone a half hour off', () => {
+        expect(readCronLocal('5 * * * *', { timeZone: 'Asia/Kolkata', at: winter })).toBe('Every hour at :35');
+        expect(readCronLocal('0 2 * * *', { timeZone: 'Asia/Kolkata', at: winter })).toBe('Daily at 07:30 GMT+5:30');
+    });
+
+    it('does not read a monthly day the zone moves past the 28th', () => {
+        expect(readCronLocal('0 20 28 * *', { timeZone: 'Asia/Tokyo', at: winter })).toBeNull();
+        expect(readCronLocal('0 2 28 * *', { timeZone: 'America/New_York', at: winter })).toBe('Monthly on day 27 at 21:00 EST');
+    });
+
+    it('writes 12-hour times for the pages outside Schedules', () => {
+        expect(readCronLocal('0 2 * * *', { timeZone: 'America/New_York', at: winter, hour12: true })).toBe('Daily at 9:00 PM EST');
+        expect(readCronLocal('0 5 * * *', { timeZone: 'UTC', at: winter, hour12: true })).toBe('Daily at 5:00 AM UTC');
+        expect(readCronLocal('0 0 * * *', { timeZone: 'UTC', at: winter, hour12: true })).toBe('Daily at 12:00 AM UTC');
+        expect(readCronLocal('0 12 * * *', { timeZone: 'UTC', at: winter, hour12: true })).toBe('Daily at 12:00 PM UTC');
+    });
+
+    it('reads nothing readCron does not read', () => {
+        expect(readCronLocal('0 9-17 * * *', { timeZone: 'Asia/Tokyo', at: winter })).toBeNull();
+        expect(readCronLocal(null)).toBeNull();
+    });
+
+    it('reads in the zone the run times use, whatever zone the tests run in', () => {
+        // The browser's zone when none is given: the same offset and name formatLocal shows.
+        const at = new Date('2026-12-16T02:00:00Z');
+        const offset = zoneOffsetMinutes(at);
+        expect(offset).toBe(0 - at.getTimezoneOffset() + 0);
+        const local = readCronLocal('0 2 * * *', { at });
+        expect(local).toBe(`Daily at ${formatLocal('2026-12-16T02:00:00').slice(-(5 + 1 + zoneName(at).length))}`);
+    });
+});
+
+describe('scheduleText', () => {
+    const winter = new Date('2026-12-16T12:00:00Z');
+
+    it('shows the reading in the zone and UTC with the expression on hover', () => {
+        expect(scheduleText('0 2 * * *', { timeZone: 'America/New_York', at: winter }))
+            .toEqual({ text: 'Daily at 21:00 EST', raw: false, title: 'Daily at 02:00 UTC (cron 0 2 * * *)' });
+    });
+
+    it('falls back to the UTC reading, then to the expression', () => {
+        expect(scheduleText('0 20 28 * *', { timeZone: 'Asia/Tokyo', at: winter })?.text).toBe('Monthly on day 28 at 20:00 UTC');
+        expect(scheduleText('0 9-17 * * *')).toEqual({ text: '0 9-17 * * *', raw: true, title: 'Cron 0 9-17 * * *, evaluated in UTC' });
+        expect(scheduleText('  ')).toBeNull();
+        expect(scheduleText(null)).toBeNull();
+    });
+});
+
+describe('overdue jobs', () => {
+    it('say on hover when the missed run was due, in the zone and in UTC', () => {
+        expect(overdueTitle('2026-12-16T02:00:00', 'America/New_York'))
+            .toBe('A run was due at Dec 15, 2026, 21:00 EST (2026-12-16 02:00:00 UTC), and none has been recorded since.');
+        expect(overdueTitle(null)).toBeNull();
+        expect(overdueTitle('garbage')).toBeNull();
+    });
+
+    it('carry an amber badge on the Schedules page and the job page', () => {
+        const ui = readFileSync(resolve(__dirname, '../../../../modularca.adminui/src/pages/schedulerUi.tsx'), 'utf8');
+        expect(ui).toContain('<StatusBadge status="held" label="Overdue" />');
+        for (const file of ['Schedules.tsx', 'SchedulerJobDetail.tsx'])
+            expect(readFileSync(resolve(__dirname, '../../../../modularca.adminui/src/pages', file), 'utf8')).toContain('<OverdueBadge overdueSinceUtc=');
+    });
+});
+
+describe('a job that follows another', () => {
+    it('runs Backup verification after Backup creation while that is enabled', () => {
+        expect(followsNote('BackupVerification', [{ name: 'BackupCreation', enabled: true }])).toBe('after Backup creation');
+        expect(followsNote('BackupVerification', [{ name: 'BackupCreation', enabled: false }])).toBeNull();
+        expect(followsNote('BackupVerification', [])).toBeNull();
+        expect(followsNote('BackupCreation', [{ name: 'BackupVerification', enabled: true }])).toBeNull();
+        expect(followsNote('NewServerJob', [{ name: 'BackupCreation', enabled: true }])).toBeNull();
+    });
+
+    it('names only jobs the catalog knows', () => {
+        for (const info of Object.values(SCHEDULER_JOB_CATALOG))
+            if (info.follows) expect(SERVER_JOB_NAMES).toContain(info.follows);
     });
 });

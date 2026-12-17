@@ -13,6 +13,7 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { ThumbprintFields } from '../components/ThumbprintFields';
 import { COMPOSITE_EXPERIMENTAL_LABEL, algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import { DetailPage, DetailSection } from '../components/DetailPage';
 import { OCSP_DIRECT_SIGNING, OCSP_NOT_SERVED_REASON, ocspStatus } from './ocspReadiness';
@@ -164,8 +165,6 @@ const CaDetail: React.FC = () => {
     const pqcVerdict = !ca.isSshCa && isInPqcOnly(pqcOnly, ca.spaceId ?? null) ? pqcChainVerdict(visibleCas, ca.id) : null;
     const pqcStops = pqcVerdict?.kind === 'ownKey' || pqcVerdict?.kind === 'chain';
 
-    let thumbprintDisplay = cert?.thumbprints;
-    try { const tp = JSON.parse(cert?.thumbprints); thumbprintDisplay = Object.entries(tp).map(([k, v]) => `${k}: ${v}`).join('\n'); } catch { }
     let keyUsages = '';
     try { keyUsages = JSON.parse(cert?.keyUsagesJson || '[]').join(', '); } catch { }
     let ekuUsages = '';
@@ -255,7 +254,7 @@ const CaDetail: React.FC = () => {
                             <DetailField label="Revoked" value={cert.revoked ? `Yes (${cert.revocationReason})` : 'No'} />
                             {keyUsages && <DetailField label="Key Usages" value={keyUsages} />}
                             {ekuUsages && <DetailField label="Extended Key Usages" value={ekuUsages} />}
-                            <DetailField label="Thumbprints" value={thumbprintDisplay} mono />
+                            <ThumbprintFields thumbprints={cert.thumbprints} />
                         </div>
                     )}
                 </DetailSection>

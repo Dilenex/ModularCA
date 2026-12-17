@@ -100,7 +100,7 @@ public sealed class AuditReadScopeTests : IDisposable
 
     private Task<IActionResult> ByIdAsync(Guid? caller, Guid id) => Call(Controller(caller), "GetAuditLogById", id);
 
-    private Task<IActionResult> EstListAsync(Guid? caller) => Call(Controller(caller), "GetEstAudit", null, null, null, 1, 50);
+    private Task<IActionResult> EstListAsync(Guid? caller, Guid? spaceId = null) => Call(Controller(caller), "GetEstAudit", null, null, null, 1, 50, spaceId);
 
     private Task<IActionResult> EstByIdAsync(Guid? caller, Guid id) => Call(Controller(caller), "GetEstAuditById", id);
 
@@ -200,5 +200,155 @@ public sealed class AuditReadScopeTests : IDisposable
         Assert.Equal(0, Page(await EstListAsync(nobody)).Total);
         Assert.IsType<NotFoundResult>(await ByIdAsync(nobody, _rowA.Id));
         Assert.IsType<NotFoundResult>(await EstByIdAsync(nobody, _estA.Id));
+    }
+
+    // ---- a space scope on the protocol lists ------------------------------------------------
+
+    /// <summary>Each protocol and request list, called with a space; <c>null</c> page arguments as the console leaves them.</summary>
+    private Task<IActionResult> ProtocolListAsync(string action, Guid? caller, Guid? spaceId) => action == "GetNetworkAudit"
+        ? Call(Controller(caller), action, null, null, null, null, 1, 50, spaceId)
+        : Call(Controller(caller), action, null, null, null, 1, 50, spaceId);
+
+    [Fact]
+    public async Task A_space_narrows_a_protocol_list_to_that_space_s_records()
+    {
+        var legacyA = new AuditEstEntity { Operation = "simpleenroll", CaLabel = _caA.Label };
+        var stampedA = new AuditEstEntity { Operation = "simpleenroll", TenantId = _caA.SpaceId };
+        _audit.AuditEst.AddRange(legacyA, stampedA);
+        _audit.SaveChanges();
+
+        Assert.Equal(new[] { _estA.Id, legacyA.Id, stampedA.Id }.Order(), Page(await EstListAsync(_instanceAuditor, _caA.SpaceId)).Ids.Order());
+        Assert.Equal([_estB.Id], Page(await EstListAsync(_instanceAuditor, _caB.SpaceId)).Ids);
+        Assert.Empty(Page(await EstListAsync(_instanceAuditor, Guid.NewGuid())).Ids);
+        Assert.Equal(4, Page(await EstListAsync(_instanceAuditor)).Total);
+    }
+
+    [Fact]
+    public async Task A_space_never_widens_the_fence_and_a_space_the_caller_may_not_see_shows_nothing()
+    {
+        Assert.Empty(Page(await EstListAsync(_caAuditor, _caB.SpaceId)).Ids);
+        Assert.Equal([_estA.Id], Page(await EstListAsync(_caAuditor, _caA.SpaceId)).Ids);
+        Assert.Empty(Page(await EstListAsync(null, _caA.SpaceId)).Ids);
+    }
+
+    [Theory]
+    [InlineData("GetScepAudit")]
+    [InlineData("GetCmpAudit")]
+    [InlineData("GetAcmeAudit")]
+    [InlineData("GetMsaeAudit")]
+    [InlineData("GetNetworkAudit")]
+    public async Task Every_protocol_and_request_list_takes_the_space(string action)
+    {
+        switch (action)
+        {
+            case "GetScepAudit": _audit.AuditScep.AddRange(new AuditScepEntity { Operation = "x", CertificateAuthorityId = _caA.Id }, new AuditScepEntity { Operation = "x", CertificateAuthorityId = _caB.Id }); break;
+            case "GetCmpAudit": _audit.AuditCmp.AddRange(new AuditCmpEntity { MessageType = "ir", CertificateAuthorityId = _caA.Id }, new AuditCmpEntity { MessageType = "ir", CertificateAuthorityId = _caB.Id }); break;
+            case "GetAcmeAudit": _audit.AuditAcme.AddRange(new AuditAcmeEntity { Operation = "x", CertificateAuthorityId = _caA.Id }, new AuditAcmeEntity { Operation = "x", CertificateAuthorityId = _caB.Id }); break;
+            case "GetMsaeAudit": _audit.AuditMsae.AddRange(new AuditMsaeEntity { Operation = "x", CertificateAuthorityId = _caA.Id }, new AuditMsaeEntity { Operation = "x", CertificateAuthorityId = _caB.Id }); break;
+            default: _audit.AuditNetwork.AddRange(new AuditNetworkEntity { SourceIp = "192.0.2.1", CertificateAuthorityId = _caA.Id }, new AuditNetworkEntity { SourceIp = "192.0.2.2", CertificateAuthorityId = _caB.Id }); break;
+        }
+        _audit.SaveChanges();
+
+        Assert.Equal(2, Page(await ProtocolListAsync(action, _instanceAuditor, null)).Total);
+        Assert.Equal(1, Page(await ProtocolListAsync(action, _instanceAuditor, _caA.SpaceId)).Total);
+        Assert.Equal(0, Page(await ProtocolListAsync(action, _caAuditor, _caB.SpaceId)).Total);
+    }
+
+    // ---- protocol activity -----------------------------------------------------------------
+
+    private Task<IActionResult> ActivityAsync(Guid? caller, int hours = 24, Guid? spaceId = null) => Call(Controller(caller), "GetProtocolActivity", hours, spaceId);
+
+    /// <summary>The counts an activity answer carries, in the order EST, SCEP, CMP, ACME, MSAE, and its start.</summary>
+    private static (int[] Counts, DateTime Since, int Hours) Activity(IActionResult result)
+    {
+        var ok = Assert.IsType<OkObjectResult>(result);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(ok.Value));
+        var root = doc.RootElement;
+        return (new[] { "Est", "Scep", "Cmp", "Acme", "Msae" }.Select(n => root.GetProperty(n).GetInt32()).ToArray(),
+            root.GetProperty("Since").GetDateTime(), root.GetProperty("Hours").GetInt32());
+    }
+
+    /// <summary>
+    /// More than a hundred records in the period are all counted (the card used to count the first
+    /// page of a hundred), records before the period are not, and each protocol is counted apart.
+    /// A legacy row with only its CA's label counts for an auditor of that CA, as the list shows it.
+    /// </summary>
+    private void SeedActivity()
+    {
+        var now = DateTime.UtcNow;
+        _audit.AuditEst.AddRange(Enumerable.Range(0, 150).Select(_ => new AuditEstEntity { Operation = "simpleenroll", CertificateAuthorityId = _caB.Id, Timestamp = now.AddHours(-1) }));
+        _audit.AuditEst.Add(new AuditEstEntity { Operation = "simpleenroll", CertificateAuthorityId = _caA.Id, Timestamp = now.AddHours(-30) });
+        _audit.AuditScep.Add(new AuditScepEntity { Operation = "PKIOperation", CertificateAuthorityId = _caA.Id, Timestamp = now.AddHours(-2) });
+        _audit.AuditCmp.Add(new AuditCmpEntity { MessageType = "ir", CaLabel = _caA.Label, Timestamp = now.AddHours(-3) });
+        _audit.AuditAcme.AddRange(
+            new AuditAcmeEntity { Operation = "finalize", CertificateAuthorityId = _caB.Id, Timestamp = now.AddHours(-4) },
+            new AuditAcmeEntity { Operation = "finalize", Timestamp = now.AddHours(-4) });
+        _audit.AuditMsae.Add(new AuditMsaeEntity { Operation = "enroll", CertificateAuthorityId = _caA.Id, Timestamp = now.AddHours(-48) });
+        _audit.SaveChanges();
+    }
+
+    [Fact]
+    public async Task Protocol_activity_counts_every_record_of_the_period_past_a_hundred_for_an_instance_wide_auditor()
+    {
+        SeedActivity();
+        var before = DateTime.UtcNow;
+
+        var (counts, since, hours) = Activity(await ActivityAsync(_instanceAuditor));
+
+        // EST: the two constructor rows (written now) and the 150 of CA B; the 30-hour-old one is out.
+        Assert.Equal(new[] { 152, 1, 1, 2, 0 }, counts);
+        Assert.Equal(24, hours);
+        Assert.InRange(since, before.AddHours(-24).AddSeconds(-5), DateTime.UtcNow.AddHours(-24).AddSeconds(5));
+
+        Assert.Equal(new[] { 153, 1, 1, 2, 1 }, Activity(await ActivityAsync(_instanceAuditor, 72)).Counts);
+    }
+
+    [Fact]
+    public async Task Protocol_activity_counts_for_an_auditor_of_one_ca_only_what_its_lists_show()
+    {
+        SeedActivity();
+
+        // EST: _estA only. SCEP by CA id, CMP by its legacy label. ACME: CA B's and the system-wide row are out.
+        Assert.Equal(new[] { 1, 1, 1, 0, 0 }, Activity(await ActivityAsync(_caAuditor)).Counts);
+        // Over a period that holds every record, the count is the list's total.
+        Assert.Equal(Page(await EstListAsync(_caAuditor)).Total, Activity(await ActivityAsync(_caAuditor, 720)).Counts[0]);
+    }
+
+    [Fact]
+    public async Task Protocol_activity_counts_only_the_space_asked_for_and_never_past_the_fence()
+    {
+        SeedActivity();
+
+        // CA B's space: the 150 EST rows and the ACME row of CA B. CA A's: its EST row, SCEP, the CMP row by label.
+        Assert.Equal(new[] { 151, 0, 0, 1, 0 }, Activity(await ActivityAsync(_instanceAuditor, spaceId: _caB.SpaceId)).Counts);
+        Assert.Equal(new[] { 1, 1, 1, 0, 0 }, Activity(await ActivityAsync(_instanceAuditor, spaceId: _caA.SpaceId)).Counts);
+        Assert.All(Activity(await ActivityAsync(_caAuditor, spaceId: _caB.SpaceId)).Counts, c => Assert.Equal(0, c));
+    }
+
+    [Fact]
+    public async Task Protocol_activity_counts_nothing_with_no_caller_or_no_grant()
+    {
+        SeedActivity();
+
+        Assert.All(Activity(await ActivityAsync(null)).Counts, c => Assert.Equal(0, c));
+        Assert.All(Activity(await ActivityAsync(Guid.NewGuid())).Counts, c => Assert.Equal(0, c));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(721)]
+    public async Task Protocol_activity_refuses_a_period_outside_1_to_720_hours(int hours)
+    {
+        var bad = Assert.IsType<BadRequestObjectResult>(await ActivityAsync(_instanceAuditor, hours));
+        Assert.Contains("1 to 720", JsonSerializer.Serialize(bad.Value));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(720)]
+    public async Task Protocol_activity_takes_the_ends_of_the_range(int hours)
+    {
+        Assert.Equal(hours, Activity(await ActivityAsync(_instanceAuditor, hours)).Hours);
     }
 }

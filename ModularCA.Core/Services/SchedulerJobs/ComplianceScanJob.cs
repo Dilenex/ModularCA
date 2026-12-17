@@ -26,9 +26,10 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// that stay valid after the sunset of their algorithm. Where a scope is in PQC Only mode, it
 /// also raises a critical <see cref="PqcOnlyBreachScan.FindingType"/> finding for each live
 /// certificate that breaks the mode's guarantee (<see cref="PqcOnlyBreachScan"/>), with an alert.
-/// The scan is idempotent: duplicate
-/// findings are not created, and findings for certificates that are no longer active are
-/// automatically resolved.
+/// The scan is idempotent: duplicate findings are not created, and an accepted finding is neither
+/// raised again nor alerted for until its acceptance ends. It closes what is fixed: the findings
+/// of certificates that are no longer active, and each finding of a type it judged for a
+/// certificate and did not find again.
 ///
 /// Inherits <see cref="SingletonCronJob"/> so the base class owns past-due math against
 /// <c>ComplianceScan.Schedule</c>, missed-run policy, timeout enforcement,
@@ -93,10 +94,21 @@ public class ComplianceScanJob : SingletonCronJob
     public Task RunAsync(CancellationToken cancellationToken) => ExecuteAsync(cancellationToken);
 
     /// <summary>
-    /// Executes the certificate compliance scan. Loads all active certificates,
-    /// parses each one via BouncyCastle, checks for known vulnerability patterns,
-    /// and persists findings. Old findings for inactive certificates are auto-resolved.
-    /// Critical findings trigger security alerts via <see cref="ISecurityAlertService"/>.
+    /// Executes the certificate compliance scan. Loads all active certificates and their
+    /// unresolved findings, parses each certificate via BouncyCastle, checks for known
+    /// vulnerability patterns, and persists findings. Then:
+    /// <list type="bullet">
+    /// <item>The findings of certificates that are no longer active are closed.</item>
+    /// <item>An accepted finding whose end date has passed is open again: its acceptance is
+    /// cleared, and if the scan finds its problem again and it is critical, the alert is raised
+    /// again.</item>
+    /// <item>A finding found again stays as it is, accepted or not, with no second alert.</item>
+    /// <item>Each unresolved finding of a type the scan judged for its certificate and did not find
+    /// again is closed, accepted or not (<see cref="CloseFindingsNoLongerFound"/>). A certificate
+    /// whose analysis threw closes nothing.</item>
+    /// </list>
+    /// Critical findings raised for the first time trigger security alerts via
+    /// <see cref="ISecurityAlertService"/>.
     /// </summary>
     /// <param name="cancellationToken">Token to signal cancellation of the operation.</param>
     protected override async Task ExecuteAsync(CancellationToken cancellationToken)
@@ -123,15 +135,17 @@ public class ComplianceScanJob : SingletonCronJob
             .Where(c => !c.Revoked && c.NotAfter > now)
             .ToListAsync(cancellationToken);
 
-        // Load existing unresolved findings to avoid duplicates
+        // Unresolved findings, accepted ones included, so nothing already reported is raised twice.
         var existingFindings = await _db.CertComplianceFindings
             .Where(v => !v.IsResolved)
             .ToListAsync(cancellationToken);
 
         var activeCertIds = activeCerts.Select(c => c.CertificateId).ToHashSet();
 
-        // Auto-resolve findings for certificates that are no longer active
-        await AutoResolveStaleFindings(existingFindings, activeCertIds, now, cancellationToken);
+        var changedFindings = CloseFindingsOfInactiveCertificates(existingFindings, activeCertIds, now);
+
+        var lapsed = ReopenLapsedAcceptances(existingFindings, now);
+        changedFindings += lapsed.Count;
 
         // Build lookup of existing unresolved findings by (CertificateId, Type)
         var existingLookup = existingFindings
@@ -151,19 +165,17 @@ public class ComplianceScanJob : SingletonCronJob
         // The certificates a CA issues to itself (OCSP responder, timestamp signer, CMP signer).
         var infrastructure = await InfrastructureCertificates.LoadAsync(_db, null, cancellationToken);
 
-        // Findings an earlier scan raised against a CA or infrastructure certificate, under a rule
-        // that no longer applies to it, are closed here so nobody has to resolve them by hand.
-        await AutoResolveExemptFindings(existingFindings, activeCerts, infrastructure, now, cancellationToken);
-
         // Sunset rules count only while the policy that holds them is enforced at issuance.
         IReadOnlyList<AlgorithmSunsetRule> sunsetRules = _config.CertPolicy.Enabled
             ? AlgorithmSunsetRule.ParseAll(_config.CertPolicy.AlgorithmSunsetRules)
             : [];
-        var analyzed = new HashSet<Guid>();
-        var outlivingSunset = new HashSet<Guid>();
+
+        // What the scan judged for each certificate, what it found, and the certificates whose analysis threw.
+        var judged = new Dictionary<Guid, HashSet<string>>();
+        var found = new HashSet<(Guid CertificateId, string Type)>();
+        var failed = new HashSet<Guid>();
 
         int newFindings = 0;
-        int changedFindings = 0;
 
         foreach (var cert in activeCerts)
         {
@@ -171,13 +183,12 @@ public class ComplianceScanJob : SingletonCronJob
             // scan. The per-tick failure path (DB outage, etc.) still propagates.
             try
             {
-                var findings = AnalyzeCertificate(cert, scanConfig, now, renewalSet, infrastructure.Contains(cert), sunsetRules);
-                analyzed.Add(cert.CertificateId);
+                var (findings, judgedTypes) = Analyze(cert, scanConfig, now, renewalSet, infrastructure.Contains(cert), sunsetRules);
+                judged[cert.CertificateId] = judgedTypes;
                 foreach (var finding in findings)
                 {
                     var key = (cert.CertificateId, finding.Type);
-                    if (finding.Type == OutlivesSunsetType)
-                        outlivingSunset.Add(cert.CertificateId);
+                    found.Add(key);
                     if (existingLookup.TryGetValue(key, out var reported))
                     {
                         // Already reported and unresolved. A sunset finding names the rule's date, which may have moved.
@@ -186,6 +197,8 @@ public class ComplianceScanJob : SingletonCronJob
                             reported.Description = finding.Description;
                             changedFindings++;
                         }
+                        if (lapsed.Contains(reported.Id) && reported.Severity == AlertSeverity.Critical)
+                            await RaiseCriticalAlert(cert, reported);
                         continue;
                     }
 
@@ -201,45 +214,39 @@ public class ComplianceScanJob : SingletonCronJob
             }
             catch (Exception ex)
             {
+                failed.Add(cert.CertificateId);
                 _logger.LogWarning(ex,
                     "Failed to analyze certificate {CertId} ({Subject})",
                     cert.CertificateId, cert.SubjectDN);
             }
         }
 
-        changedFindings += ResolveSunsetFindingsNoRuleCovers(existingFindings, analyzed, outlivingSunset, now);
-
         var breaches = await new PqcOnlyBreachScan(_db).JudgeAsync(activeCerts, cancellationToken);
-        var (newBreaches, changedBreaches) = await RecordPqcOnlyBreachesAsync(breaches, activeCerts, existingFindings, existingLookup, now);
+        var (newBreaches, changedBreaches) = await RecordPqcOnlyBreachesAsync(breaches, activeCerts, existingLookup, lapsed, judged, found);
         newFindings += newBreaches;
         changedFindings += changedBreaches;
+
+        var closed = CloseFindingsNoLongerFound(existingFindings, judged, found, failed, now);
+        changedFindings += closed;
 
         if (newFindings > 0 || changedFindings > 0)
             await _db.SaveChangesAsync(cancellationToken);
 
-        if (newFindings > 0)
-        {
-            _logger.LogInformation(
-                "Certificate compliance scan complete: {NewFindings} new finding(s) across {Total} active certificate(s)",
-                newFindings, activeCerts.Count);
-        }
-        else
-        {
-            _logger.LogInformation(
-                "Certificate compliance scan complete: no new findings across {Total} active certificate(s)",
-                activeCerts.Count);
-        }
+        _logger.LogInformation(
+            "Certificate compliance scan complete across {Total} active certificate(s): {NewFindings} new finding(s), {Closed} closed, {Lapsed} acceptance(s) ended, {Failed} certificate(s) not analyzed",
+            activeCerts.Count, newFindings, closed, lapsed.Count, failed.Count);
 
-        // Update vulnerability gauge metrics by severity
-        var unresolvedFindings = await _db.CertComplianceFindings
-            .Where(v => !v.IsResolved)
+        // The gauge counts open findings by severity; an accepted finding raises no alert, so it is left out.
+        var openSeverities = await _db.CertComplianceFindings
+            .Where(CertComplianceFindingEntity.IsOpenAt(now))
+            .Select(v => v.Severity)
             .ToListAsync(cancellationToken);
         MetricsService.VulnerabilitiesActive.WithLabels("Critical").Set(
-            unresolvedFindings.Count(f => f.Severity == AlertSeverity.Critical));
+            openSeverities.Count(s => s == AlertSeverity.Critical));
         MetricsService.VulnerabilitiesActive.WithLabels("Warning").Set(
-            unresolvedFindings.Count(f => f.Severity == AlertSeverity.Warning));
+            openSeverities.Count(s => s == AlertSeverity.Warning));
         MetricsService.VulnerabilitiesActive.WithLabels("Info").Set(
-            unresolvedFindings.Count(f => f.Severity == AlertSeverity.Info));
+            openSeverities.Count(s => s == AlertSeverity.Info));
     }
 
     /// <summary>
@@ -288,8 +295,33 @@ public class ComplianceScanJob : SingletonCronJob
         HashSet<Guid> renewalSet,
         bool infrastructure = false,
         IReadOnlyList<AlgorithmSunsetRule>? sunsetRules = null)
+        => Analyze(cert, scanConfig, now, renewalSet, infrastructure, sunsetRules).Findings;
+
+    /// <summary>
+    /// The checks of <see cref="AnalyzeCertificate"/>, with the finding types they judged. A check
+    /// that reads the parsed certificate (the weak key, the deprecated algorithm and the sunset
+    /// checks) judges nothing when the stored bytes do not parse, so its earlier findings stay as
+    /// they are. Every other check judges every certificate: one that is switched off, or does
+    /// not apply to the certificate, judged that the problem is not there.
+    /// </summary>
+    /// <param name="cert">The certificate entity to analyze.</param>
+    /// <param name="scanConfig">Compliance scan configuration thresholds.</param>
+    /// <param name="now">Current UTC timestamp for validity calculations.</param>
+    /// <param name="renewalSet">Set of certificate IDs that have pending renewal requests.</param>
+    /// <param name="infrastructure">True for a certificate a CA issued to itself; see <see cref="AnalyzeCertificate"/>.</param>
+    /// <param name="sunsetRules">The sunset rules of an enforced certificate policy, or none.</param>
+    /// <returns>The findings, and the finding types judged for this certificate.</returns>
+    internal (List<CertComplianceFindingEntity> Findings, HashSet<string> Judged) Analyze(
+        CertificateEntity cert,
+        ComplianceScanConfig scanConfig,
+        DateTime now,
+        HashSet<Guid> renewalSet,
+        bool infrastructure = false,
+        IReadOnlyList<AlgorithmSunsetRule>? sunsetRules = null)
     {
         var findings = new List<CertComplianceFindingEntity>();
+        var judged = new HashSet<string>(StringComparer.Ordinal)
+            { OverLongValidityType, MissingSansType, ExpiringWithoutRenewalType, WildcardType };
 
         X509Certificate? bcCert = null;
         if (cert.RawCertificate != null && cert.RawCertificate.Length > 0)
@@ -304,6 +336,9 @@ public class ComplianceScanJob : SingletonCronJob
             }
         }
 
+        if (bcCert != null)
+            judged.UnionWith([WeakKeyType, DeprecatedAlgorithmType, OutlivesSunsetType]);
+
         // 1. Weak RSA key check
         if (bcCert != null)
         {
@@ -313,7 +348,7 @@ public class ComplianceScanJob : SingletonCronJob
                 var keySize = rsaKey.Modulus.BitLength;
                 if (keySize < scanConfig.MinRsaKeySize)
                 {
-                    findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Critical, "WeakKey",
+                    findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Critical, WeakKeyType,
                         $"RSA key size {keySize} bits is below the minimum threshold of {scanConfig.MinRsaKeySize} bits"));
                 }
             }
@@ -322,7 +357,7 @@ public class ComplianceScanJob : SingletonCronJob
         // 2. Deprecated signature algorithm check
         if (bcCert != null && MatchesDeprecatedAlgorithm(bcCert.SigAlgName, scanConfig.DeprecatedAlgorithms))
         {
-            findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Critical, "DeprecatedAlgorithm",
+            findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Critical, DeprecatedAlgorithmType,
                 $"Certificate uses deprecated signature algorithm: {bcCert.SigAlgName}"));
         }
 
@@ -332,7 +367,7 @@ public class ComplianceScanJob : SingletonCronJob
         var validityDays = (cert.NotAfter - cert.NotBefore).TotalDays;
         if (!ExemptFromValidityCheck(cert, infrastructure) && validityDays > scanConfig.WarnOverValidityDays)
         {
-            findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Warning, "OverLongValidity",
+            findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Warning, OverLongValidityType,
                 $"Certificate validity period of {(int)validityDays} days exceeds the warning threshold of {scanConfig.WarnOverValidityDays} days"));
         }
 
@@ -344,7 +379,7 @@ public class ComplianceScanJob : SingletonCronJob
                           && cert.SubjectAlternativeNamesJson != "[]";
             if (!hasSans)
             {
-                findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Warning, "MissingSANs",
+                findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Warning, MissingSansType,
                     "TLS server certificate has no Subject Alternative Names — modern browsers require SANs"));
             }
         }
@@ -354,14 +389,14 @@ public class ComplianceScanJob : SingletonCronJob
         if (CertificateExpiry.IsInWarning(cert.Revoked, cert.NotAfter, cert.ExpiryWarningAt, now)
             && !renewalSet.Contains(cert.CertificateId))
         {
-            findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Warning, "ExpiringWithoutRenewal",
+            findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Warning, ExpiringWithoutRenewalType,
                 $"Certificate expires in {CertExpiryStage.TimeLeft(cert.NotAfter - now)}, is in its expiry warning, and no renewal request exists"));
         }
 
         // 6. Wildcard certificate (informational)
         if (IsWildcardCert(cert))
         {
-            findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Info, "WildcardCert",
+            findings.Add(CreateFinding(cert.CertificateId, AlertSeverity.Info, WildcardType,
                 "Certificate includes a wildcard domain — not a vulnerability but worth tracking"));
         }
 
@@ -372,11 +407,23 @@ public class ComplianceScanJob : SingletonCronJob
                 $"Certificate is valid until {cert.NotAfter:yyyy-MM-dd}, after the sunset of {sunset.Algorithm} on {sunset.Date:yyyy-MM-dd} set by the certificate policy"));
         }
 
-        return findings;
+        return (findings, judged);
     }
 
     /// <summary>The finding type for a certificate that stays valid after the sunset of its algorithm.</summary>
     internal const string OutlivesSunsetType = "OutlivesAlgorithmSunset";
+
+    /// <summary>The finding type for an RSA key under the minimum size.</summary>
+    internal const string WeakKeyType = "WeakKey";
+
+    /// <summary>The finding type for a deprecated signature algorithm.</summary>
+    internal const string DeprecatedAlgorithmType = "DeprecatedAlgorithm";
+
+    /// <summary>The finding type for a certificate in its expiry warning with no renewal request.</summary>
+    internal const string ExpiringWithoutRenewalType = "ExpiringWithoutRenewal";
+
+    /// <summary>The finding type for a wildcard name.</summary>
+    internal const string WildcardType = "WildcardCert";
 
     /// <summary>
     /// The earliest sunset rule that names a certificate and whose date the certificate outlives,
@@ -411,24 +458,59 @@ public class ComplianceScanJob : SingletonCronJob
     }
 
     /// <summary>
-    /// Marks as resolved the unresolved sunset findings of certificates this scan read and found
-    /// no sunset rule for: the rule was removed, its date moved past the certificate's expiry, or
-    /// the policy is no longer enforced. Returns how many it resolved; the caller saves.
+    /// Closes each unresolved finding, accepted or not, of a type that a certificate's analysis
+    /// judged and did not find again: the problem is gone, or the check is switched off or no
+    /// longer applies to the certificate. A certificate whose analysis threw closes nothing, and a
+    /// finding of a type nothing judged (one an earlier version raised, say) stays as it is.
+    /// Returns how many it closed; the caller saves.
     /// </summary>
-    private static int ResolveSunsetFindingsNoRuleCovers(List<CertComplianceFindingEntity> existingFindings,
-        HashSet<Guid> analyzed, HashSet<Guid> outlivingSunset, DateTime now)
+    /// <param name="existingFindings">The unresolved findings the scan loaded.</param>
+    /// <param name="judged">The finding types judged for each certificate.</param>
+    /// <param name="found">The findings this scan found, by certificate and type.</param>
+    /// <param name="failed">The certificates whose analysis threw.</param>
+    /// <param name="now">When the scan ran.</param>
+    internal static int CloseFindingsNoLongerFound(List<CertComplianceFindingEntity> existingFindings,
+        Dictionary<Guid, HashSet<string>> judged, HashSet<(Guid CertificateId, string Type)> found, HashSet<Guid> failed, DateTime now)
     {
-        var resolved = 0;
+        var closed = 0;
         foreach (var finding in existingFindings)
         {
-            if (finding.IsResolved || finding.Type != OutlivesSunsetType
-                || !analyzed.Contains(finding.CertificateId) || outlivingSunset.Contains(finding.CertificateId))
+            if (finding.IsResolved || failed.Contains(finding.CertificateId)
+                || !judged.TryGetValue(finding.CertificateId, out var types) || !types.Contains(finding.Type)
+                || found.Contains((finding.CertificateId, finding.Type)))
                 continue;
             finding.IsResolved = true;
             finding.ResolvedAt = now;
-            resolved++;
+            closed++;
         }
-        return resolved;
+        return closed;
+    }
+
+    /// <summary>
+    /// Opens again each unresolved finding whose acceptance has ended: its end date is at or before
+    /// <paramref name="now"/>. The acceptance is cleared (the audit record of it stays). Returns the
+    /// ids of those findings, so the scan can alert again for a critical one it finds again; the
+    /// caller saves.
+    /// </summary>
+    /// <param name="existingFindings">The unresolved findings the scan loaded.</param>
+    /// <param name="now">When the scan ran.</param>
+    internal HashSet<Guid> ReopenLapsedAcceptances(List<CertComplianceFindingEntity> existingFindings, DateTime now)
+    {
+        var lapsed = new HashSet<Guid>();
+        foreach (var finding in existingFindings)
+        {
+            if (finding.IsResolved || finding.AcceptedAt == null || finding.AcceptedUntil == null || finding.AcceptedUntil > now)
+                continue;
+            finding.AcceptedAt = null;
+            finding.AcceptedByUserId = null;
+            finding.AcceptedByUsername = null;
+            finding.AcceptReason = null;
+            finding.AcceptedUntil = null;
+            lapsed.Add(finding.Id);
+        }
+        if (lapsed.Count > 0)
+            _logger.LogInformation("The acceptance of {Count} compliance finding(s) ended; they are open again", lapsed.Count);
+        return lapsed;
     }
 
     /// <summary>The longest description a finding row holds.</summary>
@@ -437,19 +519,27 @@ public class ComplianceScanJob : SingletonCronJob
     /// <summary>
     /// Writes a critical <see cref="PqcOnlyBreachScan.FindingType"/> finding for each breach not
     /// already reported, with its alert, and brings an unresolved one's description up to date.
-    /// An unresolved breach finding of a live certificate the scan no longer finds (the mode was
-    /// turned off, or the certificate is no longer in a scope in the mode) is resolved. Returns
-    /// the new and the changed counts; the caller saves.
+    /// A reported breach whose acceptance just ended alerts again. The breach type counts as judged
+    /// for every live certificate, so <see cref="CloseFindingsNoLongerFound"/> closes the breach
+    /// finding of one the scan no longer finds (the mode was turned off, or the certificate is no
+    /// longer in a scope in the mode). Returns the new and the changed counts; the caller saves.
     /// </summary>
     private async Task<(int New, int Changed)> RecordPqcOnlyBreachesAsync(IReadOnlyList<PqcOnlyBreach> breaches,
-        List<CertificateEntity> activeCerts, List<CertComplianceFindingEntity> existingFindings,
-        Dictionary<(Guid CertificateId, string Type), CertComplianceFindingEntity> existingLookup, DateTime now)
+        List<CertificateEntity> activeCerts, Dictionary<(Guid CertificateId, string Type), CertComplianceFindingEntity> existingLookup,
+        HashSet<Guid> lapsed, Dictionary<Guid, HashSet<string>> judged, HashSet<(Guid CertificateId, string Type)> found)
     {
         var byId = activeCerts.ToDictionary(c => c.CertificateId);
+        foreach (var cert in activeCerts)
+        {
+            if (judged.TryGetValue(cert.CertificateId, out var types))
+                types.Add(PqcOnlyBreachScan.FindingType);
+        }
+
         var created = 0;
         var changed = 0;
         foreach (var breach in breaches)
         {
+            found.Add((breach.CertificateId, PqcOnlyBreachScan.FindingType));
             var description = breach.Detail.Length > DescriptionMaxLength ? breach.Detail[..(DescriptionMaxLength - 3)] + "..." : breach.Detail;
             if (existingLookup.TryGetValue((breach.CertificateId, PqcOnlyBreachScan.FindingType), out var reported))
             {
@@ -458,6 +548,8 @@ public class ComplianceScanJob : SingletonCronJob
                     reported.Description = description;
                     changed++;
                 }
+                if (lapsed.Contains(reported.Id) && byId.TryGetValue(breach.CertificateId, out var lapsedCert))
+                    await RaiseCriticalAlert(lapsedCert, reported);
                 continue;
             }
             var finding = CreateFinding(breach.CertificateId, AlertSeverity.Critical, PqcOnlyBreachScan.FindingType, description);
@@ -466,17 +558,6 @@ public class ComplianceScanJob : SingletonCronJob
             created++;
             if (byId.TryGetValue(breach.CertificateId, out var cert))
                 await RaiseCriticalAlert(cert, finding);
-        }
-
-        var breached = breaches.Select(b => b.CertificateId).ToHashSet();
-        foreach (var finding in existingFindings)
-        {
-            if (finding.IsResolved || finding.Type != PqcOnlyBreachScan.FindingType
-                || !byId.ContainsKey(finding.CertificateId) || breached.Contains(finding.CertificateId))
-                continue;
-            finding.IsResolved = true;
-            finding.ResolvedAt = now;
-            changed++;
         }
         return (created, changed);
     }
@@ -547,70 +628,27 @@ public class ComplianceScanJob : SingletonCronJob
     internal static bool ExemptFromSanCheck(CertificateEntity cert, bool infrastructure) => cert.IsCA || infrastructure;
 
     /// <summary>
-    /// Marks as resolved the unresolved over-long validity and missing SAN findings that stand
-    /// against a certificate the check is no longer made for (a CA certificate or an
-    /// infrastructure certificate). Scans before 0.4.5 raised them against every certificate.
+    /// Closes the unresolved findings, accepted or not, of certificates that are no longer in the
+    /// active set (revoked or expired). Returns how many it closed; the caller saves.
     /// </summary>
-    internal async Task AutoResolveExemptFindings(
-        List<CertComplianceFindingEntity> existingFindings,
-        List<CertificateEntity> activeCerts,
-        InfrastructureCertificates infrastructure,
-        DateTime now,
-        CancellationToken cancellationToken)
-    {
-        var byId = activeCerts.ToDictionary(c => c.CertificateId);
-        var exempt = existingFindings
-            .Where(f => !f.IsResolved && byId.TryGetValue(f.CertificateId, out var cert)
-                && ((f.Type == OverLongValidityType && ExemptFromValidityCheck(cert, infrastructure.Contains(cert)))
-                    || (f.Type == MissingSansType && ExemptFromSanCheck(cert, infrastructure.Contains(cert)))))
-            .ToList();
-
-        if (exempt.Count == 0)
-            return;
-
-        foreach (var finding in exempt)
-        {
-            finding.IsResolved = true;
-            finding.ResolvedAt = now;
-            _db.CertComplianceFindings.Update(finding);
-        }
-
-        await _db.SaveChangesAsync(cancellationToken);
-
-        _logger.LogInformation(
-            "Auto-resolved {Count} finding(s) raised against CA and infrastructure certificates, which these checks no longer cover",
-            exempt.Count);
-    }
-
-    /// <summary>
-    /// Marks existing unresolved findings as resolved when the associated certificate
-    /// is no longer in the active set (revoked or expired).
-    /// </summary>
-    private async Task AutoResolveStaleFindings(
+    private int CloseFindingsOfInactiveCertificates(
         List<CertComplianceFindingEntity> existingFindings,
         HashSet<Guid> activeCertIds,
-        DateTime now,
-        CancellationToken cancellationToken)
+        DateTime now)
     {
-        var staleFindings = existingFindings
-            .Where(f => !f.IsResolved && !activeCertIds.Contains(f.CertificateId))
-            .ToList();
-
-        if (staleFindings.Count == 0)
-            return;
-
-        foreach (var finding in staleFindings)
+        var closed = 0;
+        foreach (var finding in existingFindings)
         {
+            if (finding.IsResolved || activeCertIds.Contains(finding.CertificateId))
+                continue;
             finding.IsResolved = true;
             finding.ResolvedAt = now;
-            _db.CertComplianceFindings.Update(finding);
+            closed++;
         }
 
-        await _db.SaveChangesAsync(cancellationToken);
-
-        _logger.LogInformation(
-            "Auto-resolved {Count} stale vulnerability finding(s) for inactive certificates",
-            staleFindings.Count);
+        if (closed > 0)
+            _logger.LogInformation("Closed {Count} compliance finding(s) of certificates no longer active", closed);
+        return closed;
     }
 
     /// <summary>
@@ -633,7 +671,8 @@ public class ComplianceScanJob : SingletonCronJob
                 VulnerabilityType = finding.Type,
                 finding.Description,
                 finding.DetectedAt
-            });
+            },
+            cert.IssuerCertificateId);
     }
 
     /// <summary>

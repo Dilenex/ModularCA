@@ -346,7 +346,8 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                     cert.SerialNumber,
                     ExpiryDate = cert.NotAfter,
                     Error = ex.Message
-                });
+                },
+                cert.IssuerCertificateId);
 
             await _audit.LogAsync(
                 "AutoRenewal.Failed",
@@ -455,7 +456,8 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                     originalCert.SerialNumber,
                     RenewalRequestId = renewalRequest.Id,
                     Error = ex.Message
-                });
+                },
+                originalCert.IssuerCertificateId);
 
             await _audit.LogAsync(
                 "AutoRenewal.IssuanceFailed",

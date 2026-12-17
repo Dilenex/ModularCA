@@ -1663,7 +1663,7 @@ namespace ModularCA.Shared.Models.Config
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public string MinimumSeverity { get; set; } = "Warning";
 
-        /// <summary>Cooldown in minutes between duplicate alerts of the same event type to prevent alert fatigue.</summary>
+        /// <summary>Cooldown in minutes between alerts of the same event type, counted for each CA apart when the alert is about one, to prevent alert fatigue.</summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public int CooldownMinutes { get; set; } = 5;
     }

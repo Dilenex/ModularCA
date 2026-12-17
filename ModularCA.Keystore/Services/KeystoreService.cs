@@ -131,6 +131,9 @@ public partial class KeystoreService : IDisposable
         _targetScryptP = Math.Clamp(p, 1, 16);
     }
 
+    /// <summary>The cost the next <see cref="Save"/> writes the file with.</summary>
+    internal (int N, int R, int P) TargetScryptParams => (_targetScryptN, _targetScryptR, _targetScryptP);
+
     /// <summary>
     /// Encrypts all entries, signs each with the system CA signer, and writes the complete keystore file to disk.
     /// </summary>

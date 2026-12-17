@@ -101,6 +101,15 @@ export function schedulerStatusText(status: SchedulerStatus, now: number): { ton
     };
 }
 
+/// <summary>
+/// The hover title of a job's Overdue badge: when the run it missed fell due, in the zone and in
+/// UTC. Null when the server does not call the job overdue (overdueSinceUtc is null).
+/// </summary>
+export function overdueTitle(overdueSinceUtc: string | null | undefined, timeZone?: string): string | null {
+    if (!parseUtc(overdueSinceUtc)) return null;
+    return `A run was due at ${formatLocal(overdueSinceUtc, { withYear: true, timeZone })} (${formatUtc(overdueSinceUtc)}), and none has been recorded since.`;
+}
+
 /// <summary>An instance id cut to 12 characters for a sentence; the full id goes in a title.</summary>
 export function shortInstanceId(id: string): string {
     return id.length > 12 ? `${id.slice(0, 12)}…` : id;

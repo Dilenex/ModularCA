@@ -113,5 +113,7 @@ public sealed class KeystoreScryptSettingTests
         using var service = new KeystoreService(Path.Combine(Path.GetTempPath(), $"unused-{Guid.NewGuid():N}.keystore"), "main", "secondary", null!);
 
         service.SetTargetScryptParams(1 << 20, 32, 1);
+
+        Assert.Equal((1 << 20, 32, 1), service.TargetScryptParams);
     }
 }

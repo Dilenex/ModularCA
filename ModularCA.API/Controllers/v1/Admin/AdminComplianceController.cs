@@ -4,8 +4,10 @@ using Microsoft.EntityFrameworkCore;
 using ModularCA.Auth.Interfaces;
 using ModularCA.Core.Services;
 using ModularCA.Database;
+using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
+using ModularCA.Shared.Models.Config;
 using ModularCA.API.Startup;
 using ModularCA.API.Filters;
 
@@ -13,8 +15,9 @@ namespace ModularCA.API.Controllers.v1.Admin;
 
 /// <summary>
 /// Admin endpoints for certificate compliance: generating/exporting compliance reports and
-/// viewing, summarizing, and resolving the individual compliance findings produced by the
-/// Compliance scan job. Requires the SystemAuditor authorization policy.
+/// viewing, summarizing, accepting and reopening the individual compliance findings produced by
+/// the Compliance scan job. Requires the SystemAuditor authorization policy; accepting and
+/// reopening also require SystemOperator.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/compliance")]
@@ -22,10 +25,15 @@ namespace ModularCA.API.Controllers.v1.Admin;
 [NodeRole(ProcessRole.Control)]
 public class AdminComplianceController : ControllerBase
 {
+    /// <summary>The longest acceptance reason a finding holds.</summary>
+    internal const int AcceptReasonMaxLength = 500;
+
     private readonly IComplianceReportService _reportService;
     private readonly ICurrentUserService _currentUser;
     private readonly ModularCADbContext _db;
     private readonly IAuditService _audit;
+    private readonly SystemConfig _config;
+    private readonly TimeProvider _time;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AdminComplianceController"/> class.
@@ -33,17 +41,23 @@ public class AdminComplianceController : ControllerBase
     /// <param name="reportService">Service for generating compliance reports.</param>
     /// <param name="currentUser">Service for resolving the authenticated user.</param>
     /// <param name="db">Database context for querying and updating compliance findings.</param>
-    /// <param name="audit">Audit trail for recording who resolved or dismissed a finding.</param>
+    /// <param name="audit">Audit trail for recording who accepted or reopened a finding.</param>
+    /// <param name="config">Live system configuration: whether the compliance scan is switched on.</param>
+    /// <param name="timeProvider">Clock for acceptance end dates; the system clock when omitted.</param>
     public AdminComplianceController(
         IComplianceReportService reportService,
         ICurrentUserService currentUser,
         ModularCADbContext db,
-        IAuditService audit)
+        IAuditService audit,
+        SystemConfig config,
+        TimeProvider? timeProvider = null)
     {
         _reportService = reportService;
         _currentUser = currentUser;
         _db = db;
         _audit = audit;
+        _config = config;
+        _time = timeProvider ?? TimeProvider.System;
     }
 
     /// <summary>
@@ -97,23 +111,29 @@ public class AdminComplianceController : ControllerBase
     }
 
     /// <summary>
-    /// Returns a paginated list of active (unresolved) compliance findings,
-    /// optionally filtered by severity and/or type, and scoped like the report.
+    /// Returns a page of compliance findings in one state, optionally filtered by severity and
+    /// type, and scoped like the report. The states: <c>open</c> (the default: unresolved and not
+    /// accepted, or accepted until a date that has passed), <c>accepted</c> (unresolved and
+    /// accepted with no end date or one still ahead) and <c>closed</c> (resolved). An unknown
+    /// state is a 400. The default order is severity (Critical, Warning, Info), then newest.
     /// </summary>
+    /// <param name="state">open, accepted or closed; open when omitted.</param>
     /// <param name="severity">Optional filter by severity (Critical, Warning, Info).</param>
     /// <param name="type">Optional filter by finding type (WeakKey, DeprecatedAlgorithm, etc.).</param>
-    /// <param name="includeResolved">When true, includes resolved findings. Default false.</param>
     /// <param name="page">Page number (1-based). Default 1.</param>
     /// <param name="pageSize">Number of items per page. Default 50, max 200.</param>
-    /// <param name="sort">Order: <c>detectedAt</c> (the default, newest first), <c>severity</c> or <c>type</c>, with a leading <c>-</c> for descending.</param>
+    /// <param name="sort">
+    /// Order: <c>severity</c> (the default, most severe first), <c>detectedAt</c> (oldest first) or
+    /// <c>type</c>, with a leading <c>-</c> to reverse. Ties fall to the newest, then the id.
+    /// </param>
     /// <param name="caId">Optional: only findings on certificates this CA issued.</param>
     /// <param name="spaceId">Optional: only findings on certificates the CAs of this space issued.</param>
     [HttpGet]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetFindings(
+        [FromQuery] string? state,
         [FromQuery] string? severity,
         [FromQuery] string? type,
-        [FromQuery] bool includeResolved = false,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50,
         [FromQuery] string? sort = null,
@@ -124,10 +144,15 @@ public class AdminComplianceController : ControllerBase
         if (pageSize < 1) pageSize = 1;
         if (pageSize > 200) pageSize = 200;
 
+        var now = _time.GetUtcNow().UtcDateTime;
         var query = await ScopedFindingsAsync(caId, spaceId);
-
-        if (!includeResolved)
-            query = query.Where(v => !v.IsResolved);
+        switch ((state ?? "open").Trim().ToLowerInvariant())
+        {
+            case "open": query = query.Where(CertComplianceFindingEntity.IsOpenAt(now)); break;
+            case "accepted": query = query.Where(CertComplianceFindingEntity.IsAcceptedAt(now)); break;
+            case "closed": query = query.Where(v => v.IsResolved); break;
+            default: return BadRequest(new { error = "state must be open, accepted or closed." });
+        }
 
         if (!string.IsNullOrWhiteSpace(severity))
             query = query.Where(v => v.Severity == severity);
@@ -137,19 +162,7 @@ public class AdminComplianceController : ControllerBase
 
         var totalCount = await query.CountAsync();
 
-        // sort: detectedAt (default, newest first), severity, type.
-        var parsedSort = ModularCA.Core.ListSort.Parse(sort, "detectedAt", "severity", "type");
-        IOrderedQueryable<Shared.Entities.CertComplianceFindingEntity> ordered = parsedSort switch
-        {
-            ("severity", false) => query.OrderBy(v => v.Severity).ThenByDescending(v => v.DetectedAt),
-            ("severity", true) => query.OrderByDescending(v => v.Severity).ThenByDescending(v => v.DetectedAt),
-            ("type", false) => query.OrderBy(v => v.Type).ThenByDescending(v => v.DetectedAt),
-            ("type", true) => query.OrderByDescending(v => v.Type).ThenByDescending(v => v.DetectedAt),
-            ("detectedAt", false) => query.OrderBy(v => v.DetectedAt),
-            _ => query.OrderByDescending(v => v.DetectedAt),
-        };
-        // The id breaks ties (one scan detects many findings at once), so pages neither repeat nor skip a row.
-        var items = await ordered.ThenBy(v => v.Id)
+        var items = await Ordered(query, sort)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .Select(v => new
@@ -167,10 +180,15 @@ public class AdminComplianceController : ControllerBase
                 v.Type,
                 v.Description,
                 v.DetectedAt,
-                // Emit as `resolved` to match the page's finding contract;
-                // `isResolved` (camelCase of the entity field) was never read.
-                Resolved = v.IsResolved,
-                v.ResolvedAt
+                v.ResolvedAt,
+                v.AcceptedAt,
+                v.AcceptedByUsername,
+                v.AcceptReason,
+                v.AcceptedUntil,
+                // The row's state at this moment, as the filter above decides it.
+                State = v.IsResolved ? "closed"
+                    : v.AcceptedAt != null && (v.AcceptedUntil == null || v.AcceptedUntil > now) ? "accepted"
+                    : "open",
             })
             .ToListAsync();
 
@@ -185,8 +203,36 @@ public class AdminComplianceController : ControllerBase
     }
 
     /// <summary>
-    /// Returns counts of active (unresolved) compliance findings by severity, and the
-    /// count of resolved ones, scoped like the report.
+    /// The order of the findings list. Severity ranks Critical, Warning, Info, then anything else,
+    /// as a real order and not alphabetically; every order falls back to the newest, then the id,
+    /// so pages neither repeat nor skip a row (one scan detects many findings at once).
+    /// </summary>
+    /// <param name="query">The filtered findings.</param>
+    /// <param name="sort">The <c>sort</c> query parameter.</param>
+    internal static IOrderedQueryable<CertComplianceFindingEntity> Ordered(IQueryable<CertComplianceFindingEntity> query, string? sort)
+    {
+        var parsedSort = ModularCA.Core.ListSort.Parse(sort, "severity", "detectedAt", "type");
+        IOrderedQueryable<CertComplianceFindingEntity> ordered = parsedSort switch
+        {
+            ("severity", true) => query.OrderByDescending(v => v.Severity == "Critical" ? 0 : v.Severity == "Warning" ? 1 : v.Severity == "Info" ? 2 : 3)
+                .ThenByDescending(v => v.DetectedAt),
+            ("type", false) => query.OrderBy(v => v.Type).ThenByDescending(v => v.DetectedAt),
+            ("type", true) => query.OrderByDescending(v => v.Type).ThenByDescending(v => v.DetectedAt),
+            ("detectedAt", false) => query.OrderBy(v => v.DetectedAt),
+            ("detectedAt", true) => query.OrderByDescending(v => v.DetectedAt),
+            _ => query.OrderBy(v => v.Severity == "Critical" ? 0 : v.Severity == "Warning" ? 1 : v.Severity == "Info" ? 2 : 3)
+                .ThenByDescending(v => v.DetectedAt),
+        };
+        return ordered.ThenBy(v => v.Id);
+    }
+
+    /// <summary>
+    /// Returns the counts of the Compliance page, scoped like the report: open findings by
+    /// severity (<c>critical</c>, <c>warning</c>, <c>info</c>), <c>accepted</c> and
+    /// <c>closed</c>; <c>scan</c>, whether the compliance scan is switched on and its last run
+    /// (<see cref="ComplianceScanStatus"/>, as Post-Quantum Readiness reports it); and the
+    /// certificates in scope, end-entity (<c>inventory</c>) and CA (<c>caCertificates</c>) apart,
+    /// counted as the report counts them.
     /// </summary>
     /// <param name="caId">Optional: only findings on certificates this CA issued.</param>
     /// <param name="spaceId">Optional: only findings on certificates the CAs of this space issued.</param>
@@ -194,23 +240,32 @@ public class AdminComplianceController : ControllerBase
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetSummary([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
+        var now = _time.GetUtcNow().UtcDateTime;
         var findings = await ScopedFindingsAsync(caId, spaceId);
-        var activeFindings = findings.Where(v => !v.IsResolved);
+        var open = findings.Where(CertComplianceFindingEntity.IsOpenAt(now));
 
-        // Shape matches the admin Compliance page summary cards
-        // ({ critical, warning, info, resolved }). Counts are of active (unresolved)
-        // findings by severity; resolved is the lifetime count of resolved findings.
-        var critical = await activeFindings.CountAsync(v => v.Severity == "Critical");
-        var warning = await activeFindings.CountAsync(v => v.Severity == "Warning");
-        var info = await activeFindings.CountAsync(v => v.Severity == "Info");
-        var resolved = await findings.CountAsync(v => v.IsResolved);
+        var bySeverity = await open
+            .GroupBy(v => v.Severity)
+            .Select(g => new { Severity = g.Key, Count = g.Count() })
+            .ToListAsync();
+        int OpenOf(string level) => bySeverity.Where(s => s.Severity == level).Sum(s => s.Count);
+        var accepted = await findings.CountAsync(CertComplianceFindingEntity.IsAcceptedAt(now));
+        var closed = await findings.CountAsync(v => v.IsResolved);
+
+        var scan = await ComplianceScanStatus.ReadAsync(_db, _config, HttpContext?.RequestAborted ?? default);
+        var (endEntity, caCertificates) = await ComplianceReportService.InventoryCountsAsync(
+            await ComplianceReportService.ScopedCertificatesAsync(_db, caId, spaceId), now);
 
         return Ok(new
         {
-            critical,
-            warning,
-            info,
-            resolved
+            critical = OpenOf(AlertSeverity.Critical),
+            warning = OpenOf(AlertSeverity.Warning),
+            info = OpenOf(AlertSeverity.Info),
+            accepted,
+            closed,
+            scan = new { scan.Enabled, scan.LastRunAt, scan.LastResult },
+            inventory = endEntity,
+            caCertificates,
         });
     }
 
@@ -218,7 +273,7 @@ public class AdminComplianceController : ControllerBase
     /// The compliance findings on the certificates of <see cref="ComplianceReportService.ScopedCertificatesAsync"/>:
     /// every finding when neither <paramref name="caId"/> nor <paramref name="spaceId"/> is given.
     /// </summary>
-    private async Task<IQueryable<Shared.Entities.CertComplianceFindingEntity>> ScopedFindingsAsync(Guid? caId, Guid? spaceId)
+    private async Task<IQueryable<CertComplianceFindingEntity>> ScopedFindingsAsync(Guid? caId, Guid? spaceId)
     {
         var query = _db.CertComplianceFindings.AsQueryable();
         if (!caId.HasValue && !spaceId.HasValue)
@@ -228,40 +283,114 @@ public class AdminComplianceController : ControllerBase
     }
 
     /// <summary>
-    /// Marks an individual compliance finding as resolved. Sets the IsResolved
-    /// flag to true and records the current UTC timestamp as the resolution time.
+    /// Accepts a compliance finding: a person has weighed it and keeps the certificate as it is,
+    /// for a reason, and optionally until a date. The finding stays the same row and stays
+    /// unresolved: the scan still judges it, but neither raises it again nor alerts for it, and
+    /// closes it when the problem is gone. When <c>until</c> passes, the next scan opens it again
+    /// and alerts again for a critical one. Accepting an accepted finding replaces its reason and
+    /// end date. The health score still counts it. Audited as ComplianceFindingAccepted.
     /// </summary>
-    /// <param name="id">The unique identifier of the compliance finding to resolve.</param>
-    // The class policy is SystemAuditor — the deliberately READ-ONLY bundle. This is the only
-    // mutation on the controller, and it inherited that policy, so an auditor could walk the
-    // Critical findings and clear every one of them. Nothing recorded it either: the controller
-    // did not take IAuditService at all. Clearing a compliance finding is an operator action.
+    /// <param name="id">The finding.</param>
+    /// <param name="request">The reason (required, at most 500 characters) and the optional end date, which must be ahead.</param>
+    /// <returns>200 with the finding's acceptance; 400 for a missing or long reason or an end date not ahead; 404; 409 for a closed finding.</returns>
+    // Every finding is listable under the class policy (SystemAuditor, system scope), and this
+    // action adds SystemOperator, so no caller can act on a finding they cannot list.
     [Authorize(Policy = "SystemOperator")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
-    [HttpPost("{id}/resolve")]
-    public async Task<IActionResult> Resolve(Guid id)
+    [HttpPost("{id}/accept")]
+    public async Task<IActionResult> Accept(Guid id, [FromBody] ComplianceFindingAcceptRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+
+        var reason = request?.Reason?.Trim();
+        if (string.IsNullOrEmpty(reason))
+            return BadRequest(new { error = "A reason is required to accept a finding." });
+        if (reason.Length > AcceptReasonMaxLength)
+            return BadRequest(new { error = $"The reason must be at most {AcceptReasonMaxLength} characters." });
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        DateTime? until = request!.Until?.UtcDateTime;
+        if (until != null && until <= now)
+            return BadRequest(new { error = "The end date must be in the future." });
 
         var finding = await _db.CertComplianceFindings.FindAsync(id);
         if (finding == null)
             return NotFound(new { error = "Compliance finding not found" });
-
         if (finding.IsResolved)
-            return Ok(new { message = "Finding is already resolved", finding.Id, finding.ResolvedAt });
+            return Conflict(new { error = "The finding is closed: the scan found its problem gone. A closed finding cannot be accepted." });
 
-        finding.IsResolved = true;
-        finding.ResolvedAt = DateTime.UtcNow;
+        var previous = finding.AcceptedAt == null ? null : new { finding.AcceptedByUsername, finding.AcceptReason, finding.AcceptedUntil };
+        finding.AcceptedAt = now;
+        finding.AcceptedByUserId = _currentUser.User.Id;
+        finding.AcceptedByUsername = _currentUser.User.Username;
+        finding.AcceptReason = reason;
+        finding.AcceptedUntil = until;
         await _db.SaveChangesAsync();
 
         await _audit.LogAsync(
-            AuditActionType.ComplianceFindingResolved,
-            _currentUser.User?.Id,
-            _currentUser.User?.Username,
+            AuditActionType.ComplianceFindingAccepted,
+            _currentUser.User.Id,
+            _currentUser.User.Username,
             "ComplianceFinding", finding.Id.ToString(),
-            new { finding.Severity, finding.Type, finding.CertificateId, finding.Description },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            new { finding.Severity, finding.Type, finding.CertificateId, finding.Description, Reason = reason, Until = until, Previous = previous },
+            HttpContext?.Connection.RemoteIpAddress?.ToString());
 
-        return Ok(new { message = "Finding resolved", finding.Id, finding.ResolvedAt });
+        return Ok(new { message = "Finding accepted", finding.Id, finding.AcceptedAt, finding.AcceptedByUsername, finding.AcceptReason, finding.AcceptedUntil });
     }
+
+    /// <summary>
+    /// Undoes the acceptance of a compliance finding: it is open again, and the scan treats it as
+    /// any open finding (no new alert for a problem already reported). A finding that is not
+    /// accepted is answered 200 with nothing changed; a closed one 409. Audited as
+    /// ComplianceFindingReopened, with the acceptance it ended.
+    /// </summary>
+    /// <param name="id">The finding.</param>
+    /// <returns>200; 404; 409 for a closed finding.</returns>
+    [Authorize(Policy = "SystemOperator")]
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
+    [HttpPost("{id}/reopen")]
+    public async Task<IActionResult> Reopen(Guid id)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+
+        var finding = await _db.CertComplianceFindings.FindAsync(id);
+        if (finding == null)
+            return NotFound(new { error = "Compliance finding not found" });
+        if (finding.IsResolved)
+            return Conflict(new { error = "The finding is closed: the scan found its problem gone. A closed finding cannot be reopened." });
+        if (finding.AcceptedAt == null)
+            return Ok(new { message = "Finding is not accepted", finding.Id });
+
+        var ended = new { finding.AcceptedAt, finding.AcceptedByUsername, finding.AcceptReason, finding.AcceptedUntil };
+        finding.AcceptedAt = null;
+        finding.AcceptedByUserId = null;
+        finding.AcceptedByUsername = null;
+        finding.AcceptReason = null;
+        finding.AcceptedUntil = null;
+        await _db.SaveChangesAsync();
+
+        await _audit.LogAsync(
+            AuditActionType.ComplianceFindingReopened,
+            _currentUser.User.Id,
+            _currentUser.User.Username,
+            "ComplianceFinding", finding.Id.ToString(),
+            new { finding.Severity, finding.Type, finding.CertificateId, finding.Description, Ended = ended },
+            HttpContext?.Connection.RemoteIpAddress?.ToString());
+
+        return Ok(new { message = "Finding reopened", finding.Id });
+    }
+}
+
+/// <summary>Request body for accepting a compliance finding.</summary>
+public class ComplianceFindingAcceptRequest
+{
+    /// <summary>Why the finding is accepted; required, at most 500 characters.</summary>
+    public string? Reason { get; set; }
+
+    /// <summary>When the acceptance ends; omit for no end. Must be in the future.</summary>
+    public DateTimeOffset? Until { get; set; }
 }

@@ -80,42 +80,6 @@ public sealed class PostQuantumCrlTests(ITestOutputHelper output)
         Assert.ThrowsAny<Exception>(() => full.Verify(world.RootCertificate.GetPublicKey()));
         output.WriteLine($"Q0.4: CRL with one entry under {algorithm}: {full.GetEncoded().Length} bytes");
     }
-
-    /// <summary>
-    /// The CRL service over the lane's in-memory world. It is the test that should hold; it is
-    /// skipped because the service needs a relational database, which is a limit of the harness
-    /// and not of the product.
-    /// </summary>
-    [Theory]
-    [InlineData(Pq.MlDsa65, Skip = HarnessFinding)]
-    [InlineData(Pq.SlhDsa128F, Skip = HarnessFinding)]
-    public async Task The_crl_service_generates_a_full_crl_in_the_lanes_world(string algorithm)
-    {
-        var world = await PostQuantumWorld.CreateAsync();
-        var ca = world.Issuing(algorithm);
-        var caCert = world.IssuingCertificate(algorithm);
-        if (!world.W.Db.CrlConfigurations.Any(c => c.CaCertificateId == ca.CertificateId))
-        {
-            world.W.Db.CrlConfigurations.Add(new CrlConfigurationEntity
-            {
-                Name = ca.Label!, CaCertificateId = ca.CertificateId!.Value, IssuerDN = caCert.SubjectDN.ToString(),
-                UpdateInterval = "0 */6 * * *", DeltaInterval = "0 * * * *",
-            });
-            world.W.Db.SaveChanges();
-        }
-        var crls = new CrlService(world.W.Db, world.W.World.Keystore, NullLogger<CrlService>.Instance, new RecordingAuditService(),
-            InstanceCeremonyEndpointTests.Fake<ICaServiceUrlService>.Create(), InstanceCeremonyEndpointTests.Fake<ILdapSecretProtector>.Create(), world.W.Signer);
-
-        var full = PostgresCaFixture.ParseCrl(await crls.GenerateCrlAsync(ca.CertificateId!.Value));
-
-        Pq.AssertIdentifier(algorithm, full.CertificateList.SignatureAlgorithm);
-        full.Verify(caCert.GetPublicKey());
-    }
-
-    /// <summary>Why the CRL service is not run over the in-memory world.</summary>
-    private const string HarnessFinding =
-        "Q0.1 (harness): CrlService needs a relational database (SetCommandTimeout, ModularCA.Core/Services/CrlService.cs:203; SELECT ... FOR UPDATE, :253), "
-        + "so no in-memory world runs it; PostQuantumCrlPostgresTests runs it when MODULARCA_TEST_PG is set.";
 }
 
 /// <summary>

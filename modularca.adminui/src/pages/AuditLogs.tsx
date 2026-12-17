@@ -7,7 +7,7 @@ import { useTablePrefs } from '@shared/context/TablePrefsContext';
 import { USER_MANAGE } from '../gates';
 import { ActionPicker, IntegrityLine } from './auditLogParts';
 import {
-    QUICK_RANGES, activeQuickRange, actorView, formatTimestamp, generalCsv, hidesRoutine, quickRangeFrom, rangeParam,
+    QUICK_RANGES, activeQuickRange, actorView, formatTimestamp, generalCsv, hidesRoutine, moreFiltersCount, moreFiltersLabel, quickRangeFrom, rangeParam,
     routineActions, targetDisplay, targetText, toInputValue, utcTitle, type RoutineRule,
 } from './auditLogModel';
 import { useScope } from '../context/ScopeContext';
@@ -24,7 +24,7 @@ import { InlineNotice } from '@shared/components/InlineNotice';
 import { FieldHint } from '@shared/components/forms';
 import { Link } from 'react-router-dom';
 import { explainMsaeFailure, type MsaeAuditRow } from './msaeRefusals';
-import { currentActionName } from './auditActionNames';
+import { actionPlainName, currentActionName } from './auditActionNames';
 import { useAuth } from '../context/AuthContext';
 import { Capabilities } from '@shared/generated';
 
@@ -138,8 +138,13 @@ export function buildColumns(tab: Tab, opts: { canOpenUsers?: boolean } = {}): D
         timeCol,
         { key: 'success', header: 'Status', card: 'status', defaultWidth: 90, truncate: false, sortable: true, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
         { key: 'actorUsername', header: 'Actor', card: 'fact', defaultWidth: 150, sortable: true, exportValue: (l) => actorView(l).label, render: (l) => <ActorCell log={l} canOpenUsers={opts.canOpenUsers} /> },
-        { key: 'actionType', header: 'Action', card: 'title', defaultWidth: 190, sortable: true, exportValue: (l) => l.actionType || '', render: (l) => <span className="text-xs text-ink truncate">{l.actionType}</span> },
-        { key: 'target', header: 'Target', defaultWidth: 200, exportValue: (l) => targetText(l), render: (l) => <span className="text-xs text-ink-muted truncate" title={targetText(l) || undefined}>{targetDisplay(l)}</span> },
+        { key: 'actionType', header: 'Action', card: 'title', defaultWidth: 280, sortable: true, exportValue: (l) => l.actionType || '', render: (l) => (
+            <span className="text-xs truncate" title={l.actionType}>
+                <span className="text-ink">{actionPlainName(l.actionType || '')}</span>{' '}
+                <span className="data-mono text-[11px] text-ink-muted">{l.actionType}</span>
+            </span>
+        ) },
+        { key: 'target', header: 'Target', defaultWidth: 240, exportValue: (l) => targetText(l), render: (l) => <span className="text-xs text-ink-muted truncate" title={targetText(l) || undefined}>{targetDisplay(l)}</span> },
         { key: 'sourceIp', header: 'Source IP', defaultWidth: 130, exportValue: (l) => l.sourceIp || '', render: (l) => <span className="data-mono text-ink-muted">{l.sourceIp || '-'}</span> },
     ];
 }
@@ -403,6 +408,12 @@ const AuditLogs: React.FC = () => {
     const generalFilters = activeTab === 'General' && !!(filterActionType || q.user || q.target || q.serial || q.outcome);
     const anyFilter = !!(dateFrom || dateTo || (!scopeLocked && filterCaId) || generalFilters);
     const general = activeTab === 'General';
+    // Range, Action and User stay in the bar; the rest sit under More filters, whose button counts those set.
+    const [moreOpen, setMoreOpen] = useState(false);
+    const moreCount = moreFiltersCount({
+        caId: filterCaId, scopeLocked, from: dateFrom, to: dateTo, quickRange: quick !== null, general,
+        outcome: q.outcome, target: q.target, serial: q.serial,
+    });
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
@@ -426,19 +437,10 @@ const AuditLogs: React.FC = () => {
                 ))}
             </div>
 
-            {/* Filters. The CA is offered only while the scope does not already name one; the action,
-                outcome, user and target filters exist on the General log only. */}
+            {/* Filters. Range, Action and User are in the bar; the rest under More filters. The CA is
+                offered only while the scope does not already name one; the action, outcome, user and
+                target filters exist on the General log only. */}
             <FilterBar>
-                {!scopeLocked && (
-                    <FilterField label="CA">
-                        <select value={filterCaId} onChange={(e) => setQ({ caId: e.target.value })} className={filterControlClass}>
-                            <option value="">All CAs</option>
-                            {authorities.map((ca) => (
-                                <option key={ca.id} value={ca.id}>{ca.label || ca.commonName || ca.id}</option>
-                            ))}
-                        </select>
-                    </FilterField>
-                )}
                 <FilterField label="Range">
                     <div className="flex items-center gap-1" role="group" aria-label="Quick ranges">
                         {QUICK_RANGES.map((r) => (
@@ -450,50 +452,21 @@ const AuditLogs: React.FC = () => {
                         ))}
                     </div>
                 </FilterField>
-                <FilterField label="From">
-                    <input type="datetime-local" value={toInputValue(dateFrom, 'from')} onChange={(e) => setQ({ from: e.target.value })} className={filterControlClass}
-                        title="Your browser's time zone. A time to the minute includes that whole minute." />
-                </FilterField>
-                <FilterField label="To">
-                    <input type="datetime-local" value={toInputValue(dateTo, 'to')} onChange={(e) => setQ({ to: e.target.value })} className={filterControlClass}
-                        title="Your browser's time zone. The minute shown is included; leave empty for up to now." />
-                </FilterField>
                 {general && (
                     <>
                         <FilterField label="Action">
                             <ActionPicker value={filterActionType} names={knownActionTypes} onChange={(name) => setQ({ actionType: name })} />
                         </FilterField>
-                        <FilterField label="Outcome">
-                            <select value={q.outcome} onChange={(e) => setQ({ outcome: e.target.value })} className={filterControlClass}>
-                                <option value="">Any</option>
-                                <option value="ok">OK</option>
-                                <option value="failed">Failed</option>
-                            </select>
-                        </FilterField>
                         <FilterField label="User">
                             <input type="text" value={filterUser} maxLength={255} onChange={(e) => setFilterUser(e.target.value)} placeholder="Part of a username"
                                 title="Matches part of the actor's username, in any case." className={`${filterControlClass} w-40`} />
                         </FilterField>
-                        <FilterField label="Target contains">
-                            <input type="text" value={filterTarget} maxLength={255} onChange={(e) => setFilterTarget(e.target.value)} placeholder="Id, serial or type"
-                                title="Matches part of the target's id or type, in any case. A serial is found with or without separators."
-                                className={`${filterControlClass} w-44 data-mono`} />
-                        </FilterField>
-                        <FilterField label="Revoked serial">
-                            <input type="text" value={filterSerial} onChange={(e) => setFilterSerial(e.target.value)} placeholder="Hex serial"
-                                title="Finds the records that restored a revocation from the signer's journal or recorded a serial without its certificate, also where one record carries many serials."
-                                className={`${filterControlClass} w-44 data-mono`} />
-                        </FilterField>
-                        <FilterField label="View">
-                            <label className="inline-flex items-center gap-2 py-1.5 text-sm text-ink cursor-pointer select-none"
-                                title="Leaves out successful scheduler, hub, backup-list and session-refresh rows. A failure is never hidden, and nothing is removed from the log.">
-                                <input type="checkbox" checked={viewPrefs.hideRoutine} onChange={(e) => setViewPrefs({ ...viewPrefs, hideRoutine: e.target.checked })}
-                                    className="h-3.5 w-3.5 rounded border-line-strong accent-accent" />
-                                Hide routine
-                            </label>
-                        </FilterField>
                     </>
                 )}
+                <button type="button" onClick={() => setMoreOpen((v) => !v)} aria-expanded={moreOpen}
+                    className="px-3 py-2 text-sm rounded border transition-colors bg-raised text-ink border-line-strong hover:bg-hover">
+                    {moreFiltersLabel(moreOpen, moreCount)}
+                </button>
                 {anyFilter && (
                     <button
                         onClick={() => { setFilterUser(''); setFilterSerial(''); setFilterTarget(''); setQ({ from: '', to: '', caId: scopeCaId ?? '', actionType: '', user: '', outcome: '', serial: '', target: '' }); }}
@@ -503,6 +476,60 @@ const AuditLogs: React.FC = () => {
                     </button>
                 )}
             </FilterBar>
+
+            {moreOpen && (
+                <div className="bg-raised border border-line rounded-lg p-4">
+                    <FilterBar>
+                        {!scopeLocked && (
+                            <FilterField label="CA">
+                                <select value={filterCaId} onChange={(e) => setQ({ caId: e.target.value })} className={filterControlClass}>
+                                    <option value="">All CAs</option>
+                                    {authorities.map((ca) => (
+                                        <option key={ca.id} value={ca.id}>{ca.label || ca.commonName || ca.id}</option>
+                                    ))}
+                                </select>
+                            </FilterField>
+                        )}
+                        <FilterField label="From">
+                            <input type="datetime-local" value={toInputValue(dateFrom, 'from')} onChange={(e) => setQ({ from: e.target.value })} className={filterControlClass}
+                                title="Your browser's time zone. A time to the minute includes that whole minute." />
+                        </FilterField>
+                        <FilterField label="To">
+                            <input type="datetime-local" value={toInputValue(dateTo, 'to')} onChange={(e) => setQ({ to: e.target.value })} className={filterControlClass}
+                                title="Your browser's time zone. The minute shown is included; leave empty for up to now." />
+                        </FilterField>
+                        {general && (
+                            <>
+                                <FilterField label="Outcome">
+                                    <select value={q.outcome} onChange={(e) => setQ({ outcome: e.target.value })} className={filterControlClass}>
+                                        <option value="">Any</option>
+                                        <option value="ok">OK</option>
+                                        <option value="failed">Failed</option>
+                                    </select>
+                                </FilterField>
+                                <FilterField label="Target contains">
+                                    <input type="text" value={filterTarget} maxLength={255} onChange={(e) => setFilterTarget(e.target.value)} placeholder="Id, serial or type"
+                                        title="Matches part of the target's id or type, in any case. A serial is found with or without separators."
+                                        className={`${filterControlClass} w-44 data-mono`} />
+                                </FilterField>
+                                <FilterField label="Revoked serial">
+                                    <input type="text" value={filterSerial} onChange={(e) => setFilterSerial(e.target.value)} placeholder="Hex serial"
+                                        title="Finds the records that restored a revocation from the signer's journal or recorded a serial without its certificate, also where one record carries many serials."
+                                        className={`${filterControlClass} w-44 data-mono`} />
+                                </FilterField>
+                                <FilterField label="View">
+                                    <label className="inline-flex items-center gap-2 py-1.5 text-sm text-ink cursor-pointer select-none"
+                                        title="Leaves out successful scheduler, hub, backup-list and session-refresh rows. A failure is never hidden, and nothing is removed from the log.">
+                                        <input type="checkbox" checked={viewPrefs.hideRoutine} onChange={(e) => setViewPrefs({ ...viewPrefs, hideRoutine: e.target.checked })}
+                                            className="h-3.5 w-3.5 rounded border-line-strong accent-accent" />
+                                        Hide routine
+                                    </label>
+                                </FilterField>
+                            </>
+                        )}
+                    </FilterBar>
+                </div>
+            )}
 
             {general && (leaveOutRoutine || askedForRoutineAction || anyFilter) && (
                 <div className="space-y-1">
@@ -560,7 +587,7 @@ const AuditLogs: React.FC = () => {
                 </>) : undefined}
                 onRefresh={() => setRefreshTick((t) => t + 1)}
                 renderDrawer={(l) => <AuditDrawer log={l} tab={activeTab} />}
-                drawerTitle={(l) => l.actionType || l.operation || l.messageType || (l.requestPath ? `${l.httpMethod} ${l.requestPath}` : 'Audit entry')}
+                drawerTitle={(l) => (l.actionType ? actionPlainName(l.actionType) : null) || l.operation || l.messageType || (l.requestPath ? `${l.httpMethod} ${l.requestPath}` : 'Audit entry')}
                 detailPath={(l) => `/audit/${activeTab.toLowerCase()}/${l.id}`}
                 sort={general ? sort : null}
                 onSortChange={general ? (next) => setQ({ sort: formatSort(next) || QUERY_DEFAULTS.sort }) : undefined}

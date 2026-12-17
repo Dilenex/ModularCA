@@ -6,7 +6,7 @@ import { ChipListInput, type ChipSuggestion } from '@shared/components/ChipListI
 import { invalidItems, listFromValue } from '@shared/components/chipList';
 import type { Validator } from '@shared/validators';
 import { apiGet } from '../api/client';
-import { type SettingsIndex, describeField, fieldBadges, fieldLocked, fieldsApply, indexSettings } from '../pages/settingsMeta';
+import { type SettingsIndex, describeField, fieldBadgesUnderCard, fieldLocked, fieldsApply, indexSettings } from '../pages/settingsMeta';
 
 /*
  * The form pieces of the Settings page, shared with the pages that edit a settings section of
@@ -45,8 +45,17 @@ export const badgeTone = {
    without making it taller. */
 const tagClass = 'inline-flex items-center px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded border';
 
+/** When the card around a field already says its changes are live or wait for a restart; null when it does not. */
+export const CardAppliesContext = React.createContext<'live' | 'restart' | null>(null);
+
+/** The fields of one card, whose header shows the Live or Restart tag once (AppliesTag), so the fields do not repeat it. */
+export const CardFieldsScope: React.FC<{ fields: readonly string[]; children: React.ReactNode }> = ({ fields, children }) => {
+    const applies = fieldsApply(React.useContext(SettingsMetaContext), fields);
+    return <CardAppliesContext.Provider value={applies === 'live' || applies === 'restart' ? applies : null}>{children}</CardAppliesContext.Provider>;
+};
+
 export const FieldBadges: React.FC<{ path?: string }> = ({ path }) => {
-    const badges = fieldBadges(describeField(React.useContext(SettingsMetaContext), path));
+    const badges = fieldBadgesUnderCard(describeField(React.useContext(SettingsMetaContext), path), React.useContext(CardAppliesContext));
     if (badges.length === 0) return null;
     return (
         <span className="inline-flex items-center gap-1 ml-2 h-4 align-top normal-case tracking-normal">
@@ -110,19 +119,30 @@ export const ConfigNumber: React.FC<{ label: string; value: any; onChange: (v: n
     );
 };
 
+/**
+ * The on/off switch every settings toggle uses, the Features tab's included. Name it with
+ * `labelledBy` (the id of its visible label) or `label`.
+ */
+export const Switch: React.FC<{ checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; labelledBy?: string; describedBy?: string; label?: string }> = ({ checked, onChange, disabled, labelledBy, describedBy, label }) => (
+    <button type="button" role="switch" aria-checked={checked} aria-labelledby={labelledBy} aria-describedby={describedBy} aria-label={labelledBy ? undefined : label}
+        disabled={disabled} onClick={() => onChange(!checked)}
+        className={`relative shrink-0 w-11 h-6 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${checked ? 'bg-accent' : 'bg-ink-faint'}`}>
+        <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${checked ? 'translate-x-5' : 'translate-x-0'}`} />
+    </button>
+);
+
+/* The switch sits beside its label, both packed left, with the hint under the label; the label
+   starts at the top of the cell, level with a neighboring field's label. */
 export const ConfigToggle: React.FC<{ label: React.ReactNode; checked: boolean; onChange: (v: boolean) => void; hint?: React.ReactNode; hintTone?: 'muted' | 'warn'; disabled?: boolean; path?: string }> = ({ label, checked, onChange, hint, hintTone, disabled: disabledProp, path }) => {
     const disabled = useLocked(path) || disabledProp;
-    // The label starts at the top of the cell, level with a neighboring field's label; the switch
-    // is centered against the label and hint together.
+    const id = React.useId();
     return (
-    <div className="flex items-center justify-between gap-3">
+    <div className="flex items-start gap-3">
+        <Switch checked={checked} onChange={onChange} disabled={disabled} labelledBy={`${id}-label`} describedBy={hint ? `${id}-hint` : undefined} />
         <div className="min-w-0">
-            <label className="block text-xs leading-4 text-ink-muted">{label}<FieldBadges path={path} /></label>
-            {hint && <FieldHint tone={hintTone}>{hint}</FieldHint>}
+            <label id={`${id}-label`} className="block text-xs leading-4 text-ink-muted pt-1">{label}<FieldBadges path={path} /></label>
+            {hint && <FieldHint id={`${id}-hint`} tone={hintTone}>{hint}</FieldHint>}
         </div>
-        <button type="button" role="switch" aria-checked={checked} disabled={disabled} onClick={() => onChange(!checked)} className={`relative shrink-0 w-11 h-6 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${checked ? 'bg-accent' : 'bg-ink-faint'}`}>
-            <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${checked ? 'translate-x-5' : 'translate-x-0'}`} />
-        </button>
     </div>
     );
 };

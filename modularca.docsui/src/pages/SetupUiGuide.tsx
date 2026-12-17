@@ -502,8 +502,8 @@ export default function SetupUiGuide() {
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     Choose ECDSA or RSA for a console every browser must open. Only some browsers open the
-                    console over an ML-DSA certificate: Edge on Windows 11 was seen to, Firefox was not (see the
-                    Overview for the versions). No browser has been tested with an SLH-DSA server certificate, and
+                    console over an ML-DSA certificate: Chrome and Edge on Windows 11 were seen to, Firefox was not (see the
+                    Overview for what was seen). No browser has been tested with an SLH-DSA server certificate, and
                     some hosts cannot load an Ed25519 or SLH-DSA key, so the console may be unreachable. The wizard
                     warns when one of these is chosen. After setup, a reissue may choose ECDSA, RSA or ML-DSA; a
                     scheduled renewal keeps an RSA, ECDSA or ML-DSA key and replaces any other with ECDSA P-256.

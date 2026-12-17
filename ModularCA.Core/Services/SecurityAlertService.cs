@@ -7,8 +7,8 @@ namespace ModularCA.Core.Services;
 
 /// <summary>
 /// Dispatches real-time security alerts for high-risk CA operations via the notification
-/// pipeline. Filters alerts by severity threshold and enforces per-event-type cooldown
-/// periods using <see cref="IDistributedCache"/> to prevent alert fatigue.
+/// pipeline. Filters alerts by severity threshold and enforces a cooldown per event type,
+/// and per CA for an alert about one, using <see cref="IDistributedCache"/> to prevent alert fatigue.
 /// </summary>
 public class SecurityAlertService : ISecurityAlertService
 {
@@ -47,7 +47,7 @@ public class SecurityAlertService : ISecurityAlertService
     }
 
     /// <inheritdoc />
-    public async Task RaiseAlertAsync(string eventType, string severity, string message, object? details = null)
+    public async Task RaiseAlertAsync(string eventType, string severity, string message, object? details = null, Guid? caId = null)
     {
         try
         {
@@ -60,7 +60,7 @@ public class SecurityAlertService : ISecurityAlertService
                 return;
 
             // Check cooldown
-            var cooldownKey = $"alert-cooldown:{eventType}";
+            var cooldownKey = caId is { } ca ? $"alert-cooldown:{eventType}:{ca:N}" : $"alert-cooldown:{eventType}";
             var existing = await _cache.GetStringAsync(cooldownKey);
             if (existing != null)
             {

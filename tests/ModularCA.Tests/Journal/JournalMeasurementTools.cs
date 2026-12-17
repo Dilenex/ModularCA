@@ -174,7 +174,7 @@ public class JournalMeasurementTools(ITestOutputHelper output)
     /// number of revoked serials on a CRL at its end from
     /// <c>MODULARCA_JOURNAL_GENERATE_CRL_ENTRIES</c> (0: none).
     /// </summary>
-    [Fact]
+    [RequiresEnvironmentFact("MODULARCA_JOURNAL_GENERATE_DIR")]
     public async Task Generate_a_journal_for_timing()
     {
         var home = Environment.GetEnvironmentVariable("MODULARCA_JOURNAL_GENERATE_DIR");
@@ -197,7 +197,7 @@ public class JournalMeasurementTools(ITestOutputHelper output)
     /// <c>MODULARCA_MEASURE_VERIFY_MIB</c> gives the size of the journal to generate for it, in
     /// MiB; record and segment sizes as for the generator.
     /// </summary>
-    [Fact]
+    [RequiresEnvironmentFact("MODULARCA_MEASURE_VERIFY_MIB")]
     public async Task Measure_the_start_up_verification()
     {
         if (!int.TryParse(Environment.GetEnvironmentVariable("MODULARCA_MEASURE_VERIFY_MIB"), out var mib) || mib <= 0)
@@ -323,7 +323,7 @@ public class JournalMeasurementTools(ITestOutputHelper output)
     /// <c>MODULARCA_TEST_PG</c> names the test server. Half of each list are certificates the
     /// database holds and half are serials it does not.
     /// </summary>
-    [Fact]
+    [RequiresEnvironmentFact("MODULARCA_MEASURE_MERGE")]
     public async Task Measure_the_merge()
     {
         var sizes = Environment.GetEnvironmentVariable("MODULARCA_MEASURE_MERGE");
@@ -353,7 +353,7 @@ public class JournalMeasurementTools(ITestOutputHelper output)
     /// server. Runs when <c>MODULARCA_MEASURE_AUDIT_ROWS</c> gives how many and
     /// <c>MODULARCA_TEST_PG</c> names the server.
     /// </summary>
-    [Fact]
+    [RequiresEnvironmentFact("MODULARCA_MEASURE_AUDIT_ROWS")]
     public async Task Measure_the_audit_rows_of_a_merge()
     {
         var rows = int.TryParse(Environment.GetEnvironmentVariable("MODULARCA_MEASURE_AUDIT_ROWS"), out var asked) ? asked : 0;
@@ -441,7 +441,7 @@ public class JournalMeasurementTools(ITestOutputHelper output)
     /// It is given <c>MODULARCA_MEASURE_CURE_MINUTES</c> (60) and is stopped then, with what it
     /// had made. Each line is also appended to the file <c>MODULARCA_MEASURE_OUT</c> names.
     /// </summary>
-    [Fact]
+    [RequiresEnvironmentFact("MODULARCA_MEASURE_CURE_AUDIT")]
     public async Task Measure_the_cure_through_the_audit_chain()
     {
         var sizes = Environment.GetEnvironmentVariable("MODULARCA_MEASURE_CURE_AUDIT");

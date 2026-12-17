@@ -15,3 +15,14 @@ export function findRows<Row>(rows: Row[], columns: FindableColumn<Row>[], typed
         return words.every((w) => text.includes(w));
     });
 }
+
+/**
+ * The count in a table's header: "(3)" after a title, "(2 of 3)" while the find box narrows it,
+ * and in words ("3 rows") for a table without a title, where a bare "(3)" says nothing.
+ */
+export function rowCountLabel(titled: boolean, shown: number, loaded: number, total?: number): string {
+    const narrowed = shown !== loaded;
+    const count = narrowed ? loaded : (total ?? shown);
+    const text = narrowed ? `${shown} of ${count}` : `${count}`;
+    return titled ? `(${text})` : `${text} ${count === 1 ? 'row' : 'rows'}`;
+}

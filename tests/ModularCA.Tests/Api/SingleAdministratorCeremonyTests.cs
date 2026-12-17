@@ -306,6 +306,28 @@ public sealed class SingleAdministratorCeremonyTests
     }
 
     /// <summary>
+    /// Who can approve is told only to those who may change the requirement: a system
+    /// administrator. A space operator, who holds ca.manage across the space, is refused for its
+    /// space and for the instance; a system administrator who is not a super reads both.
+    /// </summary>
+    [Fact]
+    public async Task Only_a_system_administrator_reads_who_can_approve()
+    {
+        var w = new SingleAdminWorld();
+        var cache = NewCache();
+        var operatorId = w.User("spaceop", w.SpaceOperatorGroup);
+        var sysAdmin = w.User("sysadmin", w.SystemAdminGroup);
+
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await Call(CeremonyController(w, operatorId, cache), "Approvers", (Guid?)w.Space)).StatusCode);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await Call(CeremonyController(w, operatorId, cache), "Approvers", (Guid?)null)).StatusCode);
+
+        var space = Assert.IsType<OkObjectResult>(await Call(CeremonyController(w, sysAdmin, cache), "Approvers", (Guid?)w.Space));
+        Assert.Contains("\"eligibleApprovers\":2", JsonSerializer.Serialize(space.Value));
+        var instance = Assert.IsType<OkObjectResult>(await Call(CeremonyController(w, sysAdmin, cache), "Approvers", (Guid?)null));
+        Assert.Contains("\"eligibleApprovers\":1", JsonSerializer.Serialize(instance.Value));
+    }
+
+    /// <summary>
     /// The paths that let the refusal propagate are answered by <c>RequestValidationMiddleware</c>:
     /// 409 problem+json with the code, the counts, the scope whose switch applies, and whether the
     /// caller (a system super-administrator only) may turn it off.

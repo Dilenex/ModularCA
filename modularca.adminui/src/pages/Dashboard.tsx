@@ -13,6 +13,7 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import DataCard from '../components/cards/DataCard';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { ThumbprintFields } from '../components/ThumbprintFields';
 import { algorithmDisplay, compositeDescription } from '@shared/compositeMlDsa';
 import { actionButton } from '@shared/components/actionButtons';
 import { StructuredValue } from '@shared/components/StructuredValue';
@@ -436,7 +437,7 @@ const Dashboard: React.FC = () => {
 
             {/* Stats Row */}
             <div data-tour="dashboard-stats" className="grid grid-cols-2 md:grid-cols-4 2xl:grid-cols-7 gap-4">
-                <Link to="/certificates" className={statLinkClass}>
+                <Link to="/certificates?status=all" className={statLinkClass}>
                     <div className={statLabelClass}>Total Certs</div>
                     <div className={statValueClass}>{stat(summary?.total)}</div>
                 </Link>
@@ -628,12 +629,12 @@ const Dashboard: React.FC = () => {
                         title="Recent Certificates"
                         fetchData={async () => { const r = await apiGet<any>(`/api/v1/admin/certificates?pageSize=10${caQuery(true)}`); return r.items || []; }}
                         keyExtractor={(c: any) => c.serialNumber || c.certificateId}
-                        onViewAll={() => navigate('/certificates')}
+                        onViewAll={() => navigate('/certificates?status=all')}
                         maxItems={5}
                         emptyMessage="No certificates issued yet"
                         detailMode="modal"
                         modalTitle={(cert: any) => cert.subjectDN || 'Certificate Details'}
-                        modalFullViewUrl={() => '/certificates'}
+                        modalFullViewUrl={() => '/certificates?status=all'}
                         renderSummary={(cert: any) => (
                             <div className="flex items-center gap-2">
                                 {certStatus(cert) === 'expired' && cert.replaced
@@ -644,12 +645,6 @@ const Dashboard: React.FC = () => {
                             </div>
                         )}
                         renderDetail={(cert: any) => {
-                            let thumbprints = cert.thumbprints;
-                            try {
-                                const tp = JSON.parse(cert.thumbprints);
-                                thumbprints = Object.entries(tp).map(([k, v]) => `${k}: ${v}`).join('\n');
-                            } catch {}
-
                             let sans = '';
                             try {
                                 const s = JSON.parse(cert.subjectAlternativeNamesJson || '[]');
@@ -671,7 +666,7 @@ const Dashboard: React.FC = () => {
                                     <DetailField label="Not After" value={formatDate(cert.notAfter)} />
                                     <DetailField label="Is CA" value={cert.isCA ? 'Yes' : 'No'} />
                                     {sans && <DetailField label="SANs" value={sans} />}
-                                    <DetailField label="Thumbprints" value={thumbprints} mono />
+                                    <ThumbprintFields thumbprints={cert.thumbprints} />
                                 </div>
                             );
                         }}

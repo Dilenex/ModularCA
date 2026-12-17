@@ -29,6 +29,7 @@ import {
 } from '../pages/kemChallenge';
 import { TypedEntryListEditor, type TypedEntryRowStatus } from '@shared/components/TypedEntryListEditor';
 import { SAN_TYPES as SAN_TYPE_DEFS } from '@shared/generalNames';
+import { dnFieldPlaceholder, dnRuleInWords, errorsShown, fieldsFilledByCsr, isRequiredField, verdictShown, visibleDnFields } from '../pages/requestFieldRules';
 
 /**
  * The certificate request form, rendered by both the admin Issue Certificate page and the user
@@ -71,10 +72,16 @@ import { SAN_TYPES as SAN_TYPE_DEFS } from '@shared/generalNames';
  *   A pasted or uploaded CSR is fine either way, because SAN overrides on that path are applied
  *   by the issuance service, which understands UPN.
  *
- * The later steps keep to Step 1's column so the form does not stretch across a wide screen. Not
- * After follows the chosen profiles until it is edited by hand (`suggestedNotAfter`), and while
- * the submit button is disabled a line beside it names the first thing missing
+ * The later steps keep to Step 1's column so the form does not stretch across a wide screen, and
+ * on a wide screen the panel of what the profiles allow stays in view beside them. Not After
+ * follows the chosen profiles until it is edited by hand (`suggestedNotAfter`), and while the
+ * submit button is disabled a line beside it names the first thing missing
  * (`requestSubmitBlocker`), the same answer that disables it.
+ *
+ * A certificate field's verdict is shown once the field is left or submission is tried; until
+ * then a required field is only marked as required. Fields the request profile forbids are not
+ * offered unless a parsed CSR carries one (`pages/requestFieldRules.ts`). The panel's key usages
+ * are those the chosen key can perform, as issuance writes them.
  *
  * Validation, client-side and server-side, runs against the profile's EFFECTIVE rules after
  * inheritance, because those are the rules issuance applies; a form that checked the row's own
@@ -282,6 +289,9 @@ const CARD_HEAD = 'px-4 py-3 border-b border-line';
 const CARD_TITLE = 'text-sm font-semibold text-ink';
 /** Step 1 beside what the profiles allow, and the later steps in the same left column; capped so a wide screen does not stretch the form. */
 const STEP_ROW = 'grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 items-start max-w-7xl';
+/** The panel beside the steps: after step 1 on a narrow screen, beside every step on a wide one, where it stays in view. */
+const PANEL_CELL = 'lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:self-stretch min-w-0';
+const PANEL_STICKY = 'lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto';
 /** Two fields side by side, except in the half-width column of a narrower wide screen. */
 const FIELD_PAIR = 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-4';
 const FIELD_INPUT = 'flex-1 px-3 py-2 bg-raised border rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent';
@@ -435,6 +445,11 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     // Editable fields
     const [subjectFields, setSubjectFields] = useState<Record<string, string>>({});
     const [sanList, setSanList] = useState<SanEntry[]>([]);
+    // Which verdicts are on show: the subject fields left (or filled in by a CSR), the SAN list
+    // once left, and everything once submission was tried.
+    const [touchedFields, setTouchedFields] = useState<Set<string>>(() => new Set());
+    const [sansTouched, setSansTouched] = useState(false);
+    const [submitAttempted, setSubmitAttempted] = useState(false);
 
     // Request profile
     const [requestProfiles, setRequestProfiles] = useState<RequestProfile[]>([]);
@@ -706,18 +721,24 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         if (settled !== selectedCa) chooseCa(settled);
     }, [offeredCaKey, defaultCaId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    const offeredKeys = keyOptions?.options ?? [];
+    const chosenKey = findOption(offeredKeys, keyChoice);
+    // The key the certificate will certify, once it is known: the one chosen to generate, the
+    // holder's ML-KEM key, or the one in the parsed CSR.
+    const chosenKeyAlgorithm = tab === 'generate' ? (chosenKey?.algorithm ?? null)
+        : tab === 'kem' ? (kemChallenge?.algorithm ?? null)
+        : (parsedCsr?.keyAlgorithm || null);
+
     // What the chosen profiles impose, a group to a profile, for the panel beside the pickers.
     const constraintGroups: ConstraintGroup[] = [];
     if (selectedProfileObj) constraintGroups.push(namesGroup(selectedProfileObj));
     if (keyOptions?.constraints) {
         constraintGroups.push(
             issuerGroup(keyOptions.signingProfileName, keyOptions.constraints),
-            certificateGroup(keyOptions.certProfileName, keyOptions.constraints),
+            certificateGroup(keyOptions.certProfileName, keyOptions.constraints, chosenKeyAlgorithm),
             keysGroup(keyOptions.options, keyOptions.refused.length),
         );
     }
-    const offeredKeys = keyOptions?.options ?? [];
-    const chosenKey = findOption(offeredKeys, keyChoice);
     const chosenKeySizes = keyChoice ? offeredSizes(offeredKeys, keyChoice.algorithm) : [];
 
     // --- CSR parsing ---
@@ -728,6 +749,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             setSubjectFields({});
             setSanList([]);
             setValidationResult(null);
+            setTouchedFields(new Set());
+            setSansTouched(false);
             return;
         }
         setParsing(true);
@@ -746,6 +769,9 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             }
             setSubjectFields(fields);
             setSanList(result.sans.length > 0 ? result.sans.map(s => ({ ...s })) : []);
+            // What the CSR filled in is judged at once; the fields it left empty wait to be left.
+            setTouchedFields(fieldsFilledByCsr(result.subject));
+            setSansTouched(result.sans.length > 0);
             setParseError(null);
         } catch (err: any) {
             setParsedCsr(null);
@@ -877,6 +903,25 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         return selectedProfileObj?.subjectDnRules?.find(r => r.field === field);
     };
 
+    // The subject fields offered: not those the profile forbids, unless the parsed CSR carries one.
+    const shownDnFields = visibleDnFields(DN_FIELDS, selectedProfileObj?.subjectDnRules ?? [], parsedCsr?.subject ?? null);
+    const shownDnKey = shownDnFields.join(',');
+    // A field that is no longer offered takes its value with it, so a hidden value is never sent.
+    useEffect(() => {
+        setSubjectFields((prev) => {
+            const hidden = DN_FIELDS.filter((f) => !shownDnFields.includes(f) && prev[f]);
+            if (hidden.length === 0) return prev;
+            const next = { ...prev };
+            for (const f of hidden) delete next[f];
+            return next;
+        });
+    }, [shownDnKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const leaveField = (field: string) => {
+        setTouchedFields((prev) => (prev.has(field) ? prev : new Set(prev).add(field)));
+        handleFieldBlur();
+    };
+
     // The SAN types this request can carry. UPN is withheld only where the API behind the
     // form would sign it as a DNS name without saying so.
     const upnBlocked = tab === 'generate' && !allowUpnWithGeneratedKey;
@@ -888,6 +933,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         if (upnBlocked && san.type === 'UPN') {
             return { status: 'error', message: 'A UPN cannot be requested with a server-generated key from here. Paste or upload a CSR instead, or remove this name.' };
         }
+        if (!verdictShown(sansTouched, submitAttempted)) return undefined;
         const result = getSanValidation(idx);
         return result ? { status: result.status, message: result.message ?? undefined } : undefined;
     };
@@ -922,6 +968,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
 
     // --- Submit ---
     const hasValidationErrors = !!validationResult && !validationResult.valid;
+    // Only an error the requester can see holds the button back; pressing it shows the rest.
+    const validationErrorsShown = hasValidationErrors && errorsShown(
+        validationResult?.fieldResults ?? [], (validationResult?.sanResults ?? []).some(r => r.status === 'error'),
+        touchedFields, sansTouched, submitAttempted);
     // Where the picker holds only what the request profile designates, a request profile that
     // designates none cannot be used from here at all.
     const requestProfileLacksCertProfile = !listsCertProfiles && !!selectedProfileObj && certProfileChoices.length === 0;
@@ -938,7 +988,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         kemChallenge: !!kemChallenge,
         kemExpired,
         kemProof: !!kemProofValue,
-        hasValidationErrors,
+        hasValidationErrors: validationErrorsShown,
         blockedUpnNames: blockedUpnRows.length,
         notBefore: showValidityWindow ? notBefore : '',
         notAfter: showValidityWindow ? notAfter : '',
@@ -953,6 +1003,9 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         setSanList([]);
         setSelectedRequestProfile('');
         setValidationResult(null);
+        setTouchedFields(new Set());
+        setSansTouched(false);
+        setSubmitAttempted(false);
         setKemPublicKey('');
         setKemChallenge(null);
         setKemProof('');
@@ -960,6 +1013,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     };
 
     const handleSubmit = async () => {
+        setSubmitAttempted(true);
         if (!selectedRequestProfile) { setError('Please select a request profile.'); return; }
         if ((tab === 'paste' || tab === 'upload') && !csrPem.trim()) { setError('Please provide a CSR.'); return; }
         if (tab === 'kem' && (!kemChallenge || !kemProofValue || kemExpired)) {
@@ -977,6 +1031,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             setError('A UPN name cannot be requested with a server-generated key from here. Paste or upload a CSR instead.');
             return;
         }
+        // The press has put every verdict on show; the line beside the button now says what to fix.
+        if (hasValidationErrors) return;
 
         setLoading(true);
         setError(null);
@@ -1092,9 +1148,9 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         <div className={embedded ? 'space-y-4 sm:space-y-6' : 'p-3 sm:p-6 space-y-4 sm:space-y-6'}>
             {!embedded && <h1 className="text-xl font-semibold text-ink">Request Certificate</h1>}
 
-            {/* Step 1: the profiles on the left, what they impose on the right */}
+            {/* Step 1 and the later steps on the left; what the profiles impose on the right, in view while the steps scroll */}
             <div className={STEP_ROW}>
-            <div data-tour="request-profiles" className={CARD}>
+            <div data-tour="request-profiles" className={`${CARD} lg:col-start-1 lg:row-start-1`}>
                 <div className={CARD_HEAD}>
                     <h3 className={CARD_TITLE}>Step 1: CA and Profiles</h3>
                     <p className="text-xs text-ink-muted mt-1">The CA issues the certificate and decides which profiles can be used. The request profile sets the rules for the names. The signing profile and the certificate profile decide which keys are accepted.</p>
@@ -1157,11 +1213,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                             >
                                 <option value="">Choose a request profile…</option>
                                 {caRequestProfiles.map((p) => (
-                                    <option key={p.id} value={p.id}>
-                                        {p.name}{p.description ? `: ${p.description}` : ''}
-                                    </option>
+                                    <option key={p.id} value={p.id}>{p.name}</option>
                                 ))}
                             </select>
+                            {listedProfile?.description && <FieldHint className="mt-1">{listedProfile.description}</FieldHint>}
                             </InfoField>
                         </div>
                         <div data-tour="request-field-signing-profile">
@@ -1228,7 +1283,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     )}
                 </div>
             </div>
-            <div data-tour="request-allowed" className={CARD}>
+            <div className={PANEL_CELL}>
+            <div data-tour="request-allowed" className={`${CARD} ${PANEL_STICKY}`}>
                 <div className={CARD_HEAD}>
                     <h3 className={CARD_TITLE}>What These Profiles Allow</h3>
                     <p className="text-xs text-ink-muted mt-1">The server holds the request to these at submission, approval and issuance.</p>
@@ -1248,8 +1304,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             </div>
 
             {/* The later steps keep to the column of step 1, so the edges line up. */}
-            <div className={STEP_ROW}>
-            <div className="space-y-4 sm:space-y-6 min-w-0">
+            <div className="space-y-4 sm:space-y-6 min-w-0 lg:col-start-1 lg:row-start-2">
             {/* Step 2: the key, in a CSR made elsewhere or generated by the CA */}
             <div data-tour="request-key" className={CARD}>
                 <div className={CARD_HEAD}>
@@ -1393,7 +1448,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                     </ul>
                                 </details>
                             )}
-                            <FieldHint tone="warn">The CA holds the private key only until the certificate is issued and you download the .pfx; it is deleted on delivery.</FieldHint>
+                            <InlineNotice notice="The CA holds the private key only until the certificate is issued and you download the .pfx; it is deleted on delivery." severity="info" />
                         </div>
                     )}
 
@@ -1510,7 +1565,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                         {validationResult && !validating && (
                             validationResult.valid
                                 ? <span className="text-xs text-ok">All checks passed</span>
-                                : <span className="text-xs text-crit">Validation errors found</span>
+                                : validationErrorsShown && <span className="text-xs text-crit">Fix the fields marked in error</span>
                         )}
                     </div>
                     <div className="p-4 space-y-4">
@@ -1518,40 +1573,41 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                         <div>
                             <h4 className="text-xs font-semibold text-ink mb-3 uppercase tracking-wide">Subject DN</h4>
                             <div className="space-y-3">
-                                {DN_FIELDS.map((field) => {
-                                    const validation = getFieldValidation(field);
+                                {shownDnFields.map((field) => {
                                     const rule = getRuleForField(field);
+                                    const validation = verdictShown(touchedFields.has(field), submitAttempted) ? getFieldValidation(field) : undefined;
+                                    const required = isRequiredField(rule);
+                                    const words = dnRuleInWords(rule);
+                                    const inputId = `request-dn-${field}`;
                                     return (
                                         <div key={field} className="flex items-start gap-3">
-                                            <label className="w-12 pt-2 data-mono font-semibold text-ink-muted text-right flex-shrink-0">
-                                                {field}:
+                                            <label htmlFor={inputId} className="w-12 pt-2 data-mono font-semibold text-ink-muted text-right flex-shrink-0">
+                                                {field}{required && <span aria-hidden="true">*</span>}:
                                             </label>
                                             <div className="flex-1">
                                                 <div className="flex items-center">
                                                     <input
+                                                        id={inputId}
                                                         type="text"
                                                         value={subjectFields[field] || ''}
                                                         onChange={(e) => updateSubjectField(field, e.target.value)}
-                                                        onBlur={handleFieldBlur}
+                                                        onBlur={() => leaveField(field)}
                                                         className={`${FIELD_INPUT} ${statusBorder(validation?.status)}`}
-                                                        placeholder={rule?.defaultValue || ''}
+                                                        placeholder={dnFieldPlaceholder(field, rule)}
+                                                        aria-required={required || undefined}
                                                         disabled={!!rule?.fixedValue}
                                                     />
                                                     {statusIcon(validation?.status)}
                                                 </div>
-                                                {/* Validation message */}
+                                                {/* The verdict once the field is left or submission tried; until then the rule in words, its pattern on hover. */}
                                                 {validation?.message && (
                                                     <p className={`text-xs mt-1 ${statusText(validation.status)}`}>
                                                         {validation.message}
                                                     </p>
                                                 )}
-                                                {/* Rule hint */}
-                                                {rule && !validation?.message && (
-                                                    <p className="text-xs mt-1 text-ink-muted">
-                                                        {rule.requirement}
-                                                        {rule.regex ? ` | Pattern: ${rule.regex}` : ''}
-                                                        {rule.maxLength ? ` | Max: ${rule.maxLength}` : ''}
-                                                        {rule.fixedValue ? ` | Fixed: ${rule.fixedValue}` : ''}
+                                                {words && !validation?.message && (
+                                                    <p className="text-xs mt-1 text-ink-muted" title={words.pattern ?? undefined}>
+                                                        {words.text}
                                                     </p>
                                                 )}
                                             </div>
@@ -1576,7 +1632,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                     defaultType="DNS"
                                     validate={false}
                                     rowStatus={sanRowStatus}
-                                    onBlur={handleFieldBlur}
+                                    onBlur={() => { setSansTouched(true); handleFieldBlur(); }}
                                     addLabel="+ Add SAN"
                                     actions={canAddCnAsSan && (
                                         <button

@@ -53,3 +53,31 @@ describe('the Create Space dialog', () => {
         expect(SPACE_INTERSTITIAL).not.toMatch(/licen[cs]e/i);
     });
 });
+
+describe('Spaces Policy and the space page', () => {
+    const source = (file: string): string => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
+
+    it('color the limit tiles only when a CA is at or near its limit', () => {
+        const page = source('pages/SpacesAndQuotas.tsx');
+        expect(page).toContain("cls: totals.casAtLimit > 0 ? 'text-crit' : 'text-ink'");
+        expect(page).toContain("cls: totals.casNearLimit > 0 ? 'text-warn' : 'text-ink'");
+    });
+
+    it('pack the quota table left, with the pending columns written out and the CA names linked', () => {
+        const page = source('pages/SpacesAndQuotas.tsx');
+        expect(page).toContain('<span>Pending</span><span>Max Pending</span>');
+        expect(page).not.toContain('<span>Pend</span>');
+        expect(page).not.toContain('grid-cols-[1fr_');
+        expect(page).toContain('<Link to={caPagePath(ca.id)}');
+    });
+
+    it('name the page the breadcrumb leads back to as the page names itself', () => {
+        expect(source('pages/SpaceDetail.tsx')).toContain("breadcrumbs={[{ label: 'Spaces Policy', to: '/spaces' }");
+        expect(source('pages/SpacesAndQuotas.tsx')).toContain('<h1 className="text-xl font-semibold text-ink">Spaces Policy</h1>');
+    });
+
+    it('say beside both approvals settings how many can approve', () => {
+        expect(source('pages/SpaceDetail.tsx')).toContain('approverCountHint(approvers)');
+        expect(source('components/InstancePolicyEditor.tsx')).toContain('approverCountHint(approvers)');
+    });
+});

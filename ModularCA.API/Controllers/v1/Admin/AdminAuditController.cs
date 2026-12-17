@@ -7,6 +7,7 @@ using ModularCA.Core.Services;
 using ModularCA.Database;
 using ModularCA.Shared.Authorization;
 using ModularCA.Shared.Enums;
+using ModularCA.Shared.Models;
 using ModularCA.API.Filters;
 using ModularCA.API.Startup;
 
@@ -408,14 +409,18 @@ public class AdminAuditController : ControllerBase
         GetProtocolAuditByIdAsync(_auditDb?.AuditNetwork, id, a => a.CertificateAuthorityId, a => a.CaLabel);
 
     /// <summary>
-    /// Returns paginated EST audit entries, optionally filtered by date range and CA.
-    /// Non-system users only see logs for CAs they have auditor-level access to.
+    /// Returns paginated EST audit entries, optionally filtered by date range and CA, and space
+    /// (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have
+    /// auditor-level access to; the space narrows within that and never widens it.
+    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
     /// </summary>
     [HttpGet("est")]
+    [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetEstAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50,
+        [FromQuery] Guid? spaceId = null)
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
@@ -426,6 +431,8 @@ public class AdminAuditController : ControllerBase
 
         if (caId.HasValue)
             query = WhereCa(query, a => a.CertificateAuthorityId, a => a.CaLabel, [caId.Value], [await ResolveCaLabelAsync(caId)]);
+        if (spaceId.HasValue)
+            query = WhereSpace(query, await ResolveSpaceCasAsync(spaceId.Value), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
@@ -438,13 +445,17 @@ public class AdminAuditController : ControllerBase
 
     /// <summary>
     /// Returns paginated MSAE (Windows autoenrollment) audit entries, optionally filtered by date
-    /// range and CA. Non-system users only see logs for CAs they have auditor-level access to.
+    /// range, CA and space (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs
+    /// they have auditor-level access to; the space narrows within that and never widens it.
+    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
     /// </summary>
     [HttpGet("msae")]
+    [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetMsaeAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50,
+        [FromQuery] Guid? spaceId = null)
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
@@ -455,6 +466,8 @@ public class AdminAuditController : ControllerBase
 
         if (caId.HasValue)
             query = WhereCa(query, a => a.CertificateAuthorityId, a => a.CaLabel, [caId.Value], [await ResolveCaLabelAsync(caId)]);
+        if (spaceId.HasValue)
+            query = WhereSpace(query, await ResolveSpaceCasAsync(spaceId.Value), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
@@ -466,14 +479,18 @@ public class AdminAuditController : ControllerBase
     }
 
     /// <summary>
-    /// Returns paginated SCEP audit entries, optionally filtered by date range and CA.
-    /// Non-system users only see logs for CAs they have auditor-level access to.
+    /// Returns paginated SCEP audit entries, optionally filtered by date range and CA, and space
+    /// (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have
+    /// auditor-level access to; the space narrows within that and never widens it.
+    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
     /// </summary>
     [HttpGet("scep")]
+    [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetScepAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50,
+        [FromQuery] Guid? spaceId = null)
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
@@ -484,6 +501,8 @@ public class AdminAuditController : ControllerBase
 
         if (caId.HasValue)
             query = WhereCa(query, a => a.CertificateAuthorityId, a => a.CaLabel, [caId.Value], [await ResolveCaLabelAsync(caId)]);
+        if (spaceId.HasValue)
+            query = WhereSpace(query, await ResolveSpaceCasAsync(spaceId.Value), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
@@ -495,14 +514,18 @@ public class AdminAuditController : ControllerBase
     }
 
     /// <summary>
-    /// Returns paginated CMP audit entries, optionally filtered by date range and CA.
-    /// Non-system users only see logs for CAs they have auditor-level access to.
+    /// Returns paginated CMP audit entries, optionally filtered by date range and CA, and space
+    /// (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have
+    /// auditor-level access to; the space narrows within that and never widens it.
+    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
     /// </summary>
     [HttpGet("cmp")]
+    [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetCmpAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50,
+        [FromQuery] Guid? spaceId = null)
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
@@ -513,6 +536,8 @@ public class AdminAuditController : ControllerBase
 
         if (caId.HasValue)
             query = WhereCa(query, a => a.CertificateAuthorityId, a => a.CaLabel, [caId.Value], [await ResolveCaLabelAsync(caId)]);
+        if (spaceId.HasValue)
+            query = WhereSpace(query, await ResolveSpaceCasAsync(spaceId.Value), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
@@ -524,14 +549,18 @@ public class AdminAuditController : ControllerBase
     }
 
     /// <summary>
-    /// Returns paginated ACME audit entries, optionally filtered by date range and CA.
-    /// Non-system users only see logs for CAs they have auditor-level access to.
+    /// Returns paginated ACME audit entries, optionally filtered by date range and CA, and space
+    /// (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have
+    /// auditor-level access to; the space narrows within that and never widens it.
+    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
     /// </summary>
     [HttpGet("acme")]
+    [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetAcmeAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50,
+        [FromQuery] Guid? spaceId = null)
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
@@ -542,6 +571,8 @@ public class AdminAuditController : ControllerBase
 
         if (caId.HasValue)
             query = WhereCa(query, a => a.CertificateAuthorityId, a => a.CaLabel, [caId.Value], [await ResolveCaLabelAsync(caId)]);
+        if (spaceId.HasValue)
+            query = WhereSpace(query, await ResolveSpaceCasAsync(spaceId.Value), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
@@ -553,15 +584,18 @@ public class AdminAuditController : ControllerBase
     }
 
     /// <summary>
-    /// Returns paginated network audit entries (IP whitelist 403 rejections), optionally filtered by date range, source IP, and CA.
-    /// Non-system users only see logs for CAs they have auditor-level access to.
+    /// Returns paginated network audit entries (IP whitelist 403 rejections), optionally filtered by date range, source IP, CA
+    /// and space (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have auditor-level access to;
+    /// the space narrows within that and never widens it. The pre-0.4.0 <c>tenantId</c> query key is refused (400).
     /// </summary>
     [HttpGet("network")]
+    [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetNetworkAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] string? sourceIp,
         [FromQuery] Guid? caId,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50,
+        [FromQuery] Guid? spaceId = null)
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
@@ -573,6 +607,8 @@ public class AdminAuditController : ControllerBase
 
         if (caId.HasValue)
             query = WhereCa(query, a => a.CertificateAuthorityId, a => a.CaLabel, [caId.Value], [await ResolveCaLabelAsync(caId)]);
+        if (spaceId.HasValue)
+            query = WhereSpace(query, await ResolveSpaceCasAsync(spaceId.Value), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel);
 
         query = await ApplyCaAccessFilterAsync(query, a => a.CertificateAuthorityId, a => a.CaLabel);
 
@@ -596,32 +632,138 @@ public class AdminAuditController : ControllerBase
     }
 
     /// <summary>
-    /// Applies group-based access filtering to a protocol audit query. System-level auditors see
-    /// all logs. CA-scoped auditors only see logs of CAs they can access, matched by the row's CA
-    /// id, or by its <c>CaLabel</c> for a legacy row written without one (<see cref="WhereCa{T}"/>).
-    /// System-wide logs (neither) are only visible to system-level users. With no caller the
-    /// query matches nothing.
+    /// Counts the enrollment protocol audit records (EST, SCEP, CMP, ACME, MSAE) written in the
+    /// last <paramref name="hours"/> hours, per protocol, for System Health. Each count is fenced
+    /// as the protocol's list endpoint is (<see cref="ResolveProtocolAuditFenceAsync"/>), so a
+    /// CA-scoped auditor counts only the records of their CAs and a request with no caller counts
+    /// nothing. With <paramref name="spaceId"/> only the records of that space are counted
+    /// (<see cref="WhereSpace{T}"/>), within the same fence. Returns 400 when
+    /// <paramref name="hours"/> is outside 1 to 720, and 503 when no audit database is configured.
+    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
     /// </summary>
-    private async Task<IQueryable<T>> ApplyCaAccessFilterAsync<T>(
-        IQueryable<T> query,
+    /// <param name="hours">The period counted, in hours back from now: 1 to 720, default 24.</param>
+    /// <param name="spaceId">The space whose records are counted; none counts every space the caller may see.</param>
+    [HttpGet("protocol-activity")]
+    [RefuseQueryKey("tenantId", "spaceId")]
+    public async Task<IActionResult> GetProtocolActivity([FromQuery] int hours = 24, [FromQuery] Guid? spaceId = null)
+    {
+        if (hours is < 1 or > 720)
+            return BadRequest(new { error = "hours must be a whole number from 1 to 720." });
+        if (_auditDb == null)
+            return StatusCode(503, new { error = "Audit database is not configured" });
+
+        var since = DateTime.UtcNow.AddHours(-hours);
+        var fence = await ResolveProtocolAuditFenceAsync();
+        var space = spaceId.HasValue ? await ResolveSpaceCasAsync(spaceId.Value) : null;
+        IQueryable<T> Scoped<T>(IQueryable<T> query,
+            System.Linq.Expressions.Expression<Func<T, Guid?>> stamp,
+            System.Linq.Expressions.Expression<Func<T, Guid?>> caIdSelector,
+            System.Linq.Expressions.Expression<Func<T, string?>> caLabelSelector)
+            => Fence(space == null ? query : WhereSpace(query, space, stamp, caIdSelector, caLabelSelector), fence, caIdSelector, caLabelSelector);
+        return Ok(new ProtocolActivityModel
+        {
+            Since = since,
+            Hours = hours,
+            Est = await Scoped(_auditDb.AuditEst.Where(a => a.Timestamp >= since), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel).CountAsync(),
+            Scep = await Scoped(_auditDb.AuditScep.Where(a => a.Timestamp >= since), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel).CountAsync(),
+            Cmp = await Scoped(_auditDb.AuditCmp.Where(a => a.Timestamp >= since), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel).CountAsync(),
+            Acme = await Scoped(_auditDb.AuditAcme.Where(a => a.Timestamp >= since), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel).CountAsync(),
+            Msae = await Scoped(_auditDb.AuditMsae.Where(a => a.Timestamp >= since), a => a.TenantId, a => a.CertificateAuthorityId, a => a.CaLabel).CountAsync(),
+        });
+    }
+
+    /// <summary>The CAs of one space, by id and label, for <see cref="WhereSpace{T}"/>.</summary>
+    private sealed record SpaceCas(Guid SpaceId, List<Guid> CaIds, List<string?> Labels);
+
+    /// <summary>
+    /// The CAs of the space <paramref name="spaceId"/>, deleted ones included (as the general
+    /// list's space filter reads them). A space with no CAs, or one that does not exist, has none,
+    /// so the filter matches only rows stamped with its id.
+    /// </summary>
+    private async Task<SpaceCas> ResolveSpaceCasAsync(Guid spaceId)
+    {
+        var cas = await _mainDb.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking()
+            .Where(ca => ca.SpaceId == spaceId)
+            .Select(ca => new { ca.Id, ca.Label })
+            .ToListAsync();
+        return new SpaceCas(spaceId, cas.Select(c => c.Id).ToList(), cas.Select(c => (string?)c.Label).ToList());
+    }
+
+    /// <summary>
+    /// Narrows protocol or request audit rows to one space: rows stamped with the space (the CA's
+    /// space when written), rows of one of its CAs, and legacy rows written without a CA id that
+    /// carry one of its CAs' labels. It is a filter only: the caller's fence
+    /// (<see cref="ResolveProtocolAuditFenceAsync"/>) still applies after it, so a space the caller
+    /// may not see answers with no rows, as the general list's space filter does.
+    /// </summary>
+    private static IQueryable<T> WhereSpace<T>(IQueryable<T> query, SpaceCas space,
+        System.Linq.Expressions.Expression<Func<T, Guid?>> stampSelector,
         System.Linq.Expressions.Expression<Func<T, Guid?>> caIdSelector,
         System.Linq.Expressions.Expression<Func<T, string?>> caLabelSelector)
     {
+        var spaceId = space.SpaceId;
+        var caIds = space.CaIds;
+        var known = space.Labels.Where(l => l != null).ToList();
+        System.Linq.Expressions.Expression<Func<Guid?, Guid?, string?, bool>> rule = (stamped, id, label) =>
+            stamped == spaceId || (id != null && caIds.Contains(id.Value)) || (id == null && label != null && known.Contains(label));
+        var parameter = caIdSelector.Parameters[0];
+        var stampBody = new ReplaceParameter(stampSelector.Parameters[0], parameter).Visit(stampSelector.Body)!;
+        var labelBody = new ReplaceParameter(caLabelSelector.Parameters[0], parameter).Visit(caLabelSelector.Body)!;
+        var body = new ReplaceParameter(rule.Parameters[0], stampBody).Visit(rule.Body)!;
+        body = new ReplaceParameter(rule.Parameters[1], caIdSelector.Body).Visit(body)!;
+        body = new ReplaceParameter(rule.Parameters[2], labelBody).Visit(body)!;
+        return query.Where(System.Linq.Expressions.Expression.Lambda<Func<T, bool>>(body, parameter));
+    }
+
+    /// <summary>
+    /// Which protocol audit rows the caller may read: none (no caller), all (audit.view on the
+    /// instance), or the rows of the CAs where the caller holds audit.view, matched by CA id or,
+    /// for a legacy row written without one, by the CA's label.
+    /// </summary>
+    private sealed record ProtocolAuditFence(bool None, bool All, List<Guid> CaIds, List<string?> Labels);
+
+    /// <summary>Works out the caller's <see cref="ProtocolAuditFence"/> once, for one or more protocol audit queries.</summary>
+    private async Task<ProtocolAuditFence> ResolveProtocolAuditFenceAsync()
+    {
         var userId = _currentUser.UserId;
         if (!userId.HasValue)
-            return query.Where(_ => false);
+            return new ProtocolAuditFence(true, false, [], []);
 
-        var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
-        if (isSystemLevel)
-            return query;
+        if (await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView))
+            return new ProtocolAuditFence(false, true, [], []);
 
         var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
         var accessibleLabels = await _mainDb.CertificateAuthorities
             .Where(ca => accessibleCaIds.Contains(ca.Id))
             .Select(ca => ca.Label)
             .ToListAsync();
-        return WhereCa(query, caIdSelector, caLabelSelector, accessibleCaIds, accessibleLabels);
+        return new ProtocolAuditFence(false, false, accessibleCaIds, accessibleLabels);
     }
+
+    /// <summary>Narrows a protocol audit query to the rows <paramref name="fence"/> lets the caller read.</summary>
+    private static IQueryable<T> Fence<T>(
+        IQueryable<T> query,
+        ProtocolAuditFence fence,
+        System.Linq.Expressions.Expression<Func<T, Guid?>> caIdSelector,
+        System.Linq.Expressions.Expression<Func<T, string?>> caLabelSelector)
+    {
+        if (fence.None)
+            return query.Where(_ => false);
+        return fence.All ? query : WhereCa(query, caIdSelector, caLabelSelector, fence.CaIds, fence.Labels);
+    }
+
+    /// <summary>
+    /// Applies group-based access filtering to a protocol audit query. System-level auditors see
+    /// all logs. CA-scoped auditors only see logs of CAs they can access, matched by the row's CA
+    /// id, or by its <c>CaLabel</c> for a legacy row written without one (<see cref="WhereCa{T}"/>).
+    /// System-wide logs (neither) are only visible to system-level users. With no caller the
+    /// query matches nothing. The same fence as <see cref="GetProtocolActivity"/> counts with.
+    /// </summary>
+    private async Task<IQueryable<T>> ApplyCaAccessFilterAsync<T>(
+        IQueryable<T> query,
+        System.Linq.Expressions.Expression<Func<T, Guid?>> caIdSelector,
+        System.Linq.Expressions.Expression<Func<T, string?>> caLabelSelector)
+        => Fence(query, await ResolveProtocolAuditFenceAsync(), caIdSelector, caLabelSelector);
 
     /// <summary>
     /// Narrows audit rows with a translatable predicate: a row with a CA id matches when it is in
@@ -654,9 +796,11 @@ public class AdminAuditController : ControllerBase
     /// Verifies the integrity of one audit hash chain: the instance chain with no
     /// <paramref name="chainId"/>, else that retired chain (keyed by the id its space had), whose
     /// sealed tail is also checked against the instance chain's succession record.
-    /// Walks records sequentially, recomputes hashes, and reports any broken links. A run that
-    /// stopped at <paramref name="limit"/> before the end of the chain reports
-    /// <c>PartiallyChecked</c> and the count it did not examine, never <c>Valid</c>.
+    /// Reads the whole chain in batches, up to the record that was its last when the request
+    /// began, recomputes hashes, and reports any broken links. With <paramref name="limit"/> the
+    /// walk reads at most that many records; one that stopped before the end of the chain reports
+    /// <c>PartiallyChecked</c> and the count it did not examine, never <c>Valid</c>. A limit below
+    /// 1 is refused (400). The walk stops when the request is aborted.
     /// The pre-0.4.0 <c>tenantId</c> query key is refused (400) rather than read as the instance chain.
     /// A <paramref name="chainId"/> naming no chain that ever existed (no record of it, and no
     /// succession record naming it) is 404, never an empty chain reported <c>Valid</c>.
@@ -666,40 +810,47 @@ public class AdminAuditController : ControllerBase
     [RefuseQueryKey("tenantId", "chainId")]
     public async Task<IActionResult> VerifyHashChain(
         [FromQuery] Guid? chainId,
-        [FromQuery] int limit = 10000)
+        [FromQuery] int? limit,
+        CancellationToken ct)
     {
         if (_auditDb == null)
             return BadRequest(new { error = "Audit database is not configured." });
         if (_hashChain == null)
             return BadRequest(new { error = "Hash chain service is not available." });
-        if (chainId is Guid retired && !(await _hashChain.ListRetiredChainsAsync(_auditDb)).Contains(retired))
+        if (limit is < 1)
+            return BadRequest(new { error = "limit must be at least 1; leave it out to verify the whole chain." });
+        if (chainId is Guid retired && !(await _hashChain.ListRetiredChainsAsync(_auditDb, ct)).Contains(retired))
             return NotFound(new { error = $"No audit chain {retired} exists: it has no records and no succession record names it." });
 
-        return Ok(await VerifyChainAsync(chainId, Math.Min(limit, 100000), listedAsRetired: chainId != null));
+        return Ok(await VerifyChainAsync(chainId, limit, ct, listedAsRetired: chainId != null));
     }
 
     /// <summary>
     /// Lists every audit chain with its verification: the live instance chain, then each retired
     /// per-space chain (sealed in 0.4.0) with the state of its tail. The retired chains are those
     /// with records and those a succession record names, so one deleted outright still reports.
+    /// Each chain is read whole unless <paramref name="limit"/> bounds the records read per chain
+    /// (at least 1, else 400). The work stops when the request is aborted.
     /// </summary>
     [HttpGet("verify/chains")]
     [Authorize(Policy = "SystemAdmin")]
-    public async Task<IActionResult> VerifyAllChains([FromQuery] int limit = 10000)
+    public async Task<IActionResult> VerifyAllChains([FromQuery] int? limit, CancellationToken ct)
     {
         if (_auditDb == null)
             return BadRequest(new { error = "Audit database is not configured." });
         if (_hashChain == null)
             return BadRequest(new { error = "Hash chain service is not available." });
+        if (limit is < 1)
+            return BadRequest(new { error = "limit must be at least 1; leave it out to verify every chain whole." });
 
-        var retired = await _hashChain.ListRetiredChainsAsync(_auditDb);
+        var retired = await _hashChain.ListRetiredChainsAsync(_auditDb, ct);
         var names = await _mainDb.Spaces.IgnoreQueryFilters().AsNoTracking()
             .Where(t => retired.Contains(t.Id))
-            .ToDictionaryAsync(t => t.Id, t => t.Name);
+            .ToDictionaryAsync(t => t.Id, t => t.Name, ct);
 
-        var chains = new List<object> { await VerifyChainAsync(null, Math.Min(limit, 100000)) };
+        var chains = new List<object> { await VerifyChainAsync(null, limit, ct) };
         foreach (var t in retired.OrderBy(t => names.GetValueOrDefault(t) ?? t.ToString()))
-            chains.Add(await VerifyChainAsync(t, Math.Min(limit, 100000), names.GetValueOrDefault(t), listedAsRetired: true));
+            chains.Add(await VerifyChainAsync(t, limit, ct, names.GetValueOrDefault(t), listedAsRetired: true));
         return Ok(chains);
     }
 
@@ -714,12 +865,14 @@ public class AdminAuditController : ControllerBase
     /// The verification report for one chain, with <c>Chain</c> ("instance" or "retired"), its
     /// <c>chainId</c> and the name of the space that had that id, and for a retired chain the state
     /// of its sealed tail. A chain <paramref name="listedAsRetired"/> with no records left is broken:
-    /// retention always leaves its prune marker behind.
+    /// retention always leaves its prune marker behind. <c>Breaks</c> lists the first
+    /// <see cref="AuditHashChainService.DefaultMaxBreaksReported"/> breaks and <c>BreakCount</c>
+    /// counts them all. <paramref name="limit"/> null reads the whole chain.
     /// </summary>
-    private async Task<object> VerifyChainAsync(Guid? chainId, int limit, string? spaceName = null, bool listedAsRetired = false)
+    private async Task<object> VerifyChainAsync(Guid? chainId, int? limit, CancellationToken ct, string? spaceName = null, bool listedAsRetired = false)
     {
-        var result = await _hashChain!.VerifyAsync(_auditDb!, chainId, limit);
-        var tail = chainId is Guid t ? await _hashChain.CheckRetiredChainAsync(_auditDb!, t) : null;
+        var result = await _hashChain!.VerifyAsync(_auditDb!, chainId, limit, ct: ct);
+        var tail = chainId is Guid t ? await _hashChain.CheckRetiredChainAsync(_auditDb!, t, ct) : null;
         if (listedAsRetired && tail != null && result.TotalRecords == 0 && tail.State is not (RetiredChainState.TailMissing or RetiredChainState.TailAltered))
             tail = tail with { State = RetiredChainState.TailMissing, Issue = "The instance chain names this chain as retired, but none of its records remain." };
         var tailBroken = tail is { State: RetiredChainState.TailMissing or RetiredChainState.TailAltered };
@@ -729,7 +882,7 @@ public class AdminAuditController : ControllerBase
         // timestamp at a precision the column does not keep, so they cannot be recomputed. Calling
         // that TAMPERED puts every deployment permanently in the alarm state, which is exactly how
         // a real tamper goes unnoticed.
-        var integrity = result.Breaks.Count > 0 || tailBroken
+        var integrity = result.BreakCount > 0 || tailBroken
             ? "TAMPERED"
             : result.Truncated ? "PartiallyChecked"
             : result.UnverifiableRecords > 0 ? "PartiallyVerifiable" : "Valid";
@@ -750,7 +903,7 @@ public class AdminAuditController : ControllerBase
             result.Epochs,
             result.Pruned,
             result.VerifiableSince,
-            BreakCount = result.Breaks.Count,
+            result.BreakCount,
             result.Breaks,
             result.FirstRecord,
             result.LastRecord,

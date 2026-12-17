@@ -189,7 +189,10 @@ public class AuditRetentionJob : SingletonCronJob
     /// instance-chain batch carries the succession records forward in its own transaction
     /// (<see cref="AuditHashChainService.PruneInstanceBatchAsync"/>), and each chain's prune marker
     /// is written as soon as its rows are gone (even when a later batch failed or the run was
-    /// cancelled). Catches per-table failures so one broken table can't abort the rest of the run.
+    /// cancelled). Each chain's prune, its marker included, is marked with
+    /// <see cref="AuditHashChainService.BeginPrune"/>, so a verification of that chain in this
+    /// process waits for it, or walks again when the prune ran while it was reading. Catches
+    /// per-table failures so one broken table can't abort the rest of the run.
     /// </summary>
     private async Task PruneTableAsync(
         string table,
@@ -226,6 +229,7 @@ public class AuditRetentionJob : SingletonCronJob
                 if (ct.IsCancellationRequested)
                     break;
                 var deleted = 0;
+                using var pruning = range.BySpace ? _hashChain?.BeginPrune(range.SpaceId) : null;
                 try
                 {
                     Func<CancellationToken, Task<int>> batch = c => DeleteBatchAsync(table, range.Cutoff, range.BySpace, range.SpaceId, batchSize, c);

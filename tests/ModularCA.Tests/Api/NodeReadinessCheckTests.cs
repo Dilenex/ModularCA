@@ -508,6 +508,7 @@ public sealed class NodeReadinessCheckTests : IDisposable
             CreateNoWindow = true,
             WorkingDirectory = _configDir,
         };
+        start.Environment.Remove(TestUtils.RsaModulusCheck.Variable);
         start.ArgumentList.Add(ApiAssembly.Instance.Location);
         foreach (var arg in args)
             start.ArgumentList.Add(arg);

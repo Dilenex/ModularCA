@@ -45,12 +45,6 @@ export function distribution<T>(items: readonly T[], key: (item: T) => string | 
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
 }
 
-/** A row of the compliance report's algorithm distribution as the page labels it. */
-export function complianceAlgorithmLabel(entry: { algorithm: string; keySize: string }): string {
-    const size = (entry.keySize ?? '').trim();
-    return size && size !== 'Unknown' ? `${entry.algorithm} ${size}` : entry.algorithm;
-}
-
 const monthYear = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
 
 /**
@@ -73,7 +67,7 @@ export function notGradedSentence(notGraded: number | null | undefined): string 
         : `Not graded: ${notGraded.toLocaleString('en-US')} revoked certificates. They are left out of the average.`;
 }
 
-/** The line under the Compliance counts that gives the CA certificates their own place. */
+/** The sentence of the Compliance page's certificate line that gives the CA certificates their own place. */
 export function caCertificatesSentence(ca: { total: number; active: number } | null | undefined): string {
     if (!ca || ca.total === 0) return 'No CA certificates in scope.';
     const noun = ca.total === 1 ? 'CA certificate' : 'CA certificates';

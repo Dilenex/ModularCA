@@ -10,7 +10,7 @@ using ModularCA.Shared.Authorization;
 namespace ModularCA.API.Controllers.v1.Admin;
 
 /// <summary>
-/// The post-quantum readiness report (roadmap Q0.3): one read that says what on this instance
+/// The post-quantum readiness report: one read that says what on this instance
 /// rests on classical public-key cryptography. It changes nothing.
 /// </summary>
 /// <remarks>

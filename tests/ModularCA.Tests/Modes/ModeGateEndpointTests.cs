@@ -141,6 +141,7 @@ public sealed class ModeGateEndpointTests : IDisposable
     [InlineData("AdminBackupController", "RestoreBackup", ModeOperation.Manage)]
     [InlineData("AdminBackupController", "DownloadBackup", ModeOperation.Manage)]
     [InlineData("AdminBackupController", "UploadBackup", ModeOperation.Manage)]
+    [InlineData("AdminBackupController", "DeleteUploadedBackup", ModeOperation.Manage)]
     [InlineData("AdminUpdateController", "Upload", ModeOperation.Manage)]
     [InlineData("AdminUpdateController", "DiscardStaged", ModeOperation.Manage)]
     [InlineData("AdminUpdateController", "Apply", ModeOperation.Manage)]

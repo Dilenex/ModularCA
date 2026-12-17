@@ -96,6 +96,21 @@ public class ProtocolCleanupJobTests
     }
 
     [Fact]
+    public async Task A_kerberos_key_is_removed_once_its_retirement_time_has_passed()
+    {
+        var (job, db, audit) = Build();
+        KerberosRealmKeyEntity Key(int kvno, DateTime? retireAfter) => new() { RealmId = Guid.NewGuid(), Kvno = kvno, EncryptionType = "AES256_CTS_HMAC_SHA1_96", RetireAfter = retireAfter };
+        db.KerberosRealmKeys.AddRange(Key(1, Now.AddMinutes(-1)), Key(2, Now.AddMinutes(1)), Key(3, null));
+        await db.SaveChangesAsync();
+
+        var result = await job.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal((1, 1), (result.KerberosKeysRemoved, result.Total));
+        Assert.Equal([2, 3], db.KerberosRealmKeys.Select(k => k.Kvno).Order().ToList());
+        Assert.Equal("ProtocolCleanupCompleted", Assert.Single(audit.Entries).Action);
+    }
+
+    [Fact]
     public async Task A_request_inside_the_grace_window_is_left_for_issuance_to_finish()
     {
         var (job, db, _) = Build(graceMinutes: 60);

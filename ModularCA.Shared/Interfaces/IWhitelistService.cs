@@ -23,7 +23,8 @@ public enum WhitelistDecision
     Deny,
 
     /// <summary>
-    /// No rule covers this request at any scope level. The middleware
+    /// No enabled rule covers this request at any scope level, the System
+    /// catch-all included (every area falls back to it). The middleware
     /// should pass the request through — the whitelist is an additional
     /// layer, not a universal ACL, so unknown paths rely on JWT / policy.
     /// </summary>

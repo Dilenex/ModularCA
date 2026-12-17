@@ -15,20 +15,23 @@ export interface SchedulerJobInfo {
     link?: SchedulerJobLink;
     /** What else stops when this job is disabled, for the confirmation. */
     disableNote?: string;
+    /** The job this one runs after on their shared schedule, while that one is enabled. */
+    follows?: string;
 }
 
 export const SCHEDULER_JOB_CATALOG: Readonly<Record<string, SchedulerJobInfo>> = {
     BackupCreation: {
         friendlyName: 'Backup creation',
-        description: 'Writes a new backup archive to the backup directory and removes the oldest beyond the retention settings. Shares its cron expression with Backup verification.',
+        description: 'Writes a new backup archive to the backup directory and removes the oldest beyond the retention settings. Shares its cron expression with Backup verification, which runs after it.',
         link: { to: '/backup', label: 'Backup & Restore' },
-        disableNote: 'Disabling it turns off scheduled backups as a whole, so Backup verification stops as well.',
+        disableNote: 'No scheduled backup is written while it is off. Backup verification keeps running and alerts once the newest archive is too old; turn it off too if you keep no backups here.',
     },
     BackupVerification: {
         friendlyName: 'Backup verification',
-        description: 'Checks that a recent backup exists and that the newest archive is a readable ZIP with a manifest, and raises an alert when one is missing, stale or damaged. Shares its cron expression with Backup creation.',
+        description: 'Checks that a recent backup exists and that the newest archive is a readable ZIP with a manifest, and raises an alert when one is missing, stale or damaged. Shares its cron expression with Backup creation and runs after it, whether the backup succeeded or not.',
         link: { to: '/backup', label: 'Backup & Restore' },
-        disableNote: 'Disabling it turns off scheduled backups as a whole, so Backup creation stops as well.',
+        disableNote: 'Backup creation keeps running, but nothing checks its archives or alerts when a backup is missing.',
+        follows: 'BackupCreation',
     },
     AuditRetention: {
         friendlyName: 'Audit retention',
@@ -41,7 +44,7 @@ export const SCHEDULER_JOB_CATALOG: Readonly<Record<string, SchedulerJobInfo>> =
     },
     Compliance: {
         friendlyName: 'Compliance scan',
-        description: 'Scans active certificates for weak keys, deprecated signature algorithms, overlong validity, missing names and similar findings, and resolves the findings of certificates no longer active.',
+        description: 'Scans active certificates for weak keys, deprecated signature algorithms, overlong validity, missing names and similar findings, and closes the findings whose problem is gone, accepted ones included, and those of certificates no longer active.',
         link: { to: '/intel/compliance', label: 'Compliance' },
     },
     CertExpiryNotification: {
@@ -60,7 +63,7 @@ export const SCHEDULER_JOB_CATALOG: Readonly<Record<string, SchedulerJobInfo>> =
     },
     ProtocolCleanup: {
         friendlyName: 'Protocol cleanup',
-        description: 'Removes enrollment requests a protocol left pending and unissued past the grace period, SCEP and CMP transactions past their lifetime, and held request keys that can no longer be delivered.',
+        description: 'Removes enrollment requests a protocol left pending and unissued past the grace period, SCEP and CMP transactions past their lifetime, held request keys that can no longer be delivered, and retired Kerberos keys.',
     },
     SshLoginNameSweep: {
         friendlyName: 'SSH login name sweep',
@@ -97,4 +100,14 @@ export function schedulerJobInfo(name: string): SchedulerJobInfo {
 /// <summary>True when the job has a friendly name distinct from its internal name.</summary>
 export function hasFriendlyName(name: string): boolean {
     return schedulerJobInfo(name).friendlyName !== name;
+}
+
+/// <summary>
+/// What a job's schedule adds when it runs after another on their shared schedule, e.g.
+/// "after Backup creation", while that one is enabled among `jobs`; null otherwise.
+/// </summary>
+export function followsNote(name: string, jobs: readonly { name: string; enabled: boolean }[]): string | null {
+    const follows = schedulerJobInfo(name).follows;
+    if (!follows || !jobs.some((j) => j.name === follows && j.enabled)) return null;
+    return `after ${schedulerJobInfo(follows).friendlyName}`;
 }

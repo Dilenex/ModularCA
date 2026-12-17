@@ -24,6 +24,14 @@ public sealed class StaleTenantQueryTests
     public static TheoryData<string, string, string> RenamedActions() => new()
     {
         { Admin + "AdminAuditController", "GetAuditLogs", "spaceId" },
+        // The protocol and request audit lists took spaceId only in 0.4.7, never tenantId; refused all the same.
+        { Admin + "AdminAuditController", "GetEstAudit", "spaceId" },
+        { Admin + "AdminAuditController", "GetScepAudit", "spaceId" },
+        { Admin + "AdminAuditController", "GetCmpAudit", "spaceId" },
+        { Admin + "AdminAuditController", "GetAcmeAudit", "spaceId" },
+        { Admin + "AdminAuditController", "GetMsaeAudit", "spaceId" },
+        { Admin + "AdminAuditController", "GetNetworkAudit", "spaceId" },
+        { Admin + "AdminAuditController", "GetProtocolActivity", "spaceId" },
         { Admin + "AdminCaController", "GetKeyDefaults", "spaceId" },
         { Admin + "AdminAuditController", "VerifyHashChain", "chainId" },
         { Admin + "AdminAuditController", "RestartHashChain", "chainId" },
@@ -31,6 +39,8 @@ public sealed class StaleTenantQueryTests
         { Admin + "AdminCertificateController", "ExpiryHistogram", "spaceId" },
         { Admin + "AdminCertificateController", "GetHealthSummary", "spaceId" },
         { Admin + "AdminCertificateController", "GetLifecycleSummary", "spaceId" },
+        // New in 0.4.7, never took tenantId; refused all the same.
+        { Admin + "AdminCertificateController", "GetInventorySummary", "spaceId" },
         { Admin + "AdminCertificateTemplateController", "GetAll", "spaceId" },
         { Admin + "AdminCertProfileController", "GetAll", "spaceId" },
         { Admin + "AdminCertSignRequestController", "RetrievePendingRequests", "spaceId" },

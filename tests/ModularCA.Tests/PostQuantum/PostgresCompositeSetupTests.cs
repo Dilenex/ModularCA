@@ -33,7 +33,7 @@ namespace ModularCA.Tests.PostQuantum;
 /// </remarks>
 [Trait("Category", "PostgreSQL")]
 [Trait(TestTier.Name, TestTier.Slow)]
-[Collection(RestoreDrillCollection.Unattended)]
+[Collection(RestoreDrillCollection.One)]
 public sealed class PostgresCompositeSetupTests(ITestOutputHelper output)
 {
     private const string ServerVariable = "MODULARCA_TEST_PG";

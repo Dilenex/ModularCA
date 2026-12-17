@@ -1,7 +1,7 @@
 /**
  * The pure half of the Backup & Restore page: the status line, the names of the encryption
- * modes, the verification label of an archive, the check on a file chosen for upload, and the
- * page's fixed notices. No React, so the web tests cover it.
+ * modes, the verification label and the short name of an archive, the check on a file chosen
+ * for upload, and the page's fixed notices. No React, so the web tests cover it.
  */
 
 export type VerificationState = 'passed' | 'failed' | 'unchecked';
@@ -62,23 +62,51 @@ export interface VerificationLabel {
     detail: string;
 }
 
+/** Whether an archive is encrypted: the list's flag, or its name when the flag is missing. */
+export const isEncryptedArchive = (fileName: string, encrypted?: boolean): boolean =>
+    encrypted ?? fileName.toLowerCase().endsWith('.enc');
+
 /**
- * The Verified column's badge for an archive. The job checks an encrypted archive's header only;
- * it holds no key and decrypts nothing, and the label says so rather than claim more.
+ * The Verified column's badge for an archive, and the top line's. The job checks an encrypted
+ * archive's header only; it holds no key and decrypts nothing, so a pass says "Header OK" and no
+ * more. A plain archive's check opens it and reads its contents, so its pass says "Contents OK".
  */
-export function verificationLabel(v: BackupVerification | null | undefined, formatDate: (iso: string | null) => string): VerificationLabel {
+export function verificationLabel(
+    v: BackupVerification | null | undefined,
+    formatDate: (iso: string | null) => string,
+    encrypted = true,
+): VerificationLabel {
     if (!v || v.state === 'unchecked') {
         return { text: 'Not checked', status: 'disabled', detail: 'Not checked yet. The verification job checks the newest archives when the backup schedule runs.' };
     }
     const when = v.checkedAtUtc ? formatDate(v.checkedAtUtc) : 'an unknown time';
     if (v.state === 'failed') {
         const why = v.issues && v.issues.length > 0 ? ` ${v.issues.join('; ')}.` : '';
-        return { text: 'Failed', status: 'revoked', detail: `Failed its check on ${when}.${why}` };
+        return { text: 'Check failed', status: 'revoked', detail: `Failed its check on ${when}.${why}` };
+    }
+    if (!encrypted) {
+        return { text: 'Contents OK', status: 'active', detail: `Opened and its contents listed by the verification job on ${when}.` };
     }
     if (v.source === 'upload') {
-        return { text: 'Passed', status: 'active', detail: `Header checked when it was uploaded, ${when}. Nothing was decrypted.` };
+        return { text: 'Header OK', status: 'active', detail: `Header checked when it was uploaded, ${when}. Nothing was decrypted, so the contents are not checked.` };
     }
-    return { text: 'Passed', status: 'active', detail: `Header checked by the verification job on ${when}. Nothing was decrypted.` };
+    return { text: 'Header OK', status: 'active', detail: `Header checked by the verification job on ${when}. Nothing was decrypted, so the contents are not checked.` };
+}
+
+const ARCHIVE_NAME = /^(modularca-(?:backup|upload)-\d{8}-\d{6}-)([0-9a-f]{6})[0-9a-f]{7,}(\.(?:enc|zip))$/i;
+
+/**
+ * An archive's name as the list shows it, short enough not to wrap: the random part of a name
+ * this instance gave is cut to its first six characters, and any other long name to its start
+ * and its extension. The whole name goes in the hover title.
+ */
+export function shortArchiveName(name: string, max = 48): string {
+    const match = ARCHIVE_NAME.exec(name);
+    if (match) return `${match[1]}${match[2]}…${match[3]}`;
+    if (name.length <= max) return name;
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 && name.length - dot <= 5 ? name.slice(dot) : '';
+    return `${name.slice(0, max - ext.length - 1)}…${ext}`;
 }
 
 export interface StatusLine {
@@ -99,15 +127,9 @@ export function backupStatusLine(
     formatSize: (bytes: number) => string,
 ): StatusLine {
     const last = latest ? `Last backup ${formatDate(latest.createdUtc)}, ${formatSize(latest.sizeBytes)}` : 'No backup yet';
-    let verified: string | null = null;
-    if (latest) {
-        const v = latest.verification;
-        verified = !v || v.state === 'unchecked'
-            ? 'Not checked yet'
-            : v.state === 'failed'
-                ? 'Check failed'
-                : 'Header check passed';
-    }
+    const verified = latest
+        ? verificationLabel(latest.verification, formatDate, isEncryptedArchive(latest.fileName, latest.encrypted)).text
+        : null;
     const next = schedule === null
         ? 'Next scheduled backup: see Schedules'
         : !schedule.enabled
@@ -142,6 +164,21 @@ export function uploadProblem(name: string, size: number, existing: readonly str
     if (size > MAX_UPLOAD_BYTES) return 'The archive is larger than the 2 GiB the console accepts. Copy it onto the host and restore it from the command line.';
     if (size < 82) return 'The file is too small to be an encrypted backup archive.';
     return null;
+}
+
+/** Amber, near the top of the page: where the archives are, and that nothing else keeps them. */
+export function archivesOnHostNotice(directory: string | null | undefined): string {
+    const where = directory?.trim() ? `in ${directory.trim()}` : 'in its backup directory';
+    return `Archives are kept only on this host, ${where}. Copy them to storage elsewhere, or losing the host loses every backup with it.`;
+}
+
+/** Under the archive list: uploads are not pruned. */
+export const UPLOADS_NOT_PRUNED =
+    'Uploaded archives are not pruned automatically and are not counted by retention. Delete one here once it is no longer needed.';
+
+/** The confirmation of deleting an uploaded archive. */
+export function deleteUploadMessage(fileName: string): string {
+    return `${fileName} is deleted from the backup directory on this host. Nothing else changes, and it cannot be brought back from here.`;
 }
 
 /** Amber, near the top of the page: what a restore needs that no archive holds. */

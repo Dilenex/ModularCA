@@ -382,7 +382,7 @@ User:        create-user, update-user, delete-user
 Group:        add-group-member, remove-group-member
 Password/MFA: reset-password, reset-mfa, change-password
 Backup:       create-backup, restore-backup, set-backup-password, change-backup-encryption-mode,
-              download-backup, upload-backup
+              download-backup, upload-backup, delete-backup-upload
 CA:           create-ca, update-ca, revoke-ca, create-ssh-ca, disable-ssh-ca
 Profile:      update-signing-profile, delete-signing-profile, update-cert-profile,
               delete-cert-profile, update-request-profile, delete-request-profile

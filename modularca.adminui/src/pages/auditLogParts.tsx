@@ -3,13 +3,12 @@ import { apiGet } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { Capabilities } from '@shared/generated';
 import { filterControlClass } from '@shared/components/FilterBar';
-import { chainLine, chainName, formatTimestamp, integrityPendingLine, integritySummary, type ChainReport, type IntegrityLineTone } from './auditLogModel';
+import { chainLine, formatTimestamp, integrityPendingLine, integritySummary, moreBreaksLine, type ChainReport, type IntegrityLineTone } from './auditLogModel';
 import { filterActionGroups, groupActionNames } from './auditActionGroups';
+import { actionPlainName } from './auditActionNames';
 
 /* ── integrity line ─────────────────────────────────────────────────────── */
 
-/** The most records the verification examines per chain: the server's own ceiling. */
-const VERIFY_LIMIT = 100000;
 const CACHE_KEY = 'audit:integrity';
 
 type IntegrityState =
@@ -40,9 +39,9 @@ function readCachedResult(): IntegrityState | null {
 
 /**
  * The audit chain's integrity, above the tabs. Verification reads every hashed record of every
- * chain and recomputes its hash (GET verify/chains), so it runs only when the reader asks, never
- * on load or on the table's auto-refresh; the last result is kept for the browser session with the
- * time it was checked. Shown only to a caller the verify endpoints admit (system.manage); a
+ * chain and recomputes its hash (GET verify/chains, with no limit), so it runs only when the reader
+ * asks, never on load or on the table's auto-refresh; the last result is kept for the browser
+ * session with the time it was checked. Shown only to a caller the verify endpoints admit (system.manage); a
  * refusal hides the line rather than showing an error.
  */
 export const IntegrityLine: React.FC = () => {
@@ -53,7 +52,7 @@ export const IntegrityLine: React.FC = () => {
     const verify = async () => {
         setState({ kind: 'running' });
         try {
-            const chains = await apiGet<ChainReport[]>(`/api/v1/admin/audit/verify/chains?limit=${VERIFY_LIMIT}`);
+            const chains = await apiGet<ChainReport[]>('/api/v1/admin/audit/verify/chains');
             const done = { kind: 'done' as const, chains: Array.isArray(chains) ? chains : [], checkedAt: new Date().toISOString() };
             try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ chains: done.chains, checkedAt: done.checkedAt })); } catch { /* storage full or off */ }
             setState(done);
@@ -87,7 +86,7 @@ export const IntegrityLine: React.FC = () => {
                                         <span className="data-mono">{b.recordId}</span> at {formatTimestamp(b.timestamp)}: {b.issue}
                                     </div>
                                 ))}
-                                {(c.breaks?.length ?? 0) > 10 && <div className="text-ink-muted">{c.breaks!.length - 10} more breaks in {chainName(c)}; the API returns them all.</div>}
+                                {moreBreaksLine(c, 10) && <div className="text-ink-muted">{moreBreaksLine(c, 10)}</div>}
                             </li>
                         ))}
                     </ul>
@@ -100,8 +99,9 @@ export const IntegrityLine: React.FC = () => {
 /* ── action picker ──────────────────────────────────────────────────────── */
 
 /**
- * The Action filter: the server's action names in groups, narrowed as the reader types. The
- * internal action name is what it shows and sends, as auditors search and export by it.
+ * The Action filter: the server's action names in groups, narrowed as the reader types by the
+ * plain name or the code name. Each option shows the plain name with the code name beside it;
+ * the code name is what it sends, as auditors search and export by it.
  */
 export const ActionPicker: React.FC<{ value: string; names: readonly string[]; onChange: (name: string) => void }> = ({ value, names, onChange }) => {
     const listId = useId();
@@ -128,18 +128,18 @@ export const ActionPicker: React.FC<{ value: string; names: readonly string[]; o
     };
     const optionClass = (name: string) => {
         const i = flat.indexOf(name);
-        return `px-2 py-1 cursor-pointer rounded data-mono text-xs ${i === active ? 'bg-hover text-ink' : 'text-ink-muted hover:bg-hover hover:text-ink'} ${name === value ? 'font-semibold' : ''}`;
+        return `px-2 py-1 cursor-pointer rounded text-xs ${i === active ? 'bg-hover text-ink' : 'text-ink-muted hover:bg-hover hover:text-ink'} ${name === value ? 'font-semibold' : ''}`;
     };
 
     return (
         <div className="relative">
             <input ref={inputRef} type="text" role="combobox" aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
-                value={open ? text : value} placeholder={open ? 'Type to narrow' : 'Any action'}
+                value={open ? text : value ? actionPlainName(value) : ''} placeholder={open ? 'Type to narrow' : 'Any action'} title={value || undefined}
                 onFocus={() => { setOpen(true); setText(''); setActive(Math.max(0, flat.indexOf(value))); }}
                 onBlur={() => { setOpen(false); setText(''); }}
                 onChange={(e) => { setText(e.target.value); setActive(e.target.value ? 1 : 0); }}
                 onKeyDown={onKeyDown}
-                className={`${filterControlClass} w-56 data-mono`} />
+                className={`${filterControlClass} w-56`} />
             {open && (
                 <ul id={listId} role="listbox" className="absolute left-0 mt-1 z-20 w-72 max-h-80 overflow-auto bg-raised border border-line rounded shadow-lg p-1">
                     <li role="option" aria-selected={value === ''} onMouseDown={(e) => { e.preventDefault(); choose(''); }}
@@ -149,7 +149,9 @@ export const ActionPicker: React.FC<{ value: string; names: readonly string[]; o
                             <div className="px-2 pt-2 pb-0.5 label-caps">{g.label}</div>
                             <ul role="group" aria-label={g.label}>
                                 {g.names.map((n) => (
-                                    <li key={n} role="option" aria-selected={n === value} onMouseDown={(e) => { e.preventDefault(); choose(n); }} className={optionClass(n)}>{n}</li>
+                                    <li key={n} role="option" aria-selected={n === value} onMouseDown={(e) => { e.preventDefault(); choose(n); }} className={optionClass(n)}>
+                                        {actionPlainName(n)} <span className="data-mono text-[11px] text-ink-faint">{n}</span>
+                                    </li>
                                 ))}
                             </ul>
                         </li>

@@ -10,7 +10,11 @@ export const adminCsr: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Array of CSR requests with subject, status, and submission date.',
+        queryParams: [
+            { name: 'caId', type: 'Guid', required: false, description: 'Only requests routed to this CA (the console\'s scope)' },
+            { name: 'spaceId', type: 'Guid', required: false, description: 'Only requests routed to CAs of this space' },
+        ],
+        responseDescription: 'Array of every request in scope, newest first, unpaged: subject, SANs, status, submission date, requester, CA, request and certificate profile names, and approvals. An issued request carries issuedCertificateId and, from 0.4.7, issuedCertificateSerial and issuedCertificateStatus: what the certificate is now, "active", "revoked" or "expired" (expired and not revoked); both are null when no certificate was issued. The list has no search parameter; the console searches the rows it receives.',
     },
     {
         method: 'POST',

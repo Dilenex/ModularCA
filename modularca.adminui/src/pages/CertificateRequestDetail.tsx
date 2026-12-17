@@ -323,6 +323,7 @@ const CertificateRequestDetail: React.FC = () => {
                     <DetailField label="Submitted" value={formatDate(csr.submittedAt)} />
                     {csr.requestorUsername && <DetailField label="Requested by" value={csr.requestorUsername} />}
                     {csr.renewalOfCertificateId && <DetailField label="Renews certificate" value={csr.renewalOfCertificateId} mono />}
+                    <DetailField label="Certificate Authority" value={csr.certificateAuthorityName} />
                     {csr.requestProfileId && <DetailField label="Request Profile" value={<ProfileLink kind="request" id={csr.requestProfileId} name={profileNames[csr.requestProfileId]} />} />}
                     {(csr.certificateProfileId || csr.certProfileId) && <DetailField label="Certificate Profile" value={<ProfileLink kind="cert" id={csr.certificateProfileId || csr.certProfileId} name={certProfile?.name} />} />}
                     {csr.signingProfileId && <DetailField label="Signing Profile" value={<ProfileLink kind="signing" id={csr.signingProfileId} name={profileNames[csr.signingProfileId]} />} />}

@@ -230,11 +230,11 @@ const App: React.FC = () => {
                                                             <Route path="/health" element={<ProtectedRoute {...SYSTEM_ADMIN}><SystemHealth /></ProtectedRoute>} />
 
                                                             {/* Certificates */}
-                                                            {/* All Certificates and Request Certificate carry an SSH tab, so each also admits who can use that tab. */}
+                                                            {/* Leaf Certificates and Request Certificate carry an SSH tab, so each also admits who can use that tab. */}
                                                             <Route path="/certificates" element={<ProtectedRoute {...CERTIFICATES}><Certificates /></ProtectedRoute>} />
                                                             <Route path="/certificates/request" element={<ProtectedRoute {...CERTIFICATE_REQUEST}><IssueCertificate /></ProtectedRoute>} />
                                                             {/* Certificate Search merged into the Certificates page (advanced filters). */}
-                                                            <Route path="/certificates/search" element={<Navigate to="/certificates" replace />} />
+                                                            <Route path="/certificates/search" element={<Navigate to="/certificates?status=all" replace />} />
                                                             <Route path="/certificates/expiry" element={<ProtectedRoute {...CERT_VIEW}><ExpiryCalendar /></ProtectedRoute>} />
                                                             <Route path="/certificates/requests" element={<ProtectedRoute {...CERT_VIEW}><CertificateRequests /></ProtectedRoute>} />
                                                             <Route path="/certificates/requests/:id" element={<ProtectedRoute {...CERT_VIEW}><CertificateRequestDetail /></ProtectedRoute>} />

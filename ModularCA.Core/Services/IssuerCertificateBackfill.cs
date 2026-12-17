@@ -21,7 +21,9 @@ namespace ModularCA.Core.Services;
 /// the row's signature must verify under the candidate's key. Several survivors are narrowed to
 /// the CA certificate valid when the row was issued, then to the space of the row's signing
 /// profile. Anything still ambiguous stays null: a wrong issuer would put the certificate in
-/// another CA's scope, which is worse than leaving it out. Idempotent; runs at every startup.
+/// another CA's scope, which is worse than leaving it out. One recorded link is corrected: a CA
+/// certificate signed with its own key that names another row, as setup wrote the system signing
+/// CA's (it named the root), is pointed at itself. Idempotent; runs at every startup.
 /// </remarks>
 public static class IssuerCertificateBackfill
 {
@@ -30,7 +32,8 @@ public static class IssuerCertificateBackfill
     /// <param name="Linked">Rows given an issuer.</param>
     /// <param name="Ambiguous">Rows left null because more than one issuer fitted.</param>
     /// <param name="Unmatched">Rows left null because no stored CA certificate issued them.</param>
-    public sealed record Result(int Scanned, int Linked, int Ambiguous, int Unmatched);
+    /// <param name="Corrected">Self-signed CA certificates that named another row as issuer and now name themselves.</param>
+    public sealed record Result(int Scanned, int Linked, int Ambiguous, int Unmatched, int Corrected = 0);
 
     private sealed record Candidate(Guid CertificateId, X509Certificate Cert, byte[]? Ski, Guid? SpaceId);
 
@@ -47,7 +50,7 @@ public static class IssuerCertificateBackfill
         var owners = await IssuerChainResolver.ResolveCaCertificateOwnersAsync(db);
         var caRows = await db.Certificates.AsNoTracking()
             .Where(c => c.IsCA)
-            .Select(c => new { c.CertificateId, c.RawCertificate, c.Pem })
+            .Select(c => new { c.CertificateId, c.IssuerCertificateId, c.RawCertificate, c.Pem })
             .ToListAsync(ct);
         var candidates = caRows
             .Select(r => Parse(r.RawCertificate, r.Pem) is { } x
@@ -55,6 +58,19 @@ public static class IssuerCertificateBackfill
                 : null)
             .OfType<Candidate>()
             .ToList();
+
+        var linkedElsewhere = caRows
+            .Where(r => r.IssuerCertificateId is Guid issuer && issuer != r.CertificateId)
+            .Select(r => r.CertificateId)
+            .ToHashSet();
+        var corrected = 0;
+        foreach (var candidate in candidates.Where(c => linkedElsewhere.Contains(c.CertificateId) && IsSelfSigned(c.Cert)))
+        {
+            await PointAtItselfAsync(db, candidate.CertificateId, ct);
+            corrected++;
+        }
+        if (corrected > 0)
+            logger?.LogInformation("Issuer backfill: {Corrected} self-signed CA certificate(s) named another issuer and now name themselves.", corrected);
 
         var profileIssuers = await db.SigningProfiles.AsNoTracking()
             .Where(sp => sp.IssuerId != null)
@@ -107,7 +123,7 @@ public static class IssuerCertificateBackfill
             logger?.LogInformation(
                 "Issuer backfill: {Scanned} certificate(s) without an issuer link; linked {Linked}, left {Ambiguous} ambiguous and {Unmatched} unmatched.",
                 scanned, linked, ambiguous, unmatched);
-        return new Result(scanned, linked, ambiguous, unmatched);
+        return new Result(scanned, linked, ambiguous, unmatched, corrected);
     }
 
     private enum Match { None, Unique, Ambiguous }
@@ -134,6 +150,25 @@ public static class IssuerCertificateBackfill
         return tracked.Count;
     }
 
+    /// <summary>Records the CA certificate row <paramref name="id"/> as its own issuer.</summary>
+    private static async Task PointAtItselfAsync(ModularCADbContext db, Guid id, CancellationToken ct)
+    {
+        var rows = db.Certificates.Where(c => c.CertificateId == id);
+        if (db.Database.IsRelational())
+        {
+            await rows.ExecuteUpdateAsync(s => s.SetProperty(c => c.IssuerCertificateId, id), ct);
+            return;
+        }
+        foreach (var row in await rows.ToListAsync(ct))
+            row.IssuerCertificateId = id;
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+    }
+
+    /// <summary>Whether the certificate names itself as issuer and its own key verifies it; a link certificate over a re-keyed CA does not.</summary>
+    private static bool IsSelfSigned(X509Certificate cert)
+        => cert.SubjectDN.Equivalent(cert.IssuerDN) && Verifies(cert, cert);
+
     /// <summary>
     /// Finds the one CA certificate that issued <paramref name="row"/>, or reports none or ambiguity.
     /// </summary>
@@ -144,7 +179,7 @@ public static class IssuerCertificateBackfill
         if (cert == null)
             return Match.None;
 
-        if (cert.SubjectDN.Equivalent(cert.IssuerDN) && Verifies(cert, cert))
+        if (IsSelfSigned(cert))
         {
             if (!row.IsCA)
                 return Match.None;

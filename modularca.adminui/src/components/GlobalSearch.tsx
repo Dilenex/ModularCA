@@ -42,7 +42,7 @@ interface Line {
 
 /** The page each record kind lives on, and how that page takes a query. */
 const RECORD_PAGES = {
-    certificate: { path: '/certificates', name: 'All Certificates', section: 'Certificates', query: (q: string) => `/certificates?search=${encodeURIComponent(q)}` },
+    certificate: { path: '/certificates', name: 'Leaf Certificates', section: 'Certificates', query: (q: string) => `/certificates?search=${encodeURIComponent(q)}` },
     ca: { path: '/authorities/manage', name: 'Authorities', section: 'CA Management', query: () => '/authorities/manage' },
     user: { path: '/users', name: 'Users', section: 'Access & Identity', query: () => '/users' },
     group: { path: '/groups', name: 'Groups', section: 'Access & Identity', query: () => '/groups' },

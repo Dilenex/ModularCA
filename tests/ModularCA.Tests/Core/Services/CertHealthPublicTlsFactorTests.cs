@@ -11,6 +11,10 @@ using ModularCA.Shared.Models.Config;
 using ModularCA.Shared.Settings;
 using ModularCA.Tests.Roles;
 using ModularCA.Tests.TestUtils;
+using Org.BouncyCastle.Asn1.X509;
+using Org.BouncyCastle.Crypto.Operators;
+using Org.BouncyCastle.Math;
+using Org.BouncyCastle.X509;
 using Xunit;
 
 namespace ModularCA.Tests.Core.Services;
@@ -54,6 +58,27 @@ public sealed class CertHealthPublicTlsFactorTests
         Assert.Equal(single.Score, bulk.Score);
         Assert.Equal(single.Factors.Select(f => f.Name), bulk.Factors.Select(f => f.Name));
         return single;
+    }
+
+    /// <summary>The credit for a post-quantum key offsets deductions and never lifts a score above 100.</summary>
+    [Fact]
+    public async Task A_post_quantum_key_does_not_score_above_100()
+    {
+        var cert = Cert(90);
+        var key = new PqcKeyGenerationService().GenerateKeyPair("ML-DSA-65");
+        var generator = new X509V3CertificateGenerator();
+        generator.SetSerialNumber(BigInteger.One);
+        generator.SetIssuerDN(new X509Name(cert.SubjectDN));
+        generator.SetSubjectDN(new X509Name(cert.SubjectDN));
+        generator.SetNotBefore(cert.NotBefore);
+        generator.SetNotAfter(cert.NotAfter);
+        generator.SetPublicKey(key.Public);
+        cert.RawCertificate = generator.Generate(new Asn1SignatureFactory("ML-DSA-65", key.Private)).GetEncoded();
+
+        var score = await ScoreAsync(new SystemConfig(), cert);
+
+        Assert.Equal("PqcKey", Assert.Single(score.Factors).Name);
+        Assert.Equal(100, score.Score);
     }
 
     [Fact]

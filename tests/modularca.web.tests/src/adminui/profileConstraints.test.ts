@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ProfilePairConstraints, ServerKeyOption } from '@shared/generated';
 import {
-    certificateGroup, extendedKeyUsageWords, infrastructureGroup, issuerGroup, keyUsageWords, keysGroup, namesGroup,
-    type RequestProfileRules,
+    certificateGroup, extendedKeyUsageWords, infrastructureGroup, issuerGroup, keyUsageWords, keyUsagesForKey, keysGroup, namesGroup,
+    unusableKeyUsages, type RequestProfileRules,
 } from '@adminui/pages/profileConstraints';
 
 /** The panel beside the profile pickers: what the chosen profiles impose, in words. */
@@ -45,7 +45,9 @@ describe('the names a request profile allows', () => {
         expect(value(group, 'Not allowed')).toEqual(['O, OU']);
         expect(value(group, 'Set by the profile')).toEqual(['C = US']);
         expect(value(group, 'Filled in if left out')).toEqual(['L = Reno']);
-        expect(value(group, 'Must match')).toEqual(['CN: ^[a-z.]+$', 'IP: ^10\\.']);
+        // A pattern in words, the pattern itself on hover.
+        expect(value(group, 'Must be')).toEqual(['CN: the pattern the request profile sets', 'IP: the pattern the request profile sets']);
+        expect(group.lines.filter((l) => l.label === 'Must be').map((l) => l.title)).toEqual(['^[a-z.]+$', '^10\\.']);
         expect(value(group, 'SANs')).toEqual(['DNS (up to 100), IP (up to 10); at least one']);
         expect(value(group, 'Approval')).toEqual(['Not required by this profile']);
     });
@@ -82,6 +84,43 @@ describe('the issuing CA and the certificate', () => {
         expect(value(group, 'Extended key usage')).toEqual(['Server Auth']);
         expect(value(group, 'Validity')).toEqual(['1 day to 397 days']);
         expect(value(group, 'Wildcard names')).toEqual(['Not allowed']);
+    });
+
+    it('names a pattern it knows by its meaning', () => {
+        const hostname = '^[a-z0-9]([a-z0-9\\-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9\\-]*[a-z0-9])?)*$';
+        const group = namesGroup(profile({ subjectDnRules: [{ field: 'CN', requirement: 'Required', regex: hostname }] }));
+        expect(value(group, 'Must be')[0]).toBe('CN: a host name in lower case, such as www.example.com');
+    });
+
+    // SubjectKeyUsageRules.ForSubjectKey leaves out of the certificate what its key cannot do.
+    it('shows the usages the chosen key can perform, and names those left out', () => {
+        const signatureOnly = certificateGroup('TLS Server', constraints(), 'ML-DSA-65');
+        expect(value(signatureOnly, 'Key usage')).toEqual(['Digital Signature']);
+        expect(value(signatureOnly, 'Left out for this key')).toEqual(['Key Encipherment']);
+        expect(signatureOnly.lines.find((l) => l.label === 'Left out for this key')?.tone).toBe('muted');
+
+        const rsa = certificateGroup('TLS Server', constraints(), 'RSA');
+        expect(value(rsa, 'Key usage')).toEqual(['Digital Signature, Key Encipherment']);
+        expect(value(rsa, 'Left out for this key')).toEqual([]);
+
+        const noKeyYet = certificateGroup('TLS Server', constraints(), null);
+        expect(value(noKeyYet, 'Key usage')).toEqual(['Digital Signature, Key Encipherment']);
+
+        const nothingLeft = certificateGroup('Encipher only', constraints({ keyUsages: ['keyEncipherment'] }), 'ECDSA');
+        expect(nothingLeft.lines[0]).toEqual({ label: 'Key usage', value: 'None this key can perform, so the request would be refused', tone: 'warn' });
+    });
+
+    it('rules out per key what the server rules out', () => {
+        const all = ['digitalSignature', 'nonRepudiation', 'keyEncipherment', 'dataEncipherment', 'keyAgreement'];
+        expect(keyUsagesForKey(all, 'RSA').leftOut).toEqual([]);
+        expect(keyUsagesForKey(all, 'ECDSA').leftOut).toEqual(['keyEncipherment', 'dataEncipherment']);
+        for (const alg of ['Ed25519', 'Ed448', 'ML-DSA-44', 'ml-dsa-87', 'SLH-DSA-SHA2-128F', 'MLDSA65-ECDSA-P384-SHA512']) {
+            expect(keyUsagesForKey(all, alg).kept).toEqual(['digitalSignature', 'nonRepudiation']);
+        }
+        expect(keyUsagesForKey([...all, 'Key Cert Sign'], 'ML-KEM-768').kept).toEqual(['keyEncipherment']);
+        expect(unusableKeyUsages('DSA')).toBeNull();
+        expect(unusableKeyUsages('')).toBeNull();
+        expect(keyUsagesForKey(all, 'DSA').kept).toEqual(all);
     });
 
     it('warns about a profile that lists no key usage', () => {

@@ -34,6 +34,39 @@ public sealed class WebTlsStatusTests
         Assert.Equal("SelfIssued", body.GetProperty("httpsMode").GetString());
     }
 
+    /// <summary>
+    /// The page names the issuer and links to it: the common name of the issuer DN, the CA of
+    /// this instance that issued the certificate, and whether that CA is a root (the world's
+    /// certificate is issued by its root directly).
+    /// </summary>
+    [Fact]
+    public async Task The_status_names_the_issuing_ca_and_says_it_is_a_root()
+    {
+        using var w = await WebTlsWorld.CreateAsync();
+
+        var (_, body) = await w.StatusAsync();
+
+        Assert.Equal("Web TLS Root", body.GetProperty("issuerName").GetString());
+        Assert.Equal(w.Root.Id, body.GetProperty("issuerCaId").GetGuid());
+        Assert.True(body.GetProperty("issuerIsRoot").GetBoolean());
+    }
+
+    /// <summary>A certificate in service with no record names its issuer and no CA.</summary>
+    [Fact]
+    public async Task A_certificate_without_a_record_names_its_issuer_and_no_ca()
+    {
+        using var w = await WebTlsWorld.CreateAsync();
+        w.World.Db.Certificates.Single(c => c.SerialNumber == w.ServingSerial).SerialNumber = "7F";
+        w.World.Db.SaveChanges();
+
+        var (_, body) = await w.StatusAsync();
+
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("certificateId").ValueKind);
+        Assert.Equal("Web TLS Root", body.GetProperty("issuerName").GetString());
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("issuerCaId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("issuerIsRoot").ValueKind);
+    }
+
     [Fact]
     public async Task Days_until_expiry_is_a_whole_number_rounded_down()
     {

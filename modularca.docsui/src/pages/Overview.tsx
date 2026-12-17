@@ -142,8 +142,9 @@ export default function Overview() {
                         of a 0.4.7 test build on Linux whose root is ML-DSA-87 and whose console certificate has an
                         ML-DSA-65 key, with the root in the Windows root store. Firefox 161 failed the handshake
                         with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SSL_ERROR_NO_CYPHER_OVERLAP</code>,
-                        with or without the root imported. Chrome, Safari, phones and released Windows builds have not
-                        been tested.
+                        with or without the root imported. On December 16, 2026, Chrome on Windows 11 opened a console
+                        whose certificate has an ML-DSA-65 key; its version was not recorded. Safari, phones and released
+                        Windows builds have not been tested.
                     </p>
                     <ul className="list-disc pl-5 space-y-2">
                         <li>

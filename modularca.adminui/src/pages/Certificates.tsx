@@ -21,7 +21,7 @@ import { StepUpOps } from '@shared/generated';
 import { FieldHint } from '@shared/components/forms';
 import { FilterBar, FilterField, filterControlClass } from '@shared/components/FilterBar';
 import { Link } from 'react-router-dom';
-import { capitalize, expiryHandling, expiryPhrase, expiryState, isoDay, isRestoredFromJournal, lifecycleTone, toneTextClass } from './certLifecycle';
+import { capitalize, expiryHandling, expiryPhrase, expiryState, isRestoredFromJournal, lifecycleTone, toneTextClass } from './certLifecycle';
 import { KindTabStrip, useKindTabs } from '../components/KindTabs';
 import { useAuth } from '../context/AuthContext';
 import { canUseSshTab } from '../authz';
@@ -30,6 +30,9 @@ import { SshCertificatesTab } from './SshCertificates';
 import { bulkRevokeToasts, revocableSerials, selectionScopeKey } from './certSelection';
 import { commonNameOf, dnDisplayName, listDate, sha256Fingerprint } from './listDisplay';
 import { colonised } from './webTlsStatus';
+import { dayBoundParam, localDayFromNow } from './localDays';
+import { CERT_LIST_QUERY_DEFAULTS, certListViewValues, effectiveCertStatus, savedViewStatus, withStatusKept } from './certListQuery';
+import { sanLines } from './certListDisplay';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -92,10 +95,9 @@ const KEY_ALGORITHM_FILTERS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA', 'SL
 
 /** The "Expiring" choices, in days. */
 const EXPIRING_DAYS = [7, 30, 60, 90];
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** The filter values for active certificates that expire within `days`, as the dashboard links them. */
+/** The filter values for active certificates that expire within `days`: through the end of the local day `days` from now. */
 const expiringWithin = (days: number, now: Date = new Date()) =>
-    ({ status: 'active', notAfterFrom: '', notAfterTo: isoDay(new Date(now.getTime() + (days + 1) * DAY_MS)) });
+    ({ status: 'active', notAfterFrom: '', notAfterTo: localDayFromNow(days, now) });
 
 const CSV_HEADERS = ['Serial', 'Subject', 'Issuer', 'Status', 'Not Before', 'Not After', 'Key Algorithm', 'Revoked', 'Revocation Reason', 'Replaced', 'Replaced By', 'Retired', 'Expiry Warning Dismissed'];
 const csvCells = (c: any): (string | number)[] => [
@@ -123,25 +125,35 @@ function downloadCsv(rows: any[], filename: string) {
 const EXPORT_PAGE_SIZE = 200;
 const EXPORT_MAX_ROWS = 50000; // safety cap on a fetch-all export
 
-/** What the certificate list keeps in the URL. Defaults stay out of the link. */
-const QUERY_DEFAULTS: TableQueryValues = {
-    page: '1', pageSize: '20', sort: '-notBefore',
-    search: '', status: 'all', replaced: '', restored: '', serial: '', san: '', issuer: '', caId: '', keyAlgorithm: '',
-    notAfterFrom: '', notAfterTo: '', issuedFrom: '', issuedTo: '',
-};
+/** What the certificate list keeps in the URL. Defaults stay out of the link; the status rule is in certListQuery.ts. */
+const QUERY_DEFAULTS: TableQueryValues = CERT_LIST_QUERY_DEFAULTS;
 const PAGE_SIZES = [20, 50, 100];
 
-/** The X.509 tab of All Certificates: the certificate list with its filters, saved views and bulk revoke. */
+/**
+ * The X.509 tab of Leaf Certificates: the certificate list with its filters, saved views and bulk
+ * revoke. It opens on active certificates when the address names no filter (see certListQuery.ts).
+ */
 const X509Certificates: React.FC = () => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
     // Page, sort and every filter live in the URL (see useTableQuery), so a filtered view is a
     // link and the back button walks through filter changes.
     const [q, setQ] = useTableQuery('certificates', QUERY_DEFAULTS);
+    // The console's CA scope supplies the issuing-CA filter; under a single-CA scope the
+    // filter is fixed to that CA and the select below is locked to say so.
+    const { scope, caId: scopeCaId, caQuery } = useScope();
+    const scopeLocked = scope.kind === 'ca';
+    const pinnedCaId = scopeLocked ? scopeCaId : null;
     const page = Math.max(1, parseInt(q.page, 10) || 1);
     const pageSize = PAGE_SIZES.includes(parseInt(q.pageSize, 10)) ? parseInt(q.pageSize, 10) : 20;
     const sort = parseSort(q.sort);
-    const statusFilter = (['active', 'revoked', 'expired', 'expiring', 'alert'].includes(q.status) ? q.status : 'all') as 'all' | 'active' | 'revoked' | 'expired' | 'expiring' | 'alert';
+    const statusFilter = effectiveCertStatus(q, pinnedCaId);
+    // A filter change writes the status out when the address named none, so typing a search on
+    // the plain page keeps it on active rather than widening it to every status. Reads the latest
+    // values, since the typed filters call it from a timer.
+    const qRef = useRef(q);
+    qRef.current = q;
+    const setFilter = (patch: Partial<TableQueryValues>) => setQ(withStatusKept(qRef.current, patch, pinnedCaId));
     const replacedFilter = q.replaced === 'yes' || q.replaced === 'no' ? q.replaced : '';
     const restoredFilter = q.restored === 'yes' || q.restored === 'no' ? q.restored : '';
     const { caId: caIdFilter, keyAlgorithm: keyAlgorithmFilter, notAfterFrom, notAfterTo, issuedFrom, issuedTo } = q;
@@ -154,7 +166,7 @@ const X509Certificates: React.FC = () => {
     useEffect(() => {
         const t = setTimeout(() => {
             if (search !== q.search || serialFilter !== q.serial || sanFilter !== q.san || issuerFilter !== q.issuer)
-                setQ({ search, serial: serialFilter, san: sanFilter, issuer: issuerFilter });
+                setFilter({ search, serial: serialFilter, san: sanFilter, issuer: issuerFilter });
         }, 700);
         return () => clearTimeout(t);
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -163,10 +175,6 @@ const X509Certificates: React.FC = () => {
     useEffect(() => { setSearch(q.search); setSerialFilter(q.serial); setSanFilter(q.san); setIssuerFilter(q.issuer); }, [q.search, q.serial, q.san, q.issuer]);
     const setPage = (n: number) => setQ({ page: String(n) });
 
-    // The console's CA scope supplies the issuing-CA filter; under a single-CA scope the
-    // filter is fixed to that CA and the select below is locked to say so.
-    const { scope, caId: scopeCaId, caQuery } = useScope();
-    const scopeLocked = scope.kind === 'ca';
     // Follow the scope both ways: a CA scope pins the filter; widening it back clears the pin.
     // Only a change of scope clears it, so a deep link with ?caId= survives the first render.
     const wasLocked = useRef(scopeLocked);
@@ -225,19 +233,21 @@ const X509Certificates: React.FC = () => {
         if (caIdFilter) params.set('caId', caIdFilter);
         else { const scoped = caQuery(); if (scoped.startsWith('?spaceId=')) params.set('spaceId', decodeURIComponent(scoped.slice('?spaceId='.length))); }
         if (keyAlgorithmFilter) params.set('keyAlgorithm', keyAlgorithmFilter);
-        if (notAfterFrom) params.set('notAfterFrom', notAfterFrom);
-        if (notAfterTo) params.set('notAfterTo', notAfterTo);
-        if (issuedFrom) params.set('issuedFrom', issuedFrom);
-        if (issuedTo) params.set('issuedTo', issuedTo);
+        // The date filters hold local days; each is sent as the whole local day, start to end.
+        if (notAfterFrom) params.set('notAfterFrom', dayBoundParam(notAfterFrom, 'from'));
+        if (notAfterTo) params.set('notAfterTo', dayBoundParam(notAfterTo, 'to'));
+        if (issuedFrom) params.set('issuedFrom', dayBoundParam(issuedFrom, 'from'));
+        if (issuedTo) params.set('issuedTo', dayBoundParam(issuedTo, 'to'));
         return params;
     }, [q.sort, q.search, statusFilter, replacedFilter, restoredFilter, q.serial, q.san, q.issuer, caIdFilter, caQuery, keyAlgorithmFilter, notAfterFrom, notAfterTo, issuedFrom, issuedTo]);
 
-    /** The current filter as a saved view sees it: filters and sort, never the page. */
-    const currentView = viewQuery(q, QUERY_DEFAULTS);
+    /** The current filter as a saved view sees it: filters, status and sort, never the page. */
+    const currentView = viewQuery(certListViewValues(q, pinnedCaId), QUERY_DEFAULTS);
     const applyView = (view: string) => {
         const params = new URLSearchParams(view);
         const next: Partial<TableQueryValues> = {};
         for (const key of Object.keys(QUERY_DEFAULTS)) if (key !== 'page') next[key] = params.get(key) ?? QUERY_DEFAULTS[key];
+        next.status = savedViewStatus(params.get('status'));
         setQ(next);
     };
 
@@ -354,6 +364,7 @@ const X509Certificates: React.FC = () => {
                 { label: 'Issuer', value: (c) => c.issuer },
                 { label: 'SHA-256 Fingerprint', value: (c) => { const fp = sha256Fingerprint(c.thumbprints); return fp ? colonised(fp) : null; }, mono: true, copyable: true },
                 { label: 'Key Algorithm', value: (c) => algorithmDisplay(c.keyAlgorithm) },
+                { label: 'Certificate Profile', value: (c) => c.certProfileName },
                 { label: 'Restored', value: (c) => (isRestoredFromJournal(c) ? `From the signer’s journal on ${formatDate(c.journalRestoredAt)}; no escrowed private key` : null) },
             ] },
             { title: 'Validity', fields: [
@@ -363,7 +374,7 @@ const X509Certificates: React.FC = () => {
                 { label: 'Replaced by', value: (c) => (c.replaced ? (c.replacedBySerial || 'A replacement you cannot view') : null), mono: true },
             ] },
             { title: 'Names', fields: [
-                { label: 'SANs', value: (c) => { const sans = parseSans(c.subjectAlternativeNames); return sans && sans.length > 0 ? sans.join(', ') : null; } },
+                { label: 'SANs', value: (c) => { const lines = sanLines(parseSans(c.subjectAlternativeNames)); return lines.length > 0 ? <span className="flex flex-col">{lines.map((n, i) => <span key={i} className="break-all">{n}</span>)}</span> : null; } },
             ] },
         ],
         audit: { tab: 'General', target: (c) => (c.serialNumber ? { type: 'Certificate', id: c.serialNumber } : null) },
@@ -401,7 +412,7 @@ const X509Certificates: React.FC = () => {
     const advancedActive = !!(serialFilter || sanFilter || issuerFilter || caIdFilter || keyAlgorithmFilter || notAfterFrom || notAfterTo || issuedFrom || issuedTo);
     const clearAdvanced = () => {
         setSerialFilter(''); setSanFilter(''); setIssuerFilter('');
-        setQ({ serial: '', san: '', issuer: '', caId: scopeLocked && scopeCaId ? scopeCaId : '', keyAlgorithm: '', notAfterFrom: '', notAfterTo: '', issuedFrom: '', issuedTo: '' });
+        setFilter({ serial: '', san: '', issuer: '', caId: scopeLocked && scopeCaId ? scopeCaId : '', keyAlgorithm: '', notAfterFrom: '', notAfterTo: '', issuedFrom: '', issuedTo: '' });
     };
 
     return (
@@ -423,14 +434,14 @@ const X509Certificates: React.FC = () => {
                     </select>
                 </FilterField>
                 <FilterField label="Expiring">
-                    <select value={expiringChoice} onChange={(e) => setQ(e.target.value ? expiringWithin(Number(e.target.value)) : { notAfterFrom: '', notAfterTo: '' })}
+                    <select value={expiringChoice} onChange={(e) => setFilter(e.target.value ? expiringWithin(Number(e.target.value)) : { notAfterFrom: '', notAfterTo: '' })}
                         title="Active certificates that expire within the chosen number of days" className={filterControlClass}>
                         <option value="">Any time</option>
                         {EXPIRING_DAYS.map((n) => <option key={n} value={n}>Within {n} days</option>)}
                     </select>
                 </FilterField>
                 <FilterField label="Replacement">
-                    <select value={replacedFilter} onChange={(e) => setQ({ replaced: e.target.value })}
+                    <select value={replacedFilter} onChange={(e) => setFilter({ replaced: e.target.value })}
                         title="Replaced: reissued or renewed, or a newer valid certificate from the same CA has the same subject and names" className={filterControlClass}>
                         <option value="">Any</option>
                         <option value="yes">Replaced</option>
@@ -438,7 +449,7 @@ const X509Certificates: React.FC = () => {
                     </select>
                 </FilterField>
                 <FilterField label="Origin">
-                    <select value={restoredFilter} onChange={(e) => setQ({ restored: e.target.value })}
+                    <select value={restoredFilter} onChange={(e) => setFilter({ restored: e.target.value })}
                         title="Restored: written back from the signer’s journal after the database lost it" className={filterControlClass}>
                         <option value="">Any</option>
                         <option value="yes">Restored from journal</option>
@@ -460,7 +471,7 @@ const X509Certificates: React.FC = () => {
                     {!scopeLocked && (
                         <div>
                             <label className={advLabel}>Issuing CA</label>
-                            <select value={caIdFilter} onChange={(e) => setQ({ caId: e.target.value })} className={advInput}>
+                            <select value={caIdFilter} onChange={(e) => setFilter({ caId: e.target.value })} className={advInput}>
                                 <option value="">All CAs</option>
                                 {authorities.map((ca) => <option key={ca.id} value={ca.id}>{ca.label || ca.name || ca.commonName || ca.subjectDN || ca.id}</option>)}
                             </select>
@@ -468,7 +479,7 @@ const X509Certificates: React.FC = () => {
                     )}
                     <div>
                         <label className={advLabel}>Key Algorithm</label>
-                        <select value={keyAlgorithmFilter} onChange={(e) => setQ({ keyAlgorithm: e.target.value })} className={advInput}>
+                        <select value={keyAlgorithmFilter} onChange={(e) => setFilter({ keyAlgorithm: e.target.value })} className={advInput}>
                             <option value="">All Algorithms</option>
                             {KEY_ALGORITHM_FILTERS.map((a) => <option key={a} value={a}>{a}</option>)}
                         </select>
@@ -477,17 +488,17 @@ const X509Certificates: React.FC = () => {
                     {issuerFilter && (
                         <div><label className={advLabel}>Issuer DN</label><input type="text" value={issuerFilter} onChange={(e) => setIssuerFilter(e.target.value)} className={advInput} /></div>
                     )}
-                    <div><label className={advLabel}>Expires After</label><input type="date" value={notAfterFrom} max={notAfterTo || undefined} onChange={(e) => setQ({ notAfterFrom: e.target.value })} className={advInput} /></div>
+                    <div><label className={advLabel}>Expires On or After</label><input type="date" value={notAfterFrom} max={notAfterTo || undefined} onChange={(e) => setFilter({ notAfterFrom: e.target.value })} className={advInput} /></div>
                     <div>
-                        <label className={advLabel}>Expires Before</label>
-                        <input type="date" value={notAfterTo} min={notAfterFrom || undefined} onChange={(e) => setQ({ notAfterTo: e.target.value })} className={advInput} />
-                        {expiresRangeInverted && <FieldHint tone="warn">"Expires After" is later than "Expires Before", so no certificate can match and the list is empty. Swap the two dates.</FieldHint>}
+                        <label className={advLabel}>Expires On or Before</label>
+                        <input type="date" value={notAfterTo} min={notAfterFrom || undefined} onChange={(e) => setFilter({ notAfterTo: e.target.value })} className={advInput} />
+                        {expiresRangeInverted && <FieldHint tone="warn">"Expires On or After" is later than "Expires On or Before", so no certificate can match and the list is empty. Swap the two dates.</FieldHint>}
                     </div>
-                    <div><label className={advLabel}>Issued After</label><input type="date" value={issuedFrom} max={issuedTo || undefined} onChange={(e) => setQ({ issuedFrom: e.target.value })} className={advInput} /></div>
+                    <div><label className={advLabel}>Issued On or After</label><input type="date" value={issuedFrom} max={issuedTo || undefined} onChange={(e) => setFilter({ issuedFrom: e.target.value })} className={advInput} /></div>
                     <div>
-                        <label className={advLabel}>Issued Before</label>
-                        <input type="date" value={issuedTo} min={issuedFrom || undefined} onChange={(e) => setQ({ issuedTo: e.target.value })} className={advInput} />
-                        {issuedRangeInverted && <FieldHint tone="warn">"Issued After" is later than "Issued Before", so no certificate can match and the list is empty. Swap the two dates.</FieldHint>}
+                        <label className={advLabel}>Issued On or Before</label>
+                        <input type="date" value={issuedTo} min={issuedFrom || undefined} onChange={(e) => setFilter({ issuedTo: e.target.value })} className={advInput} />
+                        {issuedRangeInverted && <FieldHint tone="warn">"Issued On or After" is later than "Issued On or Before", so no certificate can match and the list is empty. Swap the two dates.</FieldHint>}
                     </div>
                     {advancedActive && (
                         <div className="flex items-end">
@@ -503,7 +514,7 @@ const X509Certificates: React.FC = () => {
             <div data-tour="certificates-table">
             <DataTable<any>
                 tableId="certificates"
-                title="All Certificates"
+                title="Certificates"
                 rows={certificates}
                 loading={loading}
                 error={error}
@@ -564,7 +575,8 @@ const X509Certificates: React.FC = () => {
 };
 
 /**
- * The All Certificates page: the X.509 certificates, and on its SSH tab the SSH certificates.
+ * The Leaf Certificates page: the X.509 end-entity certificates, and on its SSH tab the SSH
+ * certificates. CA certificates are not listed; they are on Authorities.
  * Each tab is shown only to who can use it: the X.509 tab to who may view certificates in the
  * scope, the SSH tab to who may view them on an SSH CA.
  */
@@ -574,9 +586,12 @@ const Certificates: React.FC = () => {
     const { tabs, active, setActive } = useKindTabs({ x509: allows(CERT_VIEW), ssh: canUseSshTab(capabilities, 'certificates') });
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <TourHeading title="All Certificates" tourId={active === 'X.509' ? 'admin-certificates' : null} />
+            <TourHeading title="Leaf Certificates" tourId={active === 'X.509' ? 'admin-certificates' : null} />
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
-            {active === 'X.509' && <X509Certificates />}
+            {active === 'X.509' && (<>
+                <p className="text-xs text-ink-muted -mt-2">CA certificates are not listed here. They are on <Link to="/authorities/manage" className="text-accent-ink hover:underline">Authorities</Link>.</p>
+                <X509Certificates />
+            </>)}
             {active === 'SSH' && <SshCertificatesTab scope={scope} />}
         </div>
     );

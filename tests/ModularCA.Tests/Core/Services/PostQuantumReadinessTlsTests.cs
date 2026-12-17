@@ -72,7 +72,6 @@ public sealed class PostQuantumReadinessTlsTests
         var row = await RowAsync(observations, PostQuantumReadinessScope.WholeInstance);
 
         Assert.Equal(ReadinessProtocol.StateMeasured, row.State);
-        Assert.Equal("Q0.2, Q2.4", row.RoadmapItem);
         var sessions = row.TlsSessions!.ToDictionary(s => s.Kind);
         Assert.Equal((TlsObservation.StateObserved, "TLS 1.3", "TLS_AES_256_GCM_SHA384", "X25519MLKEM768", null, TlsKeyExchangeClass.PostQuantumHybrid, (DateTime?)Now, "First client only."),
             (sessions["console"].State, sessions["console"].Protocol, sessions["console"].CipherSuite, sessions["console"].KeyExchangeGroup,

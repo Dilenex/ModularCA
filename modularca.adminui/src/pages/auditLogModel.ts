@@ -39,14 +39,66 @@ export function shortTargetId(id: string | null | undefined): string {
     return s;
 }
 
-/** The target in full: "Type #id", "Type", or "". */
-export function targetText(row: { targetEntityType?: string | null; targetEntityId?: string | null }): string {
-    const type = row.targetEntityType || '';
-    return row.targetEntityId ? `${type}${type ? ' ' : ''}#${row.targetEntityId}` : type;
+/** The fields of a general audit row the target column reads. */
+export interface TargetRow {
+    targetEntityType?: string | null;
+    targetEntityId?: string | null;
+    detailsJson?: string | null;
 }
 
-/** The target as the table shows it, with long opaque ids shortened. */
-export function targetDisplay(row: { targetEntityType?: string | null; targetEntityId?: string | null }): string {
+const objectOf = (json: string | null | undefined): Record<string, unknown> | null => {
+    if (!json) return null;
+    try {
+        const parsed = JSON.parse(json);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+};
+
+const field = (obj: Record<string, unknown>, name: string): unknown =>
+    obj[name] ?? obj[name.charAt(0).toUpperCase() + name.slice(1)];
+
+/**
+ * The settings a settings-store record names, from its details: each change's `key` (a saved
+ * change), else `keys` (a change that was not saved). The store records names only, never a
+ * secret's value. Null when the row is not a settings record or names none.
+ */
+export function settingNamesOf(row: TargetRow): string[] | null {
+    if (row.targetEntityType !== 'Settings') return null;
+    const details = objectOf(row.detailsJson);
+    if (!details) return null;
+    const changes = field(details, 'changes');
+    const keys = Array.isArray(changes)
+        ? changes.map((c) => (c && typeof c === 'object' ? field(c as Record<string, unknown>, 'key') : null))
+        : field(details, 'keys');
+    if (!Array.isArray(keys)) return null;
+    const names = keys.filter((k): k is string => typeof k === 'string' && k.length > 0);
+    return names.length > 0 ? names : null;
+}
+
+/** How many setting names the table shows before "and N more". */
+export const SHOWN_SETTING_NAMES = 3;
+
+/** The target in full: "Type #id", "Type", or "", with the names of the settings a settings record changed. */
+export function targetText(row: TargetRow): string {
+    const type = row.targetEntityType || '';
+    const base = row.targetEntityId ? `${type}${type ? ' ' : ''}#${row.targetEntityId}` : type;
+    const names = settingNamesOf(row);
+    return names ? `${base}: ${names.join(', ')}` : base;
+}
+
+/**
+ * The target as the table shows it, with long opaque ids shortened. A settings record says which
+ * settings changed ("Settings: email.smtpHost, email.fromAddress") in place of its revision number.
+ */
+export function targetDisplay(row: TargetRow): string {
+    const names = settingNamesOf(row);
+    if (names) {
+        const shown = names.slice(0, SHOWN_SETTING_NAMES).join(', ');
+        const more = names.length - SHOWN_SETTING_NAMES;
+        return `Settings: ${shown}${more > 0 ? ` and ${more} more` : ''}`;
+    }
     const type = row.targetEntityType || '';
     return row.targetEntityId ? `${type}${type ? ' ' : ''}#${shortTargetId(row.targetEntityId)}` : type;
 }
@@ -107,6 +159,43 @@ export function parseLocal(value: string, edge: 'from' | 'to'): Date | null {
     }
     return null;
 }
+
+/** The filters behind More filters, as the page holds them. */
+export interface MoreFilterState {
+    /** The CA filter, counted only while the scope does not pin it. */
+    caId: string;
+    scopeLocked: boolean;
+    from: string;
+    to: string;
+    /** Whether From was set by a quick range button, which is shown outside. */
+    quickRange: boolean;
+    general: boolean;
+    outcome: string;
+    target: string;
+    serial: string;
+}
+
+/**
+ * How many filters are set under More filters, for its button: the CA (unless the scope pins
+ * it), From unless a quick range set it, To, and on the General tab the outcome, the target and
+ * the revoked serial. Range, Action and User are outside and not counted.
+ */
+export function moreFiltersCount(s: MoreFilterState): number {
+    let n = 0;
+    if (!s.scopeLocked && s.caId) n++;
+    if (s.from && !s.quickRange) n++;
+    if (s.to) n++;
+    if (s.general) {
+        if (s.outcome) n++;
+        if (s.target.trim()) n++;
+        if (s.serial.trim()) n++;
+    }
+    return n;
+}
+
+/** The More filters button's text: "More filters", with the count of those set there. */
+export const moreFiltersLabel = (open: boolean, count: number): string =>
+    `${open ? 'Fewer filters' : 'More filters'}${count > 0 ? ` (${count})` : ''}`;
 
 /** The query value for a From or To field: an ISO instant, or undefined when empty or unreadable. */
 export function rangeParam(value: string, edge: 'from' | 'to'): string | undefined {
@@ -189,6 +278,7 @@ export interface ChainReport {
     sealed?: boolean;
     tailState?: string | null;
     tailIssue?: string | null;
+    /** Every break found; `breaks` lists only the first ones (the server lists up to 100). */
     breakCount: number;
     breaks?: { recordId: string; timestamp: string; issue: string }[];
     lastRecord?: string | null;
@@ -224,10 +314,22 @@ export function chainLine(c: ChainReport): string {
 }
 
 /**
+ * The line under a chain's listed breaks when it has more than the `shown` the details list, or
+ * null. `breakCount` counts every break; the server lists only the first ones in `breaks`.
+ */
+export function moreBreaksLine(c: ChainReport, shown: number): string | null {
+    const listed = c.breaks?.length ?? 0;
+    const more = c.breakCount - Math.min(shown, listed);
+    if (more <= 0) return null;
+    const tail = listed < c.breakCount ? `; the API lists the first ${count(listed)}` : '';
+    return `${plural(more, 'more break', 'more breaks')} in ${chainName(c)}${tail}.`;
+}
+
+/**
  * The integrity line for a verification of every chain. A break in any chain is critical. The
- * instance chain checked only in part (the walk stopped at its limit) is a warning, because the
- * newest records were not examined. A full check with no break is information, with the time of
- * the last record it covered.
+ * instance chain checked only in part (an API caller's limit stopped the walk; the console sends
+ * none) is a warning, because the newest records were not examined. A full check with no break is
+ * information, with the time of the last record it covered.
  */
 export function integritySummary(chains: readonly ChainReport[], checkedAt: string): IntegritySummary {
     const at = formatTimestamp(checkedAt);

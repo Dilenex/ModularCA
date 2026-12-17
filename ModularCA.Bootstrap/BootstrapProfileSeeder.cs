@@ -725,8 +725,10 @@ public static class BootstrapProfileSeeder
     }
 
     /// <summary>
-    /// Seeds the five default IP whitelist rules (System, Setup, Api, Admin, Auth)
-    /// on first bootstrap. System / Setup / Api / Admin use
+    /// Seeds the built-in IP access rules on first bootstrap: the System catch-all, named
+    /// <c>Default</c>; Setup, Api, Admin, Auth and Public; and the OCSP, CRL and CA certificate
+    /// rules for every CA. Each description is one plain sentence; the console lists the paths a
+    /// rule covers in its details. System / Setup / Api / Admin use
     /// <see cref="WhitelistDefaults.InternalOnlyCidrs"/> (RFC1918 + loopback + IPv6
     /// unique/link-local), matching the pre-bootstrap hardcoded fallback byte-for-byte.
     /// Auth defaults to <see cref="WhitelistDefaults.AllAddressesCidrs"/> so remote
@@ -752,8 +754,8 @@ public static class BootstrapProfileSeeder
         {
             new WhitelistEntity
             {
-                Name = "System Default",
-                Description = "Catch-all for any path without a more-specific scope. Covers SPA assets, favicons, root path, and anything uncategorized. Restricts to internal networks by default.",
+                Name = "Default",
+                Description = "Decides every request that no more specific rule covers.",
                 Scope = WhitelistScope.System,
                 CertificateAuthorityId = null,
                 Protocol = null,
@@ -766,7 +768,7 @@ public static class BootstrapProfileSeeder
             new WhitelistEntity
             {
                 Name = "Setup Wizard",
-                Description = "Locks the initial setup wizard to internal networks. Matches the pre-bootstrap hardcoded fallback.",
+                Description = "Who can reach the setup wizard.",
                 Scope = WhitelistScope.Setup,
                 CertificateAuthorityId = null,
                 Protocol = null,
@@ -779,7 +781,7 @@ public static class BootstrapProfileSeeder
             new WhitelistEntity
             {
                 Name = "Direct API Protocol Routes",
-                Description = "Blocks /api/v1/{acme,scep,est,cmp,public/ocsp,public/tsa,public/crl,public/ca} from external clients, forcing canonical short-URL use.",
+                Description = "Who can use the long protocol addresses; clients normally use the short ones.",
                 Scope = WhitelistScope.Api,
                 CertificateAuthorityId = null,
                 Protocol = null,
@@ -792,7 +794,7 @@ public static class BootstrapProfileSeeder
             new WhitelistEntity
             {
                 Name = "Admin Surface",
-                Description = "Locks the admin SPA (/admin/*) and admin API (/api/v1/admin/*) to internal networks so a public deployment cannot serve the admin console or receive admin API calls from the internet. Pairs with JWT + MFA as layered defense.",
+                Description = "Who can reach the admin console and its API.",
                 Scope = WhitelistScope.Admin,
                 CertificateAuthorityId = null,
                 Protocol = null,
@@ -805,7 +807,7 @@ public static class BootstrapProfileSeeder
             new WhitelistEntity
             {
                 Name = "Auth Endpoints",
-                Description = "Controls access to /auth/* and /api/v1/auth/* (login, refresh, MFA). Open to all by default so remote admin login works out of the box — access to admin endpoints themselves is still gated by the Admin scope rule.",
+                Description = "Who can sign in; the admin console keeps its own rule.",
                 Scope = WhitelistScope.Auth,
                 CertificateAuthorityId = null,
                 Protocol = null,
@@ -826,7 +828,7 @@ public static class BootstrapProfileSeeder
             new WhitelistEntity
             {
                 Name = "Public Portal",
-                Description = "The relying-party portal (/public), the public info endpoint its footer reads, and the bare root (/), which only redirects to the portal. Open by default because the people it serves are outside the network by definition — someone fetching the CA certificate has no trust in this CA yet. Protocol endpoints under /api/v1/public/ are NOT covered here; they keep their own per-protocol rules. Tighten this to internal CIDRs on an air-gapped or internal-only deployment.",
+                Description = "Who can reach the public portal, where relying parties fetch CA certificates.",
                 Scope = WhitelistScope.Public,
                 CertificateAuthorityId = null,
                 Protocol = null,
@@ -839,7 +841,7 @@ public static class BootstrapProfileSeeder
             new WhitelistEntity
             {
                 Name = "OCSP (global)",
-                Description = "OCSP responder must be publicly reachable so relying parties (browsers, OS trust stores) can validate certificates. Applies to every CA's OCSP endpoint via both the /ocsp short URL and /api/v1/public/ocsp.",
+                Description = "Who can check certificate status with every CA's OCSP responder.",
                 Scope = WhitelistScope.Protocol,
                 CertificateAuthorityId = null,
                 Protocol = "OCSP",
@@ -852,7 +854,7 @@ public static class BootstrapProfileSeeder
             new WhitelistEntity
             {
                 Name = "CRL (global)",
-                Description = "CRL distribution points referenced in issued certs (CDP extension) must be publicly reachable. Applies to every CA's CRL download endpoint via both /crl/{label} and /api/v1/public/crl.",
+                Description = "Who can download every CA's CRL.",
                 Scope = WhitelistScope.Protocol,
                 CertificateAuthorityId = null,
                 Protocol = "CRL",
@@ -865,7 +867,7 @@ public static class BootstrapProfileSeeder
             new WhitelistEntity
             {
                 Name = "CA cert download (global)",
-                Description = "AIA-pointed CA certificate download endpoints must be publicly reachable so clients can build chains. Applies to every CA's /ca/{label} endpoint (and /api/v1/public/ca/{label}).",
+                Description = "Who can download every CA's certificate, which clients need to build chains.",
                 Scope = WhitelistScope.Protocol,
                 CertificateAuthorityId = null,
                 Protocol = "CA",
@@ -879,7 +881,7 @@ public static class BootstrapProfileSeeder
 
         db.Whitelists.AddRange(rows);
         db.SaveChanges();
-        Console.WriteLine("✓ Whitelists seeded (System, Setup, Api, Admin, Auth + OCSP/CRL/CA global — 8 default rules).");
+        Console.WriteLine("✓ IP access rules seeded (Default, Setup, Api, Admin, Auth, Public + OCSP/CRL/CA global — 9 built-in rules).");
     }
 
     /// <summary>
@@ -949,28 +951,22 @@ public static class BootstrapProfileSeeder
     }
 
     /// <summary>
-    /// Seeds default notification preference records for certificate lifecycle
-    /// and security events.
+    /// Seeds a notification preference row for each event the notification page lists
+    /// (<see cref="ModularCA.Core.Services.NotificationEvents.All"/>), with its default e-mail
+    /// switch. Idempotent: an event that already has a row keeps it as it is.
     /// </summary>
     public static void SeedNotificationPreferences(ModularCADbContext db)
     {
-        if (db.NotificationPreferences.Any()) return;
-
-        var prefs = new[]
-        {
-            new NotificationPreferenceEntity { EventType = "CertExpiring", Enabled = true, Description = "Certificate approaching expiry" },
-            new NotificationPreferenceEntity { EventType = "CertRevoked", Enabled = true, Description = "Certificate revoked" },
-            new NotificationPreferenceEntity { EventType = "CertIssued", Enabled = false, Description = "New certificate issued" },
-            new NotificationPreferenceEntity { EventType = "AccountLocked", Enabled = true, Description = "User account locked out" },
-            new NotificationPreferenceEntity { EventType = "PasswordReset", Enabled = true, Description = "User password reset by admin" },
-            new NotificationPreferenceEntity { EventType = "PasswordExpiring", Enabled = true, Description = "User password approaching expiry" },
-            new NotificationPreferenceEntity { EventType = "CrlGenerationFailed", Enabled = true, Description = "CRL generation failure" },
-            new NotificationPreferenceEntity { EventType = "TlsCertRenewed", Enabled = true, Description = "API TLS certificate auto-renewed" },
-        };
+        var existing = db.NotificationPreferences.Select(p => p.EventType).ToHashSet(StringComparer.Ordinal);
+        var prefs = ModularCA.Core.Services.NotificationEvents.All
+            .Where(e => !existing.Contains(e.EventType))
+            .Select(e => new NotificationPreferenceEntity { EventType = e.EventType, Enabled = e.DefaultEnabled, Description = e.Description })
+            .ToList();
+        if (prefs.Count == 0) return;
 
         db.NotificationPreferences.AddRange(prefs);
         db.SaveChanges();
-        Console.WriteLine($"✓ {prefs.Length} notification preferences seeded.");
+        Console.WriteLine($"✓ {prefs.Count} notification preferences seeded.");
     }
 
     /// <summary>

@@ -20,7 +20,7 @@ import { AUTO_REFRESH_SECONDS, autoRefreshDue, autoRefreshLabel } from '../table
 import { Chevron } from './Chevron';
 import { Drawer } from './Drawer';
 import { sortRows } from '../tableSort';
-import { findRows } from '../tableFind';
+import { findRows, rowCountLabel } from '../tableFind';
 import { tableColumnTracks } from '../tableTracks';
 import type { SortSpec } from '../tableQuery';
 import { CARD_PANEL_ATTRIBUTE, cardLayout, cardTapOpens, sortFromOptionValue, sortOptionValue, type CardRole } from '../tableCard';
@@ -55,6 +55,8 @@ export interface DataTableColumn<Row> {
     resizable?: boolean;
     /** Allow hiding via the columns menu (default true). */
     hideable?: boolean;
+    /** Start hidden until the reader shows it from the columns menu. A layout already stored keeps its own choice. */
+    defaultHidden?: boolean;
     /** Truncate overflowing cell content (default true). Set false for badge/action cells. */
     truncate?: boolean;
     /** Cell + header alignment. */
@@ -196,7 +198,6 @@ export function DataTable<Row>({
 
     const [typed, setTyped] = useState('');
     const rows = useMemo(() => (findable ? findRows(loadedRows, columns, typed) : loadedRows), [findable, loadedRows, columns, typed]);
-    const narrowed = rows.length !== loadedRows.length;
 
     /* sorting — the parent's when it re-queries (server mode); otherwise the table's own */
     const [internalSort, setInternalSort] = useState<SortSpec | null>(sortProp ?? null);
@@ -214,7 +215,8 @@ export function DataTable<Row>({
     // A leading "open" column appears when a row can be expanded, peeked (drawer), or navigated.
     const hasRowOpen = expandable || !!renderDrawer || !!detailPath || !!onRowOpen;
     const [drawerRow, setDrawerRow] = useState<Row | null>(null);
-    const [storedPrefs, setPrefs] = useTablePrefs<Prefs>(`table:${tableId}`, { widths: {}, hidden: [] });
+    const defaultHiddenKeys = useMemo(() => columns.filter((c) => c.defaultHidden).map((c) => c.key), [columns]);
+    const [storedPrefs, setPrefs] = useTablePrefs<Prefs>(`table:${tableId}`, { widths: {}, hidden: defaultHiddenKeys });
     const prefs = useMemo(() => renameColumnKeys(storedPrefs, renamedColumns), [storedPrefs, renamedColumns]);
     const prefsRef = useRef(prefs); prefsRef.current = prefs;
 
@@ -374,7 +376,7 @@ export function DataTable<Row>({
         const hidden = prefs.hidden.includes(key) ? prefs.hidden.filter((k) => k !== key) : [...prefs.hidden, key];
         setPrefs({ ...prefs, hidden });
     };
-    const resetLayout = () => setPrefs({ widths: {}, hidden: [] });
+    const resetLayout = () => setPrefs({ widths: {}, hidden: defaultHiddenKeys });
 
     /* CSV export */
     const exportCsv = useCallback(() => {
@@ -413,7 +415,7 @@ export function DataTable<Row>({
         <div className="bg-raised border border-line rounded-lg overflow-hidden">
             {/* header, first line: what the table is, and the tools for looking at it */}
             <div className="px-3 py-2 border-b border-line flex items-center justify-between gap-2 flex-wrap">
-                <h3 className="text-sm font-semibold text-ink min-h-[28px] flex items-center gap-1">{title}<span className="text-ink-muted font-normal">({narrowed ? `${rows.length} of ${loadedRows.length}` : (totalCount ?? rows.length)})</span></h3>
+                <h3 className="text-sm font-semibold text-ink min-h-[28px] flex items-center gap-1">{title}<span className={`text-ink-muted font-normal ${title ? '' : 'text-xs'}`}>{rowCountLabel(!!title, rows.length, loadedRows.length, totalCount)}</span></h3>
                 <div data-tour="table-tools" className="flex items-center gap-2 max-md:flex-wrap max-md:gap-y-3">
                     {onRefresh && (
                         <>

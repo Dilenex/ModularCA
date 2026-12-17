@@ -527,6 +527,7 @@ public sealed class SignerDirectoryTests : IDisposable
             CreateNoWindow = true,
             WorkingDirectory = _root,
         };
+        start.Environment.Remove(TestUtils.RsaModulusCheck.Variable);
         start.ArgumentList.Add(ApiAssembly.Instance.Location);
         foreach (var arg in args)
             start.ArgumentList.Add(arg);

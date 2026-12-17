@@ -11,8 +11,8 @@ namespace ModularCA.Tests.TestUtils;
 /// xUnit's own framework with one change to the order test collections run in. The parallel
 /// collections run in three phases, each starting when the one before has finished: everything
 /// that is in no later phase; then the PostgreSQL lanes (<see cref="PostgresLane"/>), beside
-/// each other; then the two restore drills (<see cref="RestoreDrillCollection"/>), beside each
-/// other. Collections with parallelization off still run last, one at a time, as xUnit runs
+/// each other; then the restore drills and whole installs (<see cref="RestoreDrillCollection"/>), three
+/// beside each other. Collections with parallelization off still run last, one at a time, as xUnit runs
 /// them.
 /// </summary>
 /// <remarks>

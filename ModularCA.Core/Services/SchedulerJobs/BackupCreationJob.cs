@@ -29,9 +29,9 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// the next morning that no archive had been written. This job closes that gap.
 /// </para>
 /// <para>
-/// The job runs before <see cref="BackupVerificationJob"/> in the scheduler poll cycle,
-/// so a brand-new archive created at 02:00 UTC is available to the verifier when it
-/// fires in the same cycle. Each job gates independently on its own <c>*OnSchedule</c>
+/// <see cref="BackupVerificationJob"/> follows this job: on the shared schedule it waits while
+/// this job still owes a run, so a brand-new archive created at 02:00 UTC is the one it checks,
+/// whatever order the scheduler ticks the two in. Each job gates independently on its own <c>*OnSchedule</c>
 /// flag, so the two can be enabled or disabled separately.
 /// </para>
 /// <para>
@@ -73,8 +73,11 @@ public class BackupCreationJob : SingletonCronJob
         _logger = logger;
     }
 
+    /// <summary>The job's name, which <see cref="BackupVerificationJob"/> reads the state of.</summary>
+    public const string JobName = "BackupCreation";
+
     /// <inheritdoc />
-    public override string Name => "BackupCreation";
+    public override string Name => JobName;
 
     /// <summary>
     /// Cron expression for the scheduled backup creation. Returns <see cref="string.Empty"/>

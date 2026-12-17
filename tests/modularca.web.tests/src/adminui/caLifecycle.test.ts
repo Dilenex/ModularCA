@@ -50,24 +50,24 @@ describe('the lifetime section of a CA page', () => {
 
     it('shows each fact with its unit and where it comes from', () => {
         const rows = cryptoperiodRows({
-            keyInUseSince: '2020-01-01T00:00:00Z', keyInUseSinceSource: 'earliest certificate', keyInUseDays: 2500, certificateCount: 2,
-            certificateNotAfter: '2030-06-30T00:00:00Z', daysRemaining: 400, latestIssuedNotAfter: '2029-01-01T00:00:00Z',
-            longestProfileValidityDays: 397, longestProfileName: 'TLS Server', parentName: 'Root', parentCertificateNotAfter: '2040-01-01T00:00:00Z',
+            keyInUseSince: '2020-01-01T12:00:00Z', keyInUseSinceSource: 'earliest certificate', keyInUseDays: 2500, certificateCount: 2,
+            certificateNotAfter: '2030-06-30T12:00:00Z', daysRemaining: 400, latestIssuedNotAfter: '2029-01-01T12:00:00Z',
+            longestProfileValidityDays: 397, longestProfileName: 'TLS Server', parentName: 'Root', parentCertificateNotAfter: '2040-01-01T12:00:00Z',
         });
         expect(rows.map((r) => [r.label, r.value])).toEqual([
-            ['Key in use since', '2020-01-01 (6.8 years)'],
+            ['Key in use since', 'Jan 1, 2020 (6.8 years)'],
             ['Certificates over this key', '2 (renewed 1 time)'],
-            ['Current certificate expires', '2030-06-30 (in 400 days)'],
-            ['Latest expiry it has issued', '2029-01-01'],
+            ['Current certificate expires', 'Jun 30, 2030 (in 400 days)'],
+            ['Latest expiry it has issued', 'Jan 1, 2029'],
             ['Longest validity its profiles allow', '397 days (TLS Server)'],
-            ["Parent's certificate expires", '2040-01-01 (Root)'],
+            ["Parent's certificate expires", 'Jan 1, 2040 (Root)'],
         ]);
         expect(rows[0].hint).toBe('earliest certificate');
     });
 
     it('says so when the certificate has expired, was never renewed, or has issued nothing still valid', () => {
-        const rows = cryptoperiodRows({ certificateCount: 1, certificateNotAfter: '2020-01-01T00:00:00Z', daysRemaining: -3 });
-        expect(rows.map((r) => r.value)).toEqual(['1 (never renewed)', '2020-01-01 (expired 3 days ago)', 'No unexpired certificate']);
+        const rows = cryptoperiodRows({ certificateCount: 1, certificateNotAfter: '2020-01-01T12:00:00Z', daysRemaining: -3 });
+        expect(rows.map((r) => r.value)).toEqual(['1 (never renewed)', 'Jan 1, 2020 (expired 3 days ago)', 'No unexpired certificate']);
     });
 
     it('words days as days under two years and as years after', () => {

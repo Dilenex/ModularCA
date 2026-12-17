@@ -46,6 +46,8 @@ export interface SchedulerJob {
     lastError: string | null;
     consecutiveFailureCount: number;
     nextRunUtc: string | null;
+    /** The occurrence an enabled job has missed, judged by the server from its last start; null when it is not overdue. */
+    overdueSinceUtc?: string | null;
 }
 
 export interface CrlScheduleEntry {

@@ -197,7 +197,7 @@ public sealed class Verification
 
         foreach (var tenant in tenants)
         {
-            var result = await service.VerifyAsync(audit, tenant, int.MaxValue, ct);
+            var result = await service.VerifyAsync(audit, tenant, maxBreaks: int.MaxValue, ct: ct);
             verified += result.RecordsVerified;
 
             foreach (var chainBreak in result.Breaks)

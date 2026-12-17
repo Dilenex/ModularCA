@@ -402,7 +402,7 @@ already carries the three SSH profile types.
 |---|---|---|
 | The SSH CA keys, the form for a new key, the plaintext notice | Authorities, SSH tab | `/admin/authorities/manage?tab=SSH` |
 | One key: review date, storage, login names, revocation list | under Authorities | `/admin/authorities/ssh/{id}` |
-| The SSH certificates, download and revoke, find by host log line | All Certificates, SSH tab | `/admin/certificates?tab=SSH` |
+| The SSH certificates, download and revoke, find by host log line | Leaf Certificates, SSH tab | `/admin/certificates?tab=SSH` |
 | One certificate | under Certificates | `/admin/certificates/ssh/{id}` |
 | Sign key | Request Certificate, SSH tab | `/admin/certificates/request?tab=SSH` |
 | The self-service request form | Request Certificate, SSH tab | `/user/request?tab=SSH` |
@@ -428,7 +428,7 @@ already carries the three SSH profile types.
   (`sshScopeSentence`). The scope is an input of each tab's component, so the tab can list a
   space's SSH CAs once an SSH CA can be assigned to spaces; none of that is built.
 - **Old addresses redirect** until 0.5, as the 0.4.0 renames do (`legacyPaths.ts`): `/admin/ssh`
-  to the SSH tab of All Certificates, `/admin/ssh/ca-keys/{id}` and `/admin/ssh/certs/{id}` to
+  to the SSH tab of Leaf Certificates, `/admin/ssh/ca-keys/{id}` and `/admin/ssh/certs/{id}` to
   the two pages above, and `/user/ssh` to the SSH tab of My Certificates, query string kept.
 - **Sign key asks first who the certificate is for**: a user of the console, a service identity
   or a host. Only the request and certificate profiles of that type, or of none, are then

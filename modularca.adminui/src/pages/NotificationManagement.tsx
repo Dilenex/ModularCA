@@ -17,19 +17,21 @@ import { SettingsMetaContext } from '../components/SettingsFields';
 import { type SettingsIndex, indexSettings } from './settingsMeta';
 import { warningDaysFromConfig } from './settingsLists';
 import {
-    type DeliveryState, type EventDelivery, type NotificationPreference, NOTIFICATION_EVENTS, UNLISTED_EVENTS, channelsText, deliveryBanner,
+    type DeliveryState, type EventDelivery, type NotificationPreference, DAILY_SCAN_EVENTS, NOTIFICATION_EVENTS, channelsText, deliveryBanner,
     eventDelivery, eventTitle, resolveRecipients,
 } from './notificationEvents';
 import { DeliveryTab, SecurityAlertsTab } from './NotificationDelivery';
 
 type Tab = 'events' | 'delivery' | 'alerts';
 
-/** The status badge of an event row: green while something carries it, amber when its email is on and nothing can. */
+/**
+ * The status badge of an event row: green while something carries it, gray otherwise. Why
+ * nothing is delivered is the banner's to say, in amber; the rows stay gray.
+ */
 const DeliveryBadge: React.FC<{ delivery: EventDelivery }> = ({ delivery }) => {
     switch (delivery.status) {
         case 'enabled': return <StatusBadge status="enabled" label="Enabled" />;
-        case 'no-delivery': return <StatusBadge status="held" label="No delivery" />;
-        case 'not-raised': return <StatusBadge status="disabled" label="Not raised" />;
+        case 'no-delivery': return <StatusBadge status="disabled" label="No delivery" />;
         default: return <StatusBadge status="disabled" label="Disabled" />;
     }
 };
@@ -37,9 +39,17 @@ const DeliveryBadge: React.FC<{ delivery: EventDelivery }> = ({ delivery }) => {
 /** What decides when an event fires, and where that is set; null for an event with nothing to set. */
 const EventParameter: React.FC<{ eventType: string; config: any | null; isAdmin: boolean }> = ({ eventType, config, isAdmin }) => {
     const link = (to: string, text: string) => isAdmin ? <Link to={to} className="underline hover:text-ink">{text}</Link> : <span>{text}</span>;
+    const scanOff = !!config?.certExpiryNotification && !config.certExpiryNotification.enabled;
+    // Renewals waiting for approval still send CertExpiring with the scan off; said below.
+    if (scanOff && eventType !== 'CertExpiring' && DAILY_SCAN_EVENTS.includes(eventType))
+        return <FieldHint tone="warn">The daily expiry scan is off, so this is not sent. It is turned on under {link('/settings?tab=Certificates', 'Settings, Certificates, Cert Expiry Notifications')}.</FieldHint>;
+    if (eventType === 'PasswordExpiring')
+        return <FieldHint>Sent only while the password policy sets a maximum age, under {link('/settings?tab=Security', 'Settings, Security, Password Policy')}.</FieldHint>;
+    if (eventType === 'SecurityAlert')
+        return <FieldHint>Which alerts are raised, from what severity and how often one repeats, is set on the Security alerts tab.</FieldHint>;
     if (eventType === 'CertExpiring') {
         const days = warningDaysFromConfig(config?.certExpiryNotification);
-        if (config?.certExpiryNotification && !config.certExpiryNotification.enabled)
+        if (scanOff)
             return <FieldHint tone="warn">The daily expiry scan is off, so only renewals that wait for approval send this. It is turned on under {link('/settings?tab=Certificates', 'Settings, Certificates, Cert Expiry Notifications')}.</FieldHint>;
         return (
             <FieldHint>
@@ -59,8 +69,14 @@ const EventParameter: React.FC<{ eventType: string; config: any | null; isAdmin:
 
 const RecipientsCell: React.FC<{ pref: NotificationPreference; state: DeliveryState | null }> = ({ pref, state }) => {
     const r = resolveRecipients(pref, state);
-    if (r.kind === 'account') return <span className="text-ink-muted">The account&apos;s own address</span>;
-    if (r.kind === 'none') return <span className="text-warn">No recipients</span>;
+    if (r.kind === 'account') {
+        return (
+            <span className="text-ink-muted truncate" title={r.copies.length ? `Copies to ${r.copies.join(', ')}` : undefined}>
+                The account&apos;s own address{r.copies.length ? `, copies to ${r.copies.join(', ')}` : ''}
+            </span>
+        );
+    }
+    if (r.kind === 'none') return <span className="text-ink-muted">No recipients</span>;
     return (
         <span className="inline-flex items-center gap-1.5 min-w-0">
             <span className="truncate">{r.addresses.join(', ')}</span>
@@ -184,14 +200,14 @@ const NotificationManagement: React.FC = () => {
             render: (p) => {
                 const d = eventDelivery(p, delivery);
                 return (
-                    <span className={d.status === 'no-delivery' ? 'text-warn' : 'text-ink'}>
-                        {d.status === 'not-raised' ? <span className="text-ink-muted">Nothing raises it</span> : channelsText(d.channels)}
-                        {!p.enabled && d.status !== 'not-raised' && <span className="text-ink-muted"> (email off)</span>}
+                    <span className={d.status === 'enabled' ? 'text-ink' : 'text-ink-muted'}>
+                        {channelsText(d.channels)}
+                        {!p.enabled && <span className="text-ink-muted"> (email off)</span>}
                     </span>
                 );
             } },
         { key: 'recipients', header: 'Recipients', defaultWidth: 260,
-            exportValue: (p) => { const r = resolveRecipients(p, delivery); return r.kind === 'override' || r.kind === 'admins' ? r.addresses.join(', ') : r.kind; },
+            exportValue: (p) => { const r = resolveRecipients(p, delivery); return r.kind === 'override' || r.kind === 'admins' ? r.addresses.join(', ') : r.kind === 'account' ? ['account', ...r.copies].join(', ') : r.kind; },
             render: (p) => <RecipientsCell pref={p} state={delivery} /> },
     ], [delivery]);
 
@@ -208,11 +224,10 @@ const NotificationManagement: React.FC = () => {
             <div className="text-sm space-y-1">
                 <DetailField label="Event" value={<>{eventTitle(p.eventType)} <span className="data-mono text-xs text-ink-muted">{p.eventType}</span></>} />
                 <DetailField label="Status" value={<DeliveryBadge delivery={d} />} />
-                <DetailField label="Raised by" value={info ? (info.raisedBy ?? 'Nothing in this version raises this event.') : 'Not known to this console.'} />
+                <DetailField label="Raised by" value={info ? info.raisedBy : 'Not known to this console.'} />
                 <DetailField label="Email for this event" value={p.enabled ? 'On' : 'Off'} />
                 <DetailField label="Channels" value={channelsText(d.channels)} />
                 <DetailField label="Recipients" value={<RecipientsCell pref={p} state={delivery} />} />
-                {info?.webhookNeedsEmail && <FieldHint>{info.webhookNeedsEmail}</FieldHint>}
                 <EventParameter eventType={p.eventType} config={config} isAdmin={isAdmin} />
                 <p className="text-[11px] text-ink-muted pt-2">The email switch governs email only. Webhooks receive the event while they are on and an endpoint takes it.</p>
             </div>
@@ -261,10 +276,6 @@ const NotificationManagement: React.FC = () => {
                             renderDrawer={renderDrawer}
                             drawerTitle={(p) => eventTitle(p.eventType)}
                         />
-                        <p className="text-[11px] text-ink-muted max-w-4xl">
-                            Also sent, with no row here: {UNLISTED_EVENTS.join(', ')}. They go to the admin recipients while email is on, and to
-                            webhook endpoints that take them.
-                        </p>
                     </div>
                 )}
 
@@ -290,7 +301,13 @@ const NotificationManagement: React.FC = () => {
                                 <FieldHint>Webhooks receive this event whatever this switch says, while they are on and an endpoint takes it.</FieldHint>
                                 <EventParameter eventType={editTarget.eventType} config={config} isAdmin={isAdmin} />
                                 {NOTIFICATION_EVENTS[editTarget.eventType]?.recipient === 'account' ? (
-                                    <p className="text-xs text-ink-muted">This email goes to the address of the account concerned, so it has no recipients to set.</p>
+                                    <div>
+                                        <label htmlFor="notif-override-recipients" className={labelClass}>Copies To</label>
+                                        <ChipListInput id="notif-override-recipients" value={editForm.recipients} onChange={(next) => { setEditForm({ ...editForm, recipients: next }); setEditError(null); }}
+                                            validate={validateEmail} caseInsensitive placeholder="Leave empty to send no copies" />
+                                        <FieldHint>This email goes to the address of the account concerned. Addresses here get a copy; the admin recipients do not.</FieldHint>
+                                        {recipientsInvalid && <p className="mt-1 text-xs text-warn">Fix the addresses marked invalid before saving.</p>}
+                                    </div>
                                 ) : (
                                     <div>
                                         <label htmlFor="notif-override-recipients" className={labelClass}>Override Recipients</label>

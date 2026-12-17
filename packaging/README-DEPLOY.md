@@ -413,10 +413,20 @@ It exits 0 when both databases are sound and 3 when not, and prints what it foun
 
 ### Upgrading to 0.4.7
 
-0.4.7 adds eleven migrations: `StoredKeyWrapMarker`, `BulkReissue`, `RequestSubjectPublicKey`,
+0.4.7 adds fourteen migrations: `StoredKeyWrapMarker`, `BulkReissue`, `RequestSubjectPublicKey`,
 `PqcOnlyMode`, `CaKeyGenerations`, `RekeyLinkCertificates`, `SystemKeyNextPin`,
-`CrossCertificates`, `CertificatesRestoredFromJournal`, `PostMigrationStepRecords` and
-`PostMigrationStepAttempts`. None rewrites existing rows. At the first start, in the background,
+`CrossCertificates`, `CertificatesRestoredFromJournal`, `PostMigrationStepRecords`,
+`PostMigrationStepAttempts`, `IpAccessAreasKeptOpen`, `ComplianceFindingAcceptance` and
+`RestartFlagsAndAccessRuleWording`. Only `IpAccessAreasKeptOpen` and
+`RestartFlagsAndAccessRuleWording` change existing rows. From
+0.4.7 an IP access area (admin console, sign-in, setup wizard, public portal) with no enabled rule
+falls back to the Default rule (Everything else); before, it let every address in. So that nothing
+closes on upgrade, `IpAccessAreasKeptOpen` gives each such area an enabled rule that admits every
+address, and the IP Access Lists page marks an open admin, setup or Everything else rule in amber.
+Review those rules after the upgrade. `RestartFlagsAndAccessRuleWording` marks the syslog, Event
+Log and metrics feature flags as taking effect at the next start, renames the built-in catch-all
+rule from `System Default` to `Default`, and shortens the descriptions of the built-in IP access
+rules; a name or description an administrator changed is kept. At the first start, in the background,
 stored private keys wrapped with RSA-OAEP are moved to the passphrase-derived wrap, and the
 instance's sealed secrets are resealed in a form that needs the keystore's secondary passphrase as
 well as the system key. 0.4.6 cannot read the new seal, so going back means restoring a 0.4.6

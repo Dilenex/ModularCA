@@ -61,6 +61,7 @@ const TEXT: Record<string, string> = {
     'restore-backup': 'Restore from a backup',
     'download-backup': 'Download an encrypted backup archive',
     'upload-backup': 'Upload a backup archive to this host',
+    'delete-backup-upload': 'Delete an uploaded backup archive from this host',
     'stage-update': 'Stage or discard a software update package',
     'apply-update': 'Install the staged software update, which restarts the service',
     'set-backup-password': 'Set the backup encryption password',

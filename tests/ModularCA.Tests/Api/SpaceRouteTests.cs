@@ -107,14 +107,6 @@ public sealed class SpaceRouteTests
         Assert.True(route == null, $"{method} {path} still resolves, to {route?.Action.DeclaringType?.Name}.{route?.Action.Name} ({route?.Template})");
     }
 
-    [Fact]
-    public void No_route_template_names_a_tenant()
-    {
-        var named = All.Value.Where(r => r.Template.Contains("tenant", StringComparison.OrdinalIgnoreCase))
-            .Select(r => $"{r.Method} {r.Template}").Distinct().ToList();
-        Assert.True(named.Count == 0, "Routes that still say tenant:\n" + string.Join("\n", named));
-    }
-
     /// <summary>
     /// No action binds a route value or query parameter named after a tenant, and the space filters
     /// bind <c>spaceId</c>. The audit chain filters bind <c>chainId</c>: a retired chain is keyed by

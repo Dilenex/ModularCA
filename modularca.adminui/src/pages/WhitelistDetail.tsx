@@ -16,7 +16,7 @@ import { invalidItems } from '@shared/components/chipList';
 import { validateIpOrCidr } from '@shared/validators';
 import { actionButtonDanger } from '@shared/components/actionButtons';
 import { LockoutWarning, useCallerAddress, useLockoutConfirm, useLockoutPreview } from '../components/IpAccessLockout';
-import { PAGE_TITLE, appliesTo, ruleStatus, sendWithLockoutAck } from './ipAccessLists';
+import { BUILT_IN_BADGE, PAGE_TITLE, appliesTo, rulePaths, ruleStatus, sendWithLockoutAck } from './ipAccessLists';
 
 interface Whitelist {
     id: string;
@@ -168,7 +168,7 @@ const WhitelistDetail: React.FC = () => {
             breadcrumbs={[{ label: PAGE_TITLE, to: '/whitelists' }, { label: wl.name }]}
             title={wl.name}
             status={statusBadge}
-            subtitle={<span>{appliesTo(wl)}{wl.isSystemDefault ? ' · System Default' : ''}</span>}
+            subtitle={<span>{appliesTo(wl)}{wl.isSystemDefault ? ` · ${BUILT_IN_BADGE}` : ''}</span>}
             editable
             onSave={handleSave}
             onCancel={handleCancel}
@@ -185,11 +185,19 @@ const WhitelistDetail: React.FC = () => {
                         <DetailField label="Applies to" value={`${appliesTo(wl)} (scope ${wl.scope})`} />
                         <DetailField label="Protocol" value={wl.protocol || '-'} />
                         <DetailField label="Certificate Authority" value={caName} />
-                        <DetailField label="System Default" value={wl.isSystemDefault ? 'Yes' : 'No'} />
+                        <DetailField label={BUILT_IN_BADGE} value={wl.isSystemDefault ? 'Yes, created by setup: it can be edited and disabled, not deleted' : 'No'} />
                         <DetailField label="Description" value={wl.description || '-'} />
                         <DetailField label="Created" value={formatDate(wl.createdAt)} />
                         <DetailField label="Updated" value={formatDate(wl.updatedAt)} />
                     </div>
+                    {rulePaths(wl).length > 0 && (
+                        <div className="mt-3">
+                            <span className="text-xs text-ink-muted">Paths it covers</span>
+                            <ul className="mt-1 data-mono text-xs text-ink space-y-0.5">
+                                {rulePaths(wl).map((path) => <li key={path}>{path}</li>)}
+                            </ul>
+                        </div>
+                    )}
                     <div className="mt-3">
                         <span className="text-xs text-ink-muted">Addresses ({(wl.cidrs || []).length})</span>
                         <div className="mt-1 max-h-72 overflow-y-auto rounded border border-line bg-sunken p-2 data-mono space-y-0.5">

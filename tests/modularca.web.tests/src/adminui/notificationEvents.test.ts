@@ -2,24 +2,36 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    type DeliveryState, type NotificationPreference, NOTIFICATION_EVENTS, channelsText, deliveryBanner, draftsFromStored, endpointUrlProblem,
-    endpointsBlockedReason, endpointsBody, endpointsOriginText, eventDelivery, eventTitle, newDraft, resolveRecipients, testEmailBlockedReason,
+    type DeliveryState, type NotificationPreference, NOTIFICATION_EVENTS, WEBHOOK_EVENT_SUGGESTIONS, channelsText, deliveryBanner, draftsFromStored,
+    endpointTakes, endpointUrlProblem, endpointsBlockedReason, endpointsBody, endpointsOriginText, eventDelivery, eventTitle, newDraft, resolveRecipients,
+    testEmailBlockedReason,
 } from '@adminui/pages/notificationEvents';
+import { fieldBadgesUnderCard } from '@adminui/pages/settingsMeta';
 
 const words = (text: string): number => text.trim().split(/\s+/).length;
 const repo = resolve(__dirname, '../../../..');
 
-const mail = { enabled: true, smtpHost: 'smtp.example.com', adminRecipients: 'ops@example.com, sec@example.com' };
+const mail = { enabled: true, smtpHost: 'smtp.example.com', fromAddress: 'pki@example.com', adminRecipients: 'ops@example.com, sec@example.com' };
 const hooks = { enabled: true, endpoints: [{ events: [] }, { events: ['certrevoked'] }] };
 const pref = (eventType: string, enabled = true, recipients: string | null = null): NotificationPreference => ({ eventType, enabled, recipients });
 
 describe('the event list', () => {
-    it('names every event the server seeds a preference for', () => {
-        const seeder = readFileSync(resolve(repo, 'ModularCA.Bootstrap/BootstrapProfileSeeder.cs'), 'utf8');
-        const seeded = [...seeder.matchAll(/new NotificationPreferenceEntity\s*\{\s*EventType\s*=\s*"(\w+)"/g)].map((m) => m[1]);
-        expect(seeded.length).toBeGreaterThanOrEqual(8);
+    it('names every event the server lists and seeds a preference for', () => {
+        const catalog = readFileSync(resolve(repo, 'ModularCA.Core/Services/NotificationEvents.cs'), 'utf8');
+        const seeded = [...catalog.matchAll(/new\("(\w+)", "/g)].map((m) => m[1]);
+        expect(seeded.length).toBeGreaterThanOrEqual(13);
         for (const e of seeded) expect(NOTIFICATION_EVENTS[e], e).toBeDefined();
         expect(Object.keys(NOTIFICATION_EVENTS).sort()).toEqual([...new Set(seeded)].sort());
+        expect(readFileSync(resolve(repo, 'ModularCA.Bootstrap/BootstrapProfileSeeder.cs'), 'utf8')).toContain('NotificationEvents.All');
+    });
+
+    it('gives a row to the events that were only a footnote, and says what raises every event', () => {
+        for (const e of ['CsrPendingApproval', 'TlsRenewalFailed', 'BulkReissueFinished', 'SshCaKeyReviewDue', 'SecurityAlert'])
+            expect(NOTIFICATION_EVENTS[e], e).toBeDefined();
+        for (const [name, info] of Object.entries(NOTIFICATION_EVENTS)) expect(info.raisedBy.length, name).toBeGreaterThan(10);
+        expect(NOTIFICATION_EVENTS.PasswordReset.raisedBy).toMatch(/neither the password nor a link/);
+        expect(WEBHOOK_EVENT_SUGGESTIONS).toContain('SecurityAlert');
+        expect(WEBHOOK_EVENT_SUGGESTIONS).toContain('CrlGenerationFailed');
     });
 
     it('shows the plain name, and the internal name for an event it does not know', () => {
@@ -75,13 +87,29 @@ describe('an event row', () => {
         expect(eventDelivery(pref('CertIssued', false), { email: mail, webhook: { enabled: false } }).status).toBe('disabled');
     });
 
-    it('is Not raised for an event nothing raises, whatever is set up', () => {
-        expect(eventDelivery(pref('CrlGenerationFailed'), { email: mail, webhook: hooks }).status).toBe('not-raised');
+    it('is carried for the events that were not raised before', () => {
+        for (const e of ['CrlGenerationFailed', 'PasswordReset', 'PasswordExpiring'])
+            expect(eventDelivery(pref(e), { email: mail, webhook: hooks }).status, e).toBe('enabled');
     });
 
-    it('notes that expiry webhooks need email for the daily scan', () => {
+    it('needs no email for expiry webhooks, as the daily scan runs for webhooks alone', () => {
         const d = eventDelivery(pref('CertExpiring'), { email: { enabled: false }, webhook: hooks });
-        expect(channelsText(d.channels)).toContain('only for renewals that wait for approval');
+        expect(channelsText(d.channels)).toBe('Webhook (1 endpoint)');
+    });
+
+    it('counts an endpoint that names SecurityAlert, or some alert types, for the SecurityAlert row', () => {
+        expect(endpointTakes({ events: ['SecurityAlert'] }, 'SecurityAlert:BackupStale')).toBe(true);
+        expect(endpointTakes({ events: ['securityalert:backupstale'] }, 'SecurityAlert')).toBe(true);
+        expect(endpointTakes({ events: ['CertRevoked'] }, 'SecurityAlert')).toBe(false);
+        const some = eventDelivery(pref('SecurityAlert', false), { email: mail, webhook: { enabled: true, endpoints: [{ events: ['SecurityAlert:BackupStale'] }] } });
+        expect(channelsText(some.channels)).toBe('Webhook (1 endpoint, some alert types only)');
+        const all = eventDelivery(pref('SecurityAlert', false), { email: mail, webhook: { enabled: true, endpoints: [{ events: ['SecurityAlert'] }] } });
+        expect(channelsText(all.channels)).toBe('Webhook (1 endpoint)');
+    });
+
+    it('delivers no email without a From address', () => {
+        const d = eventDelivery(pref('CertRevoked'), { email: { ...mail, fromAddress: '' }, webhook: { enabled: false } });
+        expect(d.status).toBe('no-delivery');
     });
 });
 
@@ -92,8 +120,9 @@ describe('the recipients of an event', () => {
         expect(resolveRecipients(pref('CertRevoked'), { email: { ...mail, adminRecipients: ' ' } })).toEqual({ kind: 'none' });
     });
 
-    it("are the account's own address for password mail", () => {
-        expect(resolveRecipients(pref('PasswordReset', true, 'x@example.com'), { email: mail })).toEqual({ kind: 'account' });
+    it("are the account's own address for password mail, with the event's recipients as copies and never the admin default", () => {
+        expect(resolveRecipients(pref('PasswordReset', true, 'x@example.com'), { email: mail })).toEqual({ kind: 'account', copies: ['x@example.com'] });
+        expect(resolveRecipients(pref('PasswordExpiring'), { email: mail })).toEqual({ kind: 'account', copies: [] });
     });
 });
 
@@ -101,8 +130,47 @@ describe('Send Test Email', () => {
     it('is unavailable for the reasons the server refuses', () => {
         expect(testEmailBlockedReason({ email: { enabled: false } })).toContain('email is off');
         expect(testEmailBlockedReason({ email: { enabled: true, smtpHost: '' } })).toContain('no SMTP server');
-        expect(testEmailBlockedReason({ email: { enabled: true, smtpHost: 'smtp.example.com', adminRecipients: '' } })).toContain('no admin recipient');
+        expect(testEmailBlockedReason({ email: { enabled: true, smtpHost: 'smtp.example.com', fromAddress: ' ' } })).toContain('no From address');
+        expect(testEmailBlockedReason({ email: { ...mail, adminRecipients: '' } })).toContain('no admin recipient');
         expect(testEmailBlockedReason({ email: mail })).toBeNull();
+    });
+
+    it('is named in the banner when the From address is missing, in 20 to 40 words', () => {
+        const banner = deliveryBanner({ email: { ...mail, fromAddress: '' }, webhook: hooks });
+        expect(banner.tone).toBe('warning');
+        expect(banner.text).toContain('no From address');
+        expect(words(banner.text)).toBeLessThanOrEqual(40);
+    });
+
+    it('offers an empty From address with a placeholder, never the old default', () => {
+        const page = readFileSync(resolve(repo, 'modularca.adminui/src/pages/NotificationDelivery.tsx'), 'utf8');
+        expect(page).not.toContain('placeholder="ca@example.com"');
+        expect(readFileSync(resolve(repo, 'ModularCA.Bootstrap/BootstrapDatabaseSetup.cs'), 'utf8')).not.toContain('"ca@example.com"');
+    });
+});
+
+describe('the Live tag', () => {
+    const live = { key: 'email.smtpHost', applies: 'live', kept: 'database', source: 'database' } as any;
+    const restart = { key: 'email.smtpPort', applies: 'restart', kept: 'database', source: 'database' } as any;
+
+    it('is shown once by the card, and a field keeps only a tag that differs from its card', () => {
+        expect(fieldBadgesUnderCard(live, 'live').map((b) => b.label)).toEqual([]);
+        expect(fieldBadgesUnderCard(restart, 'live').map((b) => b.label)).toEqual(['Restart']);
+        expect(fieldBadgesUnderCard(live, null).map((b) => b.label)).toEqual(['Live']);
+    });
+
+    it('is left to the card header on every card of the Notifications page', () => {
+        const page = readFileSync(resolve(repo, 'modularca.adminui/src/pages/NotificationDelivery.tsx'), 'utf8');
+        expect(page.match(/<CardFieldsScope fields=/g)?.length).toBe(3);
+    });
+});
+
+describe('the event rows', () => {
+    it('stay gray: amber is the banner\'s alone', () => {
+        const page = readFileSync(resolve(repo, 'modularca.adminui/src/pages/NotificationManagement.tsx'), 'utf8');
+        expect(page).not.toContain('status="held"');
+        expect(page).not.toContain("'text-warn'");
+        expect(page).not.toMatch(/className="text-warn">No recipients/);
     });
 });
 

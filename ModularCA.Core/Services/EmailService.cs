@@ -23,7 +23,7 @@ public interface IEmailService
     /// send logs and swallows: for the console's test email, which must not say it was sent when
     /// the mail server refused it.
     /// </summary>
-    /// <exception cref="InvalidOperationException">Email is off, has no SMTP server or has no admin recipient.</exception>
+    /// <exception cref="InvalidOperationException">Email is off, has no SMTP server, has no From address or has no admin recipient.</exception>
     Task SendTestToAdminsAsync(string subject, string body);
 }
 
@@ -63,8 +63,8 @@ public class EmailService : IEmailService
 
     /// <summary>
     /// Why a test email would send nothing, or null when it would be sent: email off, no SMTP
-    /// server, or no admin recipient. The notification page shows the same reasons beside its
-    /// button.
+    /// server, no From address (<see cref="FromAddressOf"/>), or no admin recipient. The
+    /// notification page shows the same reasons beside its button.
     /// </summary>
     public static string? TestRefusal(EmailConfig email)
     {
@@ -73,9 +73,29 @@ public class EmailService : IEmailService
             return "Email is off. Turn it on and save before sending a test.";
         if (string.IsNullOrWhiteSpace(email.SmtpHost))
             return "Email has no SMTP server. Set one and save before sending a test.";
+        if (FromAddressOf(email) == null)
+            return NoFromAddress;
         if (AdminRecipientList(email).Length == 0)
             return "Email has no admin recipient. Add one and save before sending a test.";
         return null;
+    }
+
+    /// <summary>What to do when no From address is set.</summary>
+    public const string NoFromAddress =
+        "Email has no From address. Set one the mail server lets this account send as, under Notifications, Delivery, Email, and save.";
+
+    /// <summary>The address messages are sent from, or null when none is set.</summary>
+    public static string? FromAddressOf(EmailConfig email)
+    {
+        ArgumentNullException.ThrowIfNull(email);
+        return string.IsNullOrWhiteSpace(email.FromAddress) ? null : email.FromAddress.Trim();
+    }
+
+    /// <summary>Whether a message can be sent at all: email is on, with an SMTP server and a From address.</summary>
+    public static bool CanSend(EmailConfig email)
+    {
+        ArgumentNullException.ThrowIfNull(email);
+        return email.Enabled && !string.IsNullOrWhiteSpace(email.SmtpHost) && FromAddressOf(email) != null;
     }
 
     private static string[] AdminRecipientList(EmailConfig email) => (email.AdminRecipients ?? string.Empty)
@@ -86,10 +106,18 @@ public class EmailService : IEmailService
         if (!_config.Email.Enabled || string.IsNullOrWhiteSpace(_config.Email.SmtpHost))
             return;
 
+        if (FromAddressOf(_config.Email) is not { } from)
+        {
+            _logger.LogWarning("Email not sent: '{Subject}'. {Reason}", subject, NoFromAddress);
+            if (rethrow)
+                throw new InvalidOperationException(NoFromAddress);
+            return;
+        }
+
         try
         {
             var message = new MimeMessage();
-            message.From.Add(new MailboxAddress(_config.Email.FromName, _config.Email.FromAddress));
+            message.From.Add(new MailboxAddress(_config.Email.FromName, from));
 
             foreach (var recipient in recipients)
             {

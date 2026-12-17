@@ -16,11 +16,13 @@ import { TypedEntryListEditor } from '@shared/components/TypedEntryListEditor';
 import { type TypedEntry, entriesFromList, entriesToList, hasTypedEntryProblems } from '@shared/components/typedEntryList';
 import { INFRA_SAN_TYPES } from '@shared/generalNames';
 import { ML_DSA_CONSOLE_KEY_WARNING } from '@shared/keyFamily';
-import { WEB_TLS_KEY_HINT, defaultKeySizeOf, formKeyOf, requestKeyAlgorithm } from './webTlsKey';
+import { WEB_TLS_KEY_HINT, WEB_TLS_PQC_ONLY_EXEMPT, defaultKeySizeOf, formKeyOf, requestKeyAlgorithm } from './webTlsKey';
 import {
     BADGE_TONE_CLASS, TEXT_TONE_CLASS, type WebTlsRenewalState, certificateFileName, colonised, expiryBadge,
-    keyDisplay, keySizeLabel, renewalSummary, signingProfileOptions, subjectFields,
+    issuerLine, issuerNote, keyLine, keySizeLabel, renewalSummary, signingProfileOptions, subjectFields,
 } from './webTlsStatus';
+import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { isInPqcOnly, spacesInPqcOnly } from './pqcOnly';
 
 interface WebTlsCertStatusResponse {
     serialNumber: string;
@@ -38,6 +40,9 @@ interface WebTlsCertStatusResponse {
     httpsPort: number;
     signingProfileId: string | null;
     signingProfileName: string | null;
+    issuerName: string | null;
+    issuerCaId: string | null;
+    issuerIsRoot: boolean | null;
     keyAlgorithm: string | null;
     keySize: string | null;
     certificateId: string | null;
@@ -136,11 +141,13 @@ const CurrentCertCard: React.FC<{
 }> = ({ status, loading, error, onRefresh }) => {
     const { showToast } = useToast();
     const badge = status ? expiryBadge(status.daysUntilExpiry, status.isExpired) : null;
-    const key = status ? keyDisplay(status.keyAlgorithm, status.keySize) : null;
+    const key = status ? keyLine(status.keyAlgorithm, status.keySize) : null;
+    const issuer = status ? issuerLine(status) : null;
+    const rootNote = status ? issuerNote(status) : null;
     const renewal = status ? renewalSummary(status, formatDate) : null;
     const fileName = certificateFileName(status?.commonName);
 
-    // The certificate endpoints of All Certificates, by the serial the database stores.
+    // The certificate endpoints of Leaf Certificates, by the serial the database stores.
     const download = async (path: 'file' | 'chain') => {
         if (!status) return;
         try {
@@ -218,9 +225,13 @@ const CurrentCertCard: React.FC<{
                                     )}
                                 </span>
                             </Field>
+                            <Field label="Issuer">
+                                {issuer?.to
+                                    ? <Link to={issuer.to} className="underline decoration-dotted hover:decoration-solid">{issuer.name}</Link>
+                                    : issuer?.name ?? '-'}
+                            </Field>
                             <Field label="Signing Profile">{status.signingProfileName || '-'}</Field>
-                            <Field label="Key Algorithm">{key?.algorithm || '-'}</Field>
-                            {key && <Field label={key.sizeLabel}>{key.size}</Field>}
+                            <Field label="Key">{key || '-'}</Field>
                             {renewal && (
                                 <Field label="Renewal" wide>
                                     <span className={TEXT_TONE_CLASS[renewal.tone]}>{renewal.text}</span>
@@ -228,11 +239,12 @@ const CurrentCertCard: React.FC<{
                             )}
                         </dl>
                     </div>
+                    {rootNote && <InlineNotice severity="info" notice={rootNote} />}
                     {status.certificateId && (
                         <div className="flex flex-wrap items-center gap-2">
                             <button type="button" onClick={() => download('file')} className={actionButton}>Download PEM</button>
                             <button type="button" onClick={() => download('chain')} className={actionButton}>Download chain (PEM)</button>
-                            <Link to={`/certificates/${status.serialNumber}`} className={`${actionButton} inline-flex items-center`}>View in All Certificates</Link>
+                            <Link to={`/certificates/${status.serialNumber}`} className={`${actionButton} inline-flex items-center`}>View in Leaf Certificates</Link>
                         </div>
                     )}
                 </>
@@ -254,6 +266,8 @@ const ReissueCard: React.FC<{
     const [error, setError] = useState<string | null>(null);
     const [success, setSuccess] = useState<string | null>(null);
     const [signingProfiles, setSigningProfiles] = useState<any[]>([]);
+    const { state: pqcOnly } = usePqcOnlyState();
+    const pqcOnlyAnywhere = isInPqcOnly(pqcOnly, null) || spacesInPqcOnly(pqcOnly).length > 0;
 
     useEffect(() => {
         apiGet<any>('/api/v1/admin/signing-profiles')
@@ -507,6 +521,11 @@ const ReissueCard: React.FC<{
                     {form.keyAlgorithm === 'ML-DSA' && (
                         <div id="webtls-mldsa-warning">
                             <InlineNotice severity="warning" notice={ML_DSA_CONSOLE_KEY_WARNING} />
+                        </div>
+                    )}
+                    {pqcOnlyAnywhere && (
+                        <div id="webtls-pqc-only-exempt">
+                            <InlineNotice severity="info" notice={WEB_TLS_PQC_ONLY_EXEMPT} />
                         </div>
                     )}
 

@@ -7,6 +7,7 @@ using ModularCA.Journal;
 using ModularCA.Keystore.Signing;
 using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
+using ModularCA.Tests.Database;
 using ModularCA.Tests.Signer;
 using ModularCA.Tests.TestUtils;
 using Org.BouncyCastle.Math;
@@ -54,6 +55,7 @@ public class JournalCommandTests(ITestOutputHelper output)
         start.WorkingDirectory = Path.GetTempPath();
         // Nothing of the test host's environment names a journal or a database for it.
         start.Environment.Remove(EnvVarConfigOverlay.SignerJournalDirectoryVariable);
+        start.Environment.Remove(TestUtils.RsaModulusCheck.Variable);
         if (_journalDirectoryVariable != null)
             start.Environment[EnvVarConfigOverlay.SignerJournalDirectoryVariable] = _journalDirectoryVariable;
         using var process = Process.Start(start)!;
@@ -423,12 +425,10 @@ public class JournalCommandTests(ITestOutputHelper output)
     /// without the journal, one caller and several. It runs only when
     /// <c>MODULARCA_MEASURE_JOURNAL</c> names a directory, where it leaves the journal it wrote.
     /// </summary>
-    [Fact]
+    [RequiresEnvironmentFact("MODULARCA_MEASURE_JOURNAL")]
     public async Task Measure_issuance_with_and_without_the_journal()
     {
-        var keep = Environment.GetEnvironmentVariable("MODULARCA_MEASURE_JOURNAL");
-        if (string.IsNullOrWhiteSpace(keep))
-            return;
+        var keep = Environment.GetEnvironmentVariable("MODULARCA_MEASURE_JOURNAL")!;
 
         static X509Certificate Issue(ISigningService signer, SignerTestKey ca, long serial)
         {

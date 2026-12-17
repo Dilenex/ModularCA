@@ -14,19 +14,18 @@ import {
     restoreRefusal, shouldPoll, startFollow, type RestoreAnswer, type RestoreFollowState, type RestorePreview,
 } from './restoreFollow';
 import {
-    CLI_RESTORE_NOTE, RESTORE_NEEDS_NOTICE, RESTORE_WARNING, backupStatusLine, encryptionModeName, latestBackup, uploadProblem, verificationLabel,
-    type BackupEntry, type BackupSchedule,
+    CLI_RESTORE_NOTE, RESTORE_NEEDS_NOTICE, RESTORE_WARNING, UPLOADS_NOT_PRUNED, archivesOnHostNotice, backupStatusLine, deleteUploadMessage,
+    encryptionModeName, isEncryptedArchive, latestBackup, shortArchiveName, uploadProblem, verificationLabel, type BackupEntry, type BackupSchedule,
 } from './backupPage';
+import { listDate } from './listDisplay';
+import { actionButton, actionButtonDanger } from '@shared/components/actionButtons';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { StepUpOps } from '@shared/generated';
 import ConfirmModal from '../components/ConfirmModal';
 import { BackupSettingsCard } from '../components/BackupSettingsCard';
 
-function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
+const formatDate = (d: string | null) => listDate(d);
 
 function formatSize(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
@@ -46,11 +45,13 @@ function saveBlob(blob: Blob, filename: string) {
     URL.revokeObjectURL(url);
 }
 
-const secondaryButton = 'px-3 py-1.5 bg-sunken hover:bg-hover disabled:opacity-50 text-ink text-xs font-medium rounded transition-colors';
+const secondaryButton = actionButton;
 
 /* ─── Status Line ─── */
 const BackupStatusSection: React.FC<{ backups: BackupEntry[]; loading: boolean }> = ({ backups, loading }) => {
     const [schedule, setSchedule] = useState<BackupSchedule | null>(null);
+    // Where the archives are kept, from the DR status; the notice still says "this host" without it.
+    const [directory, setDirectory] = useState<string | null>(null);
 
     useEffect(() => {
         apiGet<{ name: string; enabled: boolean; nextRunUtc: string | null }[]>('/api/v1/admin/scheduler/jobs', { toast: false })
@@ -59,11 +60,14 @@ const BackupStatusSection: React.FC<{ backups: BackupEntry[]; loading: boolean }
                 setSchedule(job ? { enabled: job.enabled, nextRunUtc: job.nextRunUtc } : null);
             })
             .catch(() => setSchedule(null));
+        apiGet<{ backupDirectory?: string | null }>('/api/v1/admin/backup/dr-status', { toast: false })
+            .then((status) => setDirectory(status?.backupDirectory ?? null))
+            .catch(() => setDirectory(null));
     }, []);
 
     const latest = latestBackup(backups);
     const line = backupStatusLine(latest, schedule, formatDate, formatSize);
-    const label = latest ? verificationLabel(latest.verification, formatDate) : null;
+    const label = latest ? verificationLabel(latest.verification, formatDate, isEncryptedArchive(latest.fileName, latest.encrypted)) : null;
 
     return (
         <div className="space-y-3">
@@ -80,6 +84,7 @@ const BackupStatusSection: React.FC<{ backups: BackupEntry[]; loading: boolean }
                     </>
                 )}
             </div>
+            <InlineNotice notice={{ severity: 'warning', detail: archivesOnHostNotice(directory) }} />
             <InlineNotice notice={{ severity: 'warning', detail: RESTORE_NEEDS_NOTICE }} />
         </div>
     );
@@ -95,8 +100,8 @@ const FileNameCell: React.FC<{ entry: BackupEntry }> = ({ entry }) => {
         }
     };
     return (
-        <div className="flex items-start gap-2 min-w-0">
-            <span className="data-mono text-ink break-all whitespace-normal" title={entry.fileName}>{entry.fileName}</span>
+        <div className="flex items-center gap-2 min-w-0">
+            <span className="data-mono text-ink truncate whitespace-nowrap min-w-0" title={entry.fileName}>{shortArchiveName(entry.fileName)}</span>
             {entry.uploaded && <Tag label="Uploaded" />}
             <button type="button" onClick={copy} aria-label={`Copy ${entry.fileName}`}
                 className="shrink-0 px-1.5 py-0.5 text-[11px] rounded border border-line bg-raised text-ink-muted hover:bg-hover hover:text-ink transition-colors">
@@ -112,10 +117,32 @@ const BackupHistorySection: React.FC<{
     error: NoticeInput | null;
     onRefresh: () => void;
     onRestore: (fileName: string) => void;
-}> = ({ backups, loading, error, onRefresh, onRestore }) => {
+    onDeleted: (fileName: string) => void;
+}> = ({ backups, loading, error, onRefresh, onRestore, onDeleted }) => {
     const { requireStepUp } = useStepUp();
     const [downloading, setDownloading] = useState<string | null>(null);
     const [downloadError, setDownloadError] = useState<NoticeInput | null>(null);
+    // The uploaded archive whose deletion is being confirmed, and the outcome of the last deletion.
+    const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+    const [deleting, setDeleting] = useState(false);
+    const [deleteNotice, setDeleteNotice] = useState<NoticeInput | null>(null);
+
+    const deleteUpload = async () => {
+        const fileName = confirmDelete;
+        if (!fileName) return;
+        setDeleting(true);
+        setDeleteNotice(null);
+        try {
+            await apiPostWithMfa('/api/v1/admin/backup/delete-upload', { fileName }, requireStepUp, StepUpOps.DeleteBackupUpload);
+            setDeleteNotice({ severity: 'success', detail: `Deleted ${fileName}.` });
+            onDeleted(fileName);
+        } catch (err: any) {
+            if (err?.message !== 'Step-up MFA cancelled') setDeleteNotice(errorNotice(err, 'The archive could not be deleted.'));
+        } finally {
+            setDeleting(false);
+            setConfirmDelete(null);
+        }
+    };
 
     const download = async (fileName: string) => {
         setDownloading(fileName);
@@ -136,21 +163,21 @@ const BackupHistorySection: React.FC<{
     };
 
     const columns: DataTableColumn<BackupEntry>[] = [
-        { key: 'fileName', header: 'Filename', defaultWidth: 360, minWidth: 220, truncate: false, sortable: true, card: 'title', exportValue: (b) => b.fileName, render: (b) => <FileNameCell entry={b} /> },
-        { key: 'created', header: 'Created', defaultWidth: 170, sortable: true, card: 'fact', sortValue: (b) => (b.createdUtc ? new Date(b.createdUtc) : null), exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted">{formatDate(b.createdUtc)}</span> },
+        { key: 'created', header: 'Created', defaultWidth: 170, sortable: true, card: 'fact', sortValue: (b) => (b.createdUtc ? new Date(b.createdUtc) : null), exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted whitespace-nowrap">{formatDate(b.createdUtc)}</span> },
+        { key: 'fileName', header: 'Filename', defaultWidth: 380, minWidth: 220, truncate: false, sortable: true, card: 'title', exportValue: (b) => b.fileName, render: (b) => <FileNameCell entry={b} /> },
         { key: 'size', header: 'Size', defaultWidth: 100, align: 'right', sortable: true, sortValue: (b) => b.sizeBytes ?? null, exportValue: (b) => b.sizeBytes ?? '', render: (b) => <span className="text-xs text-ink-muted tabular-nums">{formatSize(b.sizeBytes)}</span> },
         {
             key: 'verified', header: 'Verified', defaultWidth: 120, truncate: false, sortable: true, card: 'status',
             headerTitle: 'What the last integrity check found. For an encrypted archive it checks the header only; nothing is decrypted.',
             sortValue: (b) => b.verification?.state ?? 'unchecked',
-            exportValue: (b) => verificationLabel(b.verification, formatDate).detail,
+            exportValue: (b) => verificationLabel(b.verification, formatDate, isEncryptedArchive(b.fileName, b.encrypted)).detail,
             render: (b) => {
-                const label = verificationLabel(b.verification, formatDate);
+                const label = verificationLabel(b.verification, formatDate, isEncryptedArchive(b.fileName, b.encrypted));
                 return <span title={label.detail}><StatusBadge status={label.status} label={label.text} /></span>;
             },
         },
         {
-            key: 'actions', header: '', defaultWidth: 170, align: 'right', truncate: false, hideable: false, resizable: false, exportValue: () => '',
+            key: 'actions', header: '', defaultWidth: 240, align: 'right', truncate: false, hideable: false, resizable: false, exportValue: () => '',
             render: (b) => (
                 <div className="flex justify-end gap-1.5">
                     <button type="button" onClick={() => download(b.fileName)} disabled={downloading !== null || !b.fileName.endsWith('.enc')}
@@ -159,6 +186,12 @@ const BackupHistorySection: React.FC<{
                         {downloading === b.fileName ? 'Downloading...' : 'Download'}
                     </button>
                     <button type="button" onClick={() => onRestore(b.fileName)} className={secondaryButton}>Restore...</button>
+                    {b.uploaded && (
+                        <button type="button" onClick={() => { setDeleteNotice(null); setConfirmDelete(b.fileName); }} disabled={deleting}
+                            title="Delete this uploaded archive from the backup directory (step-up MFA)" className={actionButtonDanger}>
+                            Delete...
+                        </button>
+                    )}
                 </div>
             ),
         },
@@ -174,6 +207,7 @@ const BackupHistorySection: React.FC<{
             {loading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
             {error && <InlineNotice notice={error} />}
             {downloadError && <InlineNotice notice={downloadError} className="m-3" onDismiss={() => setDownloadError(null)} />}
+            {deleteNotice && <InlineNotice notice={deleteNotice} className="m-3" onDismiss={() => setDeleteNotice(null)} />}
 
             {!loading && !error && backups.length === 0 && (
                 <div className="p-4 text-sm text-ink-muted text-center">No backups found. Create one to get started.</div>
@@ -192,6 +226,19 @@ const BackupHistorySection: React.FC<{
                     />
                 </div>
             )}
+            {!loading && !error && backups.some((b) => b.uploaded) && (
+                <p className="px-4 py-2 text-xs text-ink-muted border-t border-line">{UPLOADS_NOT_PRUNED}</p>
+            )}
+
+            <ConfirmModal
+                isOpen={confirmDelete !== null}
+                title="Delete the uploaded archive?"
+                message={<p className="break-all">{confirmDelete ? deleteUploadMessage(confirmDelete) : ''}</p>}
+                confirmLabel="Delete"
+                loading={deleting}
+                onConfirm={deleteUpload}
+                onCancel={() => setConfirmDelete(null)}
+            />
         </div>
     );
 };
@@ -246,9 +293,9 @@ const CreateBackupSection: React.FC<{ onBackupCreated: () => void }> = ({ onBack
                 keystores and configuration files. SSH CA keys travel inside the signer's SSH keystore.
             </p>
 
-            <div className="bg-ground border border-line rounded p-4 text-sm text-ink">
-                <p className="font-medium text-ink mb-2">Backup includes:</p>
-                <ul className="space-y-1 list-disc list-inside text-ink-muted">
+            <details className="bg-ground border border-line rounded p-4 text-sm text-ink">
+                <summary className="font-medium text-ink cursor-pointer select-none hover:text-ink-muted">What a backup includes, and what it leaves out</summary>
+                <ul className="mt-2 space-y-1 list-disc list-inside text-ink-muted">
                     <li>Application database (certificates, profiles, users, feature flags)</li>
                     <li>Audit database (all audit logs)</li>
                     <li>Keystores (CA private keys -- encrypted)</li>
@@ -262,7 +309,7 @@ const CreateBackupSection: React.FC<{ onBackupCreated: () => void }> = ({ onBack
                     <li>The keystore passphrases (keystore.yaml): a restore needs them</li>
                     <li>The database credentials (db.yaml) and the web certificate's key (api-tls.pfx); a restored node issues itself a new web certificate</li>
                 </ul>
-            </div>
+            </details>
 
             {status && <InlineNotice notice={status} />}
             {error && <InlineNotice notice={error} />}
@@ -340,7 +387,7 @@ const UploadArchive: React.FC<{ disabled: boolean; existing: string[]; onUploade
                         className="block text-sm text-ink file:mr-3 file:px-3 file:py-1.5 file:rounded file:border-0 file:bg-sunken file:text-ink hover:file:bg-hover" />
                     {problem
                         ? <FieldHint id="backup-upload-file-hint" tone="warn">{problem}</FieldHint>
-                        : <FieldHint id="backup-upload-file-hint">Uploading adds the archive to the list and restores nothing. Up to 2 GiB; it never replaces an archive already there.</FieldHint>}
+                        : <FieldHint id="backup-upload-file-hint">Uploading adds the archive to the list and restores nothing. Up to 2 GiB; it never replaces an archive already there, and it is not pruned automatically.</FieldHint>}
                     <div className="flex gap-2">
                         <button type="button" onClick={upload} disabled={busy || !file || !!problem}
                             className="px-4 py-2 bg-accent hover:bg-accent-hover disabled:bg-ink-faint text-on-accent text-sm font-medium rounded transition-colors">
@@ -426,6 +473,12 @@ const RestoreSection: React.FC<{ backups: BackupEntry[]; choice: RestoreChoice |
         setKeysSetAside([]);
         setAcceptKeysSetAside(false);
     };
+
+    // An archive deleted from the list is no longer offered.
+    useEffect(() => {
+        if (selectedFile && idle && !previewing && !backups.some((b) => b.fileName === selectedFile)) choose('');
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [backups]);
 
     // A row's Restore button or a finished upload picks the archive here.
     useEffect(() => {
@@ -531,8 +584,8 @@ const RestoreSection: React.FC<{ backups: BackupEntry[]; choice: RestoreChoice |
                         >
                             <option value="">-- Select a backup --</option>
                             {backups.map((b) => (
-                                <option key={b.fileName} value={b.fileName}>
-                                    {b.fileName} ({formatSize(b.sizeBytes)}) - {formatDate(b.createdUtc)}{b.uploaded ? ' - uploaded' : ''}
+                                <option key={b.fileName} value={b.fileName} title={b.fileName}>
+                                    {formatDate(b.createdUtc)} - {shortArchiveName(b.fileName)} ({formatSize(b.sizeBytes)}){b.uploaded ? ' - uploaded' : ''}
                                 </option>
                             ))}
                         </select>
@@ -948,17 +1001,18 @@ const BackupRestore: React.FC = () => {
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <h1 className="text-xl font-semibold text-ink">Backup & Restore</h1>
             <BackupStatusSection backups={backups} loading={loading} />
-            <BackupHistorySection backups={backups} loading={loading} error={error} onRefresh={() => { void loadBackups(); }} onRestore={chooseForRestore} />
+            <BackupHistorySection backups={backups} loading={loading} error={error} onRefresh={() => { void loadBackups(); }} onRestore={chooseForRestore}
+                onDeleted={() => { void loadBackups(); }} />
             <CreateBackupSection onBackupCreated={() => { void loadBackups(); }} />
             <RestoreSection backups={backups} choice={choice} onUploaded={uploaded} />
             <BackupEncryptionSection />
             <BackupSettingsCard />
 
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
-                <h3 className="text-ink font-semibold">From the command line</h3>
+            <details className="bg-raised border border-line rounded-lg p-6">
+                <summary className="text-ink font-semibold cursor-pointer select-none hover:text-ink-muted">From the command line</summary>
                 {/* The commands are a plain notice (the console's info style). Only the instruction
                     to stop the service is a warning, in its own amber box underneath. */}
-                <div className="bg-info-soft border border-info/40 rounded p-3 text-sm text-info">
+                <div className="mt-4 bg-info-soft border border-info/40 rounded p-3 text-sm text-info">
                     On the host, a backup or a restore can also be run from the command line, as the service account.
                     <code className="block mt-1 bg-sunken p-2 rounded data-mono">
                         sudo -u modularca /opt/modularca/ModularCA.API --backup
@@ -967,11 +1021,11 @@ const BackupRestore: React.FC = () => {
                         sudo -u modularca /opt/modularca/ModularCA.API --restore /opt/modularca/backups/&lt;archive&gt;.enc [--restore-audit]
                     </code>
                 </div>
-                <div className="bg-warn-soft border border-warn/40 rounded p-3 text-sm text-warn space-y-1">
+                <div className="mt-4 bg-warn-soft border border-warn/40 rounded p-3 text-sm text-warn space-y-1">
                     <p>{CLI_RESTORE_NOTE}</p>
                     <p className="data-mono text-xs">sudo systemctl stop modularca</p>
                 </div>
-            </div>
+            </details>
         </div>
     );
 };

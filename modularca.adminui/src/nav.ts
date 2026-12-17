@@ -38,7 +38,7 @@ export const adminNavSections: NavSection[] = [
         title: 'Certificates',
         items: [
             // These two and Authorities carry an SSH tab beside X.509, so their gates also admit who can use that tab.
-            { name: 'All Certificates', path: '/certificates', icon: '⎇', gate: CERTIFICATES, keywords: ['certs', 'revoke', 'search', 'ssh certificates'] },
+            { name: 'Leaf Certificates', path: '/certificates', icon: '⎇', gate: CERTIFICATES, keywords: ['certs', 'all certificates', 'revoke', 'search', 'ssh certificates'] },
             { name: 'Request Certificate', path: '/certificates/request', icon: '+', gate: CERTIFICATE_REQUEST, keywords: ['issue', 'csr', 'new certificate', 'ssh', 'sign key'] },
             { name: 'Pending Requests', path: '/certificates/requests', icon: '✉', gate: CERT_VIEW, keywords: ['csr', 'approve', 'approval'] },
             { name: 'Certificate Inventory', path: '/intel/inventory', icon: '⚐', gate: CERT_VIEW, keywords: ['health summary'] },

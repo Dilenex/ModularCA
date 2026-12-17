@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-    certificateFileName, colonised, expiryBadge, keyDisplay, keySizeLabel, renewalSummary, signingProfileOptions,
+    ROOT_SIGNED_NOTE, certificateFileName, colonised, expiryBadge, issuerLine, issuerNote, keyDisplay, keyLine, keySizeLabel, renewalSummary, signingProfileOptions,
     subjectFields, windowText, type WebTlsRenewalState,
 } from '@adminui/pages/webTlsStatus';
 
@@ -161,7 +161,7 @@ describe('the fingerprint and the downloads', () => {
         expect(certificateFileName(null)).toBe('web-tls');
     });
 
-    it('downloads through the certificate endpoints of All Certificates and links to the certificate there', () => {
+    it('downloads through the certificate endpoints of Leaf Certificates and links to the certificate there', () => {
         const source = page('modularca.adminui/src/pages/WebTlsManagement.tsx');
         expect(source).toContain('`/api/v1/admin/certificates/${status.serialNumber}/${path}`');
         expect(source).toContain('to={`/certificates/${status.serialNumber}`}');
@@ -178,5 +178,52 @@ describe('the reissue form', () => {
         // The card is capped, so the form inside it takes the card's width.
         expect(source).toContain("const cardClass = 'bg-raised border border-line rounded-lg max-w-4xl';");
         expect(source).toContain('className={`${cardClass} p-6 space-y-4`}');
+    });
+});
+
+describe('the key on one line', () => {
+    it('names an ML-DSA key once, by its parameter set', () => {
+        expect(keyLine('ML-DSA-65', '0')).toBe('ML-DSA-65');
+        expect(keyLine('ML-DSA-87', null)).toBe('ML-DSA-87');
+    });
+
+    it('names the family and the size of a classical key', () => {
+        expect(keyLine('ECDSA', 'P-384')).toBe('ECDSA P-384');
+        expect(keyLine('ECDSA', '256')).toBe('ECDSA P-256');
+        expect(keyLine('RSA', '3072')).toBe('RSA 3072 bits');
+        expect(keyLine('RSA', null)).toBe('RSA');
+        expect(keyLine(null, '256')).toBeNull();
+    });
+
+    it('is the one key line of the card', () => {
+        const source = page('modularca.adminui/src/pages/WebTlsManagement.tsx');
+        expect(source).toContain('<Field label="Key">');
+        expect(source).not.toContain('label="Key Algorithm">{key');
+    });
+});
+
+describe('the issuer line', () => {
+    it('links to the CA of this instance that issued the certificate', () => {
+        expect(issuerLine({ issuerName: 'Issuing CA', issuerCaId: 'c1/x', issuerIsRoot: false })).toEqual({ name: 'Issuing CA', to: '/authorities/manage/c1%2Fx' });
+    });
+
+    it('names an issuer that is no CA of this instance without a link', () => {
+        expect(issuerLine({ issuerName: 'Public CA', issuerCaId: null })).toEqual({ name: 'Public CA', to: null });
+        expect(issuerLine({})).toEqual({ name: '-', to: null });
+    });
+
+    it('notes a root that signs the certificate directly, and nothing else', () => {
+        expect(issuerNote({ issuerCaId: 'c1', issuerIsRoot: true })).toBe(ROOT_SIGNED_NOTE);
+        expect(issuerNote({ issuerCaId: 'c1', issuerIsRoot: false })).toBeNull();
+        expect(issuerNote({ issuerCaId: null, issuerIsRoot: true })).toBeNull();
+        expect(words(ROOT_SIGNED_NOTE)).toBeGreaterThanOrEqual(20);
+        expect(words(ROOT_SIGNED_NOTE)).toBeLessThanOrEqual(40);
+        expect(ROOT_SIGNED_NOTE).toMatch(/intermediate CA is the usual choice/);
+    });
+
+    it('is shown on the card, the note as information', () => {
+        const source = page('modularca.adminui/src/pages/WebTlsManagement.tsx');
+        expect(source).toContain('<Field label="Issuer">');
+        expect(source).toContain('{rootNote && <InlineNotice severity="info" notice={rootNote} />}');
     });
 });

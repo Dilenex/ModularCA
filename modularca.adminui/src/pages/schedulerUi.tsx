@@ -2,9 +2,9 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import type { SchedulerJob } from '../api/scheduler';
-import { readCron } from './cronReading';
+import { scheduleText } from './cronReading';
 import { schedulerJobInfo } from './schedulerJobCatalog';
-import { formatLocal, formatRelative, formatUtc } from './schedulesModel';
+import { formatLocal, formatRelative, formatUtc, overdueTitle, parseUtc } from './schedulesModel';
 
 /** Shown in place of a next run for a disabled job. */
 export const NO_RUN = '–';
@@ -29,16 +29,26 @@ export const RunTime: React.FC<{ iso: string | null | undefined; now: number; wi
     );
 };
 
-/// <summary>The raw cron expression with its plain reading beside it when the reader knows the shape.</summary>
-export const CronText: React.FC<{ expression: string | null | undefined; className?: string }> = ({ expression, className = '' }) => {
-    if (!expression) return <span className="text-xs text-ink-muted">{NO_RUN}</span>;
-    const reading = readCron(expression);
+/// <summary>
+/// A cron schedule in plain words in the browser's zone, as of `at` (the next run, for daylight
+/// saving), with the UTC reading and the expression on hover; the raw expression when the reader
+/// does not know the shape. `hour12` is for pages outside Schedules, which use 12-hour times.
+/// </summary>
+export const CronText: React.FC<{ expression: string | null | undefined; at?: string | null; hour12?: boolean; suffix?: string | null; className?: string }> = ({ expression, at, hour12, suffix, className = '' }) => {
+    const text = scheduleText(expression, { at: parseUtc(at), hour12 });
+    if (!text) return <span className="text-xs text-ink-muted">{NO_RUN}</span>;
     return (
-        <span className={`inline-flex items-baseline gap-2 min-w-0 ${className}`}>
-            <span className="data-mono text-ink">{expression}</span>
-            {reading && <span className="text-xs text-ink-muted truncate">{reading}</span>}
+        <span className={`${text.raw ? 'data-mono' : ''} text-ink ${className}`} title={text.title}>
+            {text.text}{suffix ? `, ${suffix}` : ''}
         </span>
     );
+};
+
+/// <summary>The amber Overdue badge of a job the server calls overdue, with when its run was due on hover; nothing otherwise.</summary>
+export const OverdueBadge: React.FC<{ overdueSinceUtc: string | null | undefined }> = ({ overdueSinceUtc }) => {
+    const title = overdueTitle(overdueSinceUtc);
+    if (!title) return null;
+    return <span title={title} className="inline-flex"><StatusBadge status="held" label="Overdue" /></span>;
 };
 
 /// <summary>The job's friendly name with its internal name small beside it.</summary>

@@ -76,7 +76,8 @@ public class AdminSecurityPolicyController(
     /// <summary>
     /// Applies a partial update to the security policy. Needs a system administrator; a change to
     /// <c>UserQuorum</c> or <c>AllowSystemSuperSelfApproval</c> needs a system-super (403 otherwise,
-    /// nothing saved). Null fields are left untouched.
+    /// nothing saved). Null fields are left untouched, so a client may send only the fields it
+    /// changes: each card of the console's Settings page sends its own fields and no other.
     /// <c>MaxSessionLifetimeHours</c> is the maximum session lifetime (0 = none); it wins over
     /// the refresh-token lifetime, and lowering it ends sessions already older than the new value
     /// at their next refresh. <c>MaxSessionLifetimeDays</c> is still accepted and stored as hours.
@@ -148,8 +149,8 @@ public class AdminSecurityPolicyController(
         }
 
         // The keystore scrypt cost is checked as a whole, and only when one of its values
-        // changes: the console sends the stored values back on every save, and a value stored
-        // before these checks must not block the fields that did change.
+        // changes. A value not sent counts as the stored one, and a value stored before these
+        // checks, sent back unchanged, must not block the fields that did change.
         var scryptN = request.KeystoreScryptN ?? policy.KeystoreScryptN;
         var scryptR = request.KeystoreScryptR ?? policy.KeystoreScryptR;
         var scryptP = request.KeystoreScryptP ?? policy.KeystoreScryptP;

@@ -21,8 +21,8 @@ import { IpAccessSwitchCard, type IpAccessSwitch } from '../components/IpAccessS
 import { IpAccessTestBox } from '../components/IpAccessTestBox';
 import { LockoutWarning, useCallerAddress, useLockoutConfirm, useLockoutPreview, type LockoutChange } from '../components/IpAccessLockout';
 import {
-    PAGE_TITLE, PRECEDENCE_LINE, PRECEDENCE_STEPS, SCOPE_ORDER, appliesTo, cidrSummary, enforcementBanner, ruleStatus, scopeLabel, sendWithLockoutAck,
-    type AccessScope,
+    BUILT_IN_BADGE, OPEN_TO_EVERY_ADDRESS, PAGE_TITLE, PRECEDENCE_LINE, PRECEDENCE_STEPS, SCOPE_ORDER, appliesTo, cidrSummary, enforcementState, inOpenArea,
+    openAreas, rulePaths, ruleStatus, scopeLabel, sendWithLockoutAck, warnsOpen, type AccessScope,
 } from './ipAccessLists';
 
 /// <summary>
@@ -84,15 +84,50 @@ function createBody(form: FormState) {
     };
 }
 
-/** The address list of a rule in a few words, amber when it blocks everyone. */
-const CidrCell: React.FC<{ cidrs: string[] }> = ({ cidrs }) => {
+/**
+ * "+N more" after the first addresses: a button that shows the rest on hover and on keyboard
+ * focus, and reads them to a screen reader through aria-describedby. The list is placed against
+ * the window, so the table's scrolling box does not clip it; a click does not expand the row.
+ */
+const MoreAddresses: React.FC<{ rest: string[] }> = ({ rest }) => {
+    const id = React.useId();
+    const [at, setAt] = useState<{ top: number; left: number } | null>(null);
+    const show = (e: React.SyntheticEvent<HTMLButtonElement>) => {
+        const box = e.currentTarget.getBoundingClientRect();
+        setAt({ top: box.bottom + 4, left: Math.max(8, Math.min(box.left, window.innerWidth - 248)) });
+    };
+    const hide = () => setAt(null);
+    return (
+        <>
+            <button type="button" aria-describedby={id} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}
+                onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key === 'Escape') hide(); }}
+                className="font-sans text-ink-muted underline decoration-dotted underline-offset-2 hover:text-ink rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                +{rest.length} more
+            </button>
+            <span role="tooltip" id={id} style={at ? { top: at.top, left: at.left } : undefined}
+                className={at ? 'fixed z-50 w-60 max-h-72 overflow-y-auto rounded-md border border-line bg-raised px-3 py-2 data-mono text-xs text-ink shadow-lg' : 'sr-only'}>
+                {rest.map((c) => <span key={c} className="block">{c}</span>)}
+            </span>
+        </>
+    );
+};
+
+/**
+ * The address list of a rule in a few words, amber when it blocks everyone, and amber "Open to
+ * every address" for an enabled admin, setup or Everything else rule that admits any address.
+ */
+const CidrCell: React.FC<{ cidrs: string[]; openWarn?: boolean }> = ({ cidrs, openWarn }) => {
     const summary = cidrSummary(cidrs);
     if (summary.kind === 'none') return <span className="text-warn font-medium">{summary.text}</span>;
-    if (summary.kind === 'any') return <span className="text-ink">{summary.text}</span>;
+    if (summary.kind === 'any') {
+        return openWarn
+            ? <span className="text-warn font-medium">{OPEN_TO_EVERY_ADDRESS}</span>
+            : <span className="text-ink">{summary.text}</span>;
+    }
     return (
-        <span className="font-mono text-xs text-ink" title={cidrs.join('\n')}>
+        <span className="font-mono text-xs text-ink">
             {summary.shown.join(', ')}
-            {summary.more > 0 && <span className="font-sans text-ink-muted"> +{summary.more} more</span>}
+            {summary.more > 0 && <>{' '}<MoreAddresses rest={summary.rest} /></>}
         </span>
     );
 };
@@ -252,7 +287,7 @@ const Whitelists: React.FC = () => {
         const acknowledged = !!deletePreview?.locksOut;
         try {
             const ids = confirmBulk.filter((w) => !w.isSystemDefault).map((w) => w.id);
-            if (ids.length === 0) { showToast('info', 'Only system-default rules selected, so nothing was deleted.'); return; }
+            if (ids.length === 0) { showToast('info', 'Only built-in rules selected, so nothing was deleted.'); return; }
             const outcome = await sendWithLockoutAck(
                 (ack) => apiPostWithMfa<any>('/api/v1/admin/whitelists/bulk-delete', { ids, ...(ack ? { acknowledgeLockout: true } : {}) },
                     requireStepUp, StepUpOps.DeleteWhitelist, undefined, { toast: false }),
@@ -279,6 +314,7 @@ const Whitelists: React.FC = () => {
     }, [rules]);
 
     const anyCa = rules.some((r) => !!r.certificateAuthorityId);
+    const open = useMemo(() => openAreas(rules), [rules]);
 
     const columns: DataTableColumn<AccessRule>[] = [
         {
@@ -289,7 +325,7 @@ const Whitelists: React.FC = () => {
                     <div className="flex items-center gap-2">
                         <span className="text-ink font-medium truncate">{wl.name}</span>
                         {wl.isSystemDefault && (
-                            <span className="px-1.5 py-0.5 text-[10px] bg-sunken text-ink-muted border border-line-strong rounded shrink-0">System Default</span>
+                            <span className="px-1.5 py-0.5 text-[10px] bg-sunken text-ink-muted border border-line-strong rounded shrink-0">{BUILT_IN_BADGE}</span>
                         )}
                     </div>
                     {wl.description && <div className="text-xs text-ink-muted truncate">{wl.description}</div>}
@@ -304,15 +340,18 @@ const Whitelists: React.FC = () => {
             render: (wl: AccessRule) => (wl.certificateAuthorityId ? caNameById(wl.certificateAuthorityId) : '-') }] : []),
         { key: 'cidrs', header: 'Addresses', defaultWidth: 280, truncate: false, sortable: true,
             sortValue: (wl) => (wl.cidrs || []).length, exportValue: (wl) => (wl.cidrs || []).join(' '),
-            render: (wl) => <CidrCell cidrs={wl.cidrs || []} /> },
+            render: (wl) => <CidrCell cidrs={wl.cidrs || []} openWarn={warnsOpen(wl)} /> },
         { key: 'enabled', header: 'Status', defaultWidth: 160, truncate: false, sortable: true, sortValue: (wl) => wl.isEnabled,
             exportValue: (wl) => ruleStatus(wl.isEnabled, enforcing).label,
             render: (wl) => {
                 const status = ruleStatus(wl.isEnabled, enforcing);
                 return (
-                    <span className={`px-2 py-0.5 text-[11px] rounded border whitespace-nowrap ${status.tone === 'ok'
-                        ? 'bg-ok-soft text-ok border-ok/40'
-                        : 'bg-sunken text-ink-muted border-line-strong'}`}>{status.label}</span>
+                    <div>
+                        <span className={`px-2 py-0.5 text-[11px] rounded border whitespace-nowrap ${status.tone === 'ok'
+                            ? 'bg-ok-soft text-ok border-ok/40'
+                            : 'bg-sunken text-ink-muted border-line-strong'}`}>{status.label}</span>
+                        {inOpenArea(wl, open) && <div className="mt-1 text-xs text-warn font-medium">{OPEN_TO_EVERY_ADDRESS}</div>}
+                    </div>
                 );
             } },
         { key: 'updated', header: 'Updated', defaultWidth: 150, sortable: true, sortValue: (wl) => wl.updatedAt ? new Date(wl.updatedAt) : null, exportValue: (wl) => wl.updatedAt, render: (wl) => formatDate(wl.updatedAt) },
@@ -331,6 +370,15 @@ const Whitelists: React.FC = () => {
                 <div className="label-caps mb-1">Description</div>
                 <p className="text-ink whitespace-pre-wrap break-words">{wl.description || <span className="text-ink-muted">None</span>}</p>
             </div>
+            {rulePaths(wl).length > 0 && (
+                <div>
+                    <div className="label-caps mb-1">Paths it covers</div>
+                    <ul className="data-mono text-xs text-ink space-y-0.5">
+                        {rulePaths(wl).map((path) => <li key={path}>{path}</li>)}
+                    </ul>
+                    <p className="mt-1 text-xs text-ink-muted">A more specific rule for a CA or a protocol decides first.</p>
+                </div>
+            )}
             <div>
                 <div className="label-caps mb-1">Addresses ({(wl.cidrs || []).length})</div>
                 <div className="max-h-60 overflow-y-auto rounded border border-line bg-raised p-2 data-mono space-y-0.5">
@@ -355,7 +403,7 @@ const Whitelists: React.FC = () => {
         { label: 'Delete', variant: 'danger', enabledFor: (wl) => !wl.isSystemDefault, onClick: (rows) => setConfirmBulk(rows) },
     ];
 
-    const banner = enforcementBanner(enforcing);
+    const enforcement = enforcementState(enforcing);
     const adminSurface = caller?.surfaces.find((s) => s.surface === 'admin');
 
     return (
@@ -375,7 +423,9 @@ const Whitelists: React.FC = () => {
             </div>
 
             <div data-tour="ip-access-banner" className="space-y-2">
-                <InlineNotice severity={banner.severity} notice={{ severity: banner.severity, title: banner.title, detail: banner.detail }} />
+                {enforcement.kind === 'quiet'
+                    ? <p className="text-xs text-ink-muted">{enforcement.text}</p>
+                    : <InlineNotice severity="warning" notice={{ severity: 'warning', title: enforcement.title, detail: enforcement.detail }} />}
                 <p className="text-xs text-ink-muted">
                     {caller?.address
                         ? <>Your address, as enforcement sees it: <span className="font-mono text-ink">{caller.address}</span>
@@ -406,7 +456,7 @@ const Whitelists: React.FC = () => {
                     renamedColumns={{ scope: 'appliesTo' }}
                     loading={loading}
                     error={error}
-                    empty="No rules found. Setup creates the system default rules; reload after running setup."
+                    empty="No rules found. Setup creates the built-in rules; reload after running setup."
                     selectable
                     bulkActions={bulkActions}
                     exportFileName="ip-access-lists"
@@ -499,7 +549,7 @@ const Whitelists: React.FC = () => {
                     <div className="space-y-2">
                         <p>{confirmToggle?.enabled
                             ? 'An enabled rule decides alone for what it covers: an address outside its list is refused, yours included.'
-                            : 'A disabled rule stops deciding at once. The next rule that covers the path decides, and an admin, sign-in, setup or public path with no other rule is let in from anywhere.'}</p>
+                            : 'A disabled rule stops deciding at once. The next rule that covers the path decides: for an area with no other rule, that is the Default rule, and with that disabled too, every address is let in.'}</p>
                         <LockoutWarning lockout={togglePreview} />
                     </div>
                 )}
@@ -517,7 +567,7 @@ const Whitelists: React.FC = () => {
                         <div className="space-y-2">
                             <p>{(() => {
                                 const skipped = confirmBulk.length - deleteIds.length;
-                                return `Delete ${deleteIds.length} rule${deleteIds.length !== 1 ? 's' : ''}?${skipped ? ` ${skipped} system-default rule${skipped !== 1 ? 's' : ''} will be skipped.` : ''} This cannot be undone.`;
+                                return `Delete ${deleteIds.length} rule${deleteIds.length !== 1 ? 's' : ''}?${skipped ? ` ${skipped} built-in rule${skipped !== 1 ? 's' : ''} will be skipped.` : ''} This cannot be undone.`;
                             })()}</p>
                             <LockoutWarning lockout={deletePreview} />
                         </div>

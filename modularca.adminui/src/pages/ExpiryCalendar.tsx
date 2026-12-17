@@ -1,61 +1,39 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
+import { FilterBar, FilterField, filterControlClass } from '@shared/components/FilterBar';
+import { ToggleField } from '@shared/components/forms';
 import { errorNotice } from '@shared-auth/api/notices';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiGet } from '../api/client';
 import { useScope } from '../context/ScopeContext';
 import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
 import { expiryWindowCaption } from './certReports';
+import { browserTimeZone, dayBoundParam, localDayOf, monthDays, retryWithoutTimeZone, timeZoneFallbackNotice } from './localDays';
+import { localDay } from './listDisplay';
+import {
+    CALENDAR_TO_BARS, MIN_BAR_ROW_PX, RANGE_OPTIONS, addMonths, barLabel, certificateListForDays, dayLabel, daysIn, defaultRange,
+    monthCells, monthName, monthOf, moveDayFocus, nextExpiryParams, niceScale, periodOf, readCalendarAddress, scalePercent,
+    shortMonthName, sumCounts, visibleCounts, windowMonths, writeCalendarAddress,
+    type CalendarAddress, type ExpiryCounts, type YearMonth,
+} from './expiryCalendarView';
 
 // ── types ──────────────────────────────────────────────────────────────────
-interface Bucket {
+interface Bucket extends ExpiryCounts {
     period: string;
     year: number;
     month: number;
     day: number;
-    active: number;
-    expiringSoon: number;
-    expired: number;
-    revoked: number;
-    total: number;
 }
 interface HistogramResponse {
     granularity: string;
+    /** The zone the server counted days and months in: the one asked for, or UTC on a host that resolves none. */
+    timeZone?: string;
     buckets: Bucket[];
-    totals: { active: number; expiringSoon: number; expired: number; revoked: number; total: number };
+    totals: ExpiryCounts;
 }
-type Counts = Pick<Bucket, 'active' | 'expiringSoon' | 'expired' | 'revoked' | 'total'>;
 
-// ── date helpers ───────────────────────────────────────────────────────────
-const startOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
-const addMonths = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth() + n, 1);
-const parsePeriod = (p: string) => { const [y, m] = p.split('-'); return new Date(parseInt(y), parseInt(m) - 1, 1); };
-const isoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const emptyCounts = (): Counts => ({ active: 0, expiringSoon: 0, expired: 0, revoked: 0, total: 0 });
-const addCounts = (a: Counts, b: Counts): Counts => ({
-    active: a.active + b.active,
-    expiringSoon: a.expiringSoon + b.expiringSoon,
-    expired: a.expired + b.expired,
-    revoked: a.revoked + b.revoked,
-    total: a.total + b.total,
-});
-
-// ── options ────────────────────────────────────────────────────────────────
-const RANGE_OPTIONS = [
-    { label: '12 months', value: 12 },
-    { label: '24 months', value: 24 },
-    { label: '5 years', value: 60 },
-    { label: 'All', value: 0 },
-];
-type BucketMode = 'month' | 'quarter' | 'year';
-const BUCKET_OPTIONS: { label: string; value: BucketMode }[] = [
-    { label: 'Month', value: 'month' },
-    { label: 'Quarter', value: 'quarter' },
-    { label: 'Year', value: 'year' },
-];
-
-// status colours (shared by histogram segments, calendar cells, legend)
+// Status colors, shared by the bar segments, the day badges and the tiles (which stand in for a legend).
 const SEG = {
     expiringSoon: 'bg-warn',
     active: 'bg-ok',
@@ -63,76 +41,109 @@ const SEG = {
     revoked: 'bg-crit',
 };
 
-// pick the cell colour for a day by most-relevant status present
-function cellColor(c: Counts): string {
+/** The day badge's color: the most pressing state present. */
+function cellColor(c: ExpiryCounts): string {
     if (c.expiringSoon > 0) return SEG.expiringSoon;
     if (c.active > 0) return SEG.active;
     if (c.expired > 0) return SEG.expired;
-    if (c.revoked > 0) return SEG.revoked;
-    // Only reached for an empty day, which renders no badge.
-    return SEG.expired;
+    return SEG.revoked;
 }
 
-interface DisplayUnit {
-    key: string;
-    label: string;
-    sublabel?: string;
-    months: Date[];          // months this unit spans
-    counts: Counts;
-    isCurrent: boolean;      // contains the current month
+/** The histogram, in the reader's time zone; asked again without it when the server does not know it. */
+const loadHistogram = (params: URLSearchParams) =>
+    retryWithoutTimeZone(params, (p) => apiGet<HistogramResponse>(`/api/v1/admin/certificates/expiry-histogram?${p.toString()}`));
+
+/** Whether the calendar and the bars stand side by side (Tailwind's lg). */
+function useSideBySide(): boolean {
+    const query = '(min-width: 1024px)';
+    const [wide, setWide] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(query).matches);
+    useEffect(() => {
+        if (typeof window.matchMedia !== 'function') return;
+        const list = window.matchMedia(query);
+        const update = () => setWide(list.matches);
+        list.addEventListener('change', update);
+        return () => list.removeEventListener('change', update);
+    }, []);
+    return wide;
 }
+
+type NextExpiry = { state: 'idle' } | { state: 'loading' } | { state: 'found'; notAfter: string } | { state: 'none' };
 
 const ExpiryCalendar: React.FC = () => {
     const navigate = useNavigate();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const address = useMemo(() => readCalendarAddress(searchParams), [searchParams]);
+    const setAddress = useCallback((change: Partial<CalendarAddress>) =>
+        setSearchParams((prev) => writeCalendarAddress(prev, change), { replace: true }), [setSearchParams]);
+    const showRevoked = address.showRevoked;
+
     const [resp, setResp] = useState<HistogramResponse | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     // The page follows the console's scope (a CA, a space or everything), as Certificate Inventory does.
     const { caId, spaceId: scopeSpaceId } = useScope();
-    const [rangeMonths, setRangeMonths] = useState(12);
-    const [bucket, setBucket] = useState<BucketMode>('month');
-    const [windowOverride, setWindowOverride] = useState<{ start: Date; end: Date } | null>(null);
+    const now = useMemo(() => new Date(), []);
+    const timeZone = useMemo(() => browserTimeZone(), []);
 
-    // tier-2 drill-down
-    const [selectedMonth, setSelectedMonth] = useState<{ year: number; month: number } | null>(null);
+    // The bars show 18 months when they fit beside the calendar, else 12, unless the address names a range.
+    const sideBySide = useSideBySide();
+    const [plotHeight, setPlotHeight] = useState<number | null>(null);
+    const observer = useRef<ResizeObserver | null>(null);
+    const plotRef = useCallback((el: HTMLDivElement | null) => {
+        observer.current?.disconnect();
+        observer.current = null;
+        if (!el) return;
+        setPlotHeight(el.clientHeight);
+        if (typeof ResizeObserver === 'function') {
+            observer.current = new ResizeObserver(() => setPlotHeight(el.clientHeight));
+            observer.current.observe(el);
+        }
+    }, []);
+    const range = address.range ?? defaultRange(plotHeight, sideBySide);
+
+    const selected: YearMonth = address.month ?? monthOf(now);
     const [dayBuckets, setDayBuckets] = useState<Bucket[] | null>(null);
     const [dayLoading, setDayLoading] = useState(false);
+    const [dayError, setDayError] = useState<NoticeInput | null>(null);
+    const [nextExpiry, setNextExpiry] = useState<NextExpiry>({ state: 'idle' });
 
-    // monthly histogram (re-fetch only when the scope changes). Each load drops its answer once the
-    // scope it was asked for has changed, so a slow one cannot replace the current view.
+    // Every month of the scope, once per scope. A load whose scope has changed is dropped.
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         const params = new URLSearchParams();
+        if (timeZone) params.set('timeZone', timeZone);
         if (caId) params.set('caId', caId);
         else if (scopeSpaceId) params.set('spaceId', scopeSpaceId);
-        const qs = params.toString();
-        apiGet<HistogramResponse>(`/api/v1/admin/certificates/expiry-histogram${qs ? `?${qs}` : ''}`)
+        loadHistogram(params)
             .then((data) => { if (!cancelled) { setResp(data); setError(null); } })
             .catch((err) => { if (!cancelled) setError(errorNotice(err, 'The request failed.')); })
             .finally(() => { if (!cancelled) setLoading(false); });
         return () => { cancelled = true; };
-    }, [caId, scopeSpaceId]);
+    }, [caId, scopeSpaceId, timeZone]);
 
-    // day-level drill-down for the selected month
+    // The days of the calendar's month, from the first instant of its first local day to the last of its last.
+    const selectedPeriod = periodOf(selected);
     useEffect(() => {
-        if (!selectedMonth) { setDayBuckets(null); setDayLoading(false); return; }
         let cancelled = false;
         setDayLoading(true);
-        const from = new Date(selectedMonth.year, selectedMonth.month - 1, 1);
-        const to = new Date(selectedMonth.year, selectedMonth.month, 1); // first of next month
+        setDayBuckets(null);
+        setDayError(null);
+        const { first, last } = monthDays(selected.year, selected.month);
         const params = new URLSearchParams();
         params.set('granularity', 'day');
-        params.set('from', isoDate(from));
-        params.set('to', isoDate(to));
+        params.set('from', dayBoundParam(first, 'from'));
+        params.set('to', dayBoundParam(last, 'to'));
+        if (timeZone) params.set('timeZone', timeZone);
         if (caId) params.set('caId', caId);
         else if (scopeSpaceId) params.set('spaceId', scopeSpaceId);
-        apiGet<HistogramResponse>(`/api/v1/admin/certificates/expiry-histogram?${params.toString()}`)
+        loadHistogram(params)
             .then((data) => { if (!cancelled) setDayBuckets(data.buckets); })
-            .catch(() => { if (!cancelled) setDayBuckets([]); })
+            .catch((err) => { if (!cancelled) setDayError(errorNotice(err, 'The days of this month did not load.')); })
             .finally(() => { if (!cancelled) setDayLoading(false); });
         return () => { cancelled = true; };
-    }, [selectedMonth, caId, scopeSpaceId]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedPeriod, caId, scopeSpaceId, timeZone]);
 
     const bucketMap = useMemo(() => {
         const m = new Map<string, Bucket>();
@@ -140,152 +151,72 @@ const ExpiryCalendar: React.FC = () => {
         return m;
     }, [resp]);
 
-    // contiguous month sequence for the active display window
-    const monthSeq = useMemo(() => {
-        const base = startOfMonth(new Date());
-        let winStart = base;
-        let winEnd = addMonths(base, rangeMonths - 1);
-        if (windowOverride) {
-            winStart = windowOverride.start;
-            winEnd = windowOverride.end;
-        } else if (rangeMonths === 0) {
-            const periods = (resp?.buckets ?? []).map((b) => b.period).sort();
-            if (periods.length) {
-                const earliest = parsePeriod(periods[0]);
-                const latest = parsePeriod(periods[periods.length - 1]);
-                winStart = earliest < base ? earliest : base;
-                winEnd = latest > base ? latest : base;
-            } else { winEnd = base; }
-        }
-        const out: { date: Date; counts: Counts }[] = [];
-        let cur = winStart;
-        let guard = 0;
-        while (cur <= winEnd && guard++ < 1200) {
-            const key = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`;
-            const b = bucketMap.get(key);
-            out.push({ date: cur, counts: b ?? emptyCounts() });
-            cur = addMonths(cur, 1);
-        }
-        return out;
-    }, [bucketMap, resp, rangeMonths, windowOverride]);
+    const rows = useMemo(() => windowMonths(now, range, resp?.buckets.map((b) => b.period) ?? [])
+        .map((m) => ({ month: m, counts: visibleCounts(bucketMap.get(periodOf(m)), showRevoked) })), [now, range, resp, bucketMap, showRevoked]);
+    const windowTotals = useMemo(() => sumCounts(rows.map((r) => r.counts)), [rows]);
+    const scale = useMemo(() => niceScale(Math.max(0, ...rows.map((r) => r.counts.total))), [rows]);
+    const lastMonth = rows.length > 0 ? rows[rows.length - 1].month : monthOf(now);
+    const windowEmpty = !loading && !error && windowTotals.total === 0;
 
-    // collapse months into the chosen bucket granularity
-    const units = useMemo<DisplayUnit[]>(() => {
-        const base = startOfMonth(new Date());
-        const baseKey = `${base.getFullYear()}-${base.getMonth()}`;
-        const isCur = (d: Date) => `${d.getFullYear()}-${d.getMonth()}` === baseKey;
+    // An empty window says when the next certificate expires after it.
+    const lastPeriod = periodOf(lastMonth);
+    useEffect(() => {
+        if (!windowEmpty || range === 'all') { setNextExpiry({ state: 'idle' }); return; }
+        let cancelled = false;
+        setNextExpiry({ state: 'loading' });
+        const params = nextExpiryParams(lastMonth, showRevoked, { caId, spaceId: scopeSpaceId });
+        apiGet<{ items?: { notAfter?: string }[] }>(`/api/v1/admin/certificates?${params.toString()}`)
+            .then((r) => {
+                if (cancelled) return;
+                const notAfter = r?.items?.[0]?.notAfter;
+                setNextExpiry(notAfter ? { state: 'found', notAfter } : { state: 'none' });
+            })
+            .catch(() => { if (!cancelled) setNextExpiry({ state: 'idle' }); });
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [windowEmpty, range, lastPeriod, showRevoked, caId, scopeSpaceId]);
 
-        if (bucket === 'month') {
-            return monthSeq.map(({ date, counts }) => ({
-                key: isoDate(date),
-                label: date.toLocaleDateString('en-US', { month: 'short' }),
-                sublabel: date.getMonth() === 0 || date === monthSeq[0].date ? `'${String(date.getFullYear()).slice(2)}` : undefined,
-                months: [date],
-                counts,
-                isCurrent: isCur(date),
-            }));
-        }
-        const groups = new Map<string, { months: Date[]; counts: Counts }>();
-        const order: string[] = [];
-        for (const { date, counts } of monthSeq) {
-            const gk = bucket === 'quarter'
-                ? `${date.getFullYear()}-Q${Math.floor(date.getMonth() / 3) + 1}`
-                : `${date.getFullYear()}`;
-            if (!groups.has(gk)) { groups.set(gk, { months: [], counts: emptyCounts() }); order.push(gk); }
-            const g = groups.get(gk)!;
-            g.months.push(date);
-            g.counts = addCounts(g.counts, counts);
-        }
-        return order.map((gk) => {
-            const g = groups.get(gk)!;
-            const first = g.months[0];
-            const label = bucket === 'quarter'
-                ? `Q${Math.floor(first.getMonth() / 3) + 1}`
-                : `${first.getFullYear()}`;
-            const sublabel = bucket === 'quarter' ? `'${String(first.getFullYear()).slice(2)}` : undefined;
-            return { key: gk, label, sublabel, months: g.months, counts: g.counts, isCurrent: g.months.some(isCur) };
-        });
-    }, [monthSeq, bucket]);
-
-    const maxTotal = useMemo(() => Math.max(1, ...units.map((u) => u.counts.total)), [units]);
-    const windowTotals = useMemo(() => monthSeq.reduce((acc, m) => addCounts(acc, m.counts), emptyCounts()), [monthSeq]);
-
-    // drill: year → quarter → month → day grid
-    const onUnitClick = (u: DisplayUnit) => {
-        if (u.counts.total === 0 && bucket === 'month') {
-            // empty month: still open the grid so the user sees "nothing here"
-        }
-        if (bucket === 'year') {
-            setBucket('quarter');
-            setWindowOverride({ start: u.months[0], end: u.months[u.months.length - 1] });
-        } else if (bucket === 'quarter') {
-            setBucket('month');
-            setWindowOverride({ start: u.months[0], end: u.months[u.months.length - 1] });
-        } else {
-            const d = u.months[0];
-            setSelectedMonth({ year: d.getFullYear(), month: d.getMonth() + 1 });
-        }
-    };
-
-    const resetView = () => { setWindowOverride(null); setBucket('month'); setSelectedMonth(null); };
-
-    const changeBucket = (b: BucketMode) => { setBucket(b); setWindowOverride(null); };
-
-    // deep-link a day (or the whole selected month) into the certificates list
-    const drillToCerts = (from: Date, toExclusive: Date) => {
-        const params = new URLSearchParams();
-        params.set('notAfterFrom', isoDate(from));
-        params.set('notAfterTo', isoDate(toExclusive));
-        if (caId) params.set('caId', caId);
-        navigate(`/certificates?${params.toString()}`);
-    };
-
-    const selControl = 'px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent';
+    const zoneNotice = !loading && !error ? timeZoneFallbackNotice('This calendar', timeZone, resp?.timeZone) : null;
+    const tiles = [
+        { label: 'In expiry warning', value: windowTotals.expiringSoon, dot: SEG.expiringSoon, emphasis: windowTotals.expiringSoon > 0 },
+        { label: 'Active', value: windowTotals.active, dot: SEG.active },
+        { label: 'Expired', value: windowTotals.expired, dot: SEG.expired },
+        ...(showRevoked ? [{ label: 'Revoked', value: windowTotals.revoked, dot: SEG.revoked }] : []),
+    ];
+    const firstDate = rows.length > 0 ? new Date(rows[0].month.year, rows[0].month.month - 1, 1) : now;
+    const lastDate = new Date(lastMonth.year, lastMonth.month - 1, 1);
+    const columns = { '--expiry-columns': `${CALENDAR_TO_BARS[0]}fr ${CALENDAR_TO_BARS[1]}fr` } as React.CSSProperties;
 
     return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex items-start justify-between flex-wrap gap-4">
+        <div className="p-3 sm:p-6 space-y-4">
+            <div className="flex items-end justify-between flex-wrap gap-4">
                 <div>
                     <h1 className="text-xl font-semibold text-ink">Expiry Calendar</h1>
-                    <p className="text-sm text-ink-muted mt-1">When certificates expire, by month, quarter or year, so that a busy renewal period shows up early.</p>
+                    <p className="text-sm text-ink-muted mt-1">When certificates expire, by day and by month, so that a busy renewal period shows up early.</p>
                 </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                    <select value={rangeMonths} onChange={(e) => { setRangeMonths(parseInt(e.target.value)); setWindowOverride(null); }} className={selControl} title="Time range">
-                        {RANGE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                    </select>
-                    <div className="inline-flex rounded border border-line overflow-hidden">
-                        {BUCKET_OPTIONS.map((o) => (
-                            <button key={o.value} onClick={() => changeBucket(o.value)}
-                                className={`px-3 py-2 text-sm transition-colors ${bucket === o.value
-                                    ? 'bg-accent text-on-accent'
-                                    : 'bg-raised text-ink hover:bg-hover'}`}>
-                                {o.label}
-                            </button>
-                        ))}
+                <FilterBar>
+                    <FilterField label="Range">
+                        <select value={String(range)} onChange={(e) => setAddress({ range: e.target.value === 'all' ? 'all' : Number(e.target.value) })} className={filterControlClass}>
+                            {RANGE_OPTIONS.map((o) => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
+                        </select>
+                    </FilterField>
+                    <div className="pb-2">
+                        <ToggleField label="Show revoked" checked={showRevoked} onChange={(v) => setAddress({ showRevoked: v })} />
                     </div>
-                </div>
+                </FilterBar>
             </div>
 
-            {/* summary tiles for the visible window: certificates expiring in it, not the instance's totals */}
+            {/* Summary tiles for the months the bars show: certificates expiring in them, not the instance's totals. */}
             {!loading && !error && (
                 <div className="space-y-2">
-                    {monthSeq.length > 0 && (
-                        <p className="text-xs text-ink-muted">
-                            {expiryWindowCaption(monthSeq[0].date, monthSeq[monthSeq.length - 1].date, rangeMonths === 0 && !windowOverride)}
-                        </p>
-                    )}
+                    <p className="text-xs text-ink-muted">{expiryWindowCaption(firstDate, lastDate, range === 'all')}</p>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        {[
-                            { label: 'In expiry warning', value: windowTotals.expiringSoon, dot: SEG.expiringSoon, emphasis: windowTotals.expiringSoon > 0 },
-                            { label: 'Active', value: windowTotals.active, dot: SEG.active },
-                            { label: 'Expired', value: windowTotals.expired, dot: SEG.expired },
-                            { label: 'Revoked', value: windowTotals.revoked, dot: SEG.revoked },
-                        ].map((t) => (
-                            <div key={t.label} className={`bg-raised border rounded-lg px-4 py-3 ${t.emphasis ? 'border-warn' : 'border-line'}`}>
+                        {tiles.map((t) => (
+                            <div key={t.label} className={`bg-raised border rounded-lg px-4 py-2 ${t.emphasis ? 'border-warn' : 'border-line'}`}>
                                 <div className="flex items-center gap-2 text-xs text-ink-muted">
-                                    <span className={`w-2.5 h-2.5 rounded ${t.dot} inline-block`}></span>{t.label}
+                                    <span className={`w-2.5 h-2.5 rounded ${t.dot} inline-block`} aria-hidden="true"></span>{t.label}
                                 </div>
-                                <div className="text-2xl font-bold text-ink mt-1">{t.value}</div>
+                                <div className="text-xl font-bold text-ink">{t.value}</div>
                             </div>
                         ))}
                     </div>
@@ -294,165 +225,190 @@ const ExpiryCalendar: React.FC = () => {
 
             {loading && <div className="p-4 text-sm text-ink-muted text-center">Loading expiry data…</div>}
             {error && <InlineNotice notice={error} />}
+            {zoneNotice && <InlineNotice notice={{ severity: 'info', detail: zoneNotice }} />}
 
-            {/* Tier 1 — timeline histogram */}
             {!loading && !error && (
-                <div className="bg-raised border border-line rounded-lg p-4">
-                    <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-                        <h2 className="text-sm font-semibold text-ink">
-                            Expirations by {bucket}
-                            <span className="ml-2 text-xs font-normal text-ink-muted">
-                                {bucket === 'month' ? 'click a bar to open its calendar' : `click a bar to drill into ${bucket === 'year' ? 'quarters' : 'months'}`}
-                            </span>
-                        </h2>
-                        {windowOverride && (
-                            <button onClick={resetView} className={actionButton}>
-                                ← Back to full range
-                            </button>
-                        )}
-                    </div>
+                <div className="grid grid-cols-1 gap-4 lg:[grid-template-columns:var(--expiry-columns)]" style={columns}>
+                    <MonthGrid
+                        month={selected}
+                        buckets={dayBuckets}
+                        loading={dayLoading}
+                        error={dayError}
+                        showRevoked={showRevoked}
+                        now={now}
+                        onMonth={(m) => setAddress({ month: m })}
+                        onDay={(day) => navigate(certificateListForDays(day, day, showRevoked))}
+                        onViewMonth={() => {
+                            const { first, last } = monthDays(selected.year, selected.month);
+                            navigate(certificateListForDays(first, last, showRevoked));
+                        }}
+                    />
 
-                    {units.length === 0 || windowTotals.total === 0 ? (
-                        <div className="py-10 text-center text-sm text-ink-muted">No certificates expire in this window.</div>
-                    ) : (
-                        <div className="overflow-x-auto">
-                            <div className="flex items-end gap-1 h-52 min-w-full" style={{ minWidth: units.length * 18 }}>
-                                {units.map((u) => {
-                                    const c = u.counts;
-                                    const barPct = (c.total / maxTotal) * 100;
-                                    const seg = (n: number) => (c.total > 0 ? (n / c.total) * 100 : 0);
-                                    const tip = `${u.label}${u.sublabel ? ' ' + u.sublabel : ''}\nIn expiry warning: ${c.expiringSoon}\nActive: ${c.active}\nExpired: ${c.expired}\nRevoked: ${c.revoked}\nTotal: ${c.total}`;
-                                    return (
-                                        <button key={u.key} onClick={() => onUnitClick(u)} title={tip}
-                                            className="group flex-1 min-w-[14px] h-full flex flex-col justify-end items-stretch cursor-pointer">
-                                            <div className="relative w-full flex flex-col justify-end" style={{ height: '100%' }}>
-                                                {c.total > 0 && (
-                                                    <span className="text-[10px] text-center text-ink-muted mb-0.5 opacity-0 group-hover:opacity-100 transition-opacity">{c.total}</span>
-                                                )}
-                                                <div className={`w-full flex flex-col rounded-t overflow-hidden ring-accent group-hover:ring-2 ${u.isCurrent ? 'ring-2 ring-accent' : ''}`}
-                                                    style={{ height: `${barPct}%`, minHeight: c.total > 0 ? 3 : 0 }}>
-                                                    {c.expiringSoon > 0 && <div className={SEG.expiringSoon} style={{ height: `${seg(c.expiringSoon)}%`, minHeight: 2 }} />}
-                                                    {c.active > 0 && <div className={SEG.active} style={{ height: `${seg(c.active)}%`, minHeight: 2 }} />}
-                                                    {c.expired > 0 && <div className={SEG.expired} style={{ height: `${seg(c.expired)}%`, minHeight: 2 }} />}
-                                                    {c.revoked > 0 && <div className={SEG.revoked} style={{ height: `${seg(c.revoked)}%`, minHeight: 2 }} />}
-                                                </div>
-                                            </div>
-                                            <div className={`text-[10px] text-center mt-1 leading-tight truncate ${u.isCurrent ? 'text-accent-ink font-semibold' : 'text-ink-muted'}`}>
-                                                {u.label}{u.sublabel && <span className="block">{u.sublabel}</span>}
-                                            </div>
-                                        </button>
-                                    );
-                                })}
+                    {/* The bars, as tall as the calendar beside them; below it on a narrow screen. */}
+                    <section className="relative bg-raised border border-line rounded-lg min-h-[22rem] lg:min-h-0" aria-labelledby="expiry-bars-title">
+                        <div className="flex flex-col p-4 h-[22rem] lg:h-auto lg:absolute lg:inset-0">
+                            <h2 id="expiry-bars-title" className="text-sm font-semibold text-ink mb-2">By month</h2>
+                            <div ref={plotRef} className="flex-1 min-h-0 overflow-y-auto">
+                                {windowEmpty ? (
+                                    <div className="text-sm text-ink-muted space-y-2 py-2">
+                                        <p>No certificates expire in these months.</p>
+                                        {nextExpiry.state === 'loading' && <p>Looking for the next expiry…</p>}
+                                        {nextExpiry.state === 'none' && <p>None expires later either.</p>}
+                                        {nextExpiry.state === 'found' && (() => {
+                                            const next = monthOf(new Date(nextExpiry.notAfter));
+                                            return (
+                                                <>
+                                                    <p className="text-ink">Next expiry: {localDay(nextExpiry.notAfter)}</p>
+                                                    <button type="button" className={actionButton} onClick={() => setAddress({ month: next })}>Show {monthName(next)}</button>
+                                                </>
+                                            );
+                                        })()}
+                                    </div>
+                                ) : (
+                                    <ul className="flex flex-col min-h-full" aria-label="Certificates expiring by month">
+                                        {rows.map(({ month: m, counts: c }) => {
+                                            const isSelected = periodOf(m) === selectedPeriod;
+                                            const isCurrent = periodOf(m) === periodOf(monthOf(now));
+                                            const seg = (n: number) => `${scalePercent(n, scale.max)}%`;
+                                            return (
+                                                <li key={periodOf(m)} className="flex" style={{ flex: '1 0 auto', minHeight: MIN_BAR_ROW_PX }}>
+                                                    <button type="button" onClick={() => setAddress({ month: m })} aria-label={barLabel(m, c, showRevoked)} aria-pressed={isSelected}
+                                                        title={barLabel(m, c, showRevoked)}
+                                                        className={`w-full flex items-stretch gap-1 rounded px-0.5 transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isSelected ? 'bg-sunken' : ''}`}>
+                                                        <span className={`w-11 shrink-0 self-center text-[11px] text-right whitespace-nowrap ${isCurrent ? 'text-accent-ink font-semibold' : 'text-ink-muted'}`}>{shortMonthName(m)}</span>
+                                                        <span className="relative flex-1 border-l border-line-strong" aria-hidden="true">
+                                                            {scale.ticks.slice(1).map((t) => (
+                                                                <span key={t} className="absolute inset-y-0 border-l border-line" style={{ left: seg(t) }} />
+                                                            ))}
+                                                            <span className="absolute left-0 top-1/2 -translate-y-1/2 h-[60%] max-h-3 flex overflow-hidden rounded-r-sm" style={{ width: seg(c.total) }}>
+                                                                {c.expiringSoon > 0 && <span className={`${SEG.expiringSoon} h-full`} style={{ width: `${(c.expiringSoon / Math.max(1, c.total)) * 100}%` }} />}
+                                                                {c.active > 0 && <span className={`${SEG.active} h-full`} style={{ width: `${(c.active / Math.max(1, c.total)) * 100}%` }} />}
+                                                                {c.expired > 0 && <span className={`${SEG.expired} h-full`} style={{ width: `${(c.expired / Math.max(1, c.total)) * 100}%` }} />}
+                                                                {showRevoked && c.revoked > 0 && <span className={`${SEG.revoked} h-full`} style={{ width: `${(c.revoked / Math.max(1, c.total)) * 100}%` }} />}
+                                                            </span>
+                                                        </span>
+                                                        <span className="w-7 shrink-0 self-center text-[11px] text-right tabular-nums text-ink" aria-hidden="true">{c.total}</span>
+                                                    </button>
+                                                </li>
+                                            );
+                                        })}
+                                    </ul>
+                                )}
                             </div>
+                            {!windowEmpty && (
+                                <div className="flex gap-1 mt-1 px-0.5" aria-hidden="true">
+                                    <span className="w-11 shrink-0" />
+                                    <span className="relative flex-1 h-4">
+                                        {scale.ticks.map((t, i) => (
+                                            <span key={t} className={`absolute top-0 text-[10px] text-ink-muted tabular-nums ${i === 0 ? '' : i === scale.ticks.length - 1 ? '-translate-x-full' : '-translate-x-1/2'}`}
+                                                style={{ left: `${scalePercent(t, scale.max)}%` }}>{t}</span>
+                                        ))}
+                                    </span>
+                                    <span className="w-7 shrink-0" />
+                                </div>
+                            )}
                         </div>
-                    )}
-
-                    {/* legend */}
-                    <div className="flex items-center gap-4 text-xs text-ink-muted mt-4 flex-wrap">
-                        <span className="flex items-center gap-1"><span className={`w-3 h-3 rounded ${SEG.expiringSoon} inline-block`} /> In expiry warning</span>
-                        <span className="flex items-center gap-1"><span className={`w-3 h-3 rounded ${SEG.active} inline-block`} /> Active</span>
-                        <span className="flex items-center gap-1"><span className={`w-3 h-3 rounded ${SEG.expired} inline-block`} /> Expired</span>
-                        <span className="flex items-center gap-1"><span className={`w-3 h-3 rounded ${SEG.revoked} inline-block`} /> Revoked</span>
-                        <span className="flex items-center gap-1 ml-auto"><span className="w-3 h-3 rounded ring-2 ring-accent inline-block" /> Current period</span>
-                    </div>
+                    </section>
                 </div>
-            )}
-
-            {/* Tier 2 — month grid drill-down */}
-            {selectedMonth && (
-                <MonthGrid
-                    year={selectedMonth.year}
-                    month={selectedMonth.month}
-                    buckets={dayBuckets}
-                    loading={dayLoading}
-                    onClose={() => setSelectedMonth(null)}
-                    onDay={(d) => drillToCerts(d, new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1))}
-                    onViewMonth={() => drillToCerts(
-                        new Date(selectedMonth.year, selectedMonth.month - 1, 1),
-                        new Date(selectedMonth.year, selectedMonth.month, 1),
-                    )}
-                />
             )}
         </div>
     );
 };
 
-// ── month-grid (tier 2) ─────────────────────────────────────────────────────
+// ── month grid ─────────────────────────────────────────────────────────────
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 interface MonthGridProps {
-    year: number;
-    month: number; // 1-based
+    month: YearMonth;
     buckets: Bucket[] | null;
     loading: boolean;
-    onClose: () => void;
-    onDay: (d: Date) => void;
+    error: NoticeInput | null;
+    showRevoked: boolean;
+    now: Date;
+    onMonth: (m: YearMonth | null) => void;
+    /** A local day, yyyy-MM-dd. */
+    onDay: (day: string) => void;
     onViewMonth: () => void;
 }
 
-const MonthGrid: React.FC<MonthGridProps> = ({ year, month, buckets, loading, onClose, onDay, onViewMonth }) => {
+/**
+ * The month's days, six weeks tall whatever the month, each with the number of certificates that
+ * expire on it. The days are one tab stop: the arrow keys, Home and End move between them.
+ */
+const MonthGrid: React.FC<MonthGridProps> = ({ month, buckets, loading, error, showRevoked, now, onMonth, onDay, onViewMonth }) => {
     const dayMap = useMemo(() => {
-        const m = new Map<number, Counts>();
-        (buckets ?? []).forEach((b) => m.set(b.day, b));
+        const m = new Map<number, ExpiryCounts>();
+        (buckets ?? []).forEach((b) => m.set(b.day, visibleCounts(b, showRevoked)));
         return m;
-    }, [buckets]);
+    }, [buckets, showRevoked]);
 
-    const firstDow = new Date(year, month - 1, 1).getDay();
-    const daysInMonth = new Date(year, month, 0).getDate();
-    const today = new Date();
-    const isToday = (d: number) => today.getFullYear() === year && today.getMonth() + 1 === month && today.getDate() === d;
+    const current = monthOf(now);
+    const isCurrentMonth = periodOf(month) === periodOf(current);
+    const days = daysIn(month);
+    const cells = useMemo(() => monthCells(month), [month]);
+    const monthTotal = [...dayMap.values()].reduce((s, c) => s + c.total, 0);
 
-    const cells: (number | null)[] = [];
-    for (let i = 0; i < firstDow; i++) cells.push(null);
-    for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+    const [focusDay, setFocusDay] = useState(1);
+    useEffect(() => { setFocusDay(isCurrentMonth ? now.getDate() : 1); }, [month.year, month.month, isCurrentMonth, now]);
+    const dayRefs = useRef<(HTMLButtonElement | null)[]>([]);
+    const onKeyDown = (e: React.KeyboardEvent, day: number) => {
+        const next = moveDayFocus(day, e.key, days);
+        if (next == null) return;
+        e.preventDefault();
+        setFocusDay(next);
+        dayRefs.current[next]?.focus();
+    };
 
-    const monthLabel = new Date(year, month - 1, 1).toLocaleDateString('en-US', { year: 'numeric', month: 'long' });
-    const monthTotal = (buckets ?? []).reduce((s, b) => s + b.total, 0);
-
+    const navButton = 'px-2 py-1 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors';
     return (
-        <div className="bg-raised border border-line rounded-lg p-4">
-            <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-                <h2 className="text-sm font-semibold text-ink">
-                    {monthLabel}
-                    <span className="ml-2 text-xs font-normal text-ink-muted">{monthTotal} certificate{monthTotal !== 1 ? 's' : ''} expiring</span>
-                </h2>
+        <section className="bg-raised border border-line rounded-lg p-4" aria-labelledby="expiry-month-title">
+            <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                 <div className="flex items-center gap-2">
-                    <button onClick={onViewMonth} className={actionButtonPrimary}>View all in Certificates</button>
-                    <button onClick={onClose} className={actionButton}>Close</button>
+                    <button type="button" className={navButton} onClick={() => onMonth(addMonths(month, -1))} aria-label="Previous month">‹</button>
+                    <h2 id="expiry-month-title" className="text-sm font-semibold text-ink min-w-[9rem] text-center">{monthName(month)}</h2>
+                    <button type="button" className={navButton} onClick={() => onMonth(addMonths(month, 1))} aria-label="Next month">›</button>
+                    <span className="text-xs text-ink-muted ml-1">{loading || error ? '' : `${monthTotal} expiring`}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                    {!isCurrentMonth && <button type="button" onClick={() => onMonth(null)} className={actionButton}>This month</button>}
+                    <button type="button" onClick={onViewMonth} className={actionButtonPrimary}>Open in Leaf Certificates</button>
                 </div>
             </div>
 
-            {loading ? (
-                <div className="py-10 text-center text-sm text-ink-muted">Loading days…</div>
-            ) : (
-                <>
-                    <div className="grid grid-cols-7 gap-1 mb-1">
-                        {WEEKDAYS.map((w) => <div key={w} className="text-[11px] text-center text-ink-muted font-medium py-1">{w}</div>)}
-                    </div>
-                    <div className="grid grid-cols-7 gap-1">
-                        {cells.map((d, i) => {
-                            if (d === null) return <div key={`b${i}`} />;
-                            const c = dayMap.get(d);
-                            const has = !!c && c.total > 0;
-                            const tip = c ? `${monthLabel.split(' ')[0]} ${d}\nIn expiry warning: ${c.expiringSoon}\nActive: ${c.active}\nExpired: ${c.expired}\nRevoked: ${c.revoked}` : undefined;
-                            return (
-                                <button key={d} disabled={!has} title={tip}
-                                    onClick={() => has && onDay(new Date(year, month - 1, d))}
-                                    className={`relative aspect-square rounded border flex flex-col items-center justify-center p-1 transition-colors
-                                        ${isToday(d) ? 'border-accent ring-1 ring-accent' : 'border-line'}
-                                        ${has ? 'cursor-pointer hover:bg-hover' : 'opacity-60 cursor-default'}`}>
-                                    <span className="text-[11px] text-ink-muted absolute top-1 left-1.5">{d}</span>
-                                    {has && (
-                                        <span className={`mt-2 min-w-[1.4rem] px-1.5 py-0.5 rounded text-[11px] font-semibold text-on-accent text-center ${cellColor(c!)}`}>{c!.total}</span>
-                                    )}
-                                </button>
-                            );
-                        })}
-                    </div>
-                    <p className="text-xs text-ink-muted mt-3">Click a day to see those certificates in the inventory.</p>
-                </>
-            )}
-        </div>
+            {error && <div className="mb-3"><InlineNotice notice={error} /></div>}
+
+            <div className="grid grid-cols-7 gap-1 mb-1" aria-hidden="true">
+                {WEEKDAYS.map((w) => <div key={w} className="text-[11px] text-center text-ink-muted font-medium">{w}</div>)}
+            </div>
+            <div className="grid grid-cols-7 gap-1" role="group" aria-label={`Days of ${monthName(month)}`} aria-busy={loading}>
+                {cells.map((d, i) => {
+                    if (d === null) return <div key={`b${i}`} className="h-11" aria-hidden="true" />;
+                    const date = new Date(month.year, month.month - 1, d);
+                    const c = dayMap.get(d) ?? visibleCounts(null, showRevoked);
+                    const has = !loading && c.total > 0;
+                    const isToday = isCurrentMonth && now.getDate() === d;
+                    return (
+                        <button key={d} type="button" ref={(el) => { dayRefs.current[d] = el; }}
+                            tabIndex={d === focusDay ? 0 : -1}
+                            aria-disabled={!has}
+                            aria-current={isToday ? 'date' : undefined}
+                            aria-label={loading || error ? `${monthName(month)} ${d}, counts not loaded` : dayLabel(date, c, showRevoked)}
+                            title={has ? dayLabel(date, c, showRevoked) : undefined}
+                            onFocus={() => setFocusDay(d)}
+                            onKeyDown={(e) => onKeyDown(e, d)}
+                            onClick={() => { if (has) onDay(localDayOf(date)); }}
+                            className={`relative h-11 rounded border flex items-center justify-end px-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent
+                                ${isToday ? 'border-accent ring-1 ring-accent' : 'border-line'}
+                                ${has ? 'cursor-pointer hover:bg-hover' : 'cursor-default'}`}>
+                            <span className={`text-[11px] absolute top-1 left-1.5 ${has ? 'text-ink' : 'text-ink-faint'}`}>{d}</span>
+                            {has && (
+                                <span className={`min-w-[1.4rem] px-1.5 py-0.5 rounded text-[11px] font-semibold text-on-accent text-center ${cellColor(c)}`}>{c.total}</span>
+                            )}
+                        </button>
+                    );
+                })}
+            </div>
+        </section>
     );
 };
 

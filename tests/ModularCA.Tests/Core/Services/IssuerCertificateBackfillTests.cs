@@ -42,6 +42,16 @@ public sealed class IssuerCertificateBackfillTests
         return X509CertificateLoader.LoadCertificate(signed.Export(X509ContentType.Cert));
     }
 
+    private static X509Certificate2 SignedBy(X509Certificate2 issuer, string dn, ECDsa key)
+    {
+        var req = new CertificateRequest(dn, key, HashAlgorithmName.SHA256);
+        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(req.PublicKey, false));
+        req.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(issuer, true, false));
+        using var signed = req.Create(issuer, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), Guid.NewGuid().ToByteArray());
+        return X509CertificateLoader.LoadCertificate(signed.Export(X509ContentType.Cert));
+    }
+
     private static CertificateEntity Row(X509Certificate2 cert, bool isCa, Guid? signingProfileId = null) => new()
     {
         CertificateId = Guid.NewGuid(),
@@ -129,6 +139,45 @@ public sealed class IssuerCertificateBackfillTests
         await IssuerCertificateBackfill.RunAsync(db);
 
         Assert.Equal(supersededRow.CertificateId, await IssuerOf(db, leafRow.CertificateId));
+    }
+
+    /// <summary>Setup recorded the self-signed system signing CA as issued by the root.</summary>
+    [Fact]
+    public async Task A_self_signed_ca_that_names_another_issuer_is_pointed_at_itself()
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        using var db = new ModularCADbContext(new DbContextOptionsBuilder<ModularCADbContext>().UseSqlite(connection).Options);
+        db.Database.EnsureCreated();
+        using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var systemKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var childKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var oldKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var root = Ca("CN=Root CA", rootKey);
+        using var system = Ca("CN=System Signing CA", systemKey);
+        var rootRow = Row(root, isCa: true);
+        var systemRow = Row(system, isCa: true);
+        var childRow = Row(SignedBy(root, "CN=Issuing CA", childKey), isCa: true);
+        using var oldRoot = Ca("CN=Root CA", oldKey);
+        var oldRow = Row(oldRoot, isCa: true);
+        var linkRow = Row(SignedBy(oldRoot, "CN=Root CA", rootKey), isCa: true);
+        db.Certificates.AddRange(rootRow, oldRow, systemRow, childRow, linkRow);
+        db.SaveChanges();
+        rootRow.IssuerCertificateId = rootRow.CertificateId;
+        oldRow.IssuerCertificateId = oldRow.CertificateId;
+        systemRow.IssuerCertificateId = rootRow.CertificateId;
+        childRow.IssuerCertificateId = rootRow.CertificateId;
+        linkRow.IssuerCertificateId = oldRow.CertificateId;
+        db.SaveChanges();
+        db.ChangeTracker.Clear();
+
+        var result = await IssuerCertificateBackfill.RunAsync(db);
+
+        Assert.Equal((0, 1), (result.Scanned, result.Corrected));
+        Assert.Equal(systemRow.CertificateId, await IssuerOf(db, systemRow.CertificateId));
+        Assert.Equal(rootRow.CertificateId, await IssuerOf(db, childRow.CertificateId));
+        Assert.Equal(oldRow.CertificateId, await IssuerOf(db, linkRow.CertificateId));
+        Assert.Equal(0, (await IssuerCertificateBackfill.RunAsync(db)).Corrected);
     }
 
     [Fact]

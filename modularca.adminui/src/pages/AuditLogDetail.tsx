@@ -9,6 +9,7 @@ import { DetailField } from '@shared/components/cards/DetailField';
 import { DetailPage, DetailSection } from '../components/DetailPage';
 import { MsaeWhyNotice, Timestamp } from './AuditLogs';
 import { AuditFields } from '../components/AuditFields';
+import { actionPlainName } from './auditActionNames';
 
 const TYPES = new Set(['general', 'est', 'scep', 'cmp', 'acme', 'msae', 'network']);
 // Keys rendered with their own formatting / not in the generic dump.
@@ -16,7 +17,7 @@ const TIMESTAMP_KEYS: ReadonlySet<string> = new Set(['timestamp']);
 
 function auditTitle(type: string, log: any): string {
     if (type === 'network') return `${log.httpMethod || ''} ${log.requestPath || ''}`.trim() || 'Request';
-    if (type === 'general') return log.actionType || 'Audit entry';
+    if (type === 'general') return log.actionType ? `${actionPlainName(log.actionType)} (${log.actionType})` : 'Audit entry';
     return log.operation || log.messageType || `${type.toUpperCase()} event`;
 }
 

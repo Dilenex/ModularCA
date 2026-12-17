@@ -19,8 +19,8 @@ namespace ModularCA.Tests.Api;
 
 /// <summary>
 /// The keystore scrypt cost an administrator saves through <c>PUT /api/v1/admin/security-policy</c>.
-/// A value scrypt cannot use is refused with 400 and nothing is saved; the console's save, which
-/// sends the stored values back unchanged, is not held to the new rules for values it did not change.
+/// A value scrypt cannot use is refused with 400 and nothing is saved; a save that sends the
+/// stored values back unchanged is not held to the new rules for values it did not change.
 /// </summary>
 public sealed class SecurityPolicyKeystoreScryptTests
 {
@@ -138,8 +138,8 @@ public sealed class SecurityPolicyKeystoreScryptTests
     }
 
     /// <summary>
-    /// The console's Settings page sends the whole policy back. A value stored before these
-    /// checks, sent back unchanged, does not block the save of the fields that did change.
+    /// A client may send the whole policy back. A value stored before these checks, sent back
+    /// unchanged, does not block the save of the fields that did change.
     /// </summary>
     [Fact]
     public async Task A_stored_value_sent_back_unchanged_does_not_block_the_save()

@@ -127,7 +127,7 @@ function nugetMeta(root, idVersion) {
 
 /* ── npm ──────────────────────────────────────────────────────────────────── */
 
-/** Production dependencies only — the packages that reach a browser. */
+/** Production dependencies only: the packages that reach a browser. npm installs some build-only ones that nothing depends on and lists them as extraneous. */
 function npmProduction() {
     const apps = ['modularca.adminui', 'modularca.publicui',
                   'modularca.setupui', 'modularca.docsui'];
@@ -148,7 +148,7 @@ function npmProduction() {
 
         const walk = (deps) => {
             for (const [name, node] of Object.entries(deps ?? {})) {
-                if (!node.version) continue;
+                if (!node.version || node.extraneous) continue;
                 const key = `${name}@${node.version}`;
                 if (!found.has(key)) {
                     const pkgPath = join(appDir, 'node_modules', name, 'package.json');

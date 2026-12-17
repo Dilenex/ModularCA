@@ -40,6 +40,17 @@ public sealed class SchedulerJobRegistry : ISchedulerJobRegistry
     private readonly IReadOnlyList<string> _jobNames;
 
     /// <summary>
+    /// Sets whether backup creation and verification run on the schedule. The master switch is on
+    /// while either does, so turning one job on or off leaves the other as it was.
+    /// </summary>
+    private static void SetBackupJobs(BackupConfig backup, bool create, bool verify)
+    {
+        backup.CreateOnSchedule = create;
+        backup.VerifyOnSchedule = verify;
+        backup.Enabled = create || verify;
+    }
+
+    /// <summary>
     /// Initializes the registry. The dispatch table is built once at construction.
     /// </summary>
     public SchedulerJobRegistry(
@@ -56,19 +67,13 @@ public sealed class SchedulerJobRegistry : ISchedulerJobRegistry
             // ---- BackupCreation: Backup.Schedule + Backup.CreateOnSchedule -----------------
             // Audit Item #11: the isEnabled predicate ANDs with the master Backup.Enabled
             // gate so an operator who unchecked "Enable scheduled backups" in the setup
-            // wizard sees this job reported as disabled here too. setEnabled writes to BOTH
-            // the master and the per-cadence flag so the Schedules admin page stays in
-            // sync with the wizard checkbox — flipping one row turns the master back on
-            // (or leaves it off when toggling off matches the master's existing state).
+            // wizard sees this job reported as disabled here too. setEnabled changes this job
+            // alone (SetBackupJobs).
             ["BackupCreation"] = new JobEntry(
                 getCron: cfg => cfg.Backup.Schedule,
                 setCron: (cfg, value) => cfg.Backup.Schedule = value,
                 isEnabled: cfg => cfg.Backup.Enabled && cfg.Backup.CreateOnSchedule,
-                setEnabled: (cfg, v) =>
-                {
-                    cfg.Backup.Enabled = v;
-                    cfg.Backup.CreateOnSchedule = v;
-                },
+                setEnabled: (cfg, v) => SetBackupJobs(cfg.Backup, create: v, verify: cfg.Backup.Enabled && cfg.Backup.VerifyOnSchedule),
                 invokeAsync: (sp, ct) =>
                 {
                     var job = sp.GetRequiredService<BackupCreationJob>();
@@ -85,11 +90,7 @@ public sealed class SchedulerJobRegistry : ISchedulerJobRegistry
                 getCron: cfg => cfg.Backup.Schedule,
                 setCron: (cfg, value) => cfg.Backup.Schedule = value,
                 isEnabled: cfg => cfg.Backup.Enabled && cfg.Backup.VerifyOnSchedule,
-                setEnabled: (cfg, v) =>
-                {
-                    cfg.Backup.Enabled = v;
-                    cfg.Backup.VerifyOnSchedule = v;
-                },
+                setEnabled: (cfg, v) => SetBackupJobs(cfg.Backup, create: cfg.Backup.Enabled && cfg.Backup.CreateOnSchedule, verify: v),
                 invokeAsync: (sp, ct) =>
                 {
                     var job = sp.GetRequiredService<BackupVerificationJob>();

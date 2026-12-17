@@ -63,7 +63,7 @@ const ADMIN_ROUTE_TITLES: Array<[string, string]> = [
     ['/certificates/expiry', 'Expiry Calendar'],
     ['/certificates/ssh/:id', 'SSH Certificate'],
     ['/certificates/:serial', 'Certificate Detail'],
-    ['/certificates', 'All Certificates'],
+    ['/certificates', 'Leaf Certificates'],
 
     // Intelligence
     ['/intel/inventory', 'Certificate Inventory'],
@@ -90,7 +90,7 @@ const ADMIN_ROUTE_TITLES: Array<[string, string]> = [
     // SSH: legacy paths → redirect to /authorities/ssh/:id, /certificates/ssh/:id and the SSH tab of /certificates
     ['/ssh/ca-keys/:id', 'SSH CA Key'],
     ['/ssh/certs/:id', 'SSH Certificate'],
-    ['/ssh', 'All Certificates'],
+    ['/ssh', 'Leaf Certificates'],
 
     // Distribution
     ['/distribution/crl/:id', 'CRL Schedule'],

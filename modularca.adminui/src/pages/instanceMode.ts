@@ -17,7 +17,7 @@ export const INSTANCE_MODE_CHANGED_EVENT = 'modca:instance-mode-changed';
 /** The id of the instance mode panel on System Health. */
 export const INSTANCE_MODE_ANCHOR = 'instance-mode';
 
-/** Where the mode is shown and set: the top of System Health. */
+/** Where the mode is shown and set: System Health, at the top while the mode is not full. */
 export const INSTANCE_MODE_PATH = `/health#${INSTANCE_MODE_ANCHOR}`;
 
 export interface InstanceModeOption {

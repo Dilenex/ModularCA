@@ -82,6 +82,40 @@ public class BootstrapSeedingParityTests
         Assert.Contains("SeedWhitelists", SeedCallsIn(Path.Combine("ModularCA.Bootstrap", "BootstrapService.cs")));
     }
 
+    /// <summary>
+    /// The syslog, Event Log and metrics flags are read only at startup, and the wizard once seeded
+    /// them without <c>RequiresRestart</c> while the command line marked two of the three. Both
+    /// paths now take them from <see cref="ModularCA.Shared.Utils.StartupFeatureFlags.Seeds"/> and
+    /// name none of them themselves.
+    /// </summary>
+    [Fact]
+    public void Both_paths_seed_the_startup_flags_from_one_list()
+    {
+        foreach (var file in new[] { "BootstrapModularCA.cs", "BootstrapService.cs" })
+        {
+            var text = File.ReadAllText(Path.Combine(RepoRoot(), "ModularCA.Bootstrap", file));
+            Assert.Contains("defaultFlags.AddRange(StartupFeatureFlags.Seeds());", text);
+            foreach (var name in ModularCA.Shared.Utils.StartupFeatureFlags.Names)
+                Assert.DoesNotContain($"\"{name}\"", text);
+        }
+    }
+
+    /// <summary>Every seeded startup flag is marked as needing a restart, and they are the flags startup reads.</summary>
+    [Fact]
+    public void The_startup_flags_are_marked_and_are_the_ones_startup_reads()
+    {
+        var seeds = ModularCA.Shared.Utils.StartupFeatureFlags.Seeds();
+        Assert.All(seeds, f => Assert.True(f.RequiresRestart, f.Name));
+        Assert.Equal(ModularCA.Shared.Utils.StartupFeatureFlags.Names, seeds.Select(f => f.Name));
+
+        var startup = File.ReadAllText(Path.Combine(RepoRoot(), "ModularCA.API", "StartModularCA.cs"));
+        var query = Regex.Match(startup, "FROM \"FeatureFlags\" WHERE \"Name\" IN \\(([^)]*)\\)");
+        Assert.True(query.Success, "the startup query for the sink flags was not found");
+        Assert.Equal(
+            ModularCA.Shared.Utils.StartupFeatureFlags.Names,
+            query.Groups[1].Value.Split(',').Select(n => n.Trim().Trim('\'')));
+    }
+
     private static string Format(IReadOnlyCollection<string> items)
         => items.Count == 0 ? "(none)" : string.Join(", ", items);
 }

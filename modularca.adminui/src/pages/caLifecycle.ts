@@ -4,6 +4,7 @@
  * past the configured usage period, a certificate that outlives its parent's), the facts behind
  * them, and the three settings that decide when a notice appears. Nothing here changes a CA.
  */
+import { localDay } from './listDisplay';
 import type { CaKeyAdvisory } from './tighterDefaults';
 
 /** `PUT /api/v1/admin/config/ca-lifecycle`, and `caLifecycle` in `GET /api/v1/admin/config`. Days; 0 is off. */
@@ -119,11 +120,7 @@ export function daysPhrase(value: number | null | undefined): string {
     return `${years} years`;
 }
 
-const day = (value: string | null | undefined): string | null => {
-    if (!value) return null;
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
-};
+const day = (value: string | null | undefined): string | null => localDay(value, '') || null;
 
 /** One row of the CA page's "Key and certificate lifetime" section. */
 export interface CryptoperiodRow {

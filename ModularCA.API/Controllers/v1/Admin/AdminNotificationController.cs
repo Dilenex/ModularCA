@@ -22,16 +22,21 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
 {
     /// <summary>
     /// Lists the per-event notification preferences (<see cref="NotificationPreferenceView"/>:
-    /// enabled flag, recipients, description), ordered by event type. Requires the
+    /// enabled flag, recipients, description), ordered by event type: every stored row, and each
+    /// listed event (<see cref="NotificationEvents.All"/>) with no row yet, as it is sent without
+    /// one (e-mail on, no recipients of its own, id <see cref="Guid.Empty"/>). Requires the
     /// <c>SystemOperator</c> policy.
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> GetPreferences()
     {
-        var prefs = await db.NotificationPreferences.AsNoTracking().OrderBy(p => p.EventType)
+        var stored = await db.NotificationPreferences.AsNoTracking()
             .Select(p => new NotificationPreferenceView(p.Id, p.EventType, p.Enabled, p.Recipients, p.Description))
             .ToListAsync();
-        return Ok(prefs);
+        var missing = NotificationEvents.All
+            .Where(e => !stored.Any(p => string.Equals(p.EventType, e.EventType, StringComparison.Ordinal)))
+            .Select(e => new NotificationPreferenceView(Guid.Empty, e.EventType, true, null, e.Description));
+        return Ok(stored.Concat(missing).OrderBy(p => p.EventType, StringComparer.Ordinal).ToList());
     }
 
     /// <summary>
@@ -62,18 +67,28 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
 
     /// <summary>
     /// Updates one notification preference and returns it as <see cref="NotificationPreferenceView"/>.
+    /// A listed event (<see cref="NotificationEvents.All"/>) with no stored row yet gets one,
+    /// starting from what it does without one (e-mail on); any other unknown event is 404.
     /// Recipients, when sent, is a comma-separated list whose entries must each parse as a mail
-    /// address (400); empty falls back to the admin recipients.
+    /// address (400); empty falls back to the admin recipients, or for a notice to one account
+    /// (<c>PasswordReset</c>, <c>PasswordExpiring</c>) to no copies.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{eventType}")]
     public async Task<IActionResult> UpdatePreference(string eventType, [FromBody] UpdateNotificationRequest request)
     {
         var pref = await db.NotificationPreferences.FirstOrDefaultAsync(p => p.EventType == eventType);
-        if (pref == null) return NotFound(new { error = $"Notification preference '{eventType}' not found" });
+        var listed = NotificationEvents.Find(eventType);
+        if (pref == null && listed == null) return NotFound(new { error = $"Notification preference '{eventType}' not found" });
 
         if (ConfigInputRules.EmailListError(request.Recipients, "Recipients") is { } recipientsError)
             return BadRequest(new { error = recipientsError });
+
+        if (pref == null)
+        {
+            pref = new ModularCA.Shared.Entities.NotificationPreferenceEntity { EventType = listed!.EventType, Enabled = true, Description = listed.Description };
+            db.NotificationPreferences.Add(pref);
+        }
 
         if (request.Enabled.HasValue) pref.Enabled = request.Enabled.Value;
         if (request.Recipients != null) pref.Recipients = request.Recipients;

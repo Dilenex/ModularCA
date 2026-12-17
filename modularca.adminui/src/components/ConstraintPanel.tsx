@@ -24,7 +24,7 @@ export const ConstraintPanel: React.FC<{
                     {group.lines.map((line, i) => (
                         <React.Fragment key={`${line.label}-${i}`}>
                             <dt className="text-ink-muted">{line.label}</dt>
-                            <dd className={`break-words ${line.tone === 'warn' ? 'text-warn' : 'text-ink'}`}>{line.value}</dd>
+                            <dd title={line.title} className={`break-words ${line.tone === 'warn' ? 'text-warn' : line.tone === 'muted' ? 'text-ink-muted' : 'text-ink'}`}>{line.value}</dd>
                         </React.Fragment>
                     ))}
                 </dl>

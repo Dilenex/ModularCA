@@ -8,6 +8,14 @@ export const WEB_TLS_KEY_HINT =
     "RSA, ECDSA and ML-DSA are offered. This is the console's own server certificate: SLH-DSA and Composite ML-DSA "
     + 'have not been tested in any browser, and an Ed25519 key would lock every administrator out.';
 
+/**
+ * Under the key select while PQC Only is on anywhere on the instance: the console's own
+ * certificate is the mode's one exception (server: PqcOnlyPolicy.IsClassicalWebTlsKey).
+ */
+export const WEB_TLS_PQC_ONLY_EXEMPT =
+    "Under PQC Only, the console's own TLS certificate is the one exception: it may keep an RSA or ECDSA key, "
+    + 'for browsers that cannot open a post-quantum certificate.';
+
 /** The ML-DSA levels the form offers, as the Key Size select holds them. */
 export const ML_DSA_LEVELS = ['44', '65', '87'] as const;
 

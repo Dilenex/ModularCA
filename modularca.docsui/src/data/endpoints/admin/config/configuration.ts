@@ -11,6 +11,7 @@ export const adminConfiguration: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'System configuration object with all sections.',
+        notes: 'logSinks says what this node does since it started: syslogFlagEnabled, syslogSending (the flag was on and a host was set), syslogTarget (host:port and transport while sending), eventLogFlagEnabled, eventLogSupported (the node runs on Windows), eventLogWriting and metricsServing (the Metrics.Enabled flag at startup). A change to a flag or to the syslog settings shows there after the next start.',
     },
     {
         method: 'PUT',
@@ -27,14 +28,23 @@ export const adminConfiguration: ApiEndpoint[] = [
     {
         method: 'PUT',
         path: '/api/v1/admin/config/http',
-        summary: 'Update HTTP configuration.',
+        summary: 'Update HTTP configuration (port, CORS, Swagger, trusted proxies). Only the fields sent are written. Requires step-up MFA.',
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Configuration',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
         ],
-        responseDescription: 'Update confirmation.',
+        requestBody: [
+            { name: 'port', type: 'number', required: false, description: 'Plain-HTTP listen port, 1 to 65535. Takes effect at the next start. Left out keeps the current port.' },
+            { name: 'publicPort', type: 'number', required: false, description: 'Port external clients use for CRL, OCSP and AIA URLs, 1 to 65535. Left out keeps the current value.' },
+            { name: 'corsOrigins', type: 'string', required: false, description: 'Comma-separated HTTPS origins (scheme, host and optional port, no path). Left out keeps the list; empty clears it.' },
+            { name: 'enableCors', type: 'boolean', required: false, description: 'Turns the restricted CORS policy on or off. Left out keeps the current setting.' },
+            { name: 'swaggerEnabled', type: 'boolean', required: false, description: 'Publishes Swagger UI at the next start. Left out keeps the current setting.' },
+            { name: 'trustedProxyCidrs', type: 'string', required: false, description: 'Comma-separated CIDRs of trusted reverse proxies. Left out keeps the list; empty clears it. Takes effect at the next start.' },
+        ],
+        responseDescription: 'Update confirmation with the HTTP section as stored.',
+        notes: 'Returns 400 for a port outside 1 to 65535, a CORS origin that is not a bare HTTPS origin, a trusted proxy entry that does not parse, or an empty proxy list while Behind Reverse Proxy is on. Before 0.4.7 a field left out was written as its default.',
     },
     {
         method: 'PUT',
@@ -101,26 +111,58 @@ export const adminConfiguration: ApiEndpoint[] = [
     {
         method: 'PUT',
         path: '/api/v1/admin/config/metrics',
-        summary: 'Update metrics/Prometheus configuration.',
+        summary: 'Update the path the Prometheus metrics endpoint is served at. Requires step-up MFA.',
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Configuration',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
         ],
+        requestBody: [
+            { name: 'path', type: 'string', required: false, description: 'The scrape path, /metrics by default. Left out or empty keeps the current path. Takes effect at the next start.' },
+        ],
         responseDescription: 'Update confirmation.',
+        notes: 'Whether the endpoint serves is the Metrics.Enabled feature flag, set with PUT /api/v1/admin/features/Metrics.Enabled; it takes effect at the next start. The endpoint needs the SystemAuditor policy (audit.view at system scope) and answers 503 while the flag is off.',
+    },
+    {
+        method: 'PUT',
+        path: '/api/v1/admin/config/syslog',
+        summary: 'Update where syslog forwarding sends the log: host, port, transport, app name and facility. Only the fields sent are written. Requires step-up MFA.',
+        auth: 'Authorize (SystemAdmin)',
+        category: 'Admin Configuration',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+            { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
+        ],
+        requestBody: [
+            { name: 'host', type: 'string', required: false, description: 'The syslog relay, a host name or IP address with no scheme, path or port. Empty clears it, and then nothing is sent.' },
+            { name: 'port', type: 'number', required: false, description: 'The relay port, 1 to 65535. Default 514.' },
+            { name: 'protocol', type: 'string', required: false, description: 'UDP (default) or TCP.' },
+            { name: 'appName', type: 'string', required: false, description: 'APP-NAME of each RFC 5424 record: 1 to 48 printable ASCII characters, no spaces. Default ModularCA.' },
+            { name: 'facility', type: 'string', required: false, description: 'Kernel, User, Mail, Daemons, Auth, Syslog, LPR, News, UUCP, Cron, Auth2, FTP, NTP, LogAudit, LogAlert, Cron2 or Local0 to Local7. Default Local0.' },
+        ],
+        responseDescription: 'Update confirmation with the syslog settings as stored.',
+        notes: 'Added in 0.4.7. Returns 400 for a value outside those rules. Records are sent only while the Syslog.Enabled feature flag is on and a host is set; both are read when the node starts, so a change takes effect at the next start. GET /api/v1/admin/config reports what is sent now under logSinks.',
     },
     {
         method: 'PUT',
         path: '/api/v1/admin/config/https',
-        summary: 'Update HTTPS/TLS configuration.',
+        summary: 'Update HTTPS configuration, such as the public domain and port used in console redirects and ACME URLs. Only the fields sent are written. Requires step-up MFA.',
         auth: 'Authorize (SystemAdmin)',
         category: 'Admin Configuration',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token scoped to update-config.' },
         ],
+        requestBody: [
+            { name: 'publicDomain', type: 'string', required: false, description: 'Bare host name or IP address. Left out keeps the current value; empty clears it, and URLs are then built from the host each request arrived on.' },
+            { name: 'publicPort', type: 'number', required: false, description: 'Port external clients reach HTTPS on, 1 to 65535. Left out keeps the current value.' },
+            { name: 'mode', type: 'string', required: false, description: 'How the certificate is provided. Left out or empty keeps the current mode.' },
+            { name: 'port', type: 'number', required: false, description: 'HTTPS listen port, 1 to 65535. Takes effect at the next start. Left out keeps the current port.' },
+            { name: 'renewalWindow', type: 'string', required: false, description: 'How long before expiry the certificate is renewed. Left out or empty keeps the current value.' },
+        ],
         responseDescription: 'Update confirmation.',
+        notes: 'Before 0.4.7 a body without port reset the listen port to 443, and an empty publicDomain was ignored.',
     },
     {
         method: 'PUT',
@@ -407,7 +449,7 @@ export const adminConfiguration: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'serialNumber, the subject parts (commonName, organization, organizationalUnit, locality, state, country), sans, notBefore, notAfter, daysUntilExpiry (whole days, rounded down; negative once expired), isExpired, httpsPort, signingProfileId, signingProfileName, keyAlgorithm, keySize, certificateId (null when the certificate has no record), sha256Fingerprint (upper-case hex, no separators), httpsMode, renewalWindow, renewalCheckSchedule, renewalState, renewalDueAt and renewalNextCheckAt. 404 when no Web TLS certificate is loaded.',
+        responseDescription: 'serialNumber, the subject parts (commonName, organization, organizationalUnit, locality, state, country), sans, notBefore, notAfter, daysUntilExpiry (whole days, rounded down; negative once expired), isExpired, httpsPort, signingProfileId, signingProfileName, issuerName (the common name of the issuer, or its whole DN without one), issuerCaId (the CA of this instance that issued the certificate, null when none did or the certificate has no record), issuerIsRoot (whether that CA is a root; null without one), keyAlgorithm, keySize, certificateId (null when the certificate has no record), sha256Fingerprint (upper-case hex, no separators), httpsMode, renewalWindow, renewalCheckSchedule, renewalState, renewalDueAt and renewalNextCheckAt. 404 when no Web TLS certificate is loaded.',
         notes: 'renewalState is how the scheduled renewal treats this certificate: Scheduled (renewalDueAt, notAfter less renewalWindow, is ahead), Due (inside the window: the next check renews it), NotSelfIssued (httpsMode is not SelfIssued, so it is never renewed), NoRecord (no record, or none naming a signing profile: the renewal skips it), ScheduleOff (renewalCheckSchedule is empty), ScheduleInvalid (not a cron expression) or WindowInvalid (renewalWindow is not an ISO 8601 duration). renewalDueAt and renewalNextCheckAt, the first scheduled check at or after it, are set for Scheduled and Due only. From 0.4.7 daysUntilExpiry is an integer; before, it was a number with one decimal place.',
     },
     {
@@ -434,6 +476,6 @@ export const adminConfiguration: ApiEndpoint[] = [
             { name: 'keySize', type: 'integer', required: false, description: '256, 384 or 521 for ECDSA; 2048, 3072, 4096, 7680 or 8192 for RSA; ignored for an ML-DSA parameter set. Default: 256.' },
         ],
         responseDescription: 'message, previousSerialNumber, newSerialNumber, validTo and restartRequired (always false). 400 on a refused request, 403 without a valid step-up token, 404 when no Web TLS certificate is loaded, 500 when the certificate was issued and could not be loaded or saved.',
-        notes: 'From 0.4.7 the key must be RSA, ECDSA or ML-DSA (in 0.4.6, RSA or ECDSA). Any other key, SLH-DSA, Composite ML-DSA and Ed25519 included, is refused with 400 before a key is generated: this is the console\'s own server certificate, SLH-DSA and Composite ML-DSA have not been tested in any browser, and a reissue that locked every administrator out could not be undone from the console. Only some browsers open the console over an ML-DSA certificate (Edge on Windows 11 was seen to, Firefox was not), and the bare family name ML-DSA with a size of 44 or 87 is refused: name the parameter set. An ML-DSA certificate is presented once in a test handshake over loopback before it goes into service; where that fails, the answer is 500 with the reason and nothing changes. Before 0.4.6 a request that named an ML-DSA parameter set (ML-DSA-65) was issued and put in service with no such test. The request is checked against the certificate profile of the certificate in service (the Web TLS Certificate Profile) and the signing profile, with the name constraints of its CA; no request profile applies. The certificate replaced is revoked as superseded. From 0.4.6 the new certificate is loaded with its key and checked before any file is written, and config/api-tls.pfx is replaced by a rename; a 500 means that no file changed and the earlier certificate is still in service. The file keeps its password when the one in place opens with the configured password; before 0.4.6 every reissue wrote a new password to config.yaml. The rule is about the certificate\'s own key, not its issuer. When the signing profile\'s CA, or a CA above it, has an ML-DSA, SLH-DSA or Composite ML-DSA key, the chain is checked in managed code and the server then tests whether its TLS stack can present the certificate; where it cannot, the answer is 500 with the reason and nothing changes. Where it can, the certificate goes into service, and only some browsers validate a chain signed with ML-DSA; none has been tested with SLH-DSA or Composite ML-DSA. Choose a signing profile of a CA with a classical chain for a console every browser must open.',
+        notes: 'From 0.4.7 the key must be RSA, ECDSA or ML-DSA (in 0.4.6, RSA or ECDSA). Any other key, SLH-DSA, Composite ML-DSA and Ed25519 included, is refused with 400 before a key is generated: this is the console\'s own server certificate, SLH-DSA and Composite ML-DSA have not been tested in any browser, and a reissue that locked every administrator out could not be undone from the console. Only some browsers open the console over an ML-DSA certificate (Chrome and Edge on Windows 11 were seen to, Firefox was not), and the bare family name ML-DSA with a size of 44 or 87 is refused: name the parameter set. An ML-DSA certificate is presented once in a test handshake over loopback before it goes into service; where that fails, the answer is 500 with the reason and nothing changes. Before 0.4.6 a request that named an ML-DSA parameter set (ML-DSA-65) was issued and put in service with no such test. The request is checked against the certificate profile of the certificate in service (the Web TLS Certificate Profile) and the signing profile, with the name constraints of its CA; no request profile applies. The certificate replaced is revoked as superseded. From 0.4.6 the new certificate is loaded with its key and checked before any file is written, and config/api-tls.pfx is replaced by a rename; a 500 means that no file changed and the earlier certificate is still in service. The file keeps its password when the one in place opens with the configured password; before 0.4.6 every reissue wrote a new password to config.yaml. The rule is about the certificate\'s own key, not its issuer. When the signing profile\'s CA, or a CA above it, has an ML-DSA, SLH-DSA or Composite ML-DSA key, the chain is checked in managed code and the server then tests whether its TLS stack can present the certificate; where it cannot, the answer is 500 with the reason and nothing changes. Where it can, the certificate goes into service, and only some browsers validate a chain signed with ML-DSA; none has been tested with SLH-DSA or Composite ML-DSA. Choose a signing profile of a CA with a classical chain for a console every browser must open.',
     },
 ];

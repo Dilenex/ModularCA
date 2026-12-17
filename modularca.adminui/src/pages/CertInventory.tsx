@@ -1,92 +1,17 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
+import type { CertificateInventoryByCaModel, CertificateInventoryItemModel, CertificateInventorySummaryModel } from '@shared/generated';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { Link } from 'react-router-dom';
-import { apiGet, apiGetAllPages } from '../api/client';
+import { apiGet } from '../api/client';
 import { useScope } from '../context/ScopeContext';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
-import { actionButton } from '@shared/components/actionButtons';
-import { expiryState } from './certLifecycle';
-import { DISTRIBUTION_BAR, distribution, keyAlgorithmInfo, notGradedSentence } from './certReports';
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-interface CertItem {
-    certificateId: string;
-    serialNumber: string;
-    subjectDN: string;
-    issuer: string;
-    notBefore: string;
-    notAfter: string;
-    validFrom: string;
-    validTo: string;
-    revoked: boolean;
-    revocationReason: string;
-    revocationDate: string | null;
-    isCA: boolean;
-    keyAlgorithm: string;
-    keySize: string;
-    signatureAlgorithm: string;
-    keyUsages: string[];
-    extendedKeyUsages: string[];
-    thumbprints: string | null;
-    subjectAlternativeNames: string[];
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function certStatus(cert: CertItem): 'active' | 'revoked' | 'expired' {
-    if (cert.revoked) return 'revoked';
-    if (new Date(cert.notAfter) < new Date()) return 'expired';
-    return 'active';
-}
-
-function formatDate(d: string | null): string {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-    });
-}
-
-function formatDateShort(d: string | null): string {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-    });
-}
-
-/** When a certificate's validity starts: `notBefore` as the list API names it, or the older `validFrom`. */
-export function issuedOn(cert: { notBefore?: string | null; validFrom?: string | null }): string | null {
-    return cert.notBefore || cert.validFrom || null;
-}
-
-/** The same as a time to sort by; a certificate with no date sorts last. */
-function issuedAt(cert: { notBefore?: string | null; validFrom?: string | null }): number {
-    const on = issuedOn(cert);
-    const at = on ? new Date(on).getTime() : NaN;
-    return Number.isNaN(at) ? 0 : at;
-}
-
-function monthKey(d: Date): string {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-}
-
-function monthLabel(key: string): string {
-    const [y, m] = key.split('-');
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return `${months[parseInt(m, 10) - 1]} ${y}`;
-}
+import { browserTimeZone, retryWithoutTimeZone, timeZoneFallbackNotice } from './localDays';
+import { dnDisplayName, listDate } from './listDisplay';
+import { DISTRIBUTION_BAR, notGradedSentence } from './certReports';
+import { INVENTORY_SUMMARY_PATH, caPagePath, caRowName, inventorySummaryParams, inventoryTiles, keyCharts, timelineRows } from './inventorySummary';
 
 // ---------------------------------------------------------------------------
 // Sub-components
@@ -113,13 +38,6 @@ const StatCard: React.FC<{
         </Link>
     );
 };
-
-/** yyyy-MM-dd for the certificate list's date filters, `days` from now. */
-function isoDateFromNow(days: number): string {
-    const d = new Date();
-    d.setDate(d.getDate() + days);
-    return d.toISOString().slice(0, 10);
-}
 
 /** Horizontal bar used in charts */
 const HBar: React.FC<{
@@ -183,32 +101,28 @@ const gradeLabelColors: Record<string, string> = {
 };
 
 const CertInventory: React.FC = () => {
-    const [certs, setCerts] = useState<CertItem[]>([]);
+    const [summary, setSummary] = useState<CertificateInventorySummaryModel | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [caFilter, setCaFilter] = useState<string | null>(null);
-    const [truncated, setTruncated] = useState(false);
-    const { caQuery } = useScope();
+    // Every part of the page follows the console's scope (a CA, a space or everything).
+    const { caId, spaceId, caQuery } = useScope();
     const [healthSummary, setHealthSummary] = useState<HealthSummary | null>(null);
     const [healthLoading, setHealthLoading] = useState(true);
+    // The server counts the expiring bands and the timeline in the reader's whole local days and months.
+    const timeZone = useMemo(() => browserTimeZone(), []);
 
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         setError(null);
-        setCaFilter(null);
-        setTruncated(false);
-        setCerts([]);
-        apiGetAllPages<CertItem>(`/api/v1/admin/certificates${caQuery()}`)
-            .then(({ items, truncated }) => {
-                if (cancelled) return;
-                setCerts(items);
-                setTruncated(truncated);
-            })
-            .catch((e) => { if (!cancelled) setError(errorNotice(e, 'Failed to load certificates')); })
+        setSummary(null);
+        retryWithoutTimeZone(inventorySummaryParams({ caId, spaceId }, timeZone),
+            (p) => apiGet<CertificateInventorySummaryModel>(`${INVENTORY_SUMMARY_PATH}?${p.toString()}`))
+            .then((data) => { if (!cancelled) setSummary(data); })
+            .catch((e) => { if (!cancelled) setError(errorNotice(e, 'Failed to load certificate data')); })
             .finally(() => { if (!cancelled) setLoading(false); });
         return () => { cancelled = true; };
-    }, [caQuery]);
+    }, [caId, spaceId, timeZone]);
 
     // Fetch health scores summary
     useEffect(() => {
@@ -228,112 +142,11 @@ const CertInventory: React.FC = () => {
         return () => { cancelled = true; };
     }, [caQuery]);
 
-    // ----- Computed stats -----
-    const filtered = useMemo(() => {
-        if (!caFilter) return certs;
-        return certs.filter(c => c.issuer === caFilter);
-    }, [certs, caFilter]);
-
-    const now = useMemo(() => new Date(), []);
-
-    const stats = useMemo(() => {
-        const s = { total: 0, active: 0, expiring30: 0, expiring60: 0, expiring90: 0, expired: 0, revoked: 0 };
-        const d30 = new Date(now); d30.setDate(d30.getDate() + 30);
-        const d60 = new Date(now); d60.setDate(d60.getDate() + 60);
-        const d90 = new Date(now); d90.setDate(d90.getDate() + 90);
-
-        for (const c of filtered) {
-            s.total++;
-            const st = certStatus(c);
-            if (st === 'revoked') { s.revoked++; continue; }
-            if (st === 'expired') { s.expired++; continue; }
-            s.active++;
-            const exp = new Date(c.notAfter);
-            if (exp <= d30) s.expiring30++;
-            else if (exp <= d60) s.expiring60++;
-            else if (exp <= d90) s.expiring90++;
-        }
-        return s;
-    }, [filtered, now]);
-
-    // Deep link into the certificate list with the same filter a stat card counted (the list
-    // reads status / notAfterFrom / notAfterTo / issuer from its URL). The CA filter here is an
-    // issuer DN, which the list also filters on.
-    const certListLink = (filter: { status?: string; notAfterFrom?: string; notAfterTo?: string }): string => {
-        const params = new URLSearchParams();
-        if (filter.status) params.set('status', filter.status);
-        if (filter.notAfterFrom) params.set('notAfterFrom', filter.notAfterFrom);
-        if (filter.notAfterTo) params.set('notAfterTo', filter.notAfterTo);
-        if (caFilter) params.set('issuer', caFilter);
-        const qs = params.toString();
-        return qs ? `/certificates?${qs}` : '/certificates';
-    };
-
-    // Algorithm distribution
-    const algoDist = useMemo(() => distribution(filtered, (c) => keyAlgorithmInfo(c.keyAlgorithm, c.keySize).algorithm), [filtered]);
-
-    // Key size distribution: only keys whose size is their strength (RSA, DSA, ECDSA).
-    const keySizeDist = useMemo(() => distribution(filtered, (c) => keyAlgorithmInfo(c.keyAlgorithm, c.keySize).keySize), [filtered]);
-    const sizedTotal = keySizeDist.reduce((sum, [, n]) => sum + n, 0);
-
-    // Expiry timeline (next 12 months)
-    const expiryTimeline = useMemo(() => {
-        const months: { key: string; label: string; count: number }[] = [];
-        const cur = new Date(now.getFullYear(), now.getMonth(), 1);
-        for (let i = 0; i < 12; i++) {
-            const d = new Date(cur.getFullYear(), cur.getMonth() + i, 1);
-            months.push({ key: monthKey(d), label: monthLabel(monthKey(d)), count: 0 });
-        }
-        const keys = new Set(months.map(m => m.key));
-        for (const c of filtered) {
-            if (certStatus(c) === 'revoked') continue;
-            const exp = new Date(c.notAfter);
-            const k = monthKey(exp);
-            if (keys.has(k)) {
-                const entry = months.find(m => m.key === k);
-                if (entry) entry.count++;
-            }
-        }
-        return months;
-    }, [filtered, now]);
-
-    const currentMonthKey = monthKey(now);
-    const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-    const nextMonthKey = monthKey(nextMonth);
-
-    // Per-CA breakdown
-    const caBreakdown = useMemo(() => {
-        const m: Record<string, { total: number; active: number; expiring: number; revoked: number }> = {};
-        for (const c of certs) {
-            const issuer = c.issuer || 'Unknown';
-            if (!m[issuer]) m[issuer] = { total: 0, active: 0, expiring: 0, revoked: 0 };
-            m[issuer].total++;
-            const st = certStatus(c);
-            if (st === 'revoked') m[issuer].revoked++;
-            else if (st === 'active') {
-                m[issuer].active++;
-                // In its expiry warning, as the certificate's profile set it at issuance.
-                if (expiryState(c, now) === 'expiring') m[issuer].expiring++;
-            }
-        }
-        return Object.entries(m).sort((a, b) => b[1].total - a[1].total);
-    }, [certs, now]);
-
-    // Recently issued: the last 10 by the start of validity. The list API names it notBefore;
-    // validFrom is read as well for an answer that carries the older name.
-    const recentlyIssued = useMemo(() => {
-        return [...filtered]
-            .sort((a, b) => issuedAt(b) - issuedAt(a))
-            .slice(0, 10);
-    }, [filtered]);
-
-    // Recently revoked (last 10)
-    const recentlyRevoked = useMemo(() => {
-        return [...filtered]
-            .filter(c => c.revoked && c.revocationDate)
-            .sort((a, b) => new Date(b.revocationDate!).getTime() - new Date(a.revocationDate!).getTime())
-            .slice(0, 10);
-    }, [filtered]);
+    const tiles = useMemo(() => (summary ? inventoryTiles(summary) : []), [summary]);
+    const keys = useMemo(() => keyCharts(summary?.keys ?? []), [summary]);
+    const algoDist = keys.algorithms;
+    const keySizeDist = keys.keySizes;
+    const expiryTimeline = useMemo(() => timelineRows(summary?.expiryTimeline ?? []), [summary]);
 
     // Max for bar charts
     const algoMax = algoDist.length > 0 ? algoDist[0][1] : 0;
@@ -350,45 +163,63 @@ const CertInventory: React.FC = () => {
         );
     }
 
-    if (error) {
+    if (error || !summary) {
         return (
             <div className="p-6">
                 <h1 className="text-xl font-semibold text-ink mb-4">Certificate Inventory</h1>
-                <InlineNotice notice={error} />
+                {error && <InlineNotice notice={error} />}
             </div>
         );
     }
+
+    const zoneNotice = timeZoneFallbackNotice('This page', timeZone, summary.timeZone);
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <div className="flex items-center justify-between">
                 <h1 className="text-xl font-semibold text-ink">Certificate Inventory</h1>
-                {caFilter && (
-                    <button
-                        onClick={() => setCaFilter(null)}
-                        className={actionButton}
-                    >
-                        Clear CA filter: {caFilter.length > 50 ? caFilter.substring(0, 50) + '...' : caFilter}
-                    </button>
-                )}
             </div>
-            {truncated && (
-                <p className="text-xs text-warn">Showing the first {certs.length} certificates; the counts, charts and per-CA breakdown below cover only these. Health scores are computed over every certificate in scope.</p>
-            )}
+            {zoneNotice && <InlineNotice notice={{ severity: 'info', detail: zoneNotice }} />}
 
             {/* 1. Summary Stats Bar. The expiry bands are exclusive (a certificate lands in exactly
                 one), unlike the cumulative "within N days" rows on Compliance, so the labels say so. */}
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
-                <StatCard label="Total" value={stats.total} color="text-ink" to={certListLink({})} />
-                <StatCard label="Active" value={stats.active} color="text-ink" to={certListLink({ status: 'active' })} />
-                <StatCard label="Expiring 0–30 days" value={stats.expiring30} sub="active, expires within 30 days" color={stats.expiring30 > 0 ? 'text-warn' : 'text-ink'} to={certListLink({ status: 'active', notAfterFrom: isoDateFromNow(0), notAfterTo: isoDateFromNow(30) })} />
-                <StatCard label="Expiring 31–60 days" value={stats.expiring60} sub="active, not counted above" color="text-ink" to={certListLink({ status: 'active', notAfterFrom: isoDateFromNow(31), notAfterTo: isoDateFromNow(60) })} />
-                <StatCard label="Expiring 61–90 days" value={stats.expiring90} sub="active, not counted above" color="text-ink" to={certListLink({ status: 'active', notAfterFrom: isoDateFromNow(61), notAfterTo: isoDateFromNow(90) })} />
-                <StatCard label="Expired" value={stats.expired} color="text-ink" to={certListLink({ status: 'expired' })} />
-                <StatCard label="Revoked" value={stats.revoked} color="text-ink" to={certListLink({ status: 'revoked' })} />
+                {tiles.map((t) => (
+                    <StatCard key={t.label} label={t.label} value={t.value} sub={t.sub} color={t.warn ? 'text-warn' : 'text-ink'} to={t.to} />
+                ))}
             </div>
 
-            {/* Health Scores */}
+            {/* 2. Expiry Timeline, right under the counts */}
+            <Section title="Expiry Timeline (Active Certificates, Next 12 Months)">
+                {expiryTimeline.every(m => m.count === 0) ? (
+                    <span className="text-sm text-ink-muted">No active certificates expire in the next 12 months</span>
+                ) : (
+                    <div className="space-y-1">
+                        {expiryTimeline.map(m => {
+                            let barColor = DISTRIBUTION_BAR;
+                            if (m.current) barColor = 'bg-crit';
+                            else if (m.next) barColor = 'bg-warn';
+                            return (
+                                <div key={m.period} className="flex items-center gap-3 py-1">
+                                    <span className={`text-xs w-28 text-right truncate ${m.current ? 'text-crit font-semibold' : m.next ? 'text-warn font-semibold' : 'text-ink'}`}>
+                                        {m.label}
+                                    </span>
+                                    <div className="flex-1 h-5 bg-sunken rounded overflow-hidden">
+                                        <div
+                                            className={`h-full ${barColor} rounded`}
+                                            style={{ width: `${expiryMax > 0 ? (m.count / expiryMax) * 100 : 0}%` }}
+                                        />
+                                    </div>
+                                    <span className="text-xs text-ink-muted w-10 text-right tabular-nums">{m.count}</span>
+                                </div>
+                            );
+                        })}
+                        <p className="text-[10px] text-ink-muted pt-1">The current month counts from today: certificates that already expired are not in it.</p>
+                    </div>
+                )}
+            </Section>
+
+            {/* Health Scores, in the same scope */}
             {!healthLoading && healthSummary && (
                 <Section title="Health Scores">
                     <div className="flex items-center gap-6">
@@ -457,25 +288,25 @@ const CertInventory: React.FC = () => {
 
             {/* The key size card is left out when no key has a size worth counting (ML-DSA, Ed25519 and composite keys are named by their parameter set). */}
             <div className={`grid grid-cols-1 ${keySizeDist.length > 0 ? 'lg:grid-cols-2' : ''} gap-6`}>
-                {/* 2. Algorithm Distribution */}
-                <Section title="Algorithm Distribution">
+                {/* 3. Algorithm Distribution */}
+                <Section title="Algorithm Distribution (Active Certificates)">
                     {algoDist.length === 0 ? (
-                        <span className="text-sm text-ink-muted">No data</span>
+                        <span className="text-sm text-ink-muted">No active certificates</span>
                     ) : (
                         <div className="space-y-1">
                             {algoDist.map(([algo, count]) => (
-                                <HBar key={algo} label={algo} count={count} max={algoMax} total={stats.total} />
+                                <HBar key={algo} label={algo} count={count} max={algoMax} total={keys.total} />
                             ))}
                         </div>
                     )}
                 </Section>
 
-                {/* 5. Key Size Distribution */}
+                {/* 4. Key Size Distribution */}
                 {keySizeDist.length > 0 && (
-                    <Section title="Key Size Distribution">
+                    <Section title="Key Size Distribution (Active Certificates)">
                         <div className="space-y-1">
                             {keySizeDist.map(([size, count]) => (
-                                <HBar key={size} label={size} count={count} max={keySizeMax} total={sizedTotal} />
+                                <HBar key={size} label={size} count={count} max={keySizeMax} total={keys.sizedTotal} />
                             ))}
                         </div>
                         <p className="text-[10px] text-ink-muted mt-2">
@@ -485,87 +316,51 @@ const CertInventory: React.FC = () => {
                 )}
             </div>
 
-            {/* 3. Expiry Timeline */}
-            <Section title="Expiry Timeline (Next 12 Months)">
-                {expiryTimeline.every(m => m.count === 0) ? (
-                    <span className="text-sm text-ink-muted">No certificates expiring in the next 12 months</span>
-                ) : (
-                    <div className="space-y-1">
-                        {expiryTimeline.map(m => {
-                            const isCurrentMonth = m.key === currentMonthKey;
-                            const isNextMonth = m.key === nextMonthKey;
-                            let barColor = DISTRIBUTION_BAR;
-                            if (isCurrentMonth) barColor = 'bg-crit';
-                            else if (isNextMonth) barColor = 'bg-warn';
-                            return (
-                                <div key={m.key} className="flex items-center gap-3 py-1">
-                                    <span className={`text-xs w-28 text-right truncate ${isCurrentMonth ? 'text-crit font-semibold' : isNextMonth ? 'text-warn font-semibold' : 'text-ink'}`}>
-                                        {m.label}
-                                    </span>
-                                    <div className="flex-1 h-5 bg-sunken rounded overflow-hidden">
-                                        <div
-                                            className={`h-full ${barColor} rounded`}
-                                            style={{ width: `${expiryMax > 0 ? (m.count / expiryMax) * 100 : 0}%` }}
-                                        />
-                                    </div>
-                                    <span className="text-xs text-ink-muted w-10 text-right tabular-nums">{m.count}</span>
-                                </div>
-                            );
-                        })}
-                    </div>
-                )}
-            </Section>
-
-            {/* 4. Per-CA Breakdown */}
+            {/* 5. Per-CA Breakdown. A CA's name opens its page; the console's Scope menu narrows the page. */}
             <Section title="Per-CA Breakdown">
-                {caBreakdown.length === 0 ? (
+                {summary.byCa.length === 0 ? (
                     <span className="text-sm text-ink-muted">No CA data</span>
                 ) : (
                     <div className="overflow-x-auto">
-                        <DataTable<[string, any]>
+                        <DataTable<CertificateInventoryByCaModel>
                             tableId="inventory-by-ca"
-                            rows={caBreakdown}
-                            rowKey={([issuer]) => issuer}
+                            rows={summary.byCa}
+                            rowKey={(r) => r.caId ?? 'none'}
                             empty="No certificates"
                             sort={{ key: 'total', dir: 'desc' }}
                             columns={[
-                                { key: 'ca', header: 'CA Name', defaultWidth: 360, minWidth: 200, sortable: true, exportValue: ([issuer]) => issuer, render: ([issuer]) => <span className={`text-ink truncate ${caFilter === issuer ? 'font-semibold' : ''}`} title={issuer}>{issuer}</span> },
-                                { key: 'total', header: 'Total', defaultWidth: 90, align: 'right', sortable: true, sortValue: ([, d]) => d.total, exportValue: ([, d]) => d.total, render: ([, d]) => <span className="text-ink tabular-nums">{d.total}</span> },
-                                { key: 'active', header: 'Active', defaultWidth: 90, align: 'right', sortable: true, sortValue: ([, d]) => d.active, exportValue: ([, d]) => d.active, render: ([, d]) => <span className="text-ink tabular-nums">{d.active}</span> },
-                                { key: 'expiring', header: 'In Expiry Warning', defaultWidth: 190, align: 'right', sortable: true, sortValue: ([, d]) => d.expiring, exportValue: ([, d]) => d.expiring, render: ([, d]) => <span className={`tabular-nums ${d.expiring > 0 ? 'text-warn' : 'text-ink-muted'}`}>{d.expiring}</span> },
-                                { key: 'revoked', header: 'Revoked', defaultWidth: 100, align: 'right', sortable: true, sortValue: ([, d]) => d.revoked, exportValue: ([, d]) => d.revoked, render: ([, d]) => <span className="tabular-nums text-ink">{d.revoked}</span> },
-                                { key: 'filter', header: '', defaultWidth: 80, align: 'right', truncate: false, hideable: false, exportValue: () => '', render: ([issuer]) => (
-                                    <button onClick={() => setCaFilter(caFilter === issuer ? null : issuer)} className="text-accent-ink hover:underline text-[10px] underline">
-                                        {caFilter === issuer ? 'Clear' : 'Filter'}
-                                    </button>
-                                ) },
-                            ] as DataTableColumn<[string, any]>[]}
+                                { key: 'ca', header: 'CA Name', defaultWidth: 360, minWidth: 200, sortable: true, sortValue: (r) => caRowName(r), exportValue: (r) => caRowName(r), render: (r) => { const to = caPagePath(r); return to ? <Link to={to} className="text-ink truncate hover:underline" title={`Open ${caRowName(r)}`}>{caRowName(r)}</Link> : <span className="text-ink-muted truncate">{caRowName(r)}</span>; } },
+                                { key: 'total', header: 'Total', defaultWidth: 90, align: 'right', sortable: true, sortValue: (r) => r.total, exportValue: (r) => r.total, render: (r) => <span className="text-ink tabular-nums">{r.total}</span> },
+                                { key: 'active', header: 'Active', defaultWidth: 90, align: 'right', sortable: true, sortValue: (r) => r.active, exportValue: (r) => r.active, render: (r) => <span className="text-ink tabular-nums">{r.active}</span> },
+                                { key: 'expiring', header: 'In Expiry Warning', defaultWidth: 190, align: 'right', sortable: true, sortValue: (r) => r.inExpiryWarning, exportValue: (r) => r.inExpiryWarning, render: (r) => <span className={`tabular-nums ${r.inExpiryWarning > 0 ? 'text-warn' : 'text-ink-muted'}`}>{r.inExpiryWarning}</span> },
+                                { key: 'revoked', header: 'Revoked', defaultWidth: 100, align: 'right', sortable: true, sortValue: (r) => r.revoked, exportValue: (r) => r.revoked, render: (r) => <span className="tabular-nums text-ink">{r.revoked}</span> },
+                            ] as DataTableColumn<CertificateInventoryByCaModel>[]}
                         />
                     </div>
                 )}
             </Section>
 
             {/* One table to a row, as on the certificates page: side by side each had half the width,
-                which left the subject no room. */}
+                which left the subject no room. Names show as common names, the whole DN on hover. */}
             <div className="grid grid-cols-1 gap-6">
                 {/* 6. Recently Issued */}
                 <Section title="Recently Issued">
-                    {recentlyIssued.length === 0 ? (
+                    {summary.recentlyIssued.length === 0 ? (
                         <span className="text-sm text-ink-muted">No certificates</span>
                     ) : (
                         <div className="overflow-x-auto">
-                            <DataTable<any>
+                            <DataTable<CertificateInventoryItemModel>
                                 tableId="inventory-recently-issued"
-                                rows={recentlyIssued}
+                                rows={summary.recentlyIssued}
                                 rowKey={(c) => c.serialNumber}
                                 empty="Nothing issued recently"
                                 detailPath={(c) => `/certificates/${c.serialNumber}`}
                                 columns={[
-                                    { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, exportValue: (c) => c.subjectDN, render: (c) => <span className="text-ink truncate" title={c.subjectDN}>{c.subjectDN}</span> },
+                                    { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, sortValue: (c) => dnDisplayName(c.subjectDN), exportValue: (c) => c.subjectDN, render: (c) => <span className="text-ink truncate" title={c.subjectDN || undefined}>{dnDisplayName(c.subjectDN)}</span> },
                                     { key: 'serial', header: 'Serial', defaultWidth: 280, exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate" title={displaySerial(c.serialNumber)}>{displaySerial(c.serialNumber)}</span> },
-                                    { key: 'issuer', header: 'Issuer', defaultWidth: 240, sortable: true, exportValue: (c) => c.issuer, render: (c) => <span className="text-ink-muted truncate" title={c.issuer}>{c.issuer}</span> },
-                                    { key: 'issued', header: 'Issued', defaultWidth: 150, align: 'right', sortable: true, sortValue: (c) => issuedOn(c) ? new Date(issuedOn(c)!) : null, exportValue: (c) => formatDateShort(issuedOn(c)), render: (c) => <span className="text-ink-muted whitespace-nowrap">{formatDateShort(issuedOn(c))}</span> },
-                                ] as DataTableColumn<any>[]}
+                                    { key: 'issuer', header: 'Issuer', defaultWidth: 240, sortable: true, sortValue: (c) => dnDisplayName(c.issuer), exportValue: (c) => c.issuer, render: (c) => <span className="text-ink-muted truncate" title={c.issuer || undefined}>{dnDisplayName(c.issuer) || '-'}</span> },
+                                    { key: 'issued', header: 'Issued', defaultWidth: 190, align: 'right', sortable: true, sortValue: (c) => new Date(c.notBefore), exportValue: (c) => listDate(c.notBefore), render: (c) => <span className="text-ink-muted whitespace-nowrap">{listDate(c.notBefore)}</span> },
+                                ] as DataTableColumn<CertificateInventoryItemModel>[]}
                             />
                         </div>
                     )}
@@ -573,22 +368,22 @@ const CertInventory: React.FC = () => {
 
                 {/* 7. Recently Revoked */}
                 <Section title="Recently Revoked">
-                    {recentlyRevoked.length === 0 ? (
+                    {summary.recentlyRevoked.length === 0 ? (
                         <span className="text-sm text-ink-muted">No revoked certificates</span>
                     ) : (
                         <div className="overflow-x-auto">
-                            <DataTable<any>
+                            <DataTable<CertificateInventoryItemModel>
                                 tableId="inventory-recently-revoked"
-                                rows={recentlyRevoked}
+                                rows={summary.recentlyRevoked}
                                 rowKey={(c) => c.serialNumber}
                                 empty="Nothing revoked recently"
                                 detailPath={(c) => `/certificates/${c.serialNumber}`}
                                 columns={[
-                                    { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, exportValue: (c) => c.subjectDN, render: (c) => <span className="text-ink truncate" title={c.subjectDN}>{c.subjectDN}</span> },
+                                    { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, sortValue: (c) => dnDisplayName(c.subjectDN), exportValue: (c) => c.subjectDN, render: (c) => <span className="text-ink truncate" title={c.subjectDN || undefined}>{dnDisplayName(c.subjectDN)}</span> },
                                     { key: 'serial', header: 'Serial', defaultWidth: 280, exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate" title={displaySerial(c.serialNumber)}>{displaySerial(c.serialNumber)}</span> },
                                     { key: 'reason', header: 'Reason', defaultWidth: 180, sortable: true, exportValue: (c) => c.revocationReason || 'Unspecified', render: (c) => <span className="text-ink-muted">{c.revocationReason || 'Unspecified'}</span> },
-                                    { key: 'revoked', header: 'Revoked', defaultWidth: 150, align: 'right', sortable: true, sortValue: (c) => c.revocationDate ? new Date(c.revocationDate) : null, exportValue: (c) => formatDateShort(c.revocationDate), render: (c) => <span className="text-ink-muted whitespace-nowrap">{formatDateShort(c.revocationDate)}</span> },
-                                ] as DataTableColumn<any>[]}
+                                    { key: 'revoked', header: 'Revoked', defaultWidth: 190, align: 'right', sortable: true, sortValue: (c) => (c.revocationDate ? new Date(c.revocationDate) : null), exportValue: (c) => listDate(c.revocationDate), render: (c) => <span className="text-ink-muted whitespace-nowrap">{listDate(c.revocationDate)}</span> },
+                                ] as DataTableColumn<CertificateInventoryItemModel>[]}
                             />
                         </div>
                     )}

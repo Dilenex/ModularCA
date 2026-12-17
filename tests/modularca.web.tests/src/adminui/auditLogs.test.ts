@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ACTION_GROUPS, OTHER_GROUP, actionGroupOf, filterActionGroups, groupActionNames } from '@adminui/pages/auditActionGroups';
-import { RESPELLED_ACTION_NAMES } from '@adminui/pages/auditActionNames';
+import { ACTION_PLAIN_NAMES, RESPELLED_ACTION_NAMES, actionMatches, actionPlainName } from '@adminui/pages/auditActionNames';
 import {
     activeQuickRange, actorView, csvCell, formatTimestamp, generalCsv, hidesRoutine, integrityPendingLine, integritySummary, isRoutineRow,
-    parseLocal, quickRangeFrom, rangeParam, shortTargetId, targetDisplay, targetText, toInputValue, utcTitle,
-    type ChainReport, type RoutineRule,
+    moreBreaksLine, moreFiltersCount, moreFiltersLabel, parseLocal, quickRangeFrom, rangeParam, settingNamesOf, shortTargetId, targetDisplay,
+    targetText, toInputValue, utcTitle, type ChainReport, type MoreFilterState, type RoutineRule,
 } from '@adminui/pages/auditLogModel';
 
 const repo = (path: string) => readFileSync(resolve(__dirname, '../../../../', path), 'utf8');
@@ -55,6 +55,106 @@ describe('the Action filter groups', () => {
         expect(filterActionGroups(groups, 'crls')).toEqual([{ label: 'CRLs', names: ['CrlGenerated'] }]);
         expect(filterActionGroups(groups, '  ')).toHaveLength(3);
         expect(filterActionGroups(groups, 'nothing')).toEqual([]);
+    });
+});
+
+describe('the plain action names', () => {
+    const declared = [...declaredActionNames(), 'AuditChainRestarted', 'AuditChainPruned'];
+
+    it('name every action the server declares, so a new action type without one fails here', () => {
+        const missing = declared.filter((n) => !Object.prototype.hasOwnProperty.call(ACTION_PLAIN_NAMES, n));
+        expect(missing, 'actions with no plain name in auditActionNames.ts').toEqual([]);
+        const stray = Object.keys(ACTION_PLAIN_NAMES).filter((n) => !declared.includes(n));
+        expect(stray, 'plain names for actions the server does not declare').toEqual([]);
+    });
+
+    it('are plain words, never the code name again, and never the retired word for a space', () => {
+        // Spelled in two halves so this file does not say the word the vocabulary test looks for.
+        const retired = ['ten', 'ant'].join('');
+        for (const [code, plain] of Object.entries(ACTION_PLAIN_NAMES)) {
+            expect(plain, code).not.toBe(code);
+            expect(plain.trim(), code).toBe(plain);
+            expect(plain.toLowerCase(), code).not.toContain(retired);
+        }
+    });
+
+    it('show a respelled action under its current name, and an unknown one by its code name', () => {
+        expect(actionPlainName('KeyCeremonyCancelled')).toBe(ACTION_PLAIN_NAMES.KeyCeremonyCanceled);
+        expect(actionPlainName('CertificateIssued')).toBe('Certificate issued');
+        expect(actionPlainName('SomethingAddedLater')).toBe('SomethingAddedLater');
+    });
+
+    it('let the Action filter find an action by either name', () => {
+        expect(actionMatches('UserLogin', 'signed in')).toBe(true);
+        expect(actionMatches('UserLogin', 'userlog')).toBe(true);
+        expect(actionMatches('UserLogin', 'revoked')).toBe(false);
+        const groups = groupActionNames(['UserLogin', 'UserLogout', 'CertificateIssued']);
+        expect(filterActionGroups(groups, 'signed')).toEqual([{ label: 'Sign-in and access', names: ['UserLogin', 'UserLogout'] }]);
+    });
+
+    it('are shown with the code name beside them in the list and the picker', () => {
+        const page = repo('modularca.adminui/src/pages/AuditLogs.tsx');
+        expect(page).toMatch(/actionPlainName\(l\.actionType[\s\S]{0,200}data-mono[^>]*>\{l\.actionType\}/);
+        expect(repo('modularca.adminui/src/pages/auditLogParts.tsx')).toMatch(/\{actionPlainName\(n\)\} <span className="data-mono[^"]*">\{n\}<\/span>/);
+    });
+});
+
+describe('a settings record', () => {
+    const row = (details: unknown, type = 'Settings') => ({ targetEntityType: type, targetEntityId: '4', detailsJson: JSON.stringify(details) });
+
+    it('says which settings changed, by name, from its details', () => {
+        const saved = row({ revision: 4, changes: [{ key: 'email.smtpHost', before: 'a', after: 'b' }, { key: 'email.password', secret: true, change: 'replaced' }] });
+        expect(settingNamesOf(saved)).toEqual(['email.smtpHost', 'email.password']);
+        expect(targetDisplay(saved)).toBe('Settings: email.smtpHost, email.password');
+        expect(targetText(saved)).toBe('Settings #4: email.smtpHost, email.password');
+        expect(settingNamesOf(row({ revision: 5, keys: ['http.port'] }))).toEqual(['http.port']);
+    });
+
+    it('shortens a long list and keeps the whole one for the title', () => {
+        const many = row({ changes: ['a.b', 'c.d', 'e.f', 'g.h', 'i.j'].map((key) => ({ key })) });
+        expect(targetDisplay(many)).toBe('Settings: a.b, c.d, e.f and 2 more');
+        expect(targetText(many)).toContain('i.j');
+    });
+
+    it('falls back to the revision when the details name nothing, and leaves other targets alone', () => {
+        expect(targetDisplay(row({ revision: 4 }))).toBe('Settings #4');
+        expect(targetDisplay({ targetEntityType: 'Settings', targetEntityId: '4', detailsJson: 'not json' })).toBe('Settings #4');
+        expect(settingNamesOf(row({ changes: [{ key: 'x' }] }, 'Config'))).toBeNull();
+    });
+
+    it('is recorded by name, and never with a secret value, by the settings store', () => {
+        const store = repo('ModularCA.Core/Services/Settings/SettingsStore.cs');
+        expect(store).toContain('audited.Add(new { key, secret = true, change =');
+        expect(store).toContain('// The key and what happened to it. Not the value, and not a digest of it.');
+    });
+});
+
+describe('More filters', () => {
+    const none: MoreFilterState = { caId: '', scopeLocked: false, from: '', to: '', quickRange: false, general: true, outcome: '', target: '', serial: '' };
+
+    it('counts the filters set behind it, and not Range, Action or User', () => {
+        expect(moreFiltersCount(none)).toBe(0);
+        expect(moreFiltersCount({ ...none, caId: 'x', outcome: 'ok', target: 'abc', serial: '0A', to: '2026-12-01' })).toBe(5);
+        expect(moreFiltersCount({ ...none, from: '2026-12-01T00:00', quickRange: true })).toBe(0);
+        expect(moreFiltersCount({ ...none, from: '2026-12-01T00:00' })).toBe(1);
+    });
+
+    it('does not count a CA the scope pins, or the General filters on another tab', () => {
+        expect(moreFiltersCount({ ...none, caId: 'x', scopeLocked: true })).toBe(0);
+        expect(moreFiltersCount({ ...none, general: false, outcome: 'ok', target: 'a', serial: 'b' })).toBe(0);
+    });
+
+    it('says how many are set on its button', () => {
+        expect(moreFiltersLabel(false, 0)).toBe('More filters');
+        expect(moreFiltersLabel(false, 2)).toBe('More filters (2)');
+        expect(moreFiltersLabel(true, 1)).toBe('Fewer filters (1)');
+    });
+
+    it('leaves Range, Action and User in the bar', () => {
+        const page = repo('modularca.adminui/src/pages/AuditLogs.tsx');
+        const bar = page.slice(page.indexOf('<FilterBar>'), page.indexOf('{moreOpen && ('));
+        for (const label of ['Range', 'Action', 'User']) expect(bar).toContain(`<FilterField label="${label}">`);
+        for (const label of ['CA', 'From', 'To', 'Outcome', 'Target contains', 'Revoked serial']) expect(bar).not.toContain(`<FilterField label="${label}">`);
     });
 });
 
@@ -246,10 +346,18 @@ describe('the integrity line', () => {
         expect(failed.text).toContain('Timed out.');
     });
 
+    it('counts every break and says the API lists only the first ones', () => {
+        const breaks = (n: number) => Array.from({ length: n }, (_, i) => ({ recordId: `r${i}`, timestamp: at, issue: 'x' }));
+        expect(moreBreaksLine(chain({ breakCount: 4, breaks: breaks(4) }), 10)).toBeNull();
+        expect(moreBreaksLine(chain({ breakCount: 15, breaks: breaks(15) }), 10)).toBe('5 more breaks in Instance chain.');
+        expect(moreBreaksLine(chain({ breakCount: 1234, breaks: breaks(100) }), 10)).toBe('1,224 more breaks in Instance chain; the API lists the first 100.');
+    });
+
     it('is offered only to a system administrator and never runs on load', () => {
         const parts = repo('modularca.adminui/src/pages/auditLogParts.tsx');
         expect(parts).toContain('can(Capabilities.SystemManage)');
-        expect(parts).toContain('/api/v1/admin/audit/verify/chains');
+        expect(parts).toContain("'/api/v1/admin/audit/verify/chains'");
+        expect(parts).not.toContain('limit=');
         expect(parts).not.toContain('useEffect');
         expect(parts).not.toContain('verify/restart');
         expect(parts).toContain('(high compute)');

@@ -58,7 +58,8 @@ public class AdminCertificateController(
     /// Lists certificates with server-side filtering and pagination.
     /// Excludes CA certificates. System signing certificates are visible to authorized admins.
     /// Supports filtering by subject, serial number, issuer, status, key algorithm, and date ranges.
-    /// Returns a paginated result with total count information.
+    /// Returns a paginated result with total count information. Each row names its certificate
+    /// profile (<see cref="CertProfileNamesAsync"/>).
     /// </summary>
     /// <param name="search">Free-text filter — OR match across Subject DN, serial, SAN, and issuer.</param>
     /// <param name="subject">Partial match filter on the certificate Subject DN.</param>
@@ -255,6 +256,7 @@ public class AdminCertificateController(
             ? new Dictionary<Guid, CertificateLifecycle.Replacement>()
             : await ResolveVisibleReplacementsAsync(
                 _dbContext.Certificates.AsNoTracking().Where(c => pageIds.Contains(c.CertificateId)), userId);
+        var pageProfileNames = await CertProfileNamesAsync(entities);
 
         foreach (var c in entities)
         {
@@ -279,6 +281,7 @@ public class AdminCertificateController(
                 RevocationReason = c.RevocationReason ?? string.Empty,
                 RevocationDate = c.RevocationDate,
                 SigningProfileId = c.SigningProfileId ?? Guid.Empty,
+                CertProfileName = pageProfileNames.GetValueOrDefault(c.CertificateId),
                 KeyAlgorithm = certKeyAlgo,
                 KeySize = certKeySize,
                 SignatureAlgorithm = certSigAlgo,
@@ -316,10 +319,34 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Parses a certificate's key algorithm, key size, and signature algorithm from its raw
-    /// (DER) bytes. Returns empties when the cert is missing or unparseable. Shared by the
-    /// list projection and the in-memory key-algorithm filter.
+    /// The certificate profile name of each of <paramref name="certificates"/>, by certificate id:
+    /// the profile the certificate row names, or for a row that names none the profile of the
+    /// request it was issued from. A certificate with neither, such as an adopted one, or whose
+    /// profile no longer exists, is left out.
     /// </summary>
+    /// <param name="certificates">The certificates of one list page.</param>
+    private async Task<Dictionary<Guid, string>> CertProfileNamesAsync(IReadOnlyCollection<CertificateEntity> certificates)
+    {
+        var profileOf = certificates.Where(c => c.CertProfileId != null).ToDictionary(c => c.CertificateId, c => c.CertProfileId!.Value);
+        var unnamed = certificates.Where(c => c.CertProfileId == null).Select(c => c.CertificateId).ToList();
+        if (unnamed.Count > 0)
+        {
+            var fromRequests = await _dbContext.CertificateRequests.AsNoTracking()
+                .Where(r => r.IssuedCertificateId != null && unnamed.Contains(r.IssuedCertificateId.Value) && r.CertProfileId != null)
+                .Select(r => new { CertificateId = r.IssuedCertificateId!.Value, ProfileId = r.CertProfileId!.Value })
+                .ToListAsync();
+            foreach (var r in fromRequests)
+                profileOf.TryAdd(r.CertificateId, r.ProfileId);
+        }
+        if (profileOf.Count == 0)
+            return new Dictionary<Guid, string>();
+        var profileIds = profileOf.Values.Distinct().ToList();
+        var names = await _dbContext.CertProfiles.AsNoTracking()
+            .Where(p => profileIds.Contains(p.Id))
+            .ToDictionaryAsync(p => p.Id, p => p.Name);
+        return profileOf.Where(kv => names.ContainsKey(kv.Value)).ToDictionary(kv => kv.Key, kv => names[kv.Value]);
+    }
+
     /// <summary>
     /// Whether a certificate's key algorithm is the one filtered for: the exact name, or its
     /// family, so <c>ML-DSA</c> finds <c>ML-DSA-65</c>. A Composite ML-DSA name starts with its
@@ -333,6 +360,11 @@ public class AdminCertificateController(
         || (string.Equals(filter.Trim(), KeyAlgorithmPolicy.CompositeFamilyName, StringComparison.OrdinalIgnoreCase)
             && ModularCA.Shared.Signing.Composite.CompositeMlDsaAlgorithm.FindByName(algorithm) is not null);
 
+    /// <summary>
+    /// Parses a certificate's key algorithm, key size, and signature algorithm from its raw
+    /// (DER) bytes. Returns empties when the cert is missing or unparseable. Shared by the
+    /// list projection, the in-memory key-algorithm filter and the inventory summary's key counts.
+    /// </summary>
     private static (string Algorithm, string KeySize, string SignatureAlgorithm) ParseKeyInfo(byte[]? raw)
     {
         if (raw == null || raw.Length == 0)
@@ -492,24 +524,36 @@ public class AdminCertificateController(
     /// certificates they can view. Buckets are sparse — only periods containing certificates are
     /// returned. <c>expiringSoon</c> counts the certificates in their expiry warning
     /// (<see cref="CertificateExpiry.InWarning"/>), <c>active</c> the other unexpired, unrevoked ones.
+    /// A certificate is counted on the day and month its NotAfter falls on in
+    /// <paramref name="timeZone"/>, UTC when none is given; the zone used is returned as <c>timeZone</c>.
     /// </summary>
     /// <param name="caId">Optional issuing-CA filter (same semantics as the certificate list).</param>
-    /// <param name="from">Optional minimum NotAfter (expiry) date to include.</param>
-    /// <param name="to">Optional maximum NotAfter (expiry) date to include.</param>
+    /// <param name="from">Optional minimum NotAfter (expiry) instant to include.</param>
+    /// <param name="to">Optional maximum NotAfter (expiry) instant to include (inclusive).</param>
     /// <param name="granularity">Bucket size: "month" (default) or "day".</param>
     /// <param name="spaceId">Optional space filter (same semantics as the certificate list).</param>
+    /// <param name="timeZone">
+    /// Optional IANA time zone name (for example <c>America/Denver</c>) whose local days and months
+    /// the buckets follow, across daylight saving changes. An unknown name is refused with 400. On a
+    /// host that cannot resolve IANA names at all (<see cref="ResolveTimeZone"/>) the buckets are UTC.
+    /// </param>
     /// <returns>Sparse buckets with per-status counts plus grand totals.</returns>
     [HttpGet("expiry-histogram")]
     [RefuseQueryKey("tenantId", "spaceId")]
     [ProducesResponseType(200)]
+    [ProducesResponseType(400)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> ExpiryHistogram(
         [FromQuery] Guid? caId,
         [FromQuery] DateTime? from,
         [FromQuery] DateTime? to,
         [FromQuery] string? granularity,
-        [FromQuery] Guid? spaceId = null)
+        [FromQuery] Guid? spaceId = null,
+        [FromQuery] string? timeZone = null)
     {
+        if (RequestedTimeZone(timeZone, out var zone, out var zoneName) is { } refused)
+            return refused;
+
         await _currentUser.EnsureLoadedAsync();
         if (!_currentUser.IsAuthenticated || _currentUser.User == null)
             return Unauthorized();
@@ -531,8 +575,9 @@ public class AdminCertificateController(
         bool Warned(DateTime notAfter, bool revoked, DateTime warningAt) => CertificateExpiry.IsInWarning(revoked, notAfter, warningAt, now);
         var byDay = string.Equals(granularity, "day", StringComparison.OrdinalIgnoreCase);
 
+        DateTime Local(DateTime notAfter) => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(notAfter, DateTimeKind.Utc), zone);
         var buckets = rows
-            .GroupBy(r => byDay ? r.NotAfter.Date : new DateTime(r.NotAfter.Year, r.NotAfter.Month, 1))
+            .GroupBy(r => { var local = Local(r.NotAfter); return byDay ? local.Date : new DateTime(local.Year, local.Month, 1); })
             .Select(g => new
             {
                 period = byDay ? g.Key.ToString("yyyy-MM-dd") : g.Key.ToString("yyyy-MM"),
@@ -551,6 +596,7 @@ public class AdminCertificateController(
         return Ok(new
         {
             granularity = byDay ? "day" : "month",
+            timeZone = zoneName,
             buckets,
             totals = new
             {
@@ -561,6 +607,51 @@ public class AdminCertificateController(
                 total = buckets.Sum(b => b.total)
             }
         });
+    }
+
+    /// <summary>
+    /// Reads the optional <c>timeZone</c> query value of the histogram and the inventory summary:
+    /// none counts in UTC; a name the host knows is used and reported as given; on a host that
+    /// resolves no IANA names (<see cref="ResolveTimeZone"/>) the count is UTC and reported so.
+    /// </summary>
+    /// <param name="timeZone">The value sent, or null.</param>
+    /// <param name="zone">The zone to count in.</param>
+    /// <param name="zoneName">The name to report for <paramref name="zone"/>.</param>
+    /// <returns>A 400 for a name the host does not know, otherwise null.</returns>
+    private IActionResult? RequestedTimeZone(string? timeZone, out TimeZoneInfo zone, out string zoneName)
+    {
+        zone = TimeZoneInfo.Utc;
+        zoneName = "UTC";
+        if (string.IsNullOrWhiteSpace(timeZone))
+            return null;
+        var name = timeZone.Trim();
+        if (name.Length > 100 || ResolveTimeZone(name, out var hostKnowsNoNames) is not { } resolved)
+            return BadRequest(new { error = $"'{name}' is not a time zone this server knows. Send an IANA time zone name such as America/Denver, or leave timeZone out to count in UTC." });
+        zone = resolved;
+        if (!hostKnowsNoNames)
+            zoneName = name;
+        return null;
+    }
+
+    /// <summary>A name every host that resolves IANA time zone names knows, to tell such a host from one that resolves none.</summary>
+    private const string IanaProbeZone = "America/New_York";
+
+    /// <summary>
+    /// The time zone named <paramref name="name"/> (an IANA name, or on Windows also a Windows
+    /// name), or null when the host knows no such zone. A host that cannot resolve IANA names at
+    /// all (no time zone data, or no ICU on Windows) cannot tell a real name from a wrong one: then
+    /// UTC is returned and <paramref name="hostKnowsNoNames"/> is set, so the caller counts in UTC
+    /// and says so rather than refusing every request.
+    /// </summary>
+    internal static TimeZoneInfo? ResolveTimeZone(string name, out bool hostKnowsNoNames)
+    {
+        hostKnowsNoNames = false;
+        if (TimeZoneInfo.TryFindSystemTimeZoneById(name, out var zone))
+            return zone;
+        if (TimeZoneInfo.TryFindSystemTimeZoneById(IanaProbeZone, out _))
+            return null;
+        hostKnowsNoNames = true;
+        return TimeZoneInfo.Utc;
     }
 
     /// <summary>Most attention items the lifecycle summary returns.</summary>
@@ -709,6 +800,48 @@ public class AdminCertificateController(
             Attention = attention,
             ByCa = byCa,
         });
+    }
+
+    /// <summary>
+    /// The counts behind Certificate Inventory over every end-entity certificate the caller may view,
+    /// scoped exactly like the certificate list (access control, then <paramref name="caId"/> /
+    /// <paramref name="spaceId"/>) and counted in the database, so each count equals the list it links
+    /// to: the states, the expiring bands of whole local days, active certificates by key, the expiry
+    /// timeline, the counts per issuing CA and the recently issued and revoked certificates
+    /// (<see cref="CertificateInventoryCounts.SummarizeAsync"/>).
+    /// </summary>
+    /// <param name="caId">Optional issuing-CA filter (same semantics as the certificate list).</param>
+    /// <param name="spaceId">Optional space filter (same semantics as the certificate list).</param>
+    /// <param name="timeZone">
+    /// Optional IANA time zone name whose local days and months the expiring bands and the timeline
+    /// follow, as on the expiry histogram; UTC when none is given. An unknown name is refused with 400.
+    /// </param>
+    /// <returns>A <see cref="CertificateInventorySummaryModel"/>.</returns>
+    [HttpGet("inventory-summary")]
+    [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(CertificateInventorySummaryModel), 200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    public async Task<IActionResult> GetInventorySummary([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null,
+        [FromQuery] string? timeZone = null)
+    {
+        if (RequestedTimeZone(timeZone, out var zone, out var zoneName) is { } refused)
+            return refused;
+
+        await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+
+        var query = await BuildAccessibleCertificatesQueryAsync(_currentUser.User.Id);
+        query = await ApplyScopeFiltersAsync(query, caId, spaceId);
+
+        var caNames = await _dbContext.CertificateAuthorities.AsNoTracking()
+            .Select(ca => new { ca.Id, ca.Label, ca.Name })
+            .ToDictionaryAsync(ca => ca.Id, ca => ((string?)ca.Label, (string?)ca.Name));
+        var summary = await CertificateInventoryCounts.SummarizeAsync(query, await IssuingCaMapAsync(), caNames,
+            raw => { var (algorithm, keySize, _) = ParseKeyInfo(raw); return (algorithm, keySize); },
+            DateTime.UtcNow, zone, zoneName, HttpContext?.RequestAborted ?? default);
+        return Ok(summary);
     }
 
     /// <summary>

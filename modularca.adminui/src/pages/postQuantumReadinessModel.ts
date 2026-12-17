@@ -1,13 +1,14 @@
 /**
  * The Post-Quantum Readiness page as data: the report GET /api/v1/admin/post-quantum/readiness
- * returns (schema version 2, which added the PQC Only group), and everything the page says about
- * it. Pure, so tests/modularca.web.tests covers it.
+ * returns (schema version 3), the next steps it leads to, and everything the page says about it.
+ * Pure, so tests/modularca.web.tests covers it.
  *
  * Color is status only. A family is a neutral tag; amber marks the one thing to act on, a
  * classical key or certificate that is long-lived. The one red is C14, a certificate that breaks
  * PQC Only mode, which should never happen.
  */
 import { compositeDescription } from '@shared/compositeMlDsa';
+import { localDay } from './listDisplay';
 import { PQC_ONLY_N11, pqcOnlyDate } from './pqcOnly';
 
 export type Family = 'classical' | 'postQuantum' | 'composite' | 'symmetric' | 'unknown';
@@ -25,6 +26,20 @@ export interface AlgorithmCounts extends ExpiryCounts {
     family: Family;
     postQuantumHalf: string | null;
     classicalHalf: string | null;
+}
+
+/** The live certificates of one key algorithm signed with one algorithm (schema version 3). */
+export interface KeySignerCounts extends ExpiryCounts {
+    algorithm: string;
+    family: Family;
+    postQuantumHalf: string | null;
+    classicalHalf: string | null;
+    signedByAlgorithm: string;
+    signedByFamily: Family;
+    signedByPostQuantumHalf: string | null;
+    signedByClassicalHalf: string | null;
+    /** `classical` when either family is, `postQuantum` when both are post-quantum or composite, otherwise `unknown`. */
+    exposure: Family;
 }
 
 export interface ReadinessCa {
@@ -62,7 +77,6 @@ export interface ReadinessProtocol {
     key: string;
     name: string;
     classicalBecause: string;
-    roadmapItem: string;
     waitsOn: string;
     state: 'enabled' | 'disabled' | 'notMeasured' | 'measured' | 'notVisible';
     count: number | null;
@@ -186,6 +200,8 @@ export interface ReadinessReport {
         unknown: ExpiryCounts;
         bySubjectKey: AlgorithmCounts[];
         bySigningAlgorithm: AlgorithmCounts[];
+        /** Absent from a server older than schema version 3. */
+        byKeyAndSigner?: KeySignerCounts[];
     };
     storedKeys: { basis: string; awaitingRewrap: number; onCertificates: number; onRequests: number; rsaWrapped: number; wrapNotKnown: number } | null;
     instanceKeys: {
@@ -212,20 +228,15 @@ export const TEXT = {
     intro: 'What on this instance rests on classical public-key cryptography (RSA, ECDSA, EdDSA), what is already post-quantum, and what cannot move yet. Counted from the instance\'s own records; nothing here changes anything.',
     scopedNotice: 'You are seeing the certificate authorities you hold certificate access to. The instance\'s own keys, its stored keys and its passkey count belong to the whole instance and are not shown in this scope.',
     dateLabel: 'Count certificates still valid after',
-    dateHint: 'Leave it empty to use the earliest sunset date of a classical algorithm.',
+    dateHint: 'For a deadline, such as the day classical keys must be gone: the table gains a column of the certificates still valid after it. Left empty, it uses the earliest sunset date of a classical algorithm.',
     cas: {
         title: 'Certificate Authorities',
         says: 'Each X.509 CA by the key of its current certificate. A composite key is post-quantum with a classical half.',
         empty: 'No certificate authorities in this scope',
     },
-    bySubjectKey: {
-        title: 'Live Certificates by Key',
-        says: 'Unexpired, unrevoked end-entity certificates by the algorithm of their own key, as the request behind each one records it.',
-        empty: 'No live certificates in this scope',
-    },
-    bySigningAlgorithm: {
-        title: 'Live Certificates by Signing Algorithm',
-        says: 'The same certificates by the key of the CA certificate that signed them.',
+    certificates: {
+        title: 'Live Certificates',
+        says: 'Unexpired, unrevoked end-entity certificates by their own key, as their request records it, and the key that signed them. Either one classical makes the certificate classical.',
         empty: 'No live certificates in this scope',
     },
     policy: {
@@ -235,12 +246,13 @@ export const TEXT = {
     },
     storedKeys: {
         title: 'Stored Private Keys',
-        says: 'Stored end-entity keys the start-time re-wrap has not yet moved to the passphrase-derived wrap.',
+        says: 'Stored end-entity keys waiting to be re-encrypted under the passphrase-derived key, which each start of the node does while the signer is unlocked.',
         empty: 'No stored keys',
+        none: 'none waiting to be re-encrypted',
     },
     instanceKeys: {
         title: 'This Instance\'s Own Keys',
-        says: 'The keys the instance itself depends on, and what rests on each.',
+        says: 'The keys the instance itself depends on, and what each one protects.',
         empty: 'No keys read',
     },
     ssh: {
@@ -259,11 +271,20 @@ export const TEXT = {
         stoppedEmpty: 'No CA in a PQC Only scope is stopped',
         breachTitle: 'Breaches',
         breachEmpty: 'No breach found',
+        off: 'off for the instance and every space in view',
     },
     protocols: {
         title: 'Classical by Design',
         says: 'Protocols and features that cannot be post-quantum yet: why, and what each waits on. The TLS row shows what this node\'s connections negotiated.',
         empty: 'Nothing listed',
+    },
+    nextSteps: {
+        title: 'Next Steps',
+        done: 'Nothing left to move',
+        doneInScope: 'Nothing left to move in this scope',
+        doneNote: 'What cannot move yet, and why, is under Classical by Design.',
+        failed: 'Not known: the report did not load',
+        loading: 'Reading the report...',
     },
 } as const;
 
@@ -285,7 +306,10 @@ export function algorithmLabel(algorithm: string | null | undefined, halves?: { 
     return compositeDescription(algorithm);
 }
 
-/** A date as the page writes it, in UTC so a sunset date reads as the day it names. */
+/** A certificate's date or the time of a run: the reader's own day, as on the certificate and CA pages. */
+export const formatLocalDay = (value: string | null | undefined): string => localDay(value, '—');
+
+/** A policy or reference date, in UTC so a sunset date reads as the day it names. */
 export function formatDay(value: string | null | undefined): string {
     if (!value) return '—';
     const date = new Date(value);
@@ -487,7 +511,7 @@ export interface CountRow { key: string; label: string; count: number; warn: boo
 /** The stored-key counts as rows. */
 export function storedKeyRows(stored: NonNullable<ReadinessReport['storedKeys']>): CountRow[] {
     return [
-        { key: 'awaiting', label: 'Awaiting the re-wrap', count: stored.awaitingRewrap, warn: false },
+        { key: 'awaiting', label: 'Waiting to be re-encrypted', count: stored.awaitingRewrap, warn: false },
         { key: 'certificates', label: 'Of those, on certificates', count: stored.onCertificates, warn: false },
         { key: 'requests', label: 'Of those, on requests', count: stored.onRequests, warn: false },
         { key: 'rsa', label: 'Still wrapped with RSA-OAEP', count: stored.rsaWrapped, warn: stored.rsaWrapped > 0 },
@@ -573,18 +597,144 @@ export function pqcOnlyBreachRows(group: PqcOnlyGroup | null | undefined): PqcOn
 export function pqcOnlyBeforeModeText(scope: Pick<PqcOnlyScope, 'on' | 'classicalBeforeMode' | 'classicalBeforeModeLastExpiry'>): string {
     if (!scope.on) return '—';
     if (scope.classicalBeforeMode === 0) return 'None';
-    return `${formatCount(scope.classicalBeforeMode)}, the last expiring ${formatDay(scope.classicalBeforeModeLastExpiry)}`;
+    return `${formatCount(scope.classicalBeforeMode)}, the last expiring ${formatLocalDay(scope.classicalBeforeModeLastExpiry)}`;
 }
 
 /** One sentence on where the breach counts come from. */
 export function pqcOnlyBreachScanSentence(scan: PqcOnlyGroup['breachScan']): string {
     if (!scan.enabled) return 'The compliance scan is switched off, so breaches are not looked for. Turn it on in Settings.';
     if (!scan.lastRunAt) return 'Breaches are found by the compliance scan, which has not run yet.';
-    return `Breaches are found by the compliance scan, last run ${formatDay(scan.lastRunAt)}.`;
+    return `Breaches are found by the compliance scan, last run ${formatLocalDay(scan.lastRunAt)}.`;
 }
 
 /** The console certificate's line under N11. */
 export function pqcOnlyConsoleCertificateText(certificate: NonNullable<PqcOnlyGroup['consoleCertificate']>): string {
     const ca = certificate.caName ? ` from ${certificate.caName}` : '';
-    return `${certificate.subject}: ${certificate.key}${ca}, expires ${formatDay(certificate.notAfter)}.`;
+    return `${certificate.subject}: ${certificate.key}${ca}, expires ${formatLocalDay(certificate.notAfter)}.`;
+}
+
+/** The rows of the one certificate table: each pair of key and signing algorithm, classical rows first as the server sorts them. */
+export function keySignerRows(certificates: Pick<ReadinessReport['certificates'], 'byKeyAndSigner'>): KeySignerCounts[] {
+    return certificates.byKeyAndSigner ?? [];
+}
+
+/** One step of the next-steps list: what to do, and where it is done. */
+export interface NextStep {
+    key: string;
+    /** `critical` for a breach of PQC Only; `warning` for something to move; `unknown` for something the report could not read. */
+    tone: 'critical' | 'warning' | 'unknown';
+    text: string;
+    to: string;
+    linkText: string;
+    /** For a step about several CAs: each one's page. */
+    links?: { text: string; to: string }[];
+}
+
+export interface NextSteps {
+    headline: string;
+    /** Nothing left to move, and nothing left unread. */
+    done: boolean;
+    steps: NextStep[];
+}
+
+const things = (n: number, one: string, many: string) => `${formatCount(n)} ${n === 1 ? one : many}`;
+
+/** The most CAs a step names one by one. */
+const NAMED_CAS = 5;
+
+/**
+ * What to do next, most pressing first: breaches of PQC Only, a breach scan that is off or has
+ * not run while the mode is on, classical CAs to re-key, classical certificates to reissue, stored
+ * keys and sealed secrets that still wait, and then whatever the report could not read. "Nothing
+ * left to move" only when the list is empty: never while the report did not load, a breach
+ * exists, breaches are not looked for, or a part could not be read.
+ */
+export function nextSteps(report: ReadinessReport | null, loadFailed = false): NextSteps {
+    if (!report) return { headline: loadFailed ? TEXT.nextSteps.failed : TEXT.nextSteps.loading, done: false, steps: [] };
+    const steps: NextStep[] = [];
+    const s = report.summary;
+    const pqcOnly = report.pqcOnly;
+
+    const breaches = (pqcOnly?.scopes ?? []).filter((sc) => sc.on).reduce((n, sc) => n + sc.breaches, 0);
+    if (breaches > 0)
+        steps.push({ key: 'breaches', tone: 'critical', text: `${things(breaches, 'certificate breaks', 'certificates break')} PQC Only: revoke ${breaches === 1 ? 'it' : 'them'}`, to: '/intel/compliance', linkText: 'Compliance' });
+    if (pqcOnly?.anyOn && !pqcOnly.breachScan.enabled)
+        steps.push({ key: 'scan-off', tone: 'warning', text: 'The compliance scan is off, so breaches of PQC Only are not looked for: turn it on', to: '/settings?tab=Certificates', linkText: 'Compliance Scan in Settings' });
+    else if (pqcOnly?.anyOn && !pqcOnly.breachScan.lastRunAt)
+        steps.push({ key: 'scan-never', tone: 'unknown', text: 'The compliance scan has not run yet, so breaches of PQC Only are not known', to: '/intel/compliance', linkText: 'Compliance' });
+
+    const classicalCas = report.cas.items.filter((ca) => ca.family === 'classical');
+    const casClassical = Math.max(s.casClassical, classicalCas.length);
+    if (casClassical > 0) {
+        const one = classicalCas.length === 1 ? classicalCas[0] : null;
+        steps.push({
+            key: 'cas', tone: 'warning', text: `${things(casClassical, 'classical CA', 'classical CAs')}: re-key ${casClassical === 1 ? 'it' : 'them'} to a post-quantum key`,
+            to: one ? `/authorities/manage/${encodeURIComponent(one.id)}` : '/authorities/manage',
+            linkText: one ? one.name : 'Certificate Authorities',
+            ...(one || classicalCas.length === 0 ? {} : {
+                links: classicalCas.slice(0, NAMED_CAS).map((ca) => ({ text: ca.name, to: `/authorities/manage/${encodeURIComponent(ca.id)}` })),
+            }),
+        });
+    }
+    if (s.liveCertificatesClassical > 0)
+        steps.push({
+            key: 'certificates', tone: 'warning',
+            text: `${things(s.liveCertificatesClassical, 'live certificate is', 'live certificates are')} classical: reissue ${s.liveCertificatesClassical === 1 ? 'it' : 'them'} under a post-quantum CA with Bulk Reissue, on each CA's page`,
+            to: '/authorities/manage', linkText: 'Certificate Authorities',
+        });
+    if (report.storedKeys && report.storedKeys.awaitingRewrap > 0)
+        steps.push({
+            key: 'stored-keys', tone: 'warning',
+            text: `${things(report.storedKeys.awaitingRewrap, 'stored key is', 'stored keys are')} waiting to be re-encrypted: the next start of the node does it while the signer is unlocked`,
+            to: '/audit?actionType=StoredKeyRewrapRun', linkText: 'Why a key was left, in Audit Logs',
+        });
+    const sealed = report.instanceKeys?.sealedSecrets;
+    if (sealed && (sealed.underSignerKeyAlone ?? 0) > 0)
+        steps.push({
+            key: 'sealed-secrets', tone: 'warning',
+            text: `${things(sealed.underSignerKeyAlone!, 'sealed secret rests', 'sealed secrets rest')} on the system signing key alone: the next start of the node re-seals ${sealed.underSignerKeyAlone === 1 ? 'it' : 'them'} while the signer is unlocked`,
+            to: '/audit?actionType=SealedSecretResealRun', linkText: 'Why a secret was left, in Audit Logs',
+        });
+
+    if (s.casUnknown > 0)
+        steps.push({ key: 'cas-unknown', tone: 'unknown', text: `${things(s.casUnknown, 'CA has a key', 'CAs have keys')} that could not be read`, to: '/authorities/manage', linkText: 'Certificate Authorities' });
+    if (s.liveCertificatesUnknown > 0)
+        steps.push({ key: 'certificates-unknown', tone: 'unknown', text: `${things(s.liveCertificatesUnknown, 'live certificate has', 'live certificates have')} no key or issuer on record, so ${s.liveCertificatesUnknown === 1 ? 'it is' : 'they are'} not known to be post-quantum`, to: '/intel/inventory', linkText: 'Certificate Inventory' });
+    for (const key of instanceKeyRows(report.instanceKeys?.items ?? []).filter((k) => k.inUse && !k.algorithm))
+        steps.push({ key: `instance-key-${key.key}`, tone: 'unknown', text: `The ${key.name.toLowerCase()} could not be read`, to: `#${PQ_ANCHORS.instanceKeys}`, linkText: TEXT.instanceKeys.title });
+    if (sealed && sealed.underSignerKeyAlone == null)
+        steps.push({ key: 'sealed-unknown', tone: 'unknown', text: 'Whether sealed secrets still rest on the system signing key alone was not read', to: `#${PQ_ANCHORS.instanceKeys}`, linkText: TEXT.instanceKeys.title });
+
+    if (steps.length === 0)
+        return { headline: report.scope.visibility === 'scoped' ? TEXT.nextSteps.doneInScope : TEXT.nextSteps.done, done: true, steps };
+    return { headline: TEXT.nextSteps.title, done: false, steps };
+}
+
+/** The ids of the page's sections, for links from the next steps. */
+export const PQ_ANCHORS = {
+    nextSteps: 'pq-next-steps',
+    certificates: 'pq-certificates',
+    instanceKeys: 'pq-instance-keys',
+    storedKeys: 'pq-stored-keys',
+} as const;
+
+/** The one line a section shrinks to when it has nothing to report, or null when it has something. */
+export interface SectionLines {
+    pqcOnly: string | null;
+    cas: string | null;
+    certificates: string | null;
+    policy: string | null;
+    storedKeys: string | null;
+    ssh: string | null;
+}
+
+export function sectionLines(report: ReadinessReport): SectionLines {
+    return {
+        pqcOnly: report.pqcOnly && !report.pqcOnly.anyOn ? TEXT.pqcOnly.off : null,
+        cas: report.cas.items.length === 0 ? 'none in this scope' : null,
+        certificates: report.certificates.all.total === 0 ? 'none in this scope' : null,
+        policy: report.algorithmPolicy.rules.length === 0 ? 'no forbidden algorithm and no sunset rule' : null,
+        storedKeys: report.storedKeys && report.storedKeys.awaitingRewrap === 0 ? TEXT.storedKeys.none : null,
+        ssh: report.sshCas.items.length === 0 ? 'none in this scope' : null,
+    };
 }

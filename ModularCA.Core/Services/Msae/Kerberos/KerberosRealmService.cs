@@ -267,10 +267,12 @@ public sealed class KerberosRealmService(ModularCADbContext db, IDataProtectionP
         await db.SaveChangesAsync();
     }
 
-    /// <summary>Removes keys whose retirement time has passed. Called by the cleanup job.</summary>
-    public async Task<int> SweepRetiredKeysAsync(CancellationToken cancellation = default)
+    /// <summary>
+    /// Removes the keys whose retirement time was before <paramref name="now"/>; they have been
+    /// refused since then. Called by <see cref="SchedulerJobs.ProtocolCleanupJob"/>.
+    /// </summary>
+    public static async Task<int> SweepRetiredKeysAsync(ModularCADbContext db, DateTime now, CancellationToken cancellation = default)
     {
-        var now = _time.GetUtcNow().UtcDateTime;
         var dead = await db.KerberosRealmKeys.Where(k => k.RetireAfter != null && k.RetireAfter <= now).ToListAsync(cancellation);
         db.KerberosRealmKeys.RemoveRange(dead);
         await db.SaveChangesAsync(cancellation);

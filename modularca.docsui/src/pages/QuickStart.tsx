@@ -320,7 +320,7 @@ export default function QuickStart() {
                     <p>
                         <Ui>It worked when</Ui> certbot reports success and writes the certificate under{' '}
                         <Code>{'/etc/letsencrypt/live/<host.example.com>/'}</Code>, and the certificate appears in{' '}
-                        <ConsoleLink to="/admin/certificates">All Certificates</ConsoleLink>. The{' '}
+                        <ConsoleLink to="/admin/certificates">Leaf Certificates</ConsoleLink>. The{' '}
                         <Ui>Protocol Audit - ACME</Ui> table on the ACME page records each request.
                     </p>
                     <p>
@@ -344,7 +344,7 @@ export default function QuickStart() {
                     <p>
                         <Ui>It worked when</Ui> acme.sh prints the paths of the certificate, the key and the full
                         chain it saved, and the certificate appears in{' '}
-                        <ConsoleLink to="/admin/certificates">All Certificates</ConsoleLink>. Copy them to where
+                        <ConsoleLink to="/admin/certificates">Leaf Certificates</ConsoleLink>. Copy them to where
                         your server reads them with acme.sh&rsquo;s own install command, not by hand, so that a
                         renewal puts the new files in the same place:
                     </p>
@@ -354,7 +354,7 @@ export default function QuickStart() {
                 <Step number={7} title="Revoke a certificate, and see where its status is published" id="revoke">
                     <ol className="list-decimal pl-5 space-y-1">
                         <li>
-                            Open <ConsoleLink to="/admin/certificates">All Certificates</ConsoleLink> and open the
+                            Open <ConsoleLink to="/admin/certificates">Leaf Certificates</ConsoleLink> and open the
                             certificate&rsquo;s page.
                         </li>
                         <li>

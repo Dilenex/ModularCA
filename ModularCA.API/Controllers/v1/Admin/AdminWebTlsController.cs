@@ -69,6 +69,8 @@ public class AdminWebTlsController(
     /// (<see cref="SubjectDnText.FieldsOf"/>); when a matching <see cref="CertificateEntity"/>
     /// row exists in the database the <c>SubjectAlternativeNamesJson</c> column is preferred over
     /// the X509 SAN extension so the response stays in sync with the canonical issuance record.
+    /// It names the issuer (<see cref="IssuerOfAsync"/>): its common name, and the CA of this
+    /// instance that issued it, when one did, and whether that CA is a root.
     /// It also carries the certificate's SHA-256 fingerprint, its whole days to expiry, and whether
     /// and when the scheduled renewal renews it, as <see cref="ModularCA.Core.Services.SchedulerJobs.TlsRenewalJob.Outlook"/>
     /// reads the HTTPS settings and the record.
@@ -123,6 +125,7 @@ public class AdminWebTlsController(
             keyAlgorithm = csr?.KeyAlgorithm;
             keySize = csr?.KeySize;
         }
+        var issuer = await IssuerOfAsync(current, dbCert);
 
         var response = new WebTlsCertStatusResponse
         {
@@ -143,6 +146,9 @@ public class AdminWebTlsController(
             SigningProfileName = signingProfileName,
             KeyAlgorithm = keyAlgorithm,
             KeySize = keySize,
+            IssuerName = issuer.Name,
+            IssuerCaId = issuer.CaId,
+            IssuerIsRoot = issuer.IsRoot,
             CertificateId = dbCert?.CertificateId,
             Sha256Fingerprint = current.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256),
             HttpsMode = https.Mode,
@@ -154,6 +160,39 @@ public class AdminWebTlsController(
         };
 
         return Ok(response);
+    }
+
+    /// <summary>
+    /// The issuer of the certificate in service: the common name of its issuer DN (the whole DN
+    /// when it has none), and the CA of this instance that issued it, resolved from its record as
+    /// the certificate lists resolve it (<see cref="CertificateLifecycle.IssuingCaMap"/>: the issuer
+    /// certificate, then the signing profile), with whether that CA is a root. A certificate with
+    /// no record, or one whose issuer is no CA of this instance, has no CA.
+    /// </summary>
+    private async Task<(string? Name, Guid? CaId, bool? IsRoot)> IssuerOfAsync(X509Certificate2 current, CertificateEntity? dbCert)
+    {
+        string? name = null;
+        foreach (var (field, value) in SubjectDnText.FieldsOf(
+            Org.BouncyCastle.Asn1.X509.X509Name.GetInstance(Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(current.IssuerName.RawData))))
+        {
+            if (string.Equals(field, "CN", StringComparison.OrdinalIgnoreCase))
+            {
+                name = value;
+                break;
+            }
+        }
+        name ??= string.IsNullOrWhiteSpace(current.Issuer) ? null : current.Issuer;
+
+        if (dbCert == null)
+            return (name, null, null);
+        var caMap = await CertificateLifecycle.IssuingCaMap.LoadAsync(_db, await IssuerChainResolver.ResolveCaCertificateOwnersAsync(_db));
+        if (caMap.CaOf(dbCert.IssuerCertificateId, dbCert.SigningProfileId) is not Guid caId)
+            return (name, null, null);
+        var ca = await _db.CertificateAuthorities.AsNoTracking()
+            .Where(c => c.Id == caId && !c.IsDeleted)
+            .Select(c => new { c.Id, c.Type })
+            .FirstOrDefaultAsync();
+        return ca == null ? (name, null, null) : (name, ca.Id, ca.Type == "Root");
     }
 
     /// <summary>
@@ -600,6 +639,15 @@ public class WebTlsCertStatusResponse
 
     /// <summary>The key size or curve label (e.g., "2048", "P-384") used for the current cert.</summary>
     public string? KeySize { get; set; }
+
+    /// <summary>The common name of the certificate's issuer, or its whole issuer DN when that has no common name.</summary>
+    public string? IssuerName { get; set; }
+
+    /// <summary>The CA of this instance that issued the certificate, or null when none did or the certificate has no record.</summary>
+    public Guid? IssuerCaId { get; set; }
+
+    /// <summary>Whether <see cref="IssuerCaId"/> is a root CA; null when there is no such CA.</summary>
+    public bool? IssuerIsRoot { get; set; }
 
     /// <summary>The certificate's database id, or null when it has no record (then it cannot be downloaded by serial, reissued or renewed).</summary>
     public Guid? CertificateId { get; set; }

@@ -111,7 +111,7 @@ public class QuotaService : IQuotaService
                 "QuotaExceeded",
                 AlertSeverity.Critical,
                 $"Certificate quota exceeded for CA '{status.CaName}': {status.IssuedCount}/{status.MaxCertificates} certificates issued.",
-                new { status.CaId, status.CaName, status.IssuedCount, status.MaxCertificates, status.UsagePercent });
+                new { status.CaId, status.CaName, status.IssuedCount, status.MaxCertificates, status.UsagePercent }, status.CaId);
 
             return false;
         }
@@ -125,7 +125,7 @@ public class QuotaService : IQuotaService
                 "QuotaWarning",
                 AlertSeverity.Warning,
                 $"Certificate quota approaching limit for CA '{status.CaName}': {status.IssuedCount}/{status.MaxCertificates} ({status.UsagePercent}%).",
-                new { status.CaId, status.CaName, status.IssuedCount, status.MaxCertificates, status.UsagePercent });
+                new { status.CaId, status.CaName, status.IssuedCount, status.MaxCertificates, status.UsagePercent }, status.CaId);
         }
 
         return true;

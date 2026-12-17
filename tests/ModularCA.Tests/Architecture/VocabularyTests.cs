@@ -108,6 +108,8 @@ public sealed class VocabularyTests
         new(Tests + "Core/AuditChain*Tests.cs", Reason.Audit),
         new(Tests + "Core/Services/SchedulerJobs/AuditRetentionMarkerTests.cs", Reason.Audit, Text: "TenantId"),
         new(Tests + "Api/SpaceBindingTests.cs", Reason.Audit, Text: "keeps its TenantId column"),
+        new(Tests + "Api/AuditReadScopeTests.cs", Reason.Audit, Text: "TenantId = _caA.SpaceId"),
+        new(Tests + "Database/PostgresProtocolAuditSpaceTests.cs", Reason.Audit, Text: "TenantId = spaceA"),
 
         new("ModularCA.Shared/Enums/AuditActionType.cs", Reason.Pinned, Text: "TenantPolicyChangeApplied"),
         new("ModularCA.Shared/Enums/AuditActionType.cs", Reason.Pinned, Text: "TenantCreated"),
@@ -119,6 +121,7 @@ public sealed class VocabularyTests
         new("ModularCA.Shared/Enums/AuditActionType.cs", Reason.Pinned, Text: "per-tenant audit chain"),
         new("ModularCA.Shared/Enums/AuditActionType.cs", Reason.Pinned, Text: "retired tenant"),
         new("modularca.adminui/src/pages/auditActionGroups.ts", Reason.Pinned, Text: "'Tenant"),
+        new("modularca.adminui/src/pages/auditActionNames.ts", Reason.Pinned, Text: "'Tenant"),
         new("ModularCA.Shared/Licensing/License.cs", Reason.Pinned, Text: "maxTenants"),
         new("ARCHITECTURE-OPEN-CORE.md", Reason.Pinned, Text: "maxTenants"),
         new("ModularCA.Shared/Signing/SigningRefusedException.cs", Reason.Pinned, Text: "TenantMismatch"),

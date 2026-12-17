@@ -96,17 +96,20 @@ public class WhitelistLockoutTests
     }
 
     [Fact]
-    public async Task Disabling_the_open_auth_rule_does_not_lock_anyone_out_because_sign_in_falls_to_no_rule()
+    public async Task Disabling_the_open_auth_rule_locks_an_outside_caller_out_because_sign_in_falls_to_the_catch_all()
     {
-        // Auth does not fall back to System: with its rule off, nothing covers sign-in, which lets every address in.
+        // Since 0.4.7 sign-in falls back to System like every area: with its rule off, the
+        // internal-only catch-all decides. Before, nothing covered it and every address got in.
         var (service, _) = await ServiceAsync(SeededRows());
         var auth = await IdOf("Auth Endpoints", service);
-        var result = WhitelistLockout.Check(service, await service.GetAllAsync(), new IpWhitelistConfig { Enabled = true },
-            new WhitelistChange { SetEnabledIds = [auth], SetEnabled = false }, Outside);
+        var change = new WhitelistChange { SetEnabledIds = [auth], SetEnabled = false };
 
-        Assert.False(result.LocksOut);
-        Assert.Equal(WhitelistDecision.NotCovered, service.ExplainAgainst(WhitelistLockout.Apply(await service.GetAllAsync(),
-            new WhitelistChange { SetEnabledIds = [auth], SetEnabled = false }), "/api/v1/auth/login", Outside).Decision);
+        var outside = WhitelistLockout.Check(service, await service.GetAllAsync(), new IpWhitelistConfig { Enabled = true }, change, Outside);
+        Assert.True(outside.LocksOut);
+        Assert.All(outside.Surfaces.Where(s => s.Surface == "auth"), s => Assert.Equal("System", s.RuleName));
+
+        var inside = WhitelistLockout.Check(service, await service.GetAllAsync(), new IpWhitelistConfig { Enabled = true }, change, Lan);
+        Assert.False(inside.LocksOut);
     }
 
     [Theory]
@@ -193,8 +196,9 @@ public class WhitelistLockoutTests
     [Fact]
     public async Task Deleting_the_rule_that_let_the_caller_in_is_a_lockout()
     {
-        // Two Admin rows exist only here; the unique index keeps one per scope in production, where
-        // deleting the only Admin rule leaves the console uncovered. The check runs on deletes anyway.
+        // Two Admin rows: the unique index does not stop it (NULLs are distinct in PostgreSQL), and
+        // the matcher takes the first enabled one. Deleting the one that admits the caller hands
+        // the console to the other.
         var rows = SeededRows();
         rows.Add(new WhitelistEntity { Name = "Access from the partner network", Scope = WhitelistScope.Admin, CidrList = ["198.51.100.0/24"] });
         var (service, _) = await ServiceAsync(rows);
@@ -253,11 +257,17 @@ public class WhitelistLockoutTests
     [Fact]
     public async Task No_enabled_rule_for_a_path_is_not_covered_and_has_no_deciding_rule()
     {
-        var (service, _) = await ServiceAsync(SeededRows());
+        // Without the System catch-all nothing covers the setup wizard; with it, it decides.
+        var (service, _) = await ServiceAsync(SeededRows().Where(r => r.Scope != WhitelistScope.System));
         var setup = service.Explain("/setup/", Outside);
         Assert.Equal(WhitelistDecision.NotCovered, setup.Decision);
         Assert.Null(setup.Rule);
         Assert.Equal(WhitelistScope.Setup, setup.PathScope);
+
+        var (seeded, _) = await ServiceAsync(SeededRows());
+        var fallback = seeded.Explain("/setup/", Outside);
+        Assert.Equal(WhitelistDecision.Deny, fallback.Decision);
+        Assert.Equal("System", fallback.Rule!.RuleName);
     }
 
     // ---- the address input ----------------------------------------------------------------------

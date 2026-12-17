@@ -72,7 +72,7 @@ export const InlineNotice: React.FC<InlineNoticeProps> = ({ notice, severity, va
         // only ever had room for a sentence.
         return (
             <p role={urgent ? 'alert' : 'status'} className={`text-sm break-words ${lineStyles[sev]} ${className}`}>
-                {showTitle && <span className="font-semibold">{n.title}: </span>}
+                {showTitle && <span className="font-semibold">{n.title}{n.detail || n.items?.length || n.remediation ? ': ' : ''}</span>}
                 {n.detail}
                 {n.items?.length ? ` ${n.items.join('; ')}` : ''}
                 {n.remediation && <span className="opacity-90"> {n.remediation}</span>}

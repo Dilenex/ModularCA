@@ -83,20 +83,24 @@ public sealed class InteropFixtureExportTests(ITestOutputHelper output)
     {
         var root = Path.GetFullPath(Environment.GetEnvironmentVariable(OutputVariable)!);
         Directory.CreateDirectory(root);
-        var manifest = new List<Dictionary<string, object?>>();
-
-        foreach (var c in Cases())
+        // Each case is a world and a directory of its own, so they run beside each other; the
+        // manifest keeps the order of Cases().
+        var cases = Cases().ToList();
+        var entries = new List<Dictionary<string, object?>>[cases.Count];
+        await Parallel.ForAsync(0, cases.Count, async (i, _) =>
         {
+            var c = cases[i];
             var started = DateTime.UtcNow;
             var (entry, w, issuing) = await ExportSignatureCaseAsync(root, c);
-            manifest.Add(entry);
-            output.WriteLine($"{c.Name}: {(DateTime.UtcNow - started).TotalSeconds:F1} s");
+            entries[i] = [entry];
             if (c.Name == "ml-dsa-65")
             {
                 foreach (var set in new[] { "ML-KEM-768", "ML-KEM-1024" })
-                    manifest.Add(await ExportKemCaseAsync(root, c, w, issuing, set));
+                    entries[i].Add(await ExportKemCaseAsync(root, c, w, issuing, set));
             }
-        }
+            output.WriteLine($"{c.Name}: {(DateTime.UtcNow - started).TotalSeconds:F1} s");
+        });
+        var manifest = entries.SelectMany(e => e).ToList();
 
         var document = new Dictionary<string, object?>
         {

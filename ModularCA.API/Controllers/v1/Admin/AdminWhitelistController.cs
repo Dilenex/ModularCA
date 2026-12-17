@@ -561,7 +561,7 @@ public class AdminWhitelistController(
                 return NotFound(new { error = "Whitelist not found" });
 
             if (existing.IsSystemDefault)
-                return Conflict(new { error = "System-default whitelists cannot be deleted. Disable or edit them instead." });
+                return Conflict(new { error = "Built-in rules cannot be deleted. Disable or edit them instead." });
 
             // The service refused for some other reason — surface a generic 409.
             return Conflict(new { error = "Whitelist could not be deleted." });

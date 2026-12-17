@@ -61,7 +61,7 @@ export const adminWhitelists: ApiEndpoint[] = [
             { name: 'create', type: 'object', required: false, description: 'A rule that would be created, shaped as the create body' },
             { name: 'updateId', type: 'guid', required: false, description: 'The rule an update applies to' },
             { name: 'update', type: 'object', required: false, description: 'The update, shaped as the update body' },
-            { name: 'deleteIds', type: 'guid[]', required: false, description: 'Rules that would be deleted (system defaults are skipped)' },
+            { name: 'deleteIds', type: 'guid[]', required: false, description: 'Rules that would be deleted (built-in rules are skipped)' },
             { name: 'setEnabledIds', type: 'guid[]', required: false, description: 'Rules whose enabled flag would become setEnabled' },
             { name: 'setEnabled', type: 'bool', required: false, description: 'The enabled flag for setEnabledIds' },
             { name: 'enforce', type: 'bool', required: false, description: 'The master switch after the change' },
@@ -114,12 +114,12 @@ export const adminWhitelists: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: update-whitelist, targetId: rule ID)' },
         ],
         responseDescription: 'Updated whitelist rule.',
-        notes: 'Scope, CertificateAuthorityId, and Protocol are immutable via this endpoint. System-default rules can be edited but not deleted. Returns 409 { code: IP_ACCESS_SELF_LOCKOUT } when the change would refuse your own address on the admin console or sign-in, unless acknowledgeLockout is true; that check runs before step-up.',
+        notes: 'Scope, CertificateAuthorityId, and Protocol are immutable via this endpoint. Built-in rules (isSystemDefault) can be edited but not deleted. Returns 409 { code: IP_ACCESS_SELF_LOCKOUT } when the change would refuse your own address on the admin console or sign-in, unless acknowledgeLockout is true; that check runs before step-up.',
     },
     {
         method: 'DELETE',
         path: '/api/v1/admin/whitelists/{id}',
-        summary: 'Delete an IP access list rule. Requires step-up MFA. System-default rules cannot be deleted.',
+        summary: 'Delete an IP access list rule. Requires step-up MFA. Built-in rules cannot be deleted.',
         auth: 'Authorize (CaOperator)',
         category: 'Admin IP Access Lists',
         headers: [
@@ -127,7 +127,7 @@ export const adminWhitelists: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: delete-whitelist, targetId: rule ID)' },
         ],
         responseDescription: '204 No Content on success.',
-        notes: 'Returns 409 if the rule is a system default (disable or edit instead). Returns 404 if the rule does not exist. Returns 409 { code: IP_ACCESS_SELF_LOCKOUT } when deleting it would refuse your own address on the admin console or sign-in, unless the query string carries acknowledgeLockout=true.',
+        notes: 'Returns 409 if the rule is built in, isSystemDefault (disable or edit instead). Returns 404 if the rule does not exist. Returns 409 { code: IP_ACCESS_SELF_LOCKOUT } when deleting it would refuse your own address on the admin console or sign-in, unless the query string carries acknowledgeLockout=true.',
     },
     {
         method: 'POST',
@@ -144,7 +144,7 @@ export const adminWhitelists: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: delete-whitelist, no target)' },
         ],
         responseDescription: '{ deleted, skipped, notFound }.',
-        notes: 'The token is issued for the operation with no target, where a single delete needs one issued for the rule. System-default rules are skipped, not deleted. Returns 409 { code: IP_ACCESS_SELF_LOCKOUT } as a single delete does, unless acknowledgeLockout is true. Returns 400 for an empty list and 403 { error, requiresStepUp: true } without a valid token. Refused with 503 outside full mode.',
+        notes: 'The token is issued for the operation with no target, where a single delete needs one issued for the rule. Built-in rules are skipped, not deleted. Returns 409 { code: IP_ACCESS_SELF_LOCKOUT } as a single delete does, unless acknowledgeLockout is true. Returns 400 for an empty list and 403 { error, requiresStepUp: true } without a valid token. Refused with 503 outside full mode.',
     },
     {
         method: 'POST',

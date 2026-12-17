@@ -38,6 +38,8 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// The same tick discards held request keys that can no longer be delivered (see
 /// <see cref="IHeldKeyService.SweepAsync"/>): a rejected, cancelled or failed request, a
 /// requested validity that passed unissued, an issued certificate that is revoked or expired.
+/// It also removes the retired keys of Kerberos realms
+/// (<see cref="Msae.Kerberos.KerberosRealmService.SweepRetiredKeysAsync"/>).
 /// </para>
 /// </remarks>
 public class ProtocolCleanupJob : SingletonCronJob
@@ -139,11 +141,15 @@ public class ProtocolCleanupJob : SingletonCronJob
         if (heldKeysDiscarded > 0)
             _logger.LogInformation("Discarded {Count} held request key(s) that can no longer be delivered.", heldKeysDiscarded);
 
-        var result = new CleanupResult(orphans.Count, scepExpired.Count, cmpExpired.Count, heldKeysDiscarded);
+        var kerberosKeysRemoved = await Msae.Kerberos.KerberosRealmService.SweepRetiredKeysAsync(_db, now, cancellationToken);
+        if (kerberosKeysRemoved > 0)
+            _logger.LogInformation("Removed {Count} retired Kerberos realm key(s).", kerberosKeysRemoved);
+
+        var result = new CleanupResult(orphans.Count, scepExpired.Count, cmpExpired.Count, heldKeysDiscarded, kerberosKeysRemoved);
         if (result.Total > 0)
         {
             await _audit.LogAsync(AuditActionType.ProtocolCleanupCompleted, null, SchedulerService.AuditActor,
-                details: new { result.OrphanedRequests, result.ScepTransactions, result.CmpTransactions, result.HeldKeysDiscarded, GraceMinutes = graceMinutes });
+                details: new { result.OrphanedRequests, result.ScepTransactions, result.CmpTransactions, result.HeldKeysDiscarded, result.KerberosKeysRemoved, GraceMinutes = graceMinutes });
         }
         return result;
     }
@@ -152,9 +158,9 @@ public class ProtocolCleanupJob : SingletonCronJob
     protected override Task ExecuteAsync(CancellationToken cancellationToken) => RunOnceAsync(cancellationToken);
 
     /// <summary>What one pass removed.</summary>
-    public sealed record CleanupResult(int OrphanedRequests, int ScepTransactions, int CmpTransactions, int HeldKeysDiscarded = 0)
+    public sealed record CleanupResult(int OrphanedRequests, int ScepTransactions, int CmpTransactions, int HeldKeysDiscarded = 0, int KerberosKeysRemoved = 0)
     {
-        /// <summary>Everything the pass removed, across the four sweeps.</summary>
-        public int Total => OrphanedRequests + ScepTransactions + CmpTransactions + HeldKeysDiscarded;
+        /// <summary>Everything the pass removed, across the five sweeps.</summary>
+        public int Total => OrphanedRequests + ScepTransactions + CmpTransactions + HeldKeysDiscarded + KerberosKeysRemoved;
     }
 }

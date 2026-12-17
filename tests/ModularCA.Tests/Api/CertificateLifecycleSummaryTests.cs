@@ -66,6 +66,31 @@ public sealed class CertificateLifecycleSummaryTests
     }
 
     [Fact]
+    public async Task Expiry_histogram_counts_each_certificate_on_its_local_day()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        await CertificateLifecycleScenarios.Expiry_histogram_counts_each_certificate_on_its_local_day(db);
+    }
+
+    [Fact]
+    public async Task Inventory_summary_counts_every_certificate_in_scope_as_the_list_does()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        await CertificateLifecycleScenarios.Inventory_summary_counts_every_certificate_in_scope_as_the_list_does(db);
+    }
+
+    /// <summary>The same scenario on SQLite, so the grouped queries are translated to SQL here too, not only on the opt-in PostgreSQL run.</summary>
+    [Fact]
+    public async Task Inventory_summary_counts_in_sql()
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        using var db = new ModularCADbContext(new DbContextOptionsBuilder<ModularCADbContext>().UseSqlite(connection).Options);
+        db.Database.EnsureCreated();
+        await CertificateLifecycleScenarios.Inventory_summary_counts_every_certificate_in_scope_as_the_list_does(db);
+    }
+
+    [Fact]
     public void San_set_key_ignores_order_case_and_duplicates()
     {
         Assert.Equal(
@@ -148,10 +173,207 @@ internal static class CertificateLifecycleScenarios
     }
 
     private static async Task<JsonElement> HistogramTotalsAsync(object controller)
+        => (await HistogramAsync(controller)).GetProperty("totals");
+
+    /// <summary>The expiry histogram's answer: caId, from, to, granularity, spaceId, timeZone.</summary>
+    private static async Task<JsonElement> HistogramAsync(object controller, DateTime? from = null, DateTime? to = null, string? granularity = null, string? timeZone = null)
     {
-        var result = await (Task<IActionResult>)controller.GetType().GetMethod("ExpiryHistogram")!.Invoke(controller, [null, null, null, null, null])!;
+        var result = await HistogramResultAsync(controller, from, to, granularity, timeZone);
         var json = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(result).Value);
-        return JsonDocument.Parse(json).RootElement.GetProperty("totals");
+        return JsonDocument.Parse(json).RootElement.Clone();
+    }
+
+    private static Task<IActionResult> HistogramResultAsync(object controller, DateTime? from = null, DateTime? to = null, string? granularity = null, string? timeZone = null)
+        => (Task<IActionResult>)controller.GetType().GetMethod("ExpiryHistogram")!.Invoke(controller, [null, from, to, granularity, null, timeZone])!;
+
+    /// <summary>The periods and totals of a histogram answer, in order.</summary>
+    private static (string Period, int Total)[] Buckets(JsonElement histogram)
+        => histogram.GetProperty("buckets").EnumerateArray().Select(b => (b.GetProperty("period").GetString()!, b.GetProperty("total").GetInt32())).ToArray();
+
+    /// <summary>
+    /// The expiry calendar's histogram counts each certificate on the day and month its expiry
+    /// falls on in the reader's time zone, across daylight saving; without a zone it stays UTC.
+    /// An unknown zone is refused. The list, given the same local day's bounds as instants, shows
+    /// the certificates the day counted.
+    /// </summary>
+    internal static async Task Expiry_histogram_counts_each_certificate_on_its_local_day(ModularCADbContext db)
+    {
+        var ca = SeedCa(db, "Zone");
+        // Jan 14 06:26 UTC is Jan 13 11:26 PM in Denver (MST, UTC-7). In July Denver is MDT (UTC-6):
+        // 06:30 UTC on Jul 1 is 00:30 on Jul 1 there, 05:30 UTC is 11:30 PM on Jun 30.
+        var january = Leaf(db, ca, "january.example", -10, 100);
+        var julyFirst = Leaf(db, ca, "july-first.example", -10, 100);
+        var juneLast = Leaf(db, ca, "june-last.example", -10, 100);
+        january.NotAfter = new DateTime(2051, 1, 14, 6, 26, 0, DateTimeKind.Utc);
+        julyFirst.NotAfter = new DateTime(2051, 7, 1, 6, 30, 0, DateTimeKind.Utc);
+        juneLast.NotAfter = new DateTime(2051, 7, 1, 5, 30, 0, DateTimeKind.Utc);
+        db.SaveChanges();
+        var controller = NewController(db, new GroupAuthStub([], system: true));
+
+        var utc = await HistogramAsync(controller);
+        Assert.Equal("UTC", utc.GetProperty("timeZone").GetString());
+        Assert.Equal(new[] { ("2051-01", 1), ("2051-07", 2) }, Buckets(utc).Where(b => b.Period.StartsWith("2051")).ToArray());
+
+        var denver = await HistogramAsync(controller, timeZone: "America/Denver");
+        Assert.Equal("America/Denver", denver.GetProperty("timeZone").GetString());
+        Assert.Equal(new[] { ("2051-01", 1), ("2051-06", 1), ("2051-07", 1) }, Buckets(denver).Where(b => b.Period.StartsWith("2051")).ToArray());
+
+        // Jan 13 in Denver, as the console sends it: its first instant to its last millisecond.
+        var dayStart = new DateTime(2051, 1, 13, 7, 0, 0, DateTimeKind.Utc);
+        var dayEnd = new DateTime(2051, 1, 14, 6, 59, 59, 999, DateTimeKind.Utc);
+        var day = await HistogramAsync(controller, dayStart, dayEnd, "day", "America/Denver");
+        Assert.Equal(new[] { ("2051-01-13", 1) }, Buckets(day));
+        Assert.Equal(13, day.GetProperty("buckets")[0].GetProperty("day").GetInt32());
+        Assert.Equal(new[] { ("2051-01-14", 1) }, Buckets(await HistogramAsync(controller, dayStart, dayEnd, "day")));
+
+        var result = await (Task<IActionResult>)controller.GetType().GetMethod("ListCertificates")!.Invoke(controller,
+            [null, null, null, null, null, null, null, null, null, null, dayStart, dayEnd, null, null, 1, 100, null, null])!;
+        var listed = Assert.IsType<OkObjectResult>(result).Value!;
+        var items = (IEnumerable<CertificateInfoModel>)listed.GetType().GetProperty("items")!.GetValue(listed)!;
+        Assert.Equal(january.CertificateId, Assert.Single(items).CertificateId);
+
+        // The next local day starts after the last millisecond: Jul 1 in Denver holds only the 00:30 certificate.
+        var july = await HistogramAsync(controller, new DateTime(2051, 7, 1, 6, 0, 0, DateTimeKind.Utc), new DateTime(2051, 7, 2, 5, 59, 59, 999, DateTimeKind.Utc), "day", "America/Denver");
+        Assert.Equal(new[] { ("2051-07-01", 1) }, Buckets(july));
+
+        foreach (var bad in new[] { "Mars/Olympus_Mons", "America/Denver/Extra", new string('A', 101) })
+        {
+            var refused = Assert.IsType<BadRequestObjectResult>(await HistogramResultAsync(controller, timeZone: bad));
+            Assert.Contains("IANA time zone name", JsonSerializer.Serialize(refused.Value));
+        }
+    }
+
+    /// <summary>The inventory summary's answer: caId, spaceId, timeZone.</summary>
+    private static async Task<CertificateInventorySummaryModel> InventoryAsync(object controller, Guid? caId = null, Guid? spaceId = null, string? timeZone = null)
+    {
+        var result = await (Task<IActionResult>)controller.GetType().GetMethod("GetInventorySummary")!.Invoke(controller, [caId, spaceId, timeZone])!;
+        return Assert.IsType<CertificateInventorySummaryModel>(Assert.IsType<OkObjectResult>(result).Value);
+    }
+
+    /// <summary>The certificate list's total for a status, CA, space and expiry range, as the inventory's links ask for it.</summary>
+    private static async Task<int> ListTotalAsync(object controller, string? status, Guid? caId = null, Guid? spaceId = null,
+        DateTime? notAfterFrom = null, DateTime? notAfterTo = null)
+    {
+        var result = await (Task<IActionResult>)controller.GetType().GetMethod("ListCertificates")!.Invoke(controller,
+            [null, null, null, null, caId, spaceId, null, status, null, null, notAfterFrom, notAfterTo, null, null, 1, 1, null, null])!;
+        var value = Assert.IsType<OkObjectResult>(result).Value!;
+        return (int)value.GetType().GetProperty("total")!.GetValue(value)!;
+    }
+
+    /// <summary>DER of a self-signed certificate with an ECDSA P-256 or an RSA 2048 key.</summary>
+    private static byte[] RawCertificate(bool ec)
+    {
+        using var key = ec ? (System.Security.Cryptography.AsymmetricAlgorithm)System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256)
+            : System.Security.Cryptography.RSA.Create(2048);
+        var request = key is System.Security.Cryptography.ECDsa e
+            ? new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=key", e, System.Security.Cryptography.HashAlgorithmName.SHA256)
+            : new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=key", (System.Security.Cryptography.RSA)key, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        return cert.RawData;
+    }
+
+    /// <summary>
+    /// The scenario behind <c>CertificateLifecycleSummaryTests.Inventory_summary_counts_every_certificate_in_scope_as_the_list_does</c>,
+    /// on any provider: the states, the expiring bands of whole local days in the reader's zone, the
+    /// per-CA counts and the in-warning count each equal the certificate list filtered as the page's
+    /// links filter it; keys and the timeline count active certificates only, and the timeline's
+    /// current month leaves out what has already expired; a space or a fenced caller sees only its CA;
+    /// an unknown time zone is refused.
+    /// </summary>
+    internal static async Task Inventory_summary_counts_every_certificate_in_scope_as_the_list_does(ModularCADbContext db)
+    {
+        var denver = TimeZoneInfo.FindSystemTimeZoneById("America/Denver");
+        var now = DateTime.UtcNow;
+        var today = TimeZoneInfo.ConvertTimeFromUtc(now, denver).Date;
+        var start31 = TimeZoneInfo.ConvertTimeToUtc(today.AddDays(31), denver);
+
+        var inv = SeedCa(db, "Inventory");
+        var other = SeedCa(db, "Elsewhere");
+        var leaves = new List<CertificateEntity>
+        {
+            Leaf(db, inv, "soon.example", -60, 10),
+            Leaf(db, inv, "mid.example", -10, 45),
+            Leaf(db, inv, "late.example", -10, 75),
+            Leaf(db, inv, "far.example", -10, 200),
+            Leaf(db, inv, "edge-in.example", -10, 31),
+            Leaf(db, inv, "edge-out.example", -10, 31),
+            Leaf(db, inv, "just-expired.example", -10, -1),
+            Leaf(db, inv, "expired.example", -100, -40),
+        };
+        // The last minute of local day 30 is in the first band; the first instant of day 31 is not.
+        leaves[4].NotAfter = start31.AddMinutes(-1);
+        leaves[5].NotAfter = start31;
+        leaves[6].NotAfter = now.AddSeconds(-1);
+        leaves[0].RawCertificate = RawCertificate(ec: true);
+        leaves[3].RawCertificate = RawCertificate(ec: false);
+        var revoked = Leaf(db, inv, "revoked.example", -10, 20, revoked: true);
+        var revokedEarlier = Leaf(db, inv, "revoked-earlier.example", -50, -10, revoked: true);
+        revoked.RevocationDate = now.AddHours(-1);
+        revoked.RevocationReason = "KeyCompromise";
+        revokedEarlier.RevocationDate = now.AddDays(-20);
+        var elsewhere = Leaf(db, other, "elsewhere.example", -1, 100);
+        db.SaveChanges();
+
+        var system = NewController(db, new GroupAuthStub([], system: true));
+        var summary = await InventoryAsync(system, timeZone: "America/Denver");
+        Assert.Equal("America/Denver", summary.TimeZone);
+        Assert.Equal(11, summary.Total);
+        Assert.Equal(7, summary.Active);
+        Assert.Equal(2, summary.Expired);
+        Assert.Equal(2, summary.Revoked);
+        Assert.Equal(summary.Total, await ListTotalAsync(system, null));
+        Assert.Equal(summary.Active, await ListTotalAsync(system, "active"));
+        Assert.Equal(summary.Expired, await ListTotalAsync(system, "expired"));
+        Assert.Equal(summary.Revoked, await ListTotalAsync(system, "revoked"));
+
+        // soon and edge-in; then mid and edge-out; then late.
+        Assert.Equal((2, 2, 1), (summary.Expiring0To30Days, summary.Expiring31To60Days, summary.Expiring61To90Days));
+        DateTime DayStart(int days) => TimeZoneInfo.ConvertTimeToUtc(today.AddDays(days), denver);
+        Assert.Equal(summary.Expiring0To30Days, await ListTotalAsync(system, "active", notAfterFrom: DayStart(0), notAfterTo: DayStart(31).AddMilliseconds(-1)));
+        Assert.Equal(summary.Expiring31To60Days, await ListTotalAsync(system, "active", notAfterFrom: DayStart(31), notAfterTo: DayStart(61).AddMilliseconds(-1)));
+        Assert.Equal(summary.Expiring61To90Days, await ListTotalAsync(system, "active", notAfterFrom: DayStart(61), notAfterTo: DayStart(91).AddMilliseconds(-1)));
+
+        Assert.Equal(summary.Active, summary.Keys.Sum(k => k.Count));
+        Assert.Contains(summary.Keys, k => k is { KeyAlgorithm: "ECDSA", KeySize: "256", Count: 1 });
+        Assert.Contains(summary.Keys, k => k is { KeyAlgorithm: "RSA", KeySize: "2048", Count: 1 });
+
+        Assert.Equal(12, summary.ExpiryTimeline.Count);
+        Assert.Equal(today.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture), summary.ExpiryTimeline[0].Period);
+        var expected = leaves.Append(elsewhere)
+            .Where(c => c.NotAfter >= now)
+            .Select(c => TimeZoneInfo.ConvertTimeFromUtc(c.NotAfter, denver))
+            .Where(l => (l.Year - today.Year) * 12 + l.Month - today.Month < 12)
+            .GroupBy(l => l.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture))
+            .ToDictionary(g => g.Key, g => g.Count());
+        foreach (var month in summary.ExpiryTimeline)
+            Assert.Equal(expected.GetValueOrDefault(month.Period), month.Count);
+
+        var invRow = summary.ByCa.Single(r => r.CaId == inv.Entity.Id);
+        Assert.Equal(("Inventory CA", "inventory"), (invRow.CaName, invRow.CaLabel));
+        Assert.Equal((10, 6, 2), (invRow.Total, invRow.Active, invRow.Revoked));
+        Assert.Equal(await ListTotalAsync(system, "expiring", caId: inv.Entity.Id), invRow.InExpiryWarning);
+        Assert.True(invRow.InExpiryWarning >= 1);
+        Assert.Equal(1, summary.ByCa.Single(r => r.CaId == other.Entity.Id).Total);
+
+        Assert.Equal(elsewhere.CertificateId, summary.RecentlyIssued[0].CertificateId);
+        Assert.Equal(new[] { revoked.CertificateId, revokedEarlier.CertificateId }, summary.RecentlyRevoked.Select(r => r.CertificateId));
+        Assert.Equal("KeyCompromise", summary.RecentlyRevoked[0].RevocationReason);
+
+        var space = await InventoryAsync(system, spaceId: inv.Entity.SpaceId);
+        Assert.Equal(10, space.Total);
+        Assert.Equal(space.Total, await ListTotalAsync(system, null, spaceId: inv.Entity.SpaceId));
+        Assert.Equal(inv.Entity.Id, Assert.Single(space.ByCa).CaId);
+        var oneCa = await InventoryAsync(system, caId: other.Entity.Id);
+        Assert.Equal((1, 1), (oneCa.Total, oneCa.Active));
+
+        var fenced = await InventoryAsync(NewController(db, new GroupAuthStub([other.Entity.Id])));
+        Assert.Equal("UTC", fenced.TimeZone);
+        Assert.Equal(1, fenced.Total);
+        Assert.Equal(elsewhere.CertificateId, Assert.Single(fenced.RecentlyIssued).CertificateId);
+        Assert.Empty(fenced.RecentlyRevoked);
+
+        var refused = await (Task<IActionResult>)system.GetType().GetMethod("GetInventorySummary")!.Invoke(system, [null, null, "Mars/Olympus_Mons"])!;
+        Assert.Contains("IANA time zone name", JsonSerializer.Serialize(Assert.IsType<BadRequestObjectResult>(refused).Value));
     }
 
     private static async Task<(int Total, List<CertificateInfoModel> Items)> ListAsync(object controller, string? status, string? replaced,

@@ -57,7 +57,7 @@ const REQUEST_KEY_PARTS: TourPart[] = [
     { target: 'request-key-generate', ...REQUEST_FIELD_EXPLANATIONS.keyGenerate },
 ];
 
-/** What can be done from the All Certificates table: to ticked rows, and with the table itself. */
+/** What can be done from the Leaf Certificates table: to ticked rows, and with the table itself. */
 const CERTIFICATES_TABLE_PARTS: TourPart[] = [
     {
         target: 'table-selection',
@@ -108,15 +108,15 @@ export const TOURS: Tour[] = [
             {
                 path: '/certificates',
                 target: 'certificates-table',
-                title: 'All Certificates: find, reissue, revoke',
-                text: 'All Certificates lists the certificates in your scope. Search and filter above the table, select a row for its summary, and open its full page to reissue or revoke it. Ticked rows can be revoked together.',
+                title: 'Leaf Certificates: find, reissue, revoke',
+                text: 'Leaf Certificates lists the certificates in your scope. Search and filter above the table, select a row for its summary, and open its full page to reissue or revoke it. Ticked rows can be revoked together.',
                 parts: CERTIFICATES_TABLE_PARTS,
             },
             {
                 path: '/health',
                 target: 'health-checks',
                 title: 'System Health',
-                text: 'System Health opens with the instance mode, then shows whether the database, the keystore and the signer are working, checked every 30 seconds. The cards below cover OCSP, the enrollment protocols, the security baseline and disaster recovery.',
+                text: 'System Health opens with what needs attention: each problem its cards find, worst first, linked to where it is fixed. Cards with nothing to report fold into one Healthy line; the database, keystore and signer are checked every 30 seconds.',
             },
             {
                 target: null,
@@ -140,7 +140,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'dashboard-stats',
                 title: 'The counters',
-                text: 'The counters cover the certificates in the scope chosen in the top bar. Total Certs, Active, Expiring, Expired and Revoked each link to All Certificates with that filter set; Pending CSRs counts requests awaiting approval.',
+                text: 'The counters cover the certificates in the scope chosen in the top bar. Total Certs, Active, Expiring, Expired and Revoked each link to Leaf Certificates with that filter set; Pending CSRs counts requests awaiting approval.',
             },
             {
                 target: 'dashboard-attention',
@@ -163,7 +163,7 @@ export const TOURS: Tour[] = [
         id: 'admin-certificates',
         portal: 'admin',
         kind: 'page',
-        label: 'All Certificates walkthrough',
+        label: 'Leaf Certificates walkthrough',
         stops: [
             {
                 target: 'certificates-filters',
@@ -173,7 +173,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'certificates-table',
                 title: 'The certificates',
-                text: 'The All Certificates table has one row for each certificate, with its status and expiry. Selecting a row shows a summary beside the table; its full page is where a certificate is reissued, retired or revoked.',
+                text: 'The Leaf Certificates table has one row for each certificate, with its status and expiry. Selecting a row shows a summary beside the table; its full page is where a certificate is reissued, retired or revoked.',
                 parts: CERTIFICATES_TABLE_PARTS,
             },
             {
@@ -253,9 +253,14 @@ export const TOURS: Tour[] = [
         label: 'System Health walkthrough',
         stops: [
             {
+                target: 'health-attention',
+                title: 'Needs attention',
+                text: 'The headline gives the server\'s own status and how many things need attention. Each line below, critical first, links to its card or to where it is fixed. A check that could not be read is listed as not known.',
+            },
+            {
                 target: 'health-mode',
                 title: 'Instance mode',
-                text: 'Instance mode says what this instance may do right now, who set the mode, when and why. Change mode sets it by hand with a reason and a step-up; a hub can set it too.',
+                text: 'Instance mode says what this instance may do right now, who set the mode, when and why. It stands at the top while the mode is not full. Change mode sets it with a reason and a step-up.',
             },
             {
                 target: 'health-checks',
@@ -274,8 +279,8 @@ export const TOURS: Tour[] = [
             },
             {
                 target: 'health-dr',
-                title: 'Disaster Recovery',
-                text: 'Disaster Recovery shows how ready the instance is to be restored: when the last backup was made, how old it is, and how many there are. A backup can also be started from this card.',
+                title: 'Backups',
+                text: 'Backups says whether a current backup exists, when the last one was made and how many are kept. It also says where: on this host only, so a copy kept off the host is yours to make.',
             },
         ],
     },
@@ -288,12 +293,12 @@ export const TOURS: Tour[] = [
             {
                 target: 'ip-access-precedence',
                 title: 'Which rule decides',
-                text: 'For each request one rule decides alone: the most specific enabled rule for the CA, the protocol and the area of the path. When no enabled rule covers a request, it is let in.',
+                text: 'For each request one rule decides alone: the most specific enabled rule for the CA, the protocol and the area of the path, then the Default rule. Only a request no enabled rule covers is let in.',
             },
             {
                 target: 'ip-access-banner',
                 title: 'Enforcement and your address',
-                text: 'The banner says whether the rules are enforced at all. Below it is your own address as the server sees it, after any trusted reverse proxy, and whether the rules let it into this console.',
+                text: 'The first line says whether the rules are enforced, in amber when they are not. Below it is your own address as the server sees it, after any trusted proxy, and whether the rules let it in here.',
             },
             {
                 target: 'ip-access-switch',
@@ -303,7 +308,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'ip-access-rules',
                 title: 'Rules',
-                text: 'Each rule lists the addresses allowed into what it applies to. A row opens to show its full description and every address; tick rows to enable, disable or delete many at once.',
+                text: 'Each rule lists the addresses allowed into what it applies to. A row opens to show its description, the paths it covers and every address; tick rows to enable, disable or delete many at once.',
             },
             {
                 target: 'ip-access-test',

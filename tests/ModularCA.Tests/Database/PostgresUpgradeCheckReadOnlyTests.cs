@@ -21,7 +21,7 @@ namespace ModularCA.Tests.Database;
 /// </summary>
 [Trait("Category", "PostgreSQL")]
 [Trait(TestTier.Name, TestTier.Slow)]
-[Collection(PostgresLane.Three)]
+[Collection(PostgresLane.Six)]
 public sealed class PostgresUpgradeCheckReadOnlyTests
 {
     private const string ServerVariable = "MODULARCA_TEST_PG";

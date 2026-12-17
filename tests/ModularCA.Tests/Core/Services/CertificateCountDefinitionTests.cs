@@ -183,7 +183,7 @@ public sealed class CertificateCountDefinitionTests
         Assert.Equal(4, scoped.Count);
     }
 
-    /// <summary>The findings follow the same scope as the report, so the Compliance page covers one set of certificates.</summary>
+    /// <summary>The findings and the certificate counts follow the same scope as the report, so the Compliance page covers one set of certificates.</summary>
     [Fact]
     public async Task The_findings_summary_follows_the_scope()
     {
@@ -195,22 +195,24 @@ public sealed class CertificateCountDefinitionTests
             new CertComplianceFindingEntity { CertificateId = alpha.Leaves[0].CertificateId, Severity = "Critical", Type = "WeakKey" },
             new CertComplianceFindingEntity { CertificateId = alpha.Root.CertificateId, Severity = "Warning", Type = "OverLongValidity" },
             new CertComplianceFindingEntity { CertificateId = bravo.Leaves[0].CertificateId, Severity = "Critical", Type = "WeakKey" },
-            new CertComplianceFindingEntity { CertificateId = bravo.Leaves[0].CertificateId, Severity = "Info", Type = "WildcardCert", IsResolved = true });
+            new CertComplianceFindingEntity { CertificateId = bravo.Leaves[0].CertificateId, Severity = "Info", Type = "WildcardCert", IsResolved = true },
+            new CertComplianceFindingEntity { CertificateId = alpha.Leaves[0].CertificateId, Severity = "Warning", Type = "MissingSANs", AcceptedAt = DateTime.UtcNow, AcceptReason = "x" });
         db.SaveChanges();
         var type = ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminComplianceController");
-        var controller = Activator.CreateInstance(type, null, null, db, null)!;
+        var controller = Activator.CreateInstance(type, null, null, db, null, new SystemConfig(), null)!;
 
-        async Task<(int Critical, int Warning, int Info, int Resolved)> SummaryAsync(Guid? caId, Guid? spaceId)
+        async Task<(int Critical, int Warning, int Info, int Accepted, int Closed, int EndEntity, int CaCertificates)> SummaryAsync(Guid? caId, Guid? spaceId)
         {
             var result = await (Task<Microsoft.AspNetCore.Mvc.IActionResult>)type.GetMethod("GetSummary")!.Invoke(controller, [caId, spaceId])!;
             var value = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(result).Value!;
-            int Read(string name) => (int)value.GetType().GetProperty(name)!.GetValue(value)!;
-            return (Read("critical"), Read("warning"), Read("info"), Read("resolved"));
+            object Read(string name) => value.GetType().GetProperty(name)!.GetValue(value)!;
+            return ((int)Read("critical"), (int)Read("warning"), (int)Read("info"), (int)Read("accepted"), (int)Read("closed"),
+                ((CertificateInventory)Read("inventory")).Total, ((CertificateInventory)Read("caCertificates")).Total);
         }
 
-        Assert.Equal((2, 1, 0, 1), await SummaryAsync(null, null));
-        Assert.Equal((1, 1, 0, 0), await SummaryAsync(null, alpha.Ca.SpaceId));
-        Assert.Equal((1, 0, 0, 1), await SummaryAsync(bravo.Ca.Id, null));
+        Assert.Equal((2, 1, 0, 1, 1, 2, 2), await SummaryAsync(null, null));
+        Assert.Equal((1, 1, 0, 1, 0, 1, 1), await SummaryAsync(null, alpha.Ca.SpaceId));
+        Assert.Equal((1, 0, 0, 0, 1, 1, 1), await SummaryAsync(bravo.Ca.Id, null));
     }
 
     /// <summary>A key is named by what it is: bits or a curve where the size is the strength, the parameter set otherwise.</summary>

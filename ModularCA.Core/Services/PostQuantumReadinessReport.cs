@@ -1,18 +1,19 @@
 namespace ModularCA.Core.Services;
 
 /// <summary>
-/// The post-quantum readiness report (roadmap Q0.3): what on this instance rests on classical
+/// The post-quantum readiness report: what on this instance rests on classical
 /// public-key cryptography, counted from the instance's own records. It is the contract of
 /// <c>GET /api/v1/admin/post-quantum/readiness</c>: within one <see cref="SchemaVersion"/> a
 /// field is added, never renamed or given another meaning. Every group carries a
 /// <c>Basis</c> that says what was counted and from where. A family is one of the
 /// <see cref="ModularCA.Shared.Utils.AlgorithmFamily"/> values. Version 2 added
-/// <see cref="PqcOnly"/>; every field of version 1 is unchanged.
+/// <see cref="PqcOnly"/>. Version 3 removed <c>roadmapItem</c> from each protocol row and added
+/// <see cref="ReadinessCertificateGroup.ByKeyAndSigner"/>; every other field is unchanged.
 /// </summary>
 public sealed class PostQuantumReadinessReport
 {
     /// <summary>The version of the field names below.</summary>
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
     /// <summary>The version of this document's field names.</summary>
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
@@ -360,6 +361,40 @@ public sealed class ReadinessCertificateGroup
 
     /// <summary>By the two families together.</summary>
     public List<ReadinessFamilyCounts> ByFamily { get; init; } = [];
+
+    /// <summary>By the algorithm of the certificate's own key and the algorithm that signed it together.</summary>
+    public List<ReadinessKeySignerCounts> ByKeyAndSigner { get; init; } = [];
+}
+
+/// <summary>The live certificates with one key algorithm, signed with one algorithm.</summary>
+public sealed class ReadinessKeySignerCounts : ReadinessExpiryCounts
+{
+    /// <summary>The algorithm of the certificates' own key, or <see cref="ReadinessAlgorithmCounts.NotRecorded"/>.</summary>
+    public string Algorithm { get; init; } = ReadinessAlgorithmCounts.NotRecorded;
+
+    /// <summary>The family of <see cref="Algorithm"/>.</summary>
+    public string Family { get; init; } = Shared.Utils.AlgorithmFamily.Unknown;
+
+    /// <summary>The ML-DSA half of a composite key; null otherwise.</summary>
+    public string? PostQuantumHalf { get; init; }
+
+    /// <summary>The classical half of a composite key; null otherwise.</summary>
+    public string? ClassicalHalf { get; init; }
+
+    /// <summary>The key of the CA certificate that signed them, or <see cref="ReadinessAlgorithmCounts.NotRecorded"/>.</summary>
+    public string SignedByAlgorithm { get; init; } = ReadinessAlgorithmCounts.NotRecorded;
+
+    /// <summary>The family of <see cref="SignedByAlgorithm"/>.</summary>
+    public string SignedByFamily { get; init; } = Shared.Utils.AlgorithmFamily.Unknown;
+
+    /// <summary>The ML-DSA half of a composite signing key; null otherwise.</summary>
+    public string? SignedByPostQuantumHalf { get; init; }
+
+    /// <summary>The classical half of a composite signing key; null otherwise.</summary>
+    public string? SignedByClassicalHalf { get; init; }
+
+    /// <summary>How the row is counted in the summary, as <see cref="ReadinessFamilyCounts.Exposure"/>.</summary>
+    public string Exposure { get; init; } = Shared.Utils.AlgorithmFamily.Unknown;
 }
 
 /// <summary>One X.509 certificate authority.</summary>
@@ -593,10 +628,7 @@ public sealed class ReadinessProtocol
     /// <summary>Why it is classical.</summary>
     public string ClassicalBecause { get; init; } = string.Empty;
 
-    /// <summary>The roadmap item that moves it.</summary>
-    public string RoadmapItem { get; init; } = string.Empty;
-
-    /// <summary>What that item waits on, in the roadmap's words.</summary>
+    /// <summary>What it waits on before it can be post-quantum.</summary>
     public string WaitsOn { get; init; } = string.Empty;
 
     /// <summary>One of the <c>State</c> constants.</summary>

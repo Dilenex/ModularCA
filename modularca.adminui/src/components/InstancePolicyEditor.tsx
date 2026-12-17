@@ -7,7 +7,7 @@ import { apiGet, apiPutWithMfa } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useStepUp } from './StepUpMfaContext';
 import { ceremonyLink } from '../pages/ceremonyLinks';
-import { KEY_CEREMONIES_ANCHOR, USERS_PATH, requirementWarning } from '../pages/ceremonyRefusal';
+import { KEY_CEREMONIES_ANCHOR, USERS_PATH, approverCountHint, requirementWarning } from '../pages/ceremonyRefusal';
 import type { InstanceSummary } from '../pages/SpacesAndQuotas';
 
 /** The instance CA policy fields on the security policy row, as this editor sends them. */
@@ -61,6 +61,7 @@ export const InstancePolicyEditor: React.FC<{ instance: InstanceSummary; onSaved
         eligibleApprovers: approvers,
         scope: 'the instance',
     });
+    const approverHint = approverCountHint(approvers);
 
     const save = async () => {
         setSaving(true);
@@ -112,6 +113,7 @@ export const InstancePolicyEditor: React.FC<{ instance: InstanceSummary; onSaved
                                 ? 'Approvals from other people for a key ceremony on an instance CA. The initiator is never counted.'
                                 : 'Applies once key ceremonies are required.'}
                         </FieldHint>
+                        {approverHint && <FieldHint>{approverHint}</FieldHint>}
                     </div>
                 </div>
                 {warning && (

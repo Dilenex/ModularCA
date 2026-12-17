@@ -173,7 +173,8 @@ public sealed class WhitelistLockoutEndpointTests
     [Fact]
     public async Task Creating_a_closed_sign_in_rule_is_refused_for_an_outside_caller_until_acknowledged()
     {
-        var rows = WhitelistLockoutTests.SeededRows().Where(r => r.Scope != WhitelistScope.Auth).ToList();
+        // No Auth and no System rule: nothing covers sign-in, so every address gets in now.
+        var rows = WhitelistLockoutTests.SeededRows().Where(r => r.Scope is not (WhitelistScope.Auth or WhitelistScope.System)).ToList();
         var w = await World.CreateAsync(rows);
         object Create(bool acknowledge) => Body("CreateWhitelistRequest",
             ("Name", "Sign-in from the LAN"), ("Scope", WhitelistScope.Auth), ("Cidrs", new List<string> { "10.0.0.0/8" }), ("AcknowledgeLockout", acknowledge));
@@ -298,6 +299,19 @@ public sealed class WhitelistLockoutEndpointTests
         var allowed = Value(await Call(controller, "EvaluateAddress", "2001:db8::7", "/ocsp", CancellationToken.None));
         Assert.Equal("Allow", Field(allowed, "Decision"));
         Assert.Equal("OCSP", Field(Field(allowed, "Rule"), "RuleName"));
+
+        // The setup wizard has no rule of its own here, so the catch-all decides.
+        var fallback = Value(await Call(controller, "EvaluateAddress", "203.0.113.7", "/setup/", CancellationToken.None));
+        Assert.Equal("Deny", Field(fallback, "Decision"));
+        Assert.Equal("System", Field(Field(fallback, "Rule"), "RuleName"));
+        Assert.Equal(2, ((System.Collections.ICollection)Field(fallback, "Steps")!).Count);
+    }
+
+    [Fact]
+    public async Task The_test_endpoint_says_when_no_enabled_rule_covers_a_path()
+    {
+        var w = await World.CreateAsync(WhitelistLockoutTests.SeededRows().Where(r => r.Scope != WhitelistScope.System));
+        var controller = w.Whitelists("10.1.2.3");
 
         var uncovered = Value(await Call(controller, "EvaluateAddress", "203.0.113.7", "/setup/", CancellationToken.None));
         Assert.Equal("NotCovered", Field(uncovered, "Decision"));

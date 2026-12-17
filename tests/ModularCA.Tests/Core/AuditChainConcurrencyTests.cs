@@ -233,8 +233,14 @@ public class AuditChainConcurrencyTests
         return marker;
     }
 
+    /// <summary>
+    /// A truncated walk used to report the oldest record's link as a break when the marker that
+    /// excuses it lay past the limit: a false TAMPERED on any pruned chain longer than the limit.
+    /// The marker is now believed past the limit when its hash recomputes and the records on both
+    /// sides of it link to it; the walk still says it stopped short.
+    /// </summary>
     [Fact]
-    public async Task A_marker_beyond_the_verification_limit_is_not_honoured()
+    public async Task A_marker_beyond_the_verification_limit_is_honored_when_it_hashes_and_links()
     {
         var name = $"beyond-{Guid.NewGuid():N}";
         var space = Guid.NewGuid();
@@ -245,7 +251,33 @@ public class AuditChainConcurrencyTests
         await using var verifyDb = Context(name);
         var partial = await chain.VerifyAsync(verifyDb, space, limit: 3);
 
+        Assert.True(partial.Pruned);
+        Assert.Empty(partial.Breaks);
+        Assert.Equal(0, partial.BreakCount);
+        Assert.True(partial.Truncated);
+        Assert.Equal(4, partial.TotalRecords);
+    }
+
+    [Fact]
+    public async Task A_marker_beyond_the_verification_limit_whose_hash_is_tampered_is_not_honored()
+    {
+        var name = $"beyond-bad-{Guid.NewGuid():N}";
+        var space = Guid.NewGuid();
+        var chain = new AuditHashChainService();
+        var anchor = await SeedPrunedAsync(name, space, chain);
+        var marker = await ForgeMarkerAsync(name, space, chain, anchor, anchor.Timestamp);
+        await using (var db = Context(name))
+        {
+            var stored = await db.AuditLogs.SingleAsync(a => a.Id == marker.Id);
+            stored.ActorUsername = "someone-else";
+            await db.SaveChangesAsync();
+        }
+
+        await using var verifyDb = Context(name);
+        var partial = await chain.VerifyAsync(verifyDb, space, limit: 3);
+
         Assert.False(partial.Pruned);
+        Assert.True(partial.Truncated);
         Assert.Contains(partial.Breaks, b => b.RecordId == anchor.Id && b.Issue.Contains("PreviousRecordHash"));
     }
 

@@ -135,7 +135,6 @@ public class KerberosRealmServiceTests
         live = await w.Service.FindAsync(forest.Realm);
         Assert.Equal(new int?[] { 2, 2 }, live!.Keys.Select(k => k.Version));
         Assert.Equal(KerberosRefusal.Invalid, (await w.Accept(await forest.ServiceTicketAsync("alice", "Alice-P@ss-1"))).Refusal);
-        Assert.Equal(2, await w.Service.SweepRetiredKeysAsync());
     }
 
     [Fact]

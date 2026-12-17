@@ -5,6 +5,7 @@ import {
     ML_DSA_LEVELS, WEB_TLS_KEY_HINT, defaultKeySizeOf, formKeyOf, normalizeKeySize, requestKeyAlgorithm,
 } from '@adminui/pages/webTlsKey';
 import { ML_DSA_CONSOLE_KEY_WARNING, SLH_DSA_CONSOLE_KEY_WARNING } from '@shared/keyFamily';
+import { WEB_TLS_PQC_ONLY_EXEMPT } from '@adminui/pages/webTlsKey';
 import { POST_QUANTUM_KEY_WARNING } from '@adminui/pages/caKeyChoice';
 
 /**
@@ -69,12 +70,17 @@ describe('the warnings for a post-quantum console key', () => {
 
     it('say what was seen for ML-DSA and the way back, and claim nothing about untested browsers', () => {
         expect(ML_DSA_CONSOLE_KEY_WARNING).toBe(
-            'Only some browsers can open the console over an ML-DSA certificate: Edge on Windows 11 was seen to, Firefox was not. '
+            'Only some browsers can open the console over an ML-DSA certificate: Chrome and Edge on Windows 11 were seen to, Firefox was not. '
             + 'If locked out, move config/api-tls.pfx aside on the host and restart for an ECDSA certificate.');
         expect(SLH_DSA_CONSOLE_KEY_WARNING).toContain('SLH-DSA has not been tested in any browser');
         for (const text of [ML_DSA_CONSOLE_KEY_WARNING, SLH_DSA_CONSOLE_KEY_WARNING, POST_QUANTUM_KEY_WARNING])
-            for (const claim of ['Chrome', 'Safari', 'no browser', 'No browser', 'most browsers'])
+            for (const claim of ['Safari', 'no browser', 'No browser', 'most browsers', 'every browser'])
                 expect(text).not.toContain(claim);
+        // Chrome was seen to open an ML-DSA console certificate only; nothing is said of it for SLH-DSA.
+        for (const text of [SLH_DSA_CONSOLE_KEY_WARNING, POST_QUANTUM_KEY_WARNING])
+            expect(text).not.toContain('Chrome');
+        // No browser version is promised.
+        expect(ML_DSA_CONSOLE_KEY_WARNING).not.toMatch(/\b(?:Chrome|Edge|Firefox) \d/);
     });
 
     it('are the ones the setup wizard shows on its Web TLS step, in amber', () => {
@@ -83,5 +89,20 @@ describe('the warnings for a post-quantum console key', () => {
         expect(source).toContain('<p id="webTlsKeyWarning" role="note" className="text-xs text-warn">⚠ {ML_DSA_CONSOLE_KEY_WARNING}</p>');
         expect(source).toContain('<p id="webTlsKeyWarning" role="note" className="text-xs text-warn">⚠ {SLH_DSA_CONSOLE_KEY_WARNING}</p>');
         expect(source).not.toContain('most browsers and clients refuse');
+    });
+});
+
+describe('the reissue form under PQC Only', () => {
+    it('says the console certificate is the exception that may keep an RSA or ECDSA key', () => {
+        expect(WEB_TLS_PQC_ONLY_EXEMPT).toMatch(/^Under PQC Only, the console's own TLS certificate is the one exception/);
+        expect(WEB_TLS_PQC_ONLY_EXEMPT).toContain('RSA or ECDSA');
+        expect(words(WEB_TLS_PQC_ONLY_EXEMPT)).toBeGreaterThanOrEqual(20);
+        expect(words(WEB_TLS_PQC_ONLY_EXEMPT)).toBeLessThanOrEqual(40);
+    });
+
+    it('shows it as information while the mode is on anywhere', () => {
+        const source = page('modularca.adminui/src/pages/WebTlsManagement.tsx');
+        expect(source).toContain('const pqcOnlyAnywhere = isInPqcOnly(pqcOnly, null) || spacesInPqcOnly(pqcOnly).length > 0;');
+        expect(source).toContain('<InlineNotice severity="info" notice={WEB_TLS_PQC_ONLY_EXEMPT} />');
     });
 });

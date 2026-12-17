@@ -78,7 +78,7 @@ export const POST_QUANTUM_ROOT_CONSOLE_WARNING =
  * replacement at start, which issues an ECDSA certificate when the file is missing.
  */
 export const ML_DSA_CONSOLE_KEY_WARNING =
-    'Only some browsers can open the console over an ML-DSA certificate: Edge on Windows 11 was seen to, Firefox was not. '
+    'Only some browsers can open the console over an ML-DSA certificate: Chrome and Edge on Windows 11 were seen to, Firefox was not. '
     + 'If locked out, move config/api-tls.pfx aside on the host and restart for an ECDSA certificate.';
 
 /**

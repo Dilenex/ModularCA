@@ -9,11 +9,20 @@ namespace ModularCA.Tests.Ingress;
 /// What the provider hands to YARP: one route and one cluster per host that has an upstream,
 /// the route matching that host alone, the cluster holding the HTTPS destination and the
 /// plain-HTTP one when named, probed actively, with the pin and the loopback fact in its
-/// metadata. A host with no upstream is not in the table and so has no route.
+/// metadata; and beside them the long reads' routes and twin cluster, which waits longer. A host
+/// with no upstream is not in the table and so has no route.
 /// </summary>
 public sealed class IngressProxyConfigProviderTests
 {
+    /// <summary>The host's own routes and clusters: the long reads' twins are asserted on their own.</summary>
     private static (IReadOnlyList<RouteConfig> Routes, IReadOnlyList<ClusterConfig> Clusters) Build(IReadOnlyList<IngressRoute> routes, IngressConfig? config = null)
+    {
+        var (allRoutes, allClusters) = BuildAll(routes, config);
+        return (allRoutes.Where(r => r.RouteId.StartsWith("ingress:", StringComparison.Ordinal)).ToList(),
+            allClusters.Where(c => c.ClusterId.StartsWith("ingress:", StringComparison.Ordinal)).ToList());
+    }
+
+    private static (IReadOnlyList<RouteConfig> Routes, IReadOnlyList<ClusterConfig> Clusters) BuildAll(IReadOnlyList<IngressRoute> routes, IngressConfig? config = null)
     {
         var result = IngressApi.Call(IngressApi.Provider, "Build", routes, config ?? new IngressConfig())!;
         var tuple = (System.Runtime.CompilerServices.ITuple)result;
@@ -105,9 +114,48 @@ public sealed class IngressProxyConfigProviderTests
     [Fact]
     public void An_empty_table_is_an_empty_configuration()
     {
-        var (routes, clusters) = Build(Array.Empty<IngressRoute>());
+        var (routes, clusters) = BuildAll(Array.Empty<IngressRoute>());
         Assert.Empty(routes);
         Assert.Empty(clusters);
+    }
+
+    [Fact]
+    public void The_audit_chain_verifications_alone_go_to_a_twin_cluster_that_waits_thirty_minutes()
+    {
+        var pin = new string('b', 64);
+        var table = Table(
+            new IngressRouteConfig { Host = "ca.a.test", Upstream = "https://10.0.0.5:8443", PlainHttpUpstream = "http://10.0.0.5:8080", PinnedSpki = pin },
+            new IngressRouteConfig { Host = "ca.b.test", Upstream = "https://127.0.0.1:8443" });
+
+        var (routes, clusters) = BuildAll(table);
+
+        foreach (var host in new[] { "ca.a.test", "ca.b.test" })
+        {
+            var main = clusters.Single(c => c.ClusterId == "ingress:" + host);
+            var twin = clusters.Single(c => c.ClusterId == "ingress-long:" + host);
+            var longRoutes = routes.Where(r => r.ClusterId == twin.ClusterId).ToList();
+
+            Assert.Equal(new[] { "/api/v1/admin/audit/verify", "/api/v1/admin/audit/verify/chains" }, longRoutes.Select(r => r.Match.Path));
+            Assert.All(longRoutes, r =>
+            {
+                Assert.Equal(host, Assert.Single(r.Match.Hosts!));
+                Assert.Equal("GET", Assert.Single(r.Match.Methods!));
+                Assert.True(r.Order < (routes.Single(m => m.RouteId == "ingress:" + host).Order ?? 0));
+            });
+
+            Assert.Equal(TimeSpan.FromMinutes(30), twin.HttpRequest!.ActivityTimeout);
+            Assert.Null(main.HttpRequest);
+            Assert.Equal(main.Destinations!.Keys, twin.Destinations!.Keys);
+            Assert.Equal(main.Destinations.Values.Select(d => d.Address), twin.Destinations.Values.Select(d => d.Address));
+            Assert.Equal(main.HealthCheck, twin.HealthCheck);
+            Assert.Equal("true", twin.Metadata![IngressApi.ProviderConstant("LongReadsMetadata")]);
+            foreach (var (key, value) in main.Metadata!)
+                Assert.Equal(value, twin.Metadata[key]);
+            Assert.False(main.Metadata.ContainsKey(IngressApi.ProviderConstant("LongReadsMetadata")));
+        }
+        Assert.Equal(pin, clusters.Single(c => c.ClusterId == "ingress-long:ca.a.test").Metadata![IngressApi.ProviderConstant("PinMetadata")]);
+        Assert.Equal(6, routes.Count);
+        Assert.Equal(4, clusters.Count);
     }
 
     [Fact]
@@ -118,8 +166,8 @@ public sealed class IngressProxyConfigProviderTests
         var provider = (IProxyConfigProvider)Activator.CreateInstance(IngressApi.Provider, service, config)!;
 
         var first = provider.GetConfig();
-        Assert.Equal("ingress:new.test", Assert.Single(first.Routes).RouteId);
-        Assert.Equal("ingress:new.test", Assert.Single(first.Clusters).ClusterId);
+        Assert.Equal("ingress:new.test", Assert.Single(first.Routes, r => r.Match.Path == null).RouteId);
+        Assert.Equal(new[] { "ingress-long:new.test", "ingress:new.test" }, first.Clusters.Select(c => c.ClusterId).Order(StringComparer.Ordinal));
         Assert.True(first.ChangeToken.ActiveChangeCallbacks);
         Assert.False(first.ChangeToken.HasChanged);
         Assert.Same(first, provider.GetConfig());

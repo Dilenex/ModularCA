@@ -41,7 +41,8 @@ public class AdminSchedulerController(
     ICurrentUserService currentUser,
     EnvVarConfigOverlay envOverlay,
     ILogger<AdminSchedulerController> logger,
-    TimeProvider? timeProvider = null) : ControllerBase
+    TimeProvider? timeProvider = null,
+    ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null) : ControllerBase
 {
     private readonly SystemConfig _config = config;
     private readonly ISchedulerJobRegistry _registry = registry;
@@ -52,6 +53,7 @@ public class AdminSchedulerController(
     private readonly EnvVarConfigOverlay _envOverlay = envOverlay;
     private readonly ILogger<AdminSchedulerController> _logger = logger;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly ModularCA.Shared.Modes.IInstanceModeGate _modeGate = modeGate ?? ModularCA.Shared.Modes.FullInstanceModeGate.Instance;
 
     private const int PollIntervalSeconds = 30;
     private static readonly HashSet<string> AllowedMissedRunPolicies =
@@ -101,7 +103,10 @@ public class AdminSchedulerController(
     /// + timeout + last-run telemetry + next-run projection. <c>lastRunUtc</c> is when the
     /// last run started; <c>nextRunUtc</c> is when the scheduler will next run the job under
     /// the current cron and missed-run policy (<see cref="SingletonCronJob.NextRun"/>), in the
-    /// past while an owed run waits for the next poll.
+    /// past while an owed run waits for the next poll. <c>overdueSinceUtc</c> is the occurrence
+    /// an enabled job has missed (<see cref="SingletonCronJob.OverdueSince"/>, with
+    /// <see cref="SingletonCronJob.OverdueGrace"/> for its timeout), null when it is not overdue:
+    /// never for a job that is off, held by the instance's mode, or has never started.
     /// </summary>
     [HttpGet("jobs")]
     public async Task<IActionResult> ListJobs()
@@ -112,6 +117,7 @@ public class AdminSchedulerController(
 
         var rows = new List<object>(_registry.JobNames.Count);
         var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var mode = _modeGate.Current.Mode;
 
         foreach (var name in _registry.JobNames)
         {
@@ -121,13 +127,18 @@ public class AdminSchedulerController(
             states.TryGetValue(name, out var state);
 
             DateTime? nextRun = null;
+            DateTime? overdueSince = null;
             if (!string.IsNullOrWhiteSpace(cron))
             {
                 try
                 {
                     var sched = CrontabSchedule.TryParse(cron);
                     if (sched != null)
+                    {
                         nextRun = SingletonCronJob.NextRun(sched, state, now, _config);
+                        if (enabled && ModularCA.Shared.Modes.InstanceModeGate.Allows(mode, SchedulerJobRoles.ModeOperationOfName(name)))
+                            overdueSince = SingletonCronJob.OverdueSince(sched, state, now, SingletonCronJob.OverdueGrace(_config, timeout));
+                    }
                 }
                 catch
                 {
@@ -147,6 +158,7 @@ public class AdminSchedulerController(
                 lastError = state?.LastError,
                 consecutiveFailureCount = state?.ConsecutiveFailureCount ?? 0,
                 nextRunUtc = nextRun,
+                overdueSinceUtc = overdueSince,
             });
         }
 

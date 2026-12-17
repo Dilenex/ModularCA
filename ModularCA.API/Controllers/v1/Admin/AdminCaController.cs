@@ -939,7 +939,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                     parametersJson);
                 _ = _alertService.RaiseAlertAsync("KeyCeremonyInitiated", AlertSeverity.Critical,
                     $"CA certificate renewal ceremony created for {ca.Name} by {_currentUser.User.Username}",
-                    new { CeremonyId = ceremony.Id, CaId = ca.Id, plan.NotAfter });
+                    new { CeremonyId = ceremony.Id, CaId = ca.Id, plan.NotAfter }, ca.Id);
                 return Ok(new
                 {
                     requiresCeremony = true,
@@ -1138,7 +1138,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                     System.Text.Json.JsonSerializer.Serialize(parameters, SafeJsonOptions.Stored));
                 _ = _alertService.RaiseAlertAsync("KeyCeremonyInitiated", AlertSeverity.Critical,
                     $"CA re-key ceremony created for {ca.Name} by {_currentUser.User.Username}",
-                    new { CeremonyId = ceremony.Id, CaId = ca.Id, plan.KeyAlgorithm, plan.NotAfter });
+                    new { CeremonyId = ceremony.Id, CaId = ca.Id, plan.KeyAlgorithm, plan.NotAfter }, ca.Id);
                 await _audit.LogAsync(AuditActionType.CaRekeyRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
                     new { ca.Name, ca.Label, plan.KeyAlgorithm, plan.KeySize, plan.NotAfter, CeremonyId = ceremony.Id },
                     HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
@@ -1516,7 +1516,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                     System.Text.Json.JsonSerializer.Serialize(parameters, SafeJsonOptions.Stored));
                 _ = _alertService.RaiseAlertAsync("KeyCeremonyInitiated", AlertSeverity.Critical,
                     $"CA key retirement ceremony created for {ca.Name} by {_currentUser.User.Username}",
-                    new { CeremonyId = ceremony.Id, CaId = ca.Id, Generation = generation });
+                    new { CeremonyId = ceremony.Id, CaId = ca.Id, Generation = generation }, ca.Id);
                 await _audit.LogAsync(AuditActionType.CaKeyRetirementRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
                     new { ca.Name, ca.Label, Generation = generation, plan.Generation.KeyId, StillValid = plan.StillValid.Count, plan.ValidBelow, AcknowledgeOldChains = acknowledgeOldChains, CeremonyId = ceremony.Id },
                     HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
@@ -1843,7 +1843,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                     System.Text.Json.JsonSerializer.Serialize(parameters, SafeJsonOptions.Stored));
                 _ = _alertService.RaiseAlertAsync("KeyCeremonyInitiated", AlertSeverity.Critical,
                     $"Cross-certification ceremony created for {plan.Subject.Name} and {plan.Issuer.Name} by {_currentUser.User.Username}",
-                    new { CeremonyId = ceremony.Id, SubjectCaId = plan.Subject.Id, IssuerCaId = plan.Issuer.Id, plan.Reverse, plan.NotAfter });
+                    new { CeremonyId = ceremony.Id, SubjectCaId = plan.Subject.Id, IssuerCaId = plan.Issuer.Id, plan.Reverse, plan.NotAfter }, ca.Id);
                 await _audit.LogAsync(AuditActionType.CaCrossCertificationRequested, userId, _currentUser.User.Username, "CertificateAuthority", caId.ToString(),
                     new { ca.Name, ca.Label, IssuerCaId = plan.Issuer.Id, IssuerName = plan.Issuer.Name, plan.Reverse, plan.NotAfter, plan.SubjectPathLength, plan.IssuerPathLength, CeremonyId = ceremony.Id },
                     HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
@@ -2107,7 +2107,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                     ca.Id.ToString(), userId, _currentUser.User.Username ?? string.Empty, parametersJson);
                 _ = _alertService.RaiseAlertAsync("KeyCeremonyInitiated", AlertSeverity.Critical,
                     $"CA re-certification ceremony created for {ca.Name} by {_currentUser.User.Username}",
-                    new { CeremonyId = ceremony.Id, CaId = ca.Id, plan.NotAfter });
+                    new { CeremonyId = ceremony.Id, CaId = ca.Id, plan.NotAfter }, ca.Id);
                 return Ok(new
                 {
                     requiresCeremony = true,

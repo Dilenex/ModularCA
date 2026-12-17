@@ -34,7 +34,7 @@ namespace ModularCA.Tests.Database;
 /// </summary>
 [Trait("Category", "PostgreSQL")]
 [Trait(TestTier.Name, TestTier.Slow)]
-[Collection(PostgresLane.Three)]
+[Collection(PostgresLane.Six)]
 public class PostgresCaCertificateRenewalTests
 {
     private sealed class NoServiceUrls : ICaServiceUrlService

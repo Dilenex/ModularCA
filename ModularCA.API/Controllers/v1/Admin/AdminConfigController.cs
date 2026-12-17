@@ -65,7 +65,9 @@ public class AdminConfigController(
     /// <see cref="HsmSettingsSummary"/>: what is in force when the signer runs in process; with a
     /// remote signer, what the signer reports in its health answer (whether its HSM is on, the
     /// module path, the slot, the key labels), or only that the signer holds the settings when it
-    /// did not answer or predates that report. Never the PIN or a key id.
+    /// did not answer or predates that report. Never the PIN or a key id. <c>LogSinks</c> is a
+    /// <see cref="LogSinkState"/>: whether this node forwards to syslog, writes to the Windows Event
+    /// Log and serves metrics since it started; null where the node has not registered one.
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> GetConfig()
@@ -160,6 +162,7 @@ public class AdminConfigController(
             // it always said Disabled. Signer-local: a remote signer's settings are not in this
             // node's file, and what is shown for one is what the signer itself reported.
             Hsm = HsmSettingsSummary.From(_config, signerHsm),
+            LogSinks = HttpContext?.RequestServices?.GetService(typeof(LogSinkState)) as LogSinkState,
         });
     }
 
@@ -250,38 +253,42 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the HTTP configuration (port, CORS, Swagger, trusted proxies).
+    /// Updates the HTTP configuration (port, CORS, Swagger, trusted proxies). Only the fields the
+    /// body carries are written (<see cref="HttpUpdateRequest"/>): one left out keeps its stored
+    /// value, so the console's HTTP card and its Reverse Proxy card each save their own fields.
     /// CORS and the public port apply at once; the port, Swagger and the trusted proxies at the
-    /// next start. CORS origins are checked here with the startup rules
-    /// plus a bare-origin check (<see cref="ConfigInputRules.CorsOriginsError"/>), because an origin
-    /// startup rejects would otherwise be saved and stop the next start. The trusted proxy CIDRs
-    /// are written as sent, so an empty value clears them; an entry that does not parse, or no
-    /// entry while <c>Security.BehindReverseProxy</c> is on, is refused with 400
+    /// next start. A port outside 1 to 65535 is refused with 400. CORS origins are checked here
+    /// with the startup rules plus a bare-origin check (<see cref="ConfigInputRules.CorsOriginsError"/>),
+    /// because an origin startup rejects would otherwise be saved and stop the next start. The
+    /// trusted proxy CIDRs are written as sent, so an empty value clears them; an entry that does
+    /// not parse, or none while <c>Security.BehindReverseProxy</c> is on, is refused with 400
     /// (<see cref="ConfigInputRules.ReverseProxyError"/>), since startup refuses the same.
     /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("http")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
-    public async Task<IActionResult> UpdateHttp([FromBody] HttpConfig update)
+    public async Task<IActionResult> UpdateHttp([FromBody] HttpUpdateRequest update)
     {
         // ICF-09: bounds validation — port numbers
-        if (update.Port < 1 || update.Port > 65535)
+        if (update.Port is < 1 or > 65535)
             return BadRequest(new { error = "Port must be between 1 and 65535." });
-        if (update.PublicPort.HasValue && (update.PublicPort.Value < 1 || update.PublicPort.Value > 65535))
+        if (update.PublicPort is < 1 or > 65535)
             return BadRequest(new { error = "PublicPort must be between 1 and 65535." });
-        if (ConfigInputRules.CorsOriginsError(update.CorsOrigins, requireBareOrigin: true) is { } corsError)
+        if (update.CorsOrigins != null
+            && ConfigInputRules.CorsOriginsError(update.CorsOrigins, requireBareOrigin: true) is { } corsError)
             return BadRequest(new { error = corsError });
-        var trustedProxyCidrs = update.TrustedProxyCidrs?.Trim() ?? string.Empty;
-        if (ConfigInputRules.ReverseProxyError(_config.Security.BehindReverseProxy, trustedProxyCidrs) is { } proxyError)
+        var trustedProxyCidrs = update.TrustedProxyCidrs?.Trim();
+        if (trustedProxyCidrs != null
+            && ConfigInputRules.ReverseProxyError(_config.Security.BehindReverseProxy, trustedProxyCidrs) is { } proxyError)
             return BadRequest(new { error = proxyError });
 
-        _config.Http.CorsOrigins = update.CorsOrigins ?? _config.Http.CorsOrigins;
-        _config.Http.SwaggerEnabled = update.SwaggerEnabled;
-        if (update.Port >= 0) _config.Http.Port = update.Port;
-        if (update.PublicPort.HasValue) _config.Http.PublicPort = update.PublicPort;
-        _config.Http.EnableCors = update.EnableCors;
-        _config.Http.TrustedProxyCidrs = trustedProxyCidrs;
+        if (update.CorsOrigins != null) _config.Http.CorsOrigins = update.CorsOrigins;
+        if (update.SwaggerEnabled is { } swaggerEnabled) _config.Http.SwaggerEnabled = swaggerEnabled;
+        if (update.Port is { } port) _config.Http.Port = port;
+        if (update.PublicPort is { } publicPort) _config.Http.PublicPort = publicPort;
+        if (update.EnableCors is { } enableCors) _config.Http.EnableCors = enableCors;
+        if (trustedProxyCidrs != null) _config.Http.TrustedProxyCidrs = trustedProxyCidrs;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Http", new { update.Port, update.PublicPort, update.CorsOrigins, update.SwaggerEnabled, update.EnableCors, update.TrustedProxyCidrs });
         return Ok(new { message = "HTTP config updated. CORS applies now; port, Swagger and trusted proxy changes require restart.", config = _config.Http });
@@ -514,16 +521,15 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the metrics scrape path. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the metrics scrape path; an empty path keeps the stored one. Whether the endpoint
+    /// serves is the <c>Metrics.Enabled</c> feature flag (<c>PUT /api/v1/admin/features/Metrics.Enabled</c>),
+    /// which this endpoint does not write. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("metrics")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateMetrics([FromBody] MetricsConfig update)
     {
-        // Activation is controlled by the Metrics.Enabled feature flag (admin UI
-        // toggle). This endpoint only updates the sink-specific config — currently
-        // just the scrape path.
         if (!string.IsNullOrEmpty(update.Path)) _config.Metrics.Path = update.Path;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
         // Explicit safe projection.
@@ -532,28 +538,88 @@ public class AdminConfigController(
     }
 
     /// <summary>
+    /// Updates where syslog forwarding sends the log (<see cref="SyslogUpdateRequest"/>): host,
+    /// port, transport, app name and facility. Only the fields the body carries are written; an
+    /// empty host clears it, and then nothing is sent. A host with a space, a slash or a scheme,
+    /// a port outside 1 to 65535, a transport other than UDP or TCP, an app name that is not 1 to
+    /// 48 printable ASCII characters without spaces, or an unknown facility is refused with 400.
+    /// Whether anything is sent is also the <c>Syslog.Enabled</c> feature flag; both are read when
+    /// the node starts. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// </summary>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
+    [HttpPut("syslog")]
+    [RequireStepUp(StepUpOps.UpdateConfig)]
+    public async Task<IActionResult> UpdateSyslog([FromBody] SyslogUpdateRequest update)
+    {
+        if (SyslogUpdateError(update) is { } error)
+            return BadRequest(new { error });
+
+        var syslog = _config.Logging.Syslog;
+        if (update.Host != null) syslog.Host = update.Host.Trim();
+        if (update.Port is { } port) syslog.Port = port;
+        if (update.Protocol != null) syslog.Protocol = update.Protocol.Trim().ToUpperInvariant();
+        if (update.AppName != null) syslog.AppName = update.AppName.Trim();
+        if (update.Facility != null)
+            syslog.Facility = SyslogUpdateRequest.SyslogFacilities.First(f => string.Equals(f, update.Facility.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        await AuditConfigChange("Syslog", new { update.Host, update.Port, update.Protocol, update.AppName, update.Facility });
+        return Ok(new { message = "Syslog settings updated. They take effect when the node next starts.", config = syslog });
+    }
+
+    /// <summary>Why a syslog update is refused, or null when every field it carries is acceptable.</summary>
+    /// <param name="update">The request body.</param>
+    internal static string? SyslogUpdateError(SyslogUpdateRequest update)
+    {
+        if (update.Host is { } host)
+        {
+            var h = host.Trim();
+            if (h.Length > 253 || h.Any(c => char.IsWhiteSpace(c) || c is '/' or '\\' or '@' or '?' or '#') || h.Contains("://", StringComparison.Ordinal)
+                || h.Count(c => c == ':') == 1)
+                return "Host must be a host name or an IP address, with no scheme, path or port.";
+        }
+        if (update.Port is < 1 or > 65535)
+            return "Port must be between 1 and 65535.";
+        if (update.Protocol is { } protocol
+            && !string.Equals(protocol.Trim(), "UDP", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(protocol.Trim(), "TCP", StringComparison.OrdinalIgnoreCase))
+            return "Protocol must be UDP or TCP.";
+        if (update.AppName is { } appName)
+        {
+            var a = appName.Trim();
+            if (a.Length is < 1 or > 48 || a.Any(c => c is < '!' or > '~'))
+                return "AppName must be 1 to 48 printable ASCII characters, without spaces.";
+        }
+        if (update.Facility is { } facility
+            && !SyslogUpdateRequest.SyslogFacilities.Contains(facility.Trim(), StringComparer.OrdinalIgnoreCase))
+            return $"Facility must be one of {string.Join(", ", SyslogUpdateRequest.SyslogFacilities)}.";
+        return null;
+    }
+
+    /// <summary>
     /// Updates the HTTPS configuration including the public domain used for management-UI redirects
-    /// and ACME URL binding. Requires step-up MFA verification via the X-MFA-Token header.
+    /// and ACME URL binding. Only the fields the body carries are written (<see cref="HttpsUpdateRequest"/>):
+    /// one left out keeps its stored value, and an empty public domain clears it. A port outside
+    /// 1 to 65535 is refused with 400. Requires step-up MFA verification via the X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("https")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
-    public async Task<IActionResult> UpdateHttps([FromBody] HttpsConfig update)
+    public async Task<IActionResult> UpdateHttps([FromBody] HttpsUpdateRequest update)
     {
         // ICF-09: bounds validation — port numbers
-        if (update.Port < 1 || update.Port > 65535)
+        if (update.Port is < 1 or > 65535)
             return BadRequest(new { error = "Port must be between 1 and 65535." });
-        if (update.PublicPort.HasValue && (update.PublicPort.Value < 1 || update.PublicPort.Value > 65535))
+        if (update.PublicPort is < 1 or > 65535)
             return BadRequest(new { error = "PublicPort must be between 1 and 65535." });
 
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null)
             return Unauthorized();
 
-        if (!string.IsNullOrEmpty(update.PublicDomain)) _config.Https.PublicDomain = update.PublicDomain;
-        if (update.PublicPort.HasValue) _config.Https.PublicPort = update.PublicPort;
+        if (update.PublicDomain != null) _config.Https.PublicDomain = update.PublicDomain.Trim();
+        if (update.PublicPort is { } publicPort) _config.Https.PublicPort = publicPort;
         if (!string.IsNullOrEmpty(update.Mode)) _config.Https.Mode = update.Mode;
-        if (update.Port > 0) _config.Https.Port = update.Port;
+        if (update.Port is { } port) _config.Https.Port = port;
         if (!string.IsNullOrEmpty(update.RenewalWindow)) _config.Https.RenewalWindow = update.RenewalWindow;
         if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Https", new { update.PublicDomain, update.PublicPort, update.Port });

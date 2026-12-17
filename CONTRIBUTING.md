@@ -85,8 +85,9 @@ How the run is ordered, for anyone adding a slow test:
 - The PostgreSQL test classes are spread over six collections, the lanes
   (`TestUtils/PostgresLane.cs`); put a new class in the lane with the least in
   it and tag it `Category=PostgreSQL` and `Tier=Slow`. The lanes start when the
-  rest of the suite has finished, and the two restore drills after the lanes
-  (`TestUtils/PhasedTestFramework.cs`).
+  rest of the suite has finished, and the restore drills and whole installs
+  after the lanes, three at a time (`TestUtils/PhasedTestFramework.cs`,
+  `RestoreDrillCollection`).
 - A test that only needs the migrated schema takes a copy of a template
   database (`PostgresTestDatabase.CreateMigratedAsync`) instead of running the
   migrations; a test about migrating runs its own.

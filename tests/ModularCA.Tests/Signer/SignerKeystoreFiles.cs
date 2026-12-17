@@ -56,18 +56,56 @@ internal sealed class SignerKeystoreFiles
             $"{KeyRef.TrustKeystore}: {TrustSecondary}",
         ]);
 
+        using var db = world.OpenDb();
+        // The instance waives key ceremonies, and keystores are written at the lowest scrypt
+        // cost the policy allows: these tests are about the files, not the cost of deriving a key.
+        db.SecurityPolicies.Add(new ModularCA.Shared.Entities.SecurityPolicyEntity { RequireKeyCeremony = false, KeystoreScryptN = 1 << 14 });
+        foreach (var (row, bytes) in Template.Value)
+        {
+            File.WriteAllBytes(System.IO.Path.Combine(directory, row.Name), bytes);
+            db.Keystores.Add(Copy(row));
+        }
+        db.SaveChanges();
+        return new SignerKeystoreFiles(directory, Unlock(world, directory));
+    }
+
+    /// <summary>
+    /// The two keystores every world starts from, written once per run: every world holds the same
+    /// key material, and encrypting it again for each one is most of what making a world costs.
+    /// Each world gets its own copy of the files and rows, so what a test does to them stays its own.
+    /// </summary>
+    private static readonly Lazy<IReadOnlyList<(ModularCA.Shared.Entities.KeystoreEntryEntity Row, byte[] Bytes)>> Template = new(WriteTemplate);
+
+    private static ModularCA.Shared.Entities.KeystoreEntryEntity Copy(ModularCA.Shared.Entities.KeystoreEntryEntity row) => new()
+    {
+        Name = row.Name,
+        Passblob = (byte[])row.Passblob.Clone(),
+        ScryptN = row.ScryptN,
+        ScryptR = row.ScryptR,
+        ScryptP = row.ScryptP,
+        Salt = row.Salt,
+        CreatedAt = DateTime.UtcNow,
+        ExpiresAt = row.ExpiresAt,
+        Enabled = row.Enabled,
+        EntryCount = row.EntryCount,
+        SigningCaSpkiSha256 = row.SigningCaSpkiSha256,
+        SigningCaSpkiSha256Mac = (byte[]?)row.SigningCaSpkiSha256Mac?.Clone(),
+    };
+
+    private static IReadOnlyList<(ModularCA.Shared.Entities.KeystoreEntryEntity Row, byte[] Bytes)> WriteTemplate()
+    {
+        var world = SignerTestWorld.Create();
+        var directory = System.IO.Directory.CreateTempSubdirectory("mca-signer-keystore-template-").FullName;
         var systemSigner = world["ca-rsa"];
         var signerKey = PrivateKeyFactory.CreateKey(systemSigner.PrivateKeyPkcs8);
         var pin = KeystoreService.ComputeSpkiSha256Hex(systemSigner.Certificate);
         var held = world.HeldKeys.ToList();
         using var db = world.OpenDb();
-        // The instance waives key ceremonies, and keystores are written at the lowest scrypt
-        // cost the policy allows: these tests are about the files, not the cost of deriving a key.
-        db.SecurityPolicies.Add(new ModularCA.Shared.Entities.SecurityPolicyEntity { RequireKeyCeremony = false, KeystoreScryptN = 1 << 14 });
-        db.SaveChanges();
         WriteKeystore(KeyRef.DefaultKeystore, CertsSecondary, held.Select(k => k.PrivateKeyPkcs8));
         WriteKeystore(KeyRef.TrustKeystore, TrustSecondary, held.Select(k => k.Certificate.GetEncoded()));
-        return new SignerKeystoreFiles(directory, Unlock(world, directory));
+        var written = db.Keystores.AsNoTracking().ToList().Select(row => (row, File.ReadAllBytes(System.IO.Path.Combine(directory, row.Name)))).ToList();
+        System.IO.Directory.Delete(directory, recursive: true);
+        return written;
 
         void WriteKeystore(string name, string secondary, IEnumerable<byte[]> entries)
         {

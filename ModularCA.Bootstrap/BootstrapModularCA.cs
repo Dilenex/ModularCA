@@ -709,10 +709,9 @@ public class BootstrapModularCA
             new FeatureFlagEntity { Name = "SCEP.Enabled", Enabled = features.SCEP, Description = "Enable SCEP protocol endpoints" },
             new FeatureFlagEntity { Name = "CMP.Enabled", Enabled = features.CMP, Description = "Enable CMP protocol endpoints" },
             new FeatureFlagEntity { Name = "MSAE.Enabled", Enabled = features.MSAE, Description = "Enable Windows autoenrollment (MSAE) endpoints" },
-            new FeatureFlagEntity { Name = "Syslog.Enabled", Enabled = true, Description = "Enable syslog (RFC 5424) log forwarding", RequiresRestart = true },
-            new FeatureFlagEntity { Name = "EventLog.Enabled", Enabled = true, Description = "Enable Windows Event Log sink (Windows only)", RequiresRestart = true },
-            new FeatureFlagEntity { Name = "Metrics.Enabled", Enabled = true, Description = "Enable Prometheus metrics endpoint at /metrics" },
         };
+        // Read at startup, so each takes effect at the next start (RequiresRestart).
+        defaultFlags.AddRange(StartupFeatureFlags.Seeds());
 
         // Pass the System Signing CA cert so its SPKI SHA-256 is stored on
         // the Keystores rows and future keystore loads pin-verify the file signature.
@@ -720,9 +719,8 @@ public class BootstrapModularCA
 
         // === Store Certificates in DB ===
         var rootCaEntry = BootstrapCertCreator.CreateCertificateEntry(dbContext, caCertPem, signedCaCert, RootCaStandardOidsJson, RootCaExtendedOidsJson, caCertProfile, signingProfile);
-        // The system signing CA is issued by the root, so its
-        // IssuerCertificateId FK points at rootCaEntry.CertificateId.
-        BootstrapCertCreator.CreateCertificateEntry(dbContext, sysCertPem, signedSysCert, RootCaStandardOidsJson, RootCaExtendedOidsJson, caCertProfile, signingProfile, issuerCertificateId: rootCaEntry.CertificateId);
+        // The system signing CA is self-signed: its row names itself as issuer, not the root.
+        BootstrapCertCreator.CreateCertificateEntry(dbContext, sysCertPem, signedSysCert, RootCaStandardOidsJson, RootCaExtendedOidsJson, caCertProfile, signingProfile);
 
         // Update signing profile issuer now that the root CA entry exists
         signingProfile.Issuer = rootCaEntry;

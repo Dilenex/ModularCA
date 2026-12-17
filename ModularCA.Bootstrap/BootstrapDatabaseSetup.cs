@@ -390,7 +390,8 @@ public static class BootstrapDatabaseSetup
                 OAuth2ClientSecret = "",
                 OAuth2TokenUrl = "",
                 OAuth2Scopes = "",
-                FromAddress = "ca@example.com",
+                // No default sender: the administrator sets one the mail server accepts.
+                FromAddress = "",
                 FromName = "ModularCA",
                 AdminRecipients = ""
             },

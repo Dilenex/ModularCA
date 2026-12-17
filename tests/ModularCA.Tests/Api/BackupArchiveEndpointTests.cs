@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -35,7 +36,7 @@ using Xunit;
 namespace ModularCA.Tests.Api;
 
 /// <summary>
-/// The backup archive download and upload. Their declarations are pinned (system administrators
+/// The backup archive download and upload, and the DR status read. Their declarations are pinned (system administrators
 /// only, step-up under their own operations, the upload alone takes a large body and reads no
 /// form), and both are driven through the real MVC pipeline over HTTP: the real
 /// <c>AdminBackupController</c> hosted with its own attributes and filters, step-up included,
@@ -65,6 +66,7 @@ public sealed class BackupArchiveEndpointTests : IAsyncLifetime
     [Theory]
     [InlineData("DownloadBackup", StepUpOps.DownloadBackup)]
     [InlineData("UploadBackup", StepUpOps.UploadBackup)]
+    [InlineData("DeleteUploadedBackup", StepUpOps.DeleteBackupUpload)]
     public void Each_asks_for_step_up_under_its_own_operation_and_declares_its_mode_class(string action, string operation)
     {
         var filter = StepUpOn(action);
@@ -94,12 +96,12 @@ public sealed class BackupArchiveEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Only_a_system_admin_reaches_the_download_or_the_upload()
+    public async Task Only_a_system_admin_reaches_the_download_the_upload_or_the_deletion()
     {
         var w = new ControlledUserWorld();
         await w.Db.SaveChangesAsync();
         var wrong = new List<string>();
-        foreach (var action in new[] { "DownloadBackup", "UploadBackup" })
+        foreach (var action in new[] { "DownloadBackup", "UploadBackup", "DeleteUploadedBackup" })
         {
             foreach (var (who, id, expected) in new[]
                      {
@@ -164,6 +166,35 @@ public sealed class BackupArchiveEndpointTests : IAsyncLifetime
         using var response = await Send(HttpMethod.Post, "download", JsonContent.Create(new { fileName = "modularca-backup-20200101-000000.zip" }), StepUpOps.DownloadBackup);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    // ---- the DR status ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_dr_status_names_the_backup_directory_on_this_host()
+    {
+        File.WriteAllBytes(Path.Combine(BackupDir, ArchiveName), Archive(1_000));
+
+        using var response = await Send(HttpMethod.Get, "dr-status", null, null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(Path.GetFullPath(BackupDir), body.RootElement.GetProperty("backupDirectory").GetString());
+        Assert.Equal(1, body.RootElement.GetProperty("backupCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task The_dr_status_names_the_backup_directory_before_it_exists()
+    {
+        Directory.Delete(BackupDir, recursive: true);
+
+        using var response = await Send(HttpMethod.Get, "dr-status", null, null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(Path.GetFullPath(BackupDir), body.RootElement.GetProperty("backupDirectory").GetString());
+        Assert.Equal("Critical", body.RootElement.GetProperty("drReadiness").GetString());
+        Assert.Equal(0, body.RootElement.GetProperty("backupCount").GetInt32());
     }
 
     [Fact]
@@ -254,6 +285,71 @@ public sealed class BackupArchiveEndpointTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Empty(Directory.GetFiles(BackupDir));
+    }
+
+    // ---- deleting an upload, through the pipeline ---------------------------------------------
+
+    [Fact]
+    public async Task An_uploaded_archive_is_deleted_and_the_deletion_is_audited()
+    {
+        File.WriteAllBytes(Path.Combine(BackupDir, StoredName), Archive(2_000));
+        File.WriteAllBytes(Path.Combine(BackupDir, ArchiveName), Archive(1_000));
+
+        using var response = await Send(HttpMethod.Post, "delete-upload", JsonContent.Create(new { fileName = StoredName }), StepUpOps.DeleteBackupUpload);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(File.Exists(Path.Combine(BackupDir, StoredName)));
+        Assert.True(File.Exists(Path.Combine(BackupDir, ArchiveName)));
+        var row = Assert.Single(_audit.Entries, e => e.Action == AuditActionType.BackupUploadDeleted);
+        Assert.Equal(StoredName, row.TargetId);
+        Assert.Equal(2_000L, row.Details!.GetType().GetProperty("sizeBytes")!.GetValue(row.Details));
+    }
+
+    [Fact]
+    public async Task A_backup_the_instance_made_is_never_deleted_from_the_console()
+    {
+        File.WriteAllBytes(Path.Combine(BackupDir, ArchiveName), Archive(1_000));
+
+        using var response = await Send(HttpMethod.Post, "delete-upload", JsonContent.Create(new { fileName = ArchiveName }), StepUpOps.DeleteBackupUpload);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True(File.Exists(Path.Combine(BackupDir, ArchiveName)));
+        var row = Assert.Single(_audit.Entries, e => e.Action == AuditActionType.BackupUploadDeleted);
+        Assert.Equal(ArchiveName, row.TargetId);
+        Assert.Null(row.Details);
+    }
+
+    [Theory]
+    [InlineData("../outside.enc")]
+    [InlineData("..\\outside.enc")]
+    [InlineData("modularca-upload-../../outside.enc")]
+    [InlineData("modularca-upload-nope.enc")]
+    [InlineData("backup-verification.json")]
+    [InlineData("pre-restore-20261201-020000.enc")]
+    public async Task A_name_that_is_not_a_listed_archive_is_not_deleted(string name)
+    {
+        File.WriteAllBytes(Path.Combine(_root, "outside.enc"), Archive(1_000));
+        File.WriteAllBytes(Path.Combine(BackupDir, "pre-restore-20261201-020000.enc"), Archive(1_000));
+        File.WriteAllText(Path.Combine(BackupDir, "backup-verification.json"), "{}");
+
+        using var response = await Send(HttpMethod.Post, "delete-upload", JsonContent.Create(new { fileName = name }), StepUpOps.DeleteBackupUpload);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.True(File.Exists(Path.Combine(_root, "outside.enc")));
+        Assert.True(File.Exists(Path.Combine(BackupDir, "pre-restore-20261201-020000.enc")));
+        Assert.True(File.Exists(Path.Combine(BackupDir, "backup-verification.json")));
+    }
+
+    [Fact]
+    public async Task Without_step_up_an_upload_is_not_deleted()
+    {
+        File.WriteAllBytes(Path.Combine(BackupDir, StoredName), Archive(1_000));
+
+        using var response = await Send(HttpMethod.Post, "delete-upload", JsonContent.Create(new { fileName = StoredName }), stepUp: null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.True(File.Exists(Path.Combine(BackupDir, StoredName)));
+        Assert.Empty(_audit.Entries);
     }
 
     // ---- the host ----------------------------------------------------------------------------

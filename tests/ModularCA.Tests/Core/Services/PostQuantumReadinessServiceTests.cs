@@ -61,6 +61,7 @@ public sealed class PostQuantumReadinessServiceTests
         Assert.Empty(report.Certificates.BySubjectKey);
         Assert.Empty(report.Certificates.BySigningAlgorithm);
         Assert.Empty(report.Certificates.ByFamily);
+        Assert.Empty(report.Certificates.ByKeyAndSigner);
         Assert.Equal(0, report.StoredKeys!.AwaitingRewrap);
         Assert.Equal(0, report.Summary.StoredKeysRsaWrapped);
         Assert.Equal(0, report.SshCas.Total);
@@ -84,6 +85,20 @@ public sealed class PostQuantumReadinessServiceTests
         Assert.Equal(7, report.Protocols.Items.Count);
         Assert.All(report.Protocols.Items.Where(p => p.Key is "scep" or "acmeAccountKeys" or "windowsAutoenrollment" or "hsm"),
             p => Assert.Equal(ReadinessProtocol.StateDisabled, p.State));
+    }
+
+    [Fact]
+    public async Task No_text_of_the_report_names_an_internal_plan_item()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var world = PostQuantumReadinessWorld.Seed(db);
+
+        var report = await world.Service().ReadAsync(PostQuantumReadinessScope.WholeInstance);
+        var json = System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+
+        Assert.DoesNotContain("roadmap", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch(@"\bQ\d+\.\d+", json);
+        Assert.All(report.Protocols.Items, p => Assert.False(string.IsNullOrWhiteSpace(p.WaitsOn)));
     }
 
     [Fact]
@@ -241,7 +256,7 @@ internal static class PostQuantumReadinessScenarios
 
         var report = await world.Service().ReadAsync(PostQuantumReadinessScope.WholeInstance);
 
-        Assert.Equal(2, report.SchemaVersion);
+        Assert.Equal(3, report.SchemaVersion);
         Assert.Equal(PostQuantumReadinessWorld.Now, report.GeneratedAt);
         Assert.Equal(ReadinessScope.Instance, report.Scope.Visibility);
         Assert.Null(report.Scope.CaId);
@@ -334,6 +349,24 @@ internal static class PostQuantumReadinessScenarios
             [(AlgorithmFamily.Unknown, AlgorithmFamily.PostQuantum)] = (1, AlgorithmFamily.Unknown),
         }, cells);
 
+        // By key and signer together: the same certificates, each pair once, classical rows first.
+        var pairs = certificates.ByKeyAndSigner;
+        Assert.Equal(pairs.Count, pairs.Select(r => (r.Algorithm, r.SignedByAlgorithm)).Distinct().Count());
+        static (int, int, int, int, int?) Sum(IEnumerable<ReadinessExpiryCounts> rows) => rows.Aggregate((0, 0, 0, 0, (int?)0),
+            (a, r) => (a.Item1 + r.Total, a.Item2 + r.Within1Year, a.Item3 + r.OneToThreeYears, a.Item4 + r.Beyond3Years, a.Item5 + r.AfterReferenceDate));
+        static (int, int, int, int, int?) Of(ReadinessExpiryCounts r) => (r.Total, r.Within1Year, r.OneToThreeYears, r.Beyond3Years, r.AfterReferenceDate);
+        Assert.Equal(Of(certificates.All), Sum(pairs));
+        foreach (var row in certificates.BySubjectKey)
+            Assert.Equal(Of(row), Sum(pairs.Where(p => p.Algorithm == row.Algorithm)));
+        foreach (var row in certificates.BySigningAlgorithm)
+            Assert.Equal(Of(row), Sum(pairs.Where(p => p.SignedByAlgorithm == row.Algorithm)));
+        Assert.All(pairs, p => Assert.Equal(PostQuantumReadinessService.Exposure(p.Family, p.SignedByFamily), p.Exposure));
+        Assert.Equal(pairs.OrderBy(p => p.Exposure == AlgorithmFamily.Classical ? 0 : 1).Select(p => p.Exposure), pairs.Select(p => p.Exposure));
+        var compositePair = Assert.Single(pairs, p => p.Algorithm == PostQuantumReadinessWorld.Composite);
+        Assert.Equal((PostQuantumReadinessWorld.Composite, "ML-DSA-65", "ECDSA P-384", "ML-DSA-65", "ECDSA P-384"),
+            (compositePair.SignedByAlgorithm, compositePair.PostQuantumHalf, compositePair.ClassicalHalf, compositePair.SignedByPostQuantumHalf, compositePair.SignedByClassicalHalf));
+        Assert.All(pairs.Where(p => p.Family != AlgorithmFamily.Composite), p => Assert.Null(p.PostQuantumHalf));
+
         // ---- the summary ----
         var summary = report.Summary;
         Assert.Equal((3, 1, 1, 1), (summary.CasClassical, summary.CasPostQuantum, summary.CasComposite, summary.CasUnknown));
@@ -384,7 +417,6 @@ internal static class PostQuantumReadinessScenarios
         {
             Assert.False(string.IsNullOrWhiteSpace(p.Name));
             Assert.False(string.IsNullOrWhiteSpace(p.ClassicalBecause));
-            Assert.StartsWith("Q", p.RoadmapItem);
             Assert.False(string.IsNullOrWhiteSpace(p.WaitsOn));
         });
 

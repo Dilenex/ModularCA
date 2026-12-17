@@ -292,7 +292,7 @@ describe('nothing is wider than a phone unless it scrolls within itself', () => 
             'min-w-[600px]': 'the rules table, inside an overflow-x-auto box',
             'min-w-[420px]': 'the test-result table, inside an overflow-x-auto box',
         },
-        'modularca.adminui/src/pages/SpacesAndQuotas.tsx': { 'max-md:min-w-[700px]': 'a quota row and the quota heading row, inside an overflow-x-auto list' },
+        'modularca.adminui/src/pages/SpacesAndQuotas.tsx': { 'max-md:min-w-[840px]': 'a quota row and the quota heading row, inside an overflow-x-auto list' },
         'modularca.adminui/src/pages/RoleDetail.tsx': { 'max-md:min-w-[520px]': 'a capability row, inside an overflow-x-auto box' },
     };
 

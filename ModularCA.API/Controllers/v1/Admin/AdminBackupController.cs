@@ -21,7 +21,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 
 /// <summary>
 /// Admin endpoints for triggering backups, listing available backup archives, downloading an
-/// encrypted archive, uploading one to restore from, and restoring from a previous backup. All
+/// encrypted archive, uploading one to restore from, deleting an uploaded one, and restoring from a previous backup. All
 /// operations require the SystemAdmin authorization policy and are recorded in the audit log.
 /// </summary>
 [ApiController]
@@ -372,6 +372,71 @@ public class AdminBackupController(
         return StatusCode(status, new { error });
     }
 
+    /// <summary>
+    /// Deletes an archive uploaded from the console (<c>modularca-upload-*.enc</c>), which
+    /// retention never prunes. Requires step-up MFA (<c>delete-backup-upload</c>). The name is
+    /// checked as the download checks it (<see cref="BackupArchiveFiles.Find"/>): a bare name that
+    /// <see cref="ListBackups"/> returns, lying directly in the backup directory. A backup this
+    /// instance made is refused (400): retention removes those. Every deletion and every refusal is
+    /// audited (<c>BackupUploadDeleted</c>) with the caller, the archive, its size and the source address.
+    /// </summary>
+    /// <param name="request">The archive's file name.</param>
+    /// <returns>The deleted name and its size; 404 for a name that is not an archive here, 400 for a backup the instance made, 500 when the file could not be removed.</returns>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
+    [HttpPost("delete-upload")]
+    [RequireStepUp(StepUpOps.DeleteBackupUpload)]
+    public async Task<IActionResult> DeleteUploadedBackup([FromBody] BackupFileRequest request)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (_currentUser.User == null) return Unauthorized();
+
+        var requested = request?.FileName;
+        var archive = BackupArchiveFiles.Find(ResolveBackupDirectory(), requested);
+        if (archive == null)
+            return await DeleteRefused(requested, StatusCodes.Status404NotFound, "No archive of that name is in the backup directory.");
+        if (!BackupArchiveFiles.IsUploaded(archive.Name))
+            return await DeleteRefused(archive.Name, StatusCodes.Status400BadRequest,
+                "Only an archive uploaded from the console is deleted here. The backups this instance makes are removed by its retention setting.");
+
+        var size = archive.Length;
+        try
+        {
+            archive.Delete();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Serilog.Log.Warning(ex, "Deleting the uploaded backup archive {FileName} failed", archive.Name);
+            return await DeleteRefused(archive.Name, StatusCodes.Status500InternalServerError,
+                "The archive could not be deleted. The server log has the cause; check the backup directory's permissions.");
+        }
+
+        await _audit.LogAsync(
+            AuditActionType.BackupUploadDeleted,
+            _currentUser.User.Id,
+            _currentUser.User.Username,
+            targetEntityType: "Backup",
+            targetEntityId: archive.Name,
+            details: new { fileName = archive.Name, sizeBytes = size },
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
+
+        return Ok(new { fileName = archive.Name, sizeBytes = size });
+    }
+
+    /// <summary>Records a refused deletion of an uploaded archive in the audit log and answers with <paramref name="status"/>.</summary>
+    private async Task<IActionResult> DeleteRefused(string? requested, int status, string error)
+    {
+        await _audit.LogAsync(
+            AuditActionType.BackupUploadDeleted,
+            _currentUser.User?.Id,
+            _currentUser.User?.Username,
+            targetEntityType: "Backup",
+            targetEntityId: Truncated(requested),
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            success: false,
+            errorMessage: error);
+        return StatusCode(status, new { error });
+    }
+
     /// <summary>A caller-supplied name cut to 120 characters for the audit log.</summary>
     private static string? Truncated(string? name) => name is { Length: > 120 } ? name[..120] : name;
 
@@ -690,9 +755,10 @@ public class AdminBackupController(
     /// Returns the current disaster recovery readiness status, including information about
     /// the most recent backup, its validity, and any issues that may impact recovery capability.
     /// DR readiness levels: Ready (recent valid backup), Warning (backup older than 3 days),
-    /// Critical (no backup or latest backup is corrupted).
+    /// Critical (no backup or latest backup is corrupted). It also names the backup directory: the
+    /// archives are kept there, on this host, and nowhere else unless the operator copies them.
     /// </summary>
-    /// <returns>A DR status summary with readiness level and any detected issues.</returns>
+    /// <returns>A DR status summary with readiness level, the backup directory and any detected issues.</returns>
     [HttpGet("dr-status")]
     public async Task<IActionResult> GetDrStatus()
     {
@@ -806,6 +872,7 @@ public class AdminBackupController(
             keystoreBackedUp,
             configBackedUp,
             drReadiness,
+            backupDirectory = backupDir,
             issues
         });
     }

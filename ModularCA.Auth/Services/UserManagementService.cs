@@ -634,7 +634,9 @@ namespace ModularCA.Auth.Services
         /// The user will be forced to change password on next logon, and the account's sessions
         /// end (<see cref="UserSessionTermination"/>) in the save that writes the password. Throws
         /// <see cref="InvalidOperationException"/> for a service identity, which has no password,
-        /// and for a Directory account, which would never use a local one.
+        /// and for a Directory account, which would never use a local one. Once saved, the
+        /// <c>PasswordReset</c> notice tells the account (it carries neither the password nor a
+        /// link); a notice that cannot be sent does not undo the reset.
         /// </summary>
         public async Task<string> ResetUserPassword(Guid userId)
         {
@@ -664,6 +666,17 @@ namespace ModularCA.Auth.Services
             await _dbContext.SaveChangesAsync();
 
             _logger.LogInformation("Password reset and all sessions invalidated for user {UserId}", userId);
+            if (_notifications != null)
+            {
+                try
+                {
+                    await _notifications.NotifyPasswordResetAsync(user.Username, user.Email);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "The password reset notice for user {UserId} could not be sent", userId);
+                }
+            }
             return newPassword;
         }
 

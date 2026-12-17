@@ -6,7 +6,7 @@ import { searchPages } from '@adminui/search';
  * hits outrank keyword hits, and an empty query yields nothing rather than everything.
  */
 const pages = [
-    { name: 'All Certificates', path: '/certificates', section: 'Certificates', keywords: ['certs', 'revoke'] },
+    { name: 'Leaf Certificates', path: '/certificates', section: 'Certificates', keywords: ['certs', 'revoke'] },
     { name: 'Trust Anchors', path: '/trust-anchors', section: 'CA Management', keywords: ['trust store', 'external ca', 'certificates'] },
     { name: 'Audit Logs', path: '/audit', section: 'Administration', keywords: ['events', 'history'] },
     { name: 'Web TLS Certificate', path: '/webtls', section: 'Administration' },

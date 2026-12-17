@@ -48,12 +48,14 @@ namespace ModularCA.Core.Services.SchedulerJobs
         private readonly ICrlService _crlService;
         private readonly ModularCADbContext _db;
         private readonly IAuditService _audit;
+        private readonly INotificationService? _notifications;
 
         /// <summary>
         /// Initializes a new instance of <see cref="CrlExportJob"/>. The base class needs the
         /// service provider, runner, config, and a logger; the scoped <see cref="ModularCADbContext"/>,
         /// <see cref="ICrlService"/>, and <see cref="IAuditService"/> remain injected directly
         /// because both the <see cref="ExecuteRowAsync"/> path and the manual-run shim need them.
+        /// <paramref name="notifications"/> sends <c>CrlGenerationFailed</c> when a pass fails; null sends nothing.
         /// </summary>
         public CrlExportJob(
             IServiceProvider serviceProvider,
@@ -62,13 +64,15 @@ namespace ModularCA.Core.Services.SchedulerJobs
             ModularCADbContext db,
             IAuditService audit,
             SystemConfig config,
-            SchedulerJobRunner runner)
+            SchedulerJobRunner runner,
+            INotificationService? notifications = null)
             : base(serviceProvider, logger, config, runner)
         {
             _logger = logger;
             _crlService = crlService;
             _db = db;
             _audit = audit;
+            _notifications = notifications;
         }
 
         /// <inheritdoc />
@@ -108,7 +112,53 @@ namespace ModularCA.Core.Services.SchedulerJobs
                 CaCertificateId = row.CaCertificateId,
                 TaskId = row.TaskId,
             };
-            await ExecuteCrlPassAsync(options, row.UpdateInterval, cancellationToken);
+            await RunPassAndReportAsync(options, row.UpdateInterval, cancellationToken);
+        }
+
+        /// <summary>
+        /// Runs one CRL pass (<see cref="ExecuteCrlPassAsync"/>) and, when it fails, tells
+        /// administrators by the <c>CrlGenerationFailed</c> notification before the failure goes on
+        /// to the runner, which records it and raises its own alert. A cancellation is not a failure.
+        /// A notice that cannot be sent is logged and does not hide the failure.
+        /// </summary>
+        private async Task RunPassAndReportAsync(CrlExportScheduleOptions task, string cronExpression, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await ExecuteCrlPassAsync(task, cronExpression, cancellationToken);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+            {
+                await ReportFailureAsync(task.CaCertificateId, ex);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Sends <c>CrlGenerationFailed</c> for the CA certificate <paramref name="caCertificateId"/>,
+        /// named by its CA's name, else its subject; never throws.
+        /// </summary>
+        internal async Task ReportFailureAsync(Guid caCertificateId, Exception failure)
+        {
+            if (_notifications == null)
+                return;
+            try
+            {
+                var ca = await _db.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking()
+                        .Where(a => a.CertificateId == caCertificateId)
+                        .Select(a => a.Name)
+                        .FirstOrDefaultAsync()
+                    ?? await _db.Certificates.AsNoTracking()
+                        .Where(c => c.CertificateId == caCertificateId)
+                        .Select(c => c.SubjectDN)
+                        .FirstOrDefaultAsync();
+                var error = failure.Message.Length > 500 ? failure.Message[..500] : failure.Message;
+                await _notifications.NotifyCrlGenerationFailedAsync(ca ?? $"CA certificate {caCertificateId}", error);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "The CrlGenerationFailed notification for CA certificate {CaCertificateId} could not be sent", caCertificateId);
+            }
         }
 
         /// <summary>
@@ -121,7 +171,7 @@ namespace ModularCA.Core.Services.SchedulerJobs
         /// </summary>
         public Task RunAsync(CrlExportScheduleOptions task, string cronExpression, CancellationToken cancellationToken)
         {
-            return ExecuteCrlPassAsync(task, cronExpression, cancellationToken);
+            return RunPassAndReportAsync(task, cronExpression, cancellationToken);
         }
 
         /// <summary>

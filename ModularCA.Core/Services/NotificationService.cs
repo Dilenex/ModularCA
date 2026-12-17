@@ -25,8 +25,35 @@ public interface INotificationService
     Task NotifyCertRevokedAsync(string subjectDN, string serial, string reason);
     Task NotifyCertIssuedAsync(string subjectDN, string serial, string protocol);
     Task NotifyAccountLockedAsync(string username, string reason);
-    Task NotifyPasswordResetAsync(string username, string email, string newPassword);
-    Task NotifyPasswordExpiringAsync(string username, string email, int daysRemaining);
+
+    /// <summary>
+    /// Tells an account that an administrator reset its password (<c>PasswordReset</c>): by e-mail
+    /// to the account's own address and to the event's override recipients, never to the default
+    /// admin recipients, and to the webhook endpoints that take the event. The notice carries
+    /// neither the password nor a link, so it signs nobody in, and it goes only where the account
+    /// and its administrators already know it exists.
+    /// </summary>
+    /// <param name="username">The account.</param>
+    /// <param name="email">The account's address; empty sends no e-mail to the account.</param>
+    Task NotifyPasswordResetAsync(string username, string email);
+
+    /// <summary>
+    /// Tells an account that its local password expires soon (<c>PasswordExpiring</c>): by
+    /// e-mail to the account's own address and to the event's override recipients, never to the
+    /// default admin recipients, and to the webhook endpoints that take the event.
+    /// </summary>
+    /// <param name="username">The account.</param>
+    /// <param name="email">The account's address; empty sends no e-mail to the account.</param>
+    /// <param name="expiresAtUtc">When the password expires.</param>
+    /// <param name="nowUtc">The time the notice is sent, against which the time left is told.</param>
+    Task NotifyPasswordExpiringAsync(string username, string email, DateTime expiresAtUtc, DateTime nowUtc);
+
+    /// <summary>
+    /// Tells administrators that a scheduled CRL generation failed (<c>CrlGenerationFailed</c>),
+    /// with the CA and the error, by the event's e-mail recipients and webhooks.
+    /// </summary>
+    /// <param name="caName">The CA whose CRL was not generated.</param>
+    /// <param name="error">What failed.</param>
     Task NotifyCrlGenerationFailedAsync(string caName, string error);
     Task NotifyTlsCertRenewedAsync(string newSerial, DateTime newExpiry);
 
@@ -59,6 +86,17 @@ public interface INotificationService
     /// <param name="replacedRevoked">Whether the replaced certificate was revoked.</param>
     Task NotifyHolderCertReissuedAsync(string holderEmail, string subjectDN, string replacedSerial, string newSerial, string issuingCaName, bool replacedRevoked)
         => Task.CompletedTask;
+
+    /// <summary>
+    /// Whether a notice of <paramref name="eventType"/> sent to administrators goes anywhere:
+    /// e-mail can send (<see cref="EmailService.CanSend"/>) and the event's preference is not turned off, or a
+    /// webhook endpoint subscribes to the event. A job that records a notice as sent asks this
+    /// first, so a notice that would reach nobody is not recorded and is sent once a channel is
+    /// set up. It says nothing about whether a delivery succeeds.
+    /// </summary>
+    /// <param name="eventType">The event type, as passed to the notification methods (e.g. "CertExpiring").</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task<bool> TakesEventAsync(string eventType, CancellationToken cancellationToken = default);
 }
 
 public class NotificationService : INotificationService
@@ -188,37 +226,47 @@ public class NotificationService : INotificationService
               Review the account and unlock if appropriate.
             """);
 
-    public Task NotifyPasswordResetAsync(string username, string email, string newPassword) =>
-        SendNotification("PasswordReset", email,
-            $"[ModularCA] Password Reset for {username}",
+    /// <inheritdoc />
+    public Task NotifyPasswordResetAsync(string username, string email) =>
+        SendNotification(NotificationEvents.PasswordReset, email,
+            "[ModularCA] Your password was reset",
             $"""
             ModularCA Notification
             ======================
 
-            Your password has been reset by an administrator.
+            Event: Password Reset
+            Time: {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC
 
-            Username: {username}
-            New Password: {newPassword}
+            An administrator reset the password of the account {username}.
+            Your administrator gives you the temporary password; you choose a new one at your next sign-in.
 
-            Please log in and change your password immediately.
-            """);
+            If you did not expect this, tell your administrator.
+            """, accountEvent: true);
 
-    public Task NotifyPasswordExpiringAsync(string username, string email, int daysRemaining) =>
-        SendNotification("PasswordExpiring", email,
-            $"[ModularCA] Password Expiring in {daysRemaining} Days",
+    /// <inheritdoc />
+    public Task NotifyPasswordExpiringAsync(string username, string email, DateTime expiresAtUtc, DateTime nowUtc)
+    {
+        var left = CertExpiryStage.TimeLeft(expiresAtUtc - nowUtc);
+        return SendNotification(NotificationEvents.PasswordExpiring, email,
+            $"[ModularCA] Your password expires in {left}",
             $"""
             ModularCA Notification
             ======================
 
-            Your password will expire in {daysRemaining} days.
+            Event: Password Expiring
+            Time: {nowUtc:yyyy-MM-dd HH:mm} UTC
 
-            Username: {username}
+            The password of the account {username} expires on {expiresAtUtc:yyyy-MM-dd HH:mm} UTC, in {left}.
 
-            Please change your password before it expires.
-            """);
+            Action Required:
+              Sign in to the console and change the password before then.
+              Once it has expired, signing in asks for a new one first.
+            """, accountEvent: true);
+    }
 
+    /// <inheritdoc />
     public Task NotifyCrlGenerationFailedAsync(string caName, string error) =>
-        SendNotification("CrlGenerationFailed", null,
+        SendNotification(NotificationEvents.CrlGenerationFailed, null,
             $"[ModularCA] CRL Generation Failed: {caName}",
             $"""
             ModularCA Operational Alert
@@ -316,26 +364,69 @@ public class NotificationService : INotificationService
         }
     }
 
-    private async Task SendNotification(string eventType, string? directRecipient, string subject, string body)
+    /// <inheritdoc />
+    public async Task<bool> TakesEventAsync(string eventType, CancellationToken cancellationToken = default)
+    {
+        if (EmailService.CanSend(_config.Email))
+        {
+            var pref = await PreferenceAsync(eventType, cancellationToken);
+            if (pref == null || pref.Enabled)
+                return true;
+        }
+        return _webhookService?.TakesEvent(eventType) == true;
+    }
+
+    /// <summary>
+    /// The stored e-mail preference <paramref name="eventType"/> is sent under
+    /// (<see cref="NotificationEvents.PreferenceKey"/>), or null when none is stored (e-mail goes to administrators).
+    /// </summary>
+    private Task<NotificationPreferenceEntity?> PreferenceAsync(string eventType, CancellationToken cancellationToken = default)
+    {
+        var key = NotificationEvents.PreferenceKey(eventType);
+        return _db.NotificationPreferences.AsNoTracking().FirstOrDefaultAsync(p => p.EventType == key, cancellationToken);
+    }
+
+    /// <summary>The addresses of a preference's override recipients; empty when it has none.</summary>
+    private static string[] OverrideRecipients(NotificationPreferenceEntity? pref) =>
+        string.IsNullOrWhiteSpace(pref?.Recipients)
+            ? []
+            : pref.Recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>
+    /// Sends one notice: by e-mail when e-mail is enabled and the event's preference is not
+    /// turned off, and to every webhook endpoint that subscribes to the event. An administrators'
+    /// notice goes to <paramref name="directRecipient"/>, else the preference's recipients, else
+    /// the admin recipients. An <paramref name="accountEvent"/> (a notice to one account) goes to
+    /// the account's address <paramref name="directRecipient"/> and to the preference's
+    /// recipients as copies, and never to the default admin recipients.
+    /// </summary>
+    private async Task SendNotification(string eventType, string? directRecipient, string subject, string body, bool accountEvent = false)
     {
         // Dispatch email notification
         if (_config.Email.Enabled)
         {
             try
             {
-                var pref = await _db.NotificationPreferences
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(p => p.EventType == eventType);
+                var pref = await PreferenceAsync(eventType);
 
                 if (pref == null || pref.Enabled)
                 {
-                    if (!string.IsNullOrWhiteSpace(directRecipient))
+                    if (accountEvent)
+                    {
+                        if (!string.IsNullOrWhiteSpace(directRecipient))
+                            await _email.SendAsync(directRecipient, subject, body);
+                        var copies = OverrideRecipients(pref)
+                            .Where(r => !string.Equals(r, directRecipient?.Trim(), StringComparison.OrdinalIgnoreCase))
+                            .ToArray();
+                        if (copies.Length > 0)
+                            await _email.SendAsync(copies, subject, body);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(directRecipient))
                     {
                         await _email.SendAsync(directRecipient, subject, body);
                     }
-                    else if (pref != null && !string.IsNullOrWhiteSpace(pref.Recipients))
+                    else if (OverrideRecipients(pref) is { Length: > 0 } recipients)
                     {
-                        var recipients = pref.Recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                         await _email.SendAsync(recipients, subject, body);
                     }
                     else

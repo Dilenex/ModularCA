@@ -830,6 +830,10 @@ if (!isSetupMode)
 var sinkFlags = new Dictionary<string, bool>();
 var sinkFlagsQueryFailed = false;
 Exception? sinkFlagsQueryError = null;
+// What the sinks below and the metrics endpoint do, decided with them when the host is built
+// and shown on the Settings page (GET /api/v1/admin/config, logSinks).
+var logSinkState = new ModularCA.Shared.Models.Config.LogSinkState();
+builder.Services.AddSingleton(logSinkState);
 
 var serilogMinLevel = config.Logging.MinLevel?.ToLowerInvariant() switch
 {
@@ -952,8 +956,8 @@ builder.Host.UseSerilog((context, services, configuration) =>
     // required before the sink is wired so an enabled-but-unconfigured flag is a
     // no-op. The Facility string is parsed against Serilog.Sinks.Syslog.Facility;
     // malformed/unknown values fall back to Local0 rather than crashing startup.
-    var syslogFlagEnabled = sinkFlags.GetValueOrDefault("Syslog.Enabled", true);
-    if (syslogFlagEnabled && !string.IsNullOrWhiteSpace(config.Logging.Syslog.Host))
+    logSinkState.Set(ModularCA.Shared.Models.Config.LogSinkState.Decide(sinkFlags, config.Logging.Syslog, OperatingSystem.IsWindows()));
+    if (logSinkState.SyslogSending)
     {
         var syslogFacility = Enum.TryParse<Serilog.Sinks.Syslog.Facility>(
             config.Logging.Syslog.Facility, ignoreCase: true, out var parsedFacility)
@@ -971,8 +975,7 @@ builder.Host.UseSerilog((context, services, configuration) =>
 
     // Windows Event Log sink — gated solely by the EventLog.Enabled feature flag
     // (admin UI toggle). YAML controls Source/LogName only.
-    var eventLogFlagEnabled = sinkFlags.GetValueOrDefault("EventLog.Enabled", true);
-    if (eventLogFlagEnabled && OperatingSystem.IsWindows())
+    if (logSinkState.EventLogWriting && OperatingSystem.IsWindows())
     {
         configuration.WriteTo.EventLog(
             config.Logging.EventLog.Source,

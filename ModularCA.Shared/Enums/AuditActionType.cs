@@ -424,6 +424,8 @@ public static class AuditActionType
     public const string BackupDownloaded = "BackupDownloaded";
     /// <summary>A backup archive was uploaded into the backup directory from the console, or an upload was refused (success false, with the reason).</summary>
     public const string BackupUploaded = "BackupUploaded";
+    /// <summary>An archive uploaded from the console was deleted from the backup directory, or a deletion was refused (success false, with the reason).</summary>
+    public const string BackupUploadDeleted = "BackupUploadDeleted";
     /// <summary>Old backup archives were deleted from the backup directory at the hub's request; the details list them.</summary>
     public const string BackupsPruned = "BackupsPruned";
     /// <summary>A restore raised the CRL number counters so no number already published is reused (RFC 5280 §5.2.3).</summary>
@@ -566,8 +568,15 @@ public static class AuditActionType
     public const string SchedulerConfigUpdated = "SchedulerConfigUpdated";
 
     // Compliance
-    /// <summary>An operator cleared a compliance finding. Previously unrecorded entirely.</summary>
+    /// <summary>
+    /// An operator cleared a compliance finding. The resolve endpoint was removed in 0.4.7, when
+    /// accepting replaced it; kept because recorded audit rows name it.
+    /// </summary>
     public const string ComplianceFindingResolved = "ComplianceFindingResolved";
+    /// <summary>An operator accepted a compliance finding. Details carry the finding, the reason and the end date, if any.</summary>
+    public const string ComplianceFindingAccepted = "ComplianceFindingAccepted";
+    /// <summary>An operator undid the acceptance of a compliance finding. Details carry the finding and the acceptance it ended.</summary>
+    public const string ComplianceFindingReopened = "ComplianceFindingReopened";
 
     // Access badges
     /// <summary>A session put a badge on, took one off, or switched badges. Details name both sides.</summary>
