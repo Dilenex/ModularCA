@@ -14,17 +14,14 @@ import { useAuth } from '../context/AuthContext';
 import ConfirmModal from './ConfirmModal';
 import CaKeyOutcomeNotice from './CaKeyOutcomeNotice';
 import { advisoryBox } from '../pages/caLifecycle';
+import { localDay } from '../pages/listDisplay';
 import {
     CROSS_CERTIFICATES_NOTICE, CROSS_CERTIFY_WARNING, CROSS_IN_CHAINS_HINT, CROSS_NEEDS_SYSTEM_ADMIN, advisoriesToAcknowledge, caKeyOutcome, canSetCrossInChains,
     crossBadge, crossFileName, crossPathLengthProblem, crossRoleLabel, crossYearsProblem,
     type CaCrossCertificateRow, type CaKeyOutcome, type CrossCertifyCandidate, type RekeyAdvisory,
 } from '../pages/caKeys';
 
-function day(value: string | null | undefined): string {
-    if (!value) return '-';
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? '-' : parsed.toISOString().slice(0, 10);
-}
+const day = (value: string | null | undefined): string => localDay(value);
 
 function downloadPem(pem: string, filename: string) {
     const url = URL.createObjectURL(new Blob([pem], { type: 'application/x-pem-file' }));

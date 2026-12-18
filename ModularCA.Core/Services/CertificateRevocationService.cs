@@ -624,7 +624,8 @@ namespace ModularCA.Core.Services
         /// Best-effort synchronous CRL regeneration. Resolves the CA from
         /// <see cref="CertificateEntity.IssuerCertificateId"/> when set, otherwise falls back to
         /// the signing profile linkage / issuer DN. Returns the new CRL number (or null when the
-        /// CA could not be resolved or the regen failed) so callers can surface it in responses.
+        /// CA could not be resolved, its CRL schedule is off or the regen failed) so callers can
+        /// surface it in responses.
         /// Failures are logged but do not bubble up — the primary revoke write is already
         /// committed by the time this runs.
         /// </summary>
@@ -660,21 +661,34 @@ namespace ModularCA.Core.Services
         /// Regenerates the full CRL kept under CA certificate <paramref name="caCertificateId"/>,
         /// and the delta CRL where one is configured. Says whether it was regenerated, with the
         /// new CRL number; a failure is logged, naming <paramref name="forWhat"/>, and not thrown.
+        /// With the CA certificate's full CRL schedule turned off no full CRL is signed, and it says so.
         /// </summary>
         private async Task<(bool Regenerated, long? Number)> TryRegenerateCrlOfAsync(Guid caCertificateId, string forWhat)
         {
             try
             {
-                await _crlService.GenerateCrlAsync(caCertificateId);
+                var off = await CrlScheduleOrder.IsOffAsync(_db, caCertificateId);
+                if (off)
+                {
+                    _logger.LogWarning(
+                        "No full CRL was signed for {ForWhat}: the CRL schedule of CA certificate {CaCertificateId} is turned off, so the published CRL does not show the change.",
+                        forWhat, caCertificateId);
+                }
+                else
+                {
+                    await _crlService.GenerateCrlAsync(caCertificateId);
+                }
 
-                // If a delta config exists, regen the delta too.
+                // A delta schedule of its own is on or off by itself.
                 var hasDelta = await _db.CrlConfigurations
-                    .AnyAsync(c => c.CaCertificateId == caCertificateId && c.IsDelta);
+                    .AnyAsync(c => c.CaCertificateId == caCertificateId && c.IsDelta && c.Enabled);
                 if (hasDelta)
                 {
                     try { await _crlService.GenerateDeltaCrlAsync(caCertificateId); }
                     catch (Exception dex) { _logger.LogWarning(dex, "Delta CRL regen failed for CA {CaId}", caCertificateId); }
                 }
+                if (off)
+                    return (false, null);
 
                 var latest = await _db.Crls
                     .AsNoTracking()

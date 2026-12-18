@@ -195,3 +195,10 @@ export const RESTORE_WARNING =
 export const CLI_RESTORE_NOTE =
     'Before a command-line restore, stop the service and start it again afterward; it is refused while a node or the signer service runs. '
     + 'A restore from this page pauses this node itself; stop any other nodes first.';
+
+/** The Backup Settings card's closed line: "Keeps 10 archives · in backups". */
+export function backupSettingsSummary(backup: { retentionCount?: number | null; outputPath?: string | null }): string {
+    const n = typeof backup.retentionCount === 'number' ? backup.retentionCount : 0;
+    const where = backup.outputPath?.trim() ? `in ${backup.outputPath.trim()}` : 'in the default directory';
+    return `Keeps ${n} ${n === 1 ? 'archive' : 'archives'} · ${where}`;
+}

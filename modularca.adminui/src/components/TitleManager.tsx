@@ -76,6 +76,12 @@ const ADMIN_ROUTE_TITLES: Array<[string, string]> = [
     ['/authorities/manage', 'Authorities'],
     ['/authorities/ssh/:id', 'SSH CA Key'],
     ['/authorities/protocols', 'Protocol Config'],
+    ['/authorities/windows/templates/:templateId', 'Certificate Template'],
+    ['/authorities/windows/templates', 'Windows Autoenrollment'],
+    ['/authorities/windows/:id/templates/new', 'New Certificate Template'],
+    ['/authorities/windows/:id/templates', 'Windows Autoenrollment'],
+    ['/authorities/windows/:id', 'Windows Autoenrollment'],
+    ['/authorities/windows', 'Windows Autoenrollment'],
     ['/authorities/:caId/ldap', 'LDAP Publishers'],
 
     // Profiles
@@ -97,10 +103,8 @@ const ADMIN_ROUTE_TITLES: Array<[string, string]> = [
     ['/distribution/ldap/:id', 'LDAP Publisher'],
     ['/distribution', 'CA Distribution'],
 
-    ['/trust-anchors', 'Trust Anchors'],
     ['/webtls', 'Web TLS Certificate'],
     ['/update', 'Software Update'],
-    ['/templates', 'Certificate Templates'],
     ['/crl', 'CRL'],
     ['/banner', 'Login Banner'],
 
@@ -135,6 +139,8 @@ const ADMIN_ROUTE_TITLES: Array<[string, string]> = [
     ['/mfa-setup', 'MFA Setup'],
     ['/mfa-verify', 'Verify MFA'],
     ['/mfa-callback', 'Signing In'],
+
+    ['/', 'Dashboard'],
 ];
 
 const ROUTE_TITLES = PORTAL === 'admin' ? ADMIN_ROUTE_TITLES : PORTAL === 'user' ? USER_ROUTE_TITLES : AUTH_ROUTE_TITLES;

@@ -279,7 +279,8 @@ public class CaCreationService(
     /// up a CA as an install made before 0.4.5 may hold one, with an RSA 2048 key, without the
     /// rule itself being loosened. PQC Only mode is enforced here, for both, before the key is
     /// generated (<see cref="PqcOnlyGuard.EnsureNewCaAsync"/>): a root in a scope in the mode must
-    /// have a post-quantum key.
+    /// have a post-quantum key. A public base URL that is not an absolute http or https URL is
+    /// refused before that (<see cref="EnsurePublicBaseUrl"/>).
     /// </summary>
     internal async Task<CertificateAuthorityEntity> CreateRootWithoutKeyRuleAsync(
         string subjectCN, string? subjectO, string? subjectOU,
@@ -292,6 +293,7 @@ public class CaCreationService(
         Guid? ceremonyId = null)
     {
         keyAlgorithm = ProductNameOf(keyAlgorithm);
+        EnsurePublicBaseUrl(publicBaseUrl);
         await EnsureNamingAsync(subjectCN, label);
         await pqcOnly.EnsureNewCaAsync(spaceId, keyAlgorithm, parentCertificate: null, parentSpaceId: null, parentName: null);
 
@@ -447,6 +449,7 @@ public class CaCreationService(
     /// In a PQC Only scope (the new CA's or the parent's), a key that is not post-quantum and a
     /// parent whose chain is not are refused before any key is generated
     /// (<see cref="PqcOnlyGuard.EnsureNewCaAsync"/>), and issuance judges the certificate again.
+    /// So is a public base URL that is not an absolute http or https URL (<see cref="EnsurePublicBaseUrl"/>).
     /// </summary>
     public async Task<CertificateAuthorityEntity> CreateIntermediateAsync(
         CertificateAuthorityEntity parentCa, CertificateEntity parentCert,
@@ -462,6 +465,7 @@ public class CaCreationService(
     {
         EnsureNewCaKeyAllowed(keyAlgorithm, keySize);
         keyAlgorithm = ProductNameOf(keyAlgorithm);
+        EnsurePublicBaseUrl(publicBaseUrl);
         await EnsureNamingAsync(subjectCN, label);
 
         var parentBcCert = CertificateUtil.ParseFromPem(parentCert.Pem);
@@ -868,7 +872,8 @@ public class CaCreationService(
             EnsureIssuedCertCarriesEku(ocspCert, IdKpOcspSigningOid, "OCSP Responder", creatingCa: true);
 
             // Seed the protocol configurations from the defaults for the CA's scope (the space's,
-            // else the instance's, else the built-in rule), with the per-CA signing profile. A
+            // else the instance's, else the built-in rule), with the per-CA signing profile and the
+            // default's request profile, which holds the protocol's requests to its rules. A
             // protocol that cannot run on this CA's key starts off whatever its default says, and
             // so do SCEP and MSAE in a scope in PQC Only mode.
             // With no leaf profile at all there is nothing to issue under, and no row is written.
@@ -885,6 +890,7 @@ public class CaCreationService(
                         IsEnabled = ProtocolDefaults.StartsEnabled(protocolDefault, caKeyAlgorithm, inPqcOnlyMode),
                         SigningProfileId = signingProfile.Id,
                         CertProfileId = protocolDefault.CertProfileId,
+                        RequestProfileId = protocolDefault.RequestProfileId,
                     });
                 }
                 await db.SaveChangesAsync();
@@ -1992,6 +1998,17 @@ public class CaCreationService(
             values.Add(commonName);
             return new X509Name(oids, values).ToString();
         }
+    }
+
+    /// <summary>
+    /// Refuses a public base URL <see cref="PublicBaseUrlRules"/> does not accept, before any key
+    /// is generated. Empty is accepted: the CA then inherits its parent's or the instance's.
+    /// </summary>
+    /// <exception cref="InvalidRequestException">The URL is not an absolute http or https URL with a host and nothing after its path (<see cref="ErrorCodes.PublicBaseUrlInvalid"/>).</exception>
+    internal static void EnsurePublicBaseUrl(string? publicBaseUrl)
+    {
+        if (PublicBaseUrlRules.Error(publicBaseUrl) is string invalid)
+            throw new InvalidRequestException(invalid, ErrorCodes.PublicBaseUrlInvalid);
     }
 
     /// <summary>

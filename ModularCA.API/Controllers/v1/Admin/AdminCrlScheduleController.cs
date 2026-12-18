@@ -9,6 +9,7 @@ using ModularCA.API.Filters;
 using ModularCA.Auth.Interfaces;
 using ModularCA.Database;
 using ModularCA.Shared.Enums;
+using ModularCA.Shared.Errors;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Crl;
 using ModularCA.API.Startup;
@@ -101,9 +102,34 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
+        /// The current full CRL of every X.509 CA the caller may see, one row per CA (and one per
+        /// earlier key still publishing after a re-key): its number, entry count, thisUpdate and
+        /// nextUpdate as stored, and the full schedule that signs it. Nothing is signed by this
+        /// read. Fenced like <see cref="GetAll"/>.
+        /// </summary>
+        [HttpGet("current")]
+        [Authorize(Policy = "CaAuditor")]
+        public async Task<IActionResult> GetCurrent()
+        {
+            var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+            if (fence.InstanceWide)
+                return Ok(await _crlConfigService.GetCurrentAsync(null));
+            if (fence.IsEmpty)
+                return Ok(Array.Empty<CaCrlStatusDto>());
+            var visible = await _db.CertificateAuthorities
+                .AsNoTracking()
+                .Where(fence.Predicate<Shared.Entities.CertificateAuthorityEntity>(ca => ca.SpaceId))
+                .Select(ca => ca.Id)
+                .ToListAsync();
+            return Ok(await _crlConfigService.GetCurrentAsync(visible));
+        }
+
+        /// <summary>
         /// Creates a new CRL scheduled job. Requires <c>CaOperator</c> + step-up MFA
         /// (<see cref="StepUpOps.CreateCrlSchedule"/>) and verifies the caller can
-        /// access the target CA's space. Audit fires on success and on access-failure paths.
+        /// access the target CA's space. A second full schedule for the CA certificate, or a
+        /// second delta one, is refused with 409 (<see cref="ErrorCodes.CrlScheduleDuplicate"/>).
+        /// Audit fires on success and on the refusal paths.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost]
@@ -132,7 +158,23 @@ namespace ModularCA.API.Controllers.v1.Admin
                 return NotFound(new { error = "Certificate authority not found." });
             }
 
-            var job = await _crlConfigService.CreateAsync(request);
+            CrlConfigurationDto job;
+            try
+            {
+                job = await _crlConfigService.CreateAsync(request);
+            }
+            catch (ResourceConflictException ex)
+            {
+                await _audit.LogAsync(AuditActionType.CrlScheduleCreated, _currentUser.User?.Id, _currentUser.User?.Username,
+                    "CrlSchedule", null,
+                    new { request.Name, request.CaCertificateId, request.IsDelta, Reason = "duplicate-schedule" },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    success: false,
+                    errorMessage: ex.Message,
+                    certificateAuthorityId: fence.Value.CaId,
+                    spaceId: fence.Value.SpaceId);
+                return Conflict(new { error = ex.Message, code = ex.Code });
+            }
 
             await _audit.LogAsync(AuditActionType.CrlScheduleCreated, _currentUser.User?.Id, _currentUser.User?.Username,
                 "CrlSchedule", job.Id.ToString(),
@@ -166,7 +208,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// (<see cref="StepUpOps.UpdateCrlSchedule"/>) and enforces the space fence.
         /// Captures before/after snapshots in the audit payload so changes to schedule
         /// cadence/overlap/delta config are reviewable. Failure paths (cross-space or
-        /// missing schedule) emit a failure audit row.
+        /// missing schedule) emit a failure audit row. Turning a schedule from full to delta or
+        /// back is refused with 409 when the CA certificate already has one of the other kind.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPut("{id:guid}")]
@@ -252,9 +295,11 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Deletes a CRL scheduled job. Requires <c>CaOperator</c> + step-up MFA
-        /// (<see cref="StepUpOps.DeleteCrlSchedule"/>) and enforces the space fence.
-        /// Captures the deleted resource's identifying fields in the audit payload so
+        /// Deletes a CRL scheduled job under which no CRL was ever published, such as a duplicate
+        /// made by mistake. Requires <c>CaOperator</c> + step-up MFA
+        /// (<see cref="StepUpOps.DeleteCrlSchedule"/>) and enforces the space fence. A schedule
+        /// with CRLs is refused with 409 (<see cref="ErrorCodes.CrlScheduleHasCrls"/>); disable
+        /// it instead. Captures the deleted resource's identifying fields in the audit payload so
         /// deletes are reviewable after the row is gone. Failure paths emit a failure audit row.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -282,7 +327,22 @@ namespace ModularCA.API.Controllers.v1.Admin
                 .Select(c => new { c.TaskId, c.Name, c.CaCertificateId, c.UpdateInterval, c.IsDelta, c.Enabled })
                 .FirstOrDefaultAsync();
 
-            await _crlConfigService.DeleteAsync(id);
+            try
+            {
+                await _crlConfigService.DeleteAsync(id);
+            }
+            catch (ResourceConflictException ex)
+            {
+                await _audit.LogAsync(AuditActionType.CrlScheduleDeleted, _currentUser.User?.Id, _currentUser.User?.Username,
+                    "CrlSchedule", id.ToString(),
+                    new { ScheduleId = id, Reason = "schedule-has-crls", Schedule = deletedSnapshot },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    success: false,
+                    errorMessage: ex.Message,
+                    certificateAuthorityId: fence.Value.CaId,
+                    spaceId: fence.Value.SpaceId);
+                return Conflict(new { error = ex.Message, code = ex.Code });
+            }
 
             await _audit.LogAsync(AuditActionType.CrlScheduleDeleted, _currentUser.User?.Id, _currentUser.User?.Username,
                 "CrlSchedule", id.ToString(),
@@ -309,8 +369,10 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// so a multi-row selection on the Distribution page prompts for MFA exactly once instead of
         /// once per row. Each action is fenced independently (missing / cross-space rows are skipped,
         /// not failed) and the batch never aborts on a single error; a per-id summary is returned.
-        /// A failed row carries a generic message and the correlation id under which its exception
-        /// is logged, not the exception's message. Requires <c>CaOperator</c>.
+        /// A delete of a schedule with published CRLs is refused for that row (status
+        /// <c>refused</c>, with the reason and code), as the single delete is. Any other failed row
+        /// carries a generic message and the correlation id under which its exception is logged,
+        /// not the exception's message. Requires <c>CaOperator</c>.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("bulk")]
@@ -384,6 +446,19 @@ namespace ModularCA.API.Controllers.v1.Admin
 
                     results.Add(new { id, status = "ok" });
                     ok++;
+                }
+                catch (ResourceConflictException ex)
+                {
+                    await _audit.LogAsync(AuditActionType.CrlScheduleDeleted, _currentUser.User?.Id, _currentUser.User?.Username,
+                        "CrlSchedule", id.ToString(),
+                        new { ScheduleId = id, Bulk = true, Reason = "schedule-has-crls" },
+                        HttpContext.Connection.RemoteIpAddress?.ToString(),
+                        success: false,
+                        errorMessage: ex.Message,
+                        certificateAuthorityId: fence.Value.CaId,
+                        spaceId: fence.Value.SpaceId);
+                    results.Add(new { id, status = "refused", error = ex.Message, code = ex.Code });
+                    failed++;
                 }
                 catch (Exception ex)
                 {

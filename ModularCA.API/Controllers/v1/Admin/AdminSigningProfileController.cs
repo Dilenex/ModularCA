@@ -312,7 +312,9 @@ public class AdminSigningProfileController(
     /// <summary>
     /// Deletes a signing profile and its associated cert profile links. A profile outside the
     /// caller's ca.manage <see cref="SpaceFence"/> is not found (404), as on update, and an unbound
-    /// one needs ca.manage at system scope (403, <see cref="UnboundRefusalAsync"/>).
+    /// one needs ca.manage at system scope (403, <see cref="UnboundRefusalAsync"/>). A profile
+    /// anything still uses, or one with history, is refused (409, <c>MCA-RES-020</c>) naming the
+    /// users the caller may see and counting the others (<see cref="ProfileUsage"/>).
     /// Requires step-up MFA verification via the X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -331,11 +333,38 @@ public class AdminSigningProfileController(
         if (await UnboundRefusalAsync(currentUser.User.Id, current.IssuerId) is { } unbound)
             return unbound;
 
-        await service.DeleteAsync(id);
+        await service.DeleteAsync(id, CallerSees());
         await audit.LogAsync(AuditActionType.SigningProfileDeleted, currentUser.User?.Id, currentUser.User?.Username,
             "SigningProfile", id.ToString(), sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
         _ = _alertService.RaiseAlertAsync("SigningProfileChanged", AlertSeverity.Warning, $"Signing profile {id} deleted by {currentUser.User?.Username}", new { ProfileId = id, Action = "Deleted" });
         return NoContent();
+    }
+
+    /// <summary>
+    /// What uses the signing profile (<see cref="ProfileUsage"/>): its "Used by" list, and why it
+    /// cannot be deleted, if it cannot. Users in spaces outside the caller's cert.view
+    /// <see cref="SpaceFence"/> are counted, not named. A profile outside the fence is not found.
+    /// </summary>
+    /// <param name="id">The signing profile.</param>
+    [HttpGet("{id}/usage")]
+    [Authorize(Policy = "CaAuditor")]
+    public async Task<IActionResult> GetUsage(Guid id)
+    {
+        var profile = await service.GetByIdAsync(id);
+        if (profile == null || !await InFenceAsync(profile.IssuerId, Capabilities.CertView))
+            return NotFound(new { message = "Profile not found" });
+        var usage = await ProfileUsage.ForAsync(db, ProfileKind.Signing, id, CallerSees());
+        return usage == null ? NotFound(new { message = "Profile not found" }) : Ok(usage);
+    }
+
+    /// <summary>
+    /// Whether the caller may see a thing of the given space (null for the instance), by their
+    /// cert.view fence; null for a system admin, who sees everything.
+    /// </summary>
+    private Func<Guid?, bool>? CallerSees()
+    {
+        var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+        return fence.IsSystemAdmin ? null : fence.Allows;
     }
 
     /// <summary>

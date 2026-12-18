@@ -290,7 +290,8 @@ public class InfraController(
     /// Returns 404 when the source certificate is missing or outside the key's space scope
     /// (the two are indistinguishable, and the scope is checked before anything is said about the
     /// certificate's state), 400 for invalid renewal input (e.g. revoked source, missing profile),
-    /// 409 for a retired source, 502 when renewal succeeds but the follow-up state read fails (to
+    /// 409 for a retired source or for a CA's OCSP responder, TSA or CMP signer
+    /// (<see cref="ErrorCodes.CaServiceCertificateReissue"/>, reissued from the CA's page instead), 502 when renewal succeeds but the follow-up state read fails (to
     /// prevent Terraform retry causing double-issue), and 500 on unknown server-side anomalies.
     /// </summary>
     /// <param name="serial">The serial number of the certificate to renew.</param>
@@ -332,6 +333,12 @@ public class InfraController(
 
         if (certProfileId == null || signingProfileId == null)
             return BadRequest(new { error = "Cannot determine certificate or signing profile for renewal." });
+
+        if (await CaServiceCertificates.UseOfAsync(_db, certEntity.CertificateId, HttpContext.RequestAborted) is { } serviceUse)
+        {
+            var refusal = CaServiceCertificates.ReissueRefusal(serviceUse);
+            return Conflict(new { error = refusal.Message, code = refusal.Code, remediation = refusal.Remediation });
+        }
 
         try
         {

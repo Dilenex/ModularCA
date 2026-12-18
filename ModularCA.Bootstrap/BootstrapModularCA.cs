@@ -738,11 +738,11 @@ public class BootstrapModularCA
 
         // === Non-CA Certificate Profile ===
         var allowedCertStandardOids = new[] { "Digital Signature", "Key Encipherment" };
-        // End-entity keys: one SLH-DSA set. The signatures stay the full list, so a CA with any
-        // seeded SLH-DSA set signs under this profile.
+        // End-entity keys: one SLH-DSA set, and the signatures those keys sign requests with. A
+        // CA of any seeded key still issues under it: the list is checked against the request.
         BootstrapProfileSeeder.CreateCertProfile(dbContext, "Main Certificate Profile", "Default cert profile for non-CA certificates",
             allowedCertStandardOids, allowedCertExtendedOids, false, false,
-            JsonSerializer.Serialize(lists.EndEntityKeys), JsonSerializer.Serialize(lists.EndEntityKeySizes), SignatureAlgorithmsJson, "P47D", "P397D");
+            JsonSerializer.Serialize(lists.EndEntityKeys), JsonSerializer.Serialize(lists.EndEntityKeySizes), JsonSerializer.Serialize(lists.EndEntitySignatures), "P47D", "P397D");
         var nonCaCertProfile = BootstrapProfileSeeder.GetCertProfileFromDb(dbContext, "Main Certificate Profile");
         BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, nonCaCertProfile, leafSigningProfile);
 
@@ -806,6 +806,8 @@ public class BootstrapModularCA
         dbContext.SaveChanges();
 
         // === Seed request profiles and per-CA protocol configs ===
+        // Only a first setup, which seeds the request profiles, gives the defaults for new CAs one.
+        var freshRequestProfiles = !dbContext.RequestProfiles.Any();
         var requestProfiles = BootstrapProfileSeeder.SeedDefaultRequestProfiles(dbContext, pqcOnly);
         if (pqcOnly)
             BootstrapProfileSeeder.SeedEncryptionProfiles(dbContext, leafSigningProfile);
@@ -815,6 +817,9 @@ public class BootstrapModularCA
         if (issuingCa != null)
             BootstrapIssuingCa.SeedProtocolsAndServiceUrls(dbContext, issuingCa, issuingSigningProfile!, nonCaCertProfile, requestProfiles,
                 features.ACME && (bootstrapConfig.Acme?.AllowPrivateAddressValidation ?? false), pqcOnly, publicBaseUrl);
+        // CAs created later hold their protocols' requests to the same request profiles.
+        if (freshRequestProfiles)
+            BootstrapProfileSeeder.SeedProtocolDefaults(dbContext, requestProfiles);
         // System CA: every protocol hardcoded disabled. Belt-and-suspenders alongside
         // ReservedCaLabelGuardMiddleware; even if the guard is lifted, the DB row says "off".
         BootstrapProfileSeeder.SeedSystemCaProtocolConfigs(dbContext, sysCertCaEntity);

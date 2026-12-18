@@ -98,6 +98,8 @@ describe('Certificate Inventory counts', () => {
         expect(page).not.toContain("'Filter'");
         expect(page).toContain('/api/v1/admin/certificates/health/summary${caQuery()}');
         expect(page).toContain('Algorithm Distribution (Active Certificates)');
+        // The CA name opens the CA's page, and looks like the link it is.
+        expect(page).toContain('<Link to={to} className="text-accent-ink truncate hover:underline"');
         expect(page).toContain('Key Size Distribution (Active Certificates)');
         expect(page).toContain('{dnDisplayName(c.subjectDN)}');
         expect(page).toContain('{dnDisplayName(c.issuer)');

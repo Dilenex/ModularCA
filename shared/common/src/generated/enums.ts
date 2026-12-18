@@ -130,6 +130,7 @@ export const MsaeReadinessState = {
     Warn: 'Warn',
     Fail: 'Fail',
     Skip: 'Skip',
+    Info: 'Info',
 } as const;
 export type MsaeReadinessState = (typeof MsaeReadinessState)[keyof typeof MsaeReadinessState];
 

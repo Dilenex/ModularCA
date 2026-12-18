@@ -473,6 +473,9 @@ export interface ProblemOptions {
 
 const listText = (values: readonly string[]) => values.join(', ');
 
+/** How many stored values with no effect the gray line names before it says "and N more". */
+const DROPPED_NAMED = 3;
+
 /** Every coherence problem in the state, worst first. */
 export const problems = (s: KeyPolicyState, opts: ProblemOptions = {}): KeyPolicyProblem[] => {
     const { parent, scope = 'full' } = opts;
@@ -541,12 +544,15 @@ export const problems = (s: KeyPolicyState, opts: ProblemOptions = {}): KeyPolic
             }
         }
 
+        // A size or signature no ticked key has never matches a request, so it is harmless: one gray line.
         const deadSizes = s.dropped.sizes.filter((v) => !s.sizes.includes(v));
         const deadSigs = s.dropped.signatures.filter((v) => !s.signatures.includes(v));
-        if (deadSizes.length + deadSigs.length > 0) {
+        const dead = [...deadSizes, ...deadSigs];
+        if (dead.length > 0) {
+            const named = dead.length > DROPPED_NAMED ? `${listText(dead.slice(0, DROPPED_NAMED))} and ${dead.length - DROPPED_NAMED} more` : listText(dead);
             out.push({
-                code: 'dropped', tone: 'warn', blocking: false,
-                message: `Stored values that have no effect, because their family is not ticked, will be dropped on save: ${listText([...deadSizes, ...deadSigs])}.`,
+                code: 'dropped', tone: 'info', blocking: false,
+                message: `Also stored, for keys not ticked here, so no request can use ${dead.length > 1 ? 'them' : 'it'}; left out on save: ${named}.`,
             });
         }
     }

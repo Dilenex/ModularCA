@@ -61,6 +61,7 @@ export const adminSshProfiles: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Deletion confirmation.',
+        notes: 'From 0.4.7 a profile an SSH request profile still names is refused with 409 and code MCA-RES-020, naming them. SSH certificates do not record their profiles, so SSH profiles have no history.',
     },
     {
         method: 'GET',
@@ -123,6 +124,7 @@ export const adminSshProfiles: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Deletion confirmation.',
+        notes: 'From 0.4.7 a profile an SSH request profile still names is refused with 409 and code MCA-RES-020, naming them. SSH certificates do not record their profiles, so SSH profiles have no history.',
     },
     {
         method: 'GET',
@@ -185,5 +187,18 @@ export const adminSshProfiles: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Deletion confirmation.',
+        notes: 'Nothing names an SSH request profile, so it can always be deleted. SSH certificates do not record their profiles, so SSH profiles have no history.',
+    },
+    {
+        method: 'GET',
+        path: '/api/v1/admin/ssh/profiles/{kind}/{id}/usage',
+        summary: 'What uses an SSH signing, certificate or request profile ({kind} is signing, cert or request): SSH request profiles that list it and SSH template rows.',
+        auth: 'Authorize (CaOperator)',
+        category: 'Admin SSH Profiles',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'ProfileUsageModel: users (each with kind, id, name and detail; kind is CaCertificate, IssuingCa, Protocol, ProtocolDefault, Template, SshTemplate, RequestProfile, SigningProfile, ChildCertProfile, ChildSigningProfile, ChildRequestProfile or SshRequestProfile), hiddenUsers (users in spaces the caller cannot see, counted and never named), openRequests, enrollmentTokens, bulkReissueRuns, pastRequests, issuedCertificates, systemPurpose, and deleteBlockedReason (why it cannot be deleted, or null).',
+        notes: 'The same answer a delete is refused with: the console shows it as the profile\'s Used by list and beside its disabled Delete.',
     },
 ];

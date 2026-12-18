@@ -24,9 +24,11 @@ public interface ISigningProfileService
     Task UpdateAsync(Guid id, UpdateSigningProfileRequest request);
 
     /// <summary>
-    /// Deletes a signing profile and its associated cert profile links by ID.
+    /// Deletes a signing profile and its associated cert profile links by ID, refused while
+    /// anything uses it or it has history (409, <c>MCA-RES-020</c>). With
+    /// <paramref name="caVisible"/>, users the caller may not see are counted rather than named.
     /// </summary>
-    Task DeleteAsync(Guid id);
+    Task DeleteAsync(Guid id, Func<Guid?, bool>? caVisible = null);
 
     /// <summary>
     /// Retrieves a signing profile by its GUID, including allowed cert profile IDs.

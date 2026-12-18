@@ -42,21 +42,32 @@ public class CreateCertificateTemplateRequest
     public bool IsEnabled { get; set; } = true;
 
     /// <summary>
-    /// Offer this template to Windows clients through the MSAE policy service. When true and
-    /// <see cref="MsaeTemplateOid"/> is blank, an OID is generated from the template id.
+    /// No longer read as a switch: since 0.4.7 every enabled template is offered to Windows
+    /// clients. Left out, null or true is accepted and changes nothing; false on an enabled
+    /// template is refused (400, <c>MCA-CFG-038</c>) rather than silently offering a template the
+    /// caller asked to keep from Windows. Send <see cref="IsEnabled"/> false instead.
     /// </summary>
-    public bool OfferToWindows { get; set; } = false;
+    public bool? OfferToWindows { get; set; }
 
     /// <summary>
-    /// The OID to offer the template under. Leave blank to have one generated; set it to keep the
-    /// OID of a template migrated from Active Directory Certificate Services.
+    /// The OID to offer the template under. Leave blank to have one generated, or on an update to
+    /// keep the one it has; set it to keep the OID of a template migrated from Active Directory
+    /// Certificate Services. A changed OID is a new template to every Windows client.
     /// </summary>
     public string? MsaeTemplateOid { get; set; }
 
-    /// <summary>Major version reported to Windows clients; bump to force re-enrollment.</summary>
-    public int MsaeMajorVersion { get; set; } = 100;
+    /// <summary>
+    /// Major version reported to Windows clients; a higher one makes every holder enroll again.
+    /// Null keeps the stored one (100 for a new template); an update may raise it, not lower it.
+    /// </summary>
+    public int? MsaeMajorVersion { get; set; }
 
-    public int MsaeMinorVersion { get; set; } = 0;
+    /// <summary>
+    /// Minor version reported to Windows clients, read on create only (default 0). An update
+    /// raises it by one whenever what the template issues changes, and resets it when the major
+    /// version rises.
+    /// </summary>
+    public int? MsaeMinorVersion { get; set; }
 
     /// <summary>True for a computer template, false for a user template.</summary>
     public bool MsaeMachineType { get; set; } = true;

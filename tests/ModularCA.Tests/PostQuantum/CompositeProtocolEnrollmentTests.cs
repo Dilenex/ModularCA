@@ -306,7 +306,7 @@ public sealed class CompositeProtocolEnrollmentTests(ITestOutputHelper output)
         var caRow = lane.W.Db.Certificates.Single(c => c.CertificateId == lane.Ca.CertificateId);
         Assert.Equal(caAlgorithm, ProtocolCompatibility.KeyAlgorithmOf(caRow));
         Assert.NotNull(ProtocolCompatibility.RefusalForEnabling("SCEP", ProtocolCompatibility.KeyAlgorithmOf(caRow)));
-        var scep = new ScepService(lane.W.Db, lane.W.World.Keystore, lane.Resolver, PostQuantumWorld.NoAudit(), lane.Pipeline,
+        var scep = new ScepService(lane.W.Db, lane.Resolver, PostQuantumWorld.NoAudit(), lane.Pipeline,
             NullLogger<ScepService>.Instance, lane.W.Signer);
 
         foreach (var call in new Func<Task>[]

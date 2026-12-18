@@ -2784,8 +2784,8 @@ Things to know:
   private addresses by default, and a request for one fails with "Refusing to validate challenge
   against private address". The wizard asks when you tick ACME: answer "Yes, on a private
   network". Unattended, set `Acme.AllowPrivateAddressValidation: true` in `bootstrap.yaml`.
-  Afterwards, and for any CA created later, open the CA's protocol settings in the console
-  (`/admin/authorities/protocols`), choose ACME, and turn on "Allow Private Address Validation
+  Afterwards, and for any CA created later, open the CA's ACME cell on the Protocol Configuration
+  page of the console (`/admin/authorities/protocols`) and turn on "Allow Private Address Validation
   (HTTP-01)". Leave it off for a CA that validates names on the public internet: with it on,
   whoever can request a certificate can make the server fetch from addresses inside your network.
 - **To install unattended**, put a `bootstrap.yaml` and a `setup-database.yaml` in the `config`

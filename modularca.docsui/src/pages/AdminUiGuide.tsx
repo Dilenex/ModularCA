@@ -31,7 +31,7 @@ export default function AdminUiGuide() {
                         <li><strong>Certificates:</strong> revoke, put on hold and lift a hold; reissue; retire and undo a retire; change a certificate&apos;s access list</li>
                         <li><strong>Serials:</strong> revoke a serial with no certificate, and, as a separate operation, revoke every serial missing from a CA&apos;s refused CRL</li>
                         <li><strong>Requests:</strong> approve and deny; download the certificate and key of a request whose key the server generated</li>
-                        <li><strong>Certificate authorities:</strong> create, change, renew the CA certificate, reissue the infrastructure certificates; change service URLs, CRL schedules, LDAP publishers, trust anchors and a CA&apos;s protocol configuration</li>
+                        <li><strong>Certificate authorities:</strong> create, change, renew the CA certificate, reissue the infrastructure certificates; change service URLs, CRL schedules, LDAP publishers and a CA&apos;s protocol configuration</li>
                         <li><strong>Profiles and templates:</strong> create, change and delete</li>
                         <li><strong>SSH:</strong> create or disable an SSH CA key, sign a user or host certificate, revoke one, change login names, and create, change or delete an SSH profile</li>
                         <li><strong>Users, groups and roles:</strong> create, change and delete; reset a password; reset MFA; add or remove a group member</li>
@@ -90,8 +90,8 @@ export default function AdminUiGuide() {
                     <strong>Overview:</strong> Dashboard, System Health<br />
                     <strong>Certificates:</strong> Leaf Certificates, Request Certificate, Pending Requests,
                         Certificate Inventory, Compliance, Post-Quantum Readiness, Expiry Calendar<br />
-                    <strong>CA Management:</strong> Authorities, Profiles, Templates, CA Distribution,
-                        Trust Anchors, Protocol Config, Windows Autoenrollment<br />
+                    <strong>CA Management:</strong> Authorities, Profiles, CA Distribution,
+                        Protocol Config, Windows Autoenrollment<br />
                     <strong>Access &amp; Identity:</strong> Users, Groups, Roles, Enrollment, ACME<br />
                     <strong>Administration:</strong> Ceremonies, Spaces Policy, Settings, Audit Logs,
                         Notifications, IP Access Lists, Backup &amp; Restore, Schedules, Web TLS Certificate
@@ -110,13 +110,13 @@ export default function AdminUiGuide() {
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">What it shows</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>System Health:</strong> whether the database answers, and how many certificates are expiring or expired. System Health has the full picture</li>
-                    <li><strong>Counts:</strong> Total Certs, Active, Expiring, Expired, Revoked, Pending CSRs and Groups</li>
-                    <li><strong>Needs attention:</strong> certificates in their expiry warning or alert, and recently expired ones, with no replacement; and each CA whose own certificate is in its expiry warning (30 days by default) or has expired. A row has View, Dismiss and Reissue</li>
+                    <li><strong>System Health:</strong> whether the database answers, and how many certificates are expiring or expired. For a system administrator, a first line, Overall, gives System Health&apos;s own headline and opens it</li>
+                    <li><strong>Counts:</strong> Total Certs, Active, Expiring, Expired, Revoked, Pending CSRs and Groups. Under Groups, how many are system, CA, space and instance groups; the parts add up to the total</li>
+                    <li><strong>Needs attention:</strong> certificates in their expiry warning or alert, and recently expired ones, with no replacement; and each CA whose own certificate is in its expiry warning (30 days by default) or has expired. A row has View, Dismiss and Reissue. For a system administrator it also lists what System Health lists, read after the rest of the page with a &ldquo;Checking System Health&rdquo; line meanwhile; a check that did not load is listed as such, and a certificate or CA already listed is not listed again. Empty, it says what was checked: &ldquo;No certificate needs attention&rdquo;, or &ldquo;Nothing needs attention&rdquo; once System Health has been read too</li>
                     <li><strong>CA Overview:</strong> up to eight CAs, each as Root or Sub, with its name, its number of certificates and Enabled or Disabled. View All opens Authorities</li>
-                    <li><strong>Recent Certificates:</strong> the five latest. A row opens the certificate&apos;s details, with Revoke and Reissue for an active one</li>
+                    <li><strong>Recent Certificates:</strong> the five latest, by common name. A row opens the certificate&apos;s details, with Revoke and Reissue for an active one. Revoking a CA&apos;s OCSP responder, TSA or CMP signer warns first and can issue its replacement first, as on the certificate&apos;s page</li>
                     <li><strong>Pending Certificate Requests:</strong> the waiting requests, as a list. Approve, deny and issue them under Pending Requests</li>
-                    <li><strong>Recent Activity</strong>, from the audit log, and the lists <strong>Signing Profiles</strong> and <strong>Certificate Profiles</strong></li>
+                    <li><strong>Recent Activity</strong>, from the audit log by plain action name, leaving out routine rows as Audit Logs does, and the lists <strong>Signing Profiles</strong> and <strong>Certificate Profiles</strong></li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">When a certificate warns of its expiry</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -185,7 +185,7 @@ export default function AdminUiGuide() {
                     seconds.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Needs attention:</strong> at the top, a headline with the server&apos;s own status and how many things need attention, such as &ldquo;Healthy, 1 thing needs attention&rdquo;; a degraded or unhealthy status always comes first. Below it, one line for each problem the cards find (a protocol that refuses every client, an OCSP responder that cannot sign, a CA notice, certificates in their expiry warning with no replacement, a CRL schedule that has not published, the signer&apos;s journal, backups, the instance mode), critical first, then warnings, then checks whose data did not load (listed as Not known, never as healthy), then notices. Each line links to its card or to the page where it is fixed</li>
+                    <li><strong>Needs attention:</strong> at the top, a headline with the server&apos;s own status and how many things need attention, such as &ldquo;Degraded, 2 things need attention&rdquo;; a degraded or unhealthy status always comes first. While something is red or amber, a healthy server&apos;s headline says only &ldquo;1 thing needs attention&rdquo;, never &ldquo;Healthy&rdquo; beside a red or amber dot. Below it, one line for each problem the cards find (a protocol that refuses every client, an OCSP responder that cannot sign, a CA notice, certificates in their expiry warning with no replacement, a CA whose CRL schedule is off or missing or whose CRL has expired, the signer&apos;s journal, backups, the instance mode), critical first, then warnings, then checks whose data did not load (listed as Not known, never as healthy), then notices. Each line links to its card or to the page where it is fixed</li>
                     <li><strong>Healthy:</strong> the cards with nothing to report fold into one line that names them; it opens to show them. A link to one of them (for example <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin/health#backups</code>) opens it, and so does the page&apos;s walkthrough. The anchors are needs-attention, health-checks, ocsp-responders, enrollment-protocols, security-baseline, backups, certificate-statistics, schedules-and-features, system-status, protocol-activity and instance-mode</li>
                     <li><strong>Instance mode:</strong> at the top while the mode is not full (or cannot be read), and at the bottom of the page otherwise: the mode (full, restricted, maintenance or DR mode), who set it, when and why. <strong>Change mode</strong> opens the four choices, a reason box and the button that sets the mode, with step-up MFA; the button stays disabled until a mode other than the current one is chosen. Restricted mode keeps issuing and revoking and freezes everything that changes how the instance is run. DR mode stops everything except signing in, backups and changing the mode. A banner stands on every page while the mode is not full, and its Instance mode link opens this panel</li>
                     <li><strong>Health Checks:</strong> Database, Audit Database, Keystore, Signer, Signer Journal, TLS Certificate and Disk Space, with the free space. Under the keystore, CA keys held (the CAs whose private key the keystore holds) and CA certificates trusted (every CA certificate in the keystore, with its key or without), with a link to Certificate Authorities</li>
@@ -193,7 +193,7 @@ export default function AdminUiGuide() {
                     <li><strong>Backups:</strong> &ldquo;Current&rdquo;, &ldquo;Older than 3 days&rdquo;, &ldquo;None&rdquo;, &ldquo;The latest failed its check&rdquo; or &ldquo;Out of date&rdquo;, when the last backup was made and how many hours ago, how many archives are kept, and where: the backup directory on this host. Nothing copies the archives elsewhere, so a copy off the host is yours to make</li>
                     <li><strong>System Status:</strong> the version, Server Uptime and Current Time</li>
                     <li><strong>Certificates:</strong> one line with the end-entity certificates, active, revoked, expired and in expiry warning, and a link to Certificate Inventory</li>
-                    <li><strong>Schedules and Features:</strong> how many CRL schedules are on and since when every CRL has been published (the time of the schedule that has waited longest), which schedules have not published yet, and how many feature flags are on and off, with links to Schedules and Settings</li>
+                    <li><strong>Schedules and Features:</strong> how many CAs publish a current CRL on a schedule that is on and since when every one of them has (the oldest of their CRLs), how many CRLs need attention, and how many feature flags are on and off, with links to CA Distribution and Settings</li>
                     <li><strong>Protocol Activity:</strong> how many EST, SCEP, CMP, ACME and MSAE requests were audited in the last 24 hours, of the CAs whose audit records you can read; each count opens that protocol's tab of Audit Logs</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
@@ -283,12 +283,14 @@ export default function AdminUiGuide() {
                     <li>If the list changes between the moment you read it and the moment you confirm (another administrator revoked some, or the signer refused a newer CRL), nothing is revoked and the dialog says so; read the list again and confirm what it shows now. Ticking every row is treated as Revoke all.</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
-                    The Enrollment Protocols card lists every enabled protocol configuration that cannot serve a request on its
+                    Needs attention lists every enabled protocol configuration that cannot serve a request on its
                     CA, with the reason its endpoint refuses on: SCEP on a CA whose key is not RSA, a missing signing or
                     certificate profile, a signing profile of another certificate, EST or MSAE with no authentication method,
                     a disabled CA, or a CA certificate that is revoked or outside its validity. Nothing is switched off for you.
                     Fix it under Protocol Configuration, or turn the protocol off. An OCSP responder that cannot sign is on the
-                    OCSP Responders card. The CA&apos;s own page and the protocol map show the same reasons.
+                    OCSP Responders card. The CA&apos;s own page and the Protocol Configuration table show the same reasons. The Enrollment
+                    Protocols card is shown on its own only for what the list does not say: a protocol that issues under a
+                    profile the system keeps for its own certificates.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     Below those, the card lists every enabled protocol that issues under a profile the system keeps for its
@@ -327,7 +329,10 @@ export default function AdminUiGuide() {
                     <li>A row opens the certificate&apos;s page: subject, issuer, SANs, serial, validity, when its expiry warning and alert start, key and signature algorithms and thumbprints. Under Extensions: Basic Constraints, Key Usage, Extended Key Usage, Subject Key ID, Authority Key ID, the OCSP and CA Issuer addresses, CRL Distribution Point and Certificate Policies</li>
                     <li>The certificate&apos;s page downloads it as PEM, DER or Full Chain. A certificate download never holds a private key: a key the server generated is handed over once, with its certificate, from the request it belongs to (see Pending Requests)</li>
                     <li>Revoke asks for a reason and for step-up MFA. A hold is a revocation with the reason Certificate Hold; a certificate on hold offers Lift hold and Revoke permanently</li>
-                    <li>The certificate&apos;s page also has Copy Serial, Reissue, Retire, Dismiss warning and Access Control (ACL)</li>
+                    <li>Revoking or holding a CA&apos;s OCSP responder, TSA or CMP signer is never refused, since a leaked key must be revocable at once, but an amber notice first names the CA and what stops working: OCSP status checks for the CA&apos;s certificates are refused, verifiers that check revocation reject its new timestamps, or its signature-protected CMP answers are signed with the CA certificate, which OpenSSL-based clients reject when it lacks digitalSignature</li>
+                    <li>For one that the CA&apos;s current key uses, <strong>Issue a replacement first</strong> is on by default for whoever may reissue it there (ca.manage at system scope), and never offered for a hold. It issues the new certificate and points the CA at it, then revokes the old one with the reason you chose (Key Compromise stays Key Compromise): two step-up confirmations, one for each step. If the second is cancelled or fails, the dialog says the replacement is in use and the old certificate is not revoked yet, and Revoke then runs only the revocation. One that only an older key of the CA uses is warned about and not replaced: it ends with that key</li>
+                    <li>The Dashboard&apos;s quick revoke shows the same notice and option. Revoking several at once lists the service certificates among them, each with a link to its CA&apos;s page, and offers no replacement</li>
+                    <li>The certificate&apos;s page also has Copy Serial, Reissue, Retire, Dismiss warning and Access Control (ACL). A CA&apos;s OCSP responder, TSA or CMP signer shows Reissue on the CA page instead, which opens that CA&apos;s Services tab</li>
                     <li>A serial is shown in whole octets of upper-case hex, as OpenSSL prints it (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">02C06F</code>, not <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">2C06F</code>). An address or an API call takes it in either form</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
@@ -466,12 +471,14 @@ export default function AdminUiGuide() {
                     sidebar calls the page Authorities.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>The table shows each CA&apos;s Type (Root, Intermediate or Issuing), Name, Space, Status, OCSP, Children and Expires. A CA that belongs to no space shows Instance under Space. Hover over an OCSP status for the reason it is refused or not served. A row opens the CA&apos;s page</li>
+                    <li>The table shows each CA&apos;s Type (Root, Intermediate or Issuing), Name, Space, Key, Status, OCSP, Children and Expires. A CA that belongs to no space shows Instance under Space. Hover over an OCSP status for the reason it is refused or not served. A row opens the CA&apos;s page</li>
                     <li><strong>+ New certificate authority</strong> asks for the Space, Root CA or Intermediate CA, the subject, Key Algorithm and Key Size, Validity in years (25 is filled in for a root and 10 for an intermediate), a Label, which is permanent, the Parent CA of an intermediate, a CA Certificate Profile, a Public Base URL and Name Constraints</li>
                     <li>Root CA is offered only to whoever manages the whole system</li>
                     <li>An intermediate CA is created under a root CA; a CA under an intermediate is refused</li>
                     <li>On a new install the table holds the root and, under it, the Issuing CA that setup made, unless setup was told not to make one. The Issuing CA is the default CA and signs the console&apos;s certificate; the root starts with only its OCSP responder on among its protocols</li>
-                    <li>A CA&apos;s page has CA Information, Key and Certificate Lifetime, Certificate Details, Certificate History and Renewal, Protocol Configurations, Service URLs, OCSP Responder, Infrastructure Certificate Profiles, Infrastructure Certificates and Reissue Certificates</li>
+                    <li>A CA&apos;s page starts with a summary (label, space, default, key, parent CA, expiry) and what keeps the CA from working: key notices, PQC Only stops, OCSP refusing, protocols that cannot run. Four tabs follow, the open one kept in the address as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">?tab=</code>: <strong>Overview</strong> (Key and Certificate Lifetime, Certificate Details, Service URLs with the CA&apos;s LDAP publishers), <strong>Keys &amp; Renewal</strong> (Certificate History and Renewal, Keys, cross-certificates), <strong>Services</strong> (Protocol Configurations, OCSP Responder, Service Certificates) and <strong>Issued Certificates</strong> (bulk reissue, revoking or adopting a certificate the CA does not hold)</li>
+                    <li>Service Certificates is one table of the CA&apos;s OCSP responder, TSA signer and CMP signer: the certificate (linked), its certificate profile, which is changed there and saved for all three, its expiry, its state and Reissue. Reissue confirms first, with Revoke the replaced certificate on by default, then asks for the second factor; the CA points at the new certificate at once</li>
+                    <li>These three certificates are reissued there and nowhere else. A certificate&apos;s own page shows Reissue on the CA page in their place, and the ordinary reissue refuses them (409, MCA-RES-017), because it would leave the CA pointing at a revoked certificate</li>
                     <li>Download PEM, in the certificate history, downloads a CA certificate</li>
                     <li>The page shows a CA as Enabled or Disabled and has no switch for it. The API changes a CA&apos;s name, label, default and enabled state with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PUT /api/v1/admin/authorities/&#123;id&#125;</code></li>
                 </ul>
@@ -604,7 +611,7 @@ export default function AdminUiGuide() {
                 </p>
                 <h3 className="text-lg font-semibold text-ink mt-4 mb-2">Reissuing a CA&apos;s certificates</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    Reissue Certificates, on a CA&apos;s page, replaces the live certificates the CA issued with new ones from
+                    Reissue Certificates, on the Issued Certificates tab of a CA&apos;s page, replaces the live certificates the CA issued with new ones from
                     the same CA or from another CA of the same space that you also administer, for example a post-quantum CA
                     set up beside a classical one. Each certificate keeps its key, subject and names and gets a new serial and
                     validity. It needs ca.manage on the CA. Reissue certificates… opens a form: the Target CA, filters
@@ -645,7 +652,7 @@ export default function AdminUiGuide() {
                     <li>Subordinate CAs are not renewed and keep validating.</li>
                     <li><strong>A root:</strong> give the new root certificate to everyone who trusts the old one (trust stores, devices, clients that pin it) before the old one expires. The product cannot do this for you.</li>
                     <li><strong>An intermediate:</strong> nothing has to be redistributed to those who trust the root.</li>
-                    <li>Afterwards, reissue the CA&apos;s OCSP responder, TSA and CMP certificates under Infrastructure Certificates: they were issued to end no later than the earlier certificate.</li>
+                    <li>Afterwards, reissue the CA&apos;s OCSP responder, TSA and CMP certificates under Service Certificates on the Services tab: they were issued to end no later than the earlier certificate.</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     Revoking a CA certificate revokes every certificate that CA has over the same key, with one reason and one
@@ -673,6 +680,8 @@ export default function AdminUiGuide() {
                     PUT /api/v1/admin/authorities/&#123;id&#125;<br />
                     GET /api/v1/admin/authorities/&#123;caId&#125;/certificates<br />
                     POST /api/v1/admin/authorities/&#123;caId&#125;/renew-certificate<br />
+                    GET /api/v1/admin/authorities/&#123;caId&#125;/infrastructure-profiles<br />
+                    PUT /api/v1/admin/authorities/&#123;caId&#125;/infrastructure-profiles<br />
                     POST /api/v1/admin/authorities/&#123;caId&#125;/reissue-infrastructure
                 </div>
             </section>
@@ -684,39 +693,53 @@ export default function AdminUiGuide() {
                     Route: /admin/authorities/protocols
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Choose a CA, then set which enrollment protocols it serves and how each one admits a
-                    client. A protocol that is switched off for the whole instance by its feature flag is
-                    not offered here.
+                    Which enrollment protocols each CA serves, and how each one admits a client. A protocol
+                    that is switched off for the whole instance by its feature flag is not offered here.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
-                    On a wide screen the page opens with a map: the CAs on one side, the protocols on the
-                    other, and a curve from each CA to every protocol it has on: solid when it is served,
-                    dotted in red when it is on but cannot run on that CA (the reason is the one System
-                    Health gives), dashed when the protocol is switched off for the instance. Select a CA
-                    to see its protocols and open its cards; select a protocol to see which CAs run it. On
-                    a phone the map is a list of CAs under a row of protocols. A card whose protocol issues
-                    under a profile the system keeps for its own certificates says System profile on its
-                    heading and warns inside, and such a profile is not offered in its picker.
+                    The page is a table of the CAs in the top-bar scope, one column per protocol. Each cell
+                    says On, Off or Cannot run (in red: the protocol is on but cannot serve a request there,
+                    for the reason System Health gives), and an enabled protocol that holds its requests to
+                    no request profile says so in amber under it. A cell opens that protocol&apos;s settings
+                    for the CA below the table. To find a CA, change the scope in the top bar or use the
+                    table&apos;s find box. A link that names one CA in its scope and a protocol
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">?ca=label&amp;protocol=MSAE</code>) opens
+                    those settings directly.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    In the settings, Enabled and each protocol&apos;s own options are switches. The
+                    Signing Profile is one of the CA&apos;s own; a Certificate Profile the system keeps for
+                    its own certificates is not offered, and a protocol that already names one warns. The
+                    Request Profile, one bound to no CA or to this CA, holds the protocol&apos;s requests to
+                    its name rules and approval. Without one, ACME issues any name a client proves it
+                    controls, EST the names that match the identity the client authenticated with, and SCEP
+                    and CMP any names a client asks for, none of them waiting for approval; the settings
+                    warn in amber while such a protocol is on. MSAE uses its request profile only for a
+                    request that names no template. Client Address is the absolute address clients are
+                    pointed at, with a Copy button. Update is available once something has changed.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The protocols are EST, SCEP, CMP, ACME, OCSP and MSAE (Windows autoenrollment). SCEP can be served only by a CA whose key is RSA</li>
                     <li>SCEP is classical only. A SCEP client encrypts its request to the CA certificate with RSA key transport, so SCEP has no post-quantum path: an ML-DSA, SLH-DSA or Composite ML-DSA CA cannot serve it, a composite with an RSA half included. Turning it on for such a CA is refused. Move devices that enroll at such a CA to EST or CMP</li>
                     <li>EST: HTTP authentication and Require Client Certificate. After EST is turned on for a CA, the first connection that presents a client certificate of that CA can be refused at the TLS handshake. The server keeps its list of EST CAs for <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Est.TrustAnchorRefreshSeconds</code> (60 by default) and reads it again in the background once a connection finds it older than that, so a retry a few seconds later is accepted</li>
                     <li>SCEP: Require Challenge Password</li>
-                    <li>CMP: Require Signature Protection</li>
+                    <li>CMP: Require Signature Protection. Without a CMP signing certificate, signed responses are signed with the CA certificate; when that certificate lacks digitalSignature, OpenSSL-based clients reject them, and the settings warn</li>
                     <li>ACME: Require External Account Binding makes a client register with an EAB key from the ACME page; the self-service ACME page (/user/acme) then tells a signed-in person that the CA requires it</li>
                     <li>ACME: Allow Private Address Validation (HTTP-01) lets the http-01 check reach private addresses, which an internal CA needs</li>
-                    <li>ACME: Allowed Challenge Types limits what the CA offers; with none ticked it offers every type it serves. The challenge types are <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">http-01</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">dns-01</code>, and the list has a box for each. tls-alpn-01 is not served: a CA saved with it by an earlier version ignores that name, and one saved with it alone offers both types</li>
+                    <li>ACME: Allowed Challenge Types lists what the CA offers. The challenge types are <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">http-01</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">dns-01</code>, and the list has a box for each; both are ticked when the CA restricts neither, and at least one must stay ticked. tls-alpn-01 is not served: a CA saved with it by an earlier version ignores that name, and one saved with it alone offers both types</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
-                    Select a protocol with no CA selected to set what that protocol starts with on a CA
-                    created from now on: whether it is on, and the certificate profile it issues under.
-                    The Space dropdown chooses whose defaults they are. With All spaces they are the
-                    instance&apos;s; with a space they are that space&apos;s, which replace the
-                    instance&apos;s for a CA created in it. A CA that already exists is not changed.
+                    Defaults for New CAs, a button of its own, sets what each protocol starts with on a CA
+                    created from now on: whether it is on, the certificate profile it issues under, and
+                    the request profile that holds its requests. The top-bar scope chooses whose defaults
+                    they are: a space&apos;s, or the space of the CA in scope, which replace the
+                    instance&apos;s for a CA created in it; otherwise the instance&apos;s. A CA that
+                    already exists is not changed.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>With nothing set, a new CA has every protocol on under the Main Certificate Profile, or the first end-entity profile by name when there is none of that name</li>
+                    <li>With nothing set, a new CA has every protocol on under the Main Certificate Profile, or the first end-entity profile by name when there is none of that name, and no request profile</li>
+                    <li>A default&apos;s request profile must be bound to no CA. A first setup gives the instance&apos;s ACME, EST, SCEP and CMP defaults the request profiles it seeds for its own CA, so a CA created later in any space holds its requests to the same rules. An upgrade gives no existing default and no existing CA a request profile: they keep taking requests as before, and the page warns where a protocol has none</li>
+                    <li>A request profile that a default names cannot be deleted; its Used By list names the default</li>
                     <li>A profile the system keeps for its own certificates is never a default: the CMP signer, OCSP responder, TSA and Web TLS profiles, a profile any CA issues its timestamp signer, OCSP responder or CMP signer from, and a profile that lists time stamping or OCSP signing. A default stored before this was refused is kept, a new CA gets the built-in profile instead, and the card says so</li>
                     <li>A new CA whose key is not RSA starts with SCEP off, whatever the default says. So do the Issuing CA and the root CA that setup creates. A root under an Issuing CA starts with every protocol off but OCSP; turn them on here if clients must enroll at the root</li>
                     <li>The signing profile is always the new CA&apos;s own</li>
@@ -743,61 +766,51 @@ export default function AdminUiGuide() {
                     /admin/authorities/&#123;caId&#125;/ldap open this page.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>CRL:</strong> the current CRL of each CA, and the CRL schedules. New CRL Schedule creates one; a schedule can be enabled, disabled or deleted, and opens on a page of its own. A schedule reads in plain words in your time zone (&quot;Daily at 9:00 PM EST&quot;); hover it for the schedule in UTC and its cron expression</li>
-                    <li><strong>LDAP:</strong> the LDAP publishers, which publish CA certificates and CRLs to a directory. Each opens on a page of its own, where the connection can be tested</li>
-                    <li><strong>Service URLs:</strong> the CRL, OCSP and CA certificate addresses a CA writes into the certificates it issues</li>
+                    <li><strong>CRL:</strong> one row per CA: its schedule (On, Off or None), the number of its current CRL, how many serials it lists, when it was published, until when it is valid (red once that has passed), the schedule&apos;s next run, and the full and delta downloads. A CA in a re-key overlap has a second row for its earlier key, which still publishes CRLs; a retired key has none, because its last CRL is final. A row opens its schedule on a page of its own; a row without one opens the New CRL Schedule form for that CA</li>
+                    <li>A CA has one full CRL schedule. New is offered only while a CA has none, and a second is refused. An install that holds two from an earlier version signs under the enabled one with the highest CRL number, and the page says so</li>
+                    <li>The update interval is chosen by name (every hour, 6 hours, 12 hours, day or week) or as a cron expression under Custom. A schedule reads in plain words in your time zone; hover it for the schedule in UTC and its cron expression. The overlap reads in words. It is how long a CRL stays valid after the schedule&apos;s next run, so clients still have a current CRL while the new one is signed and through a short outage. It is at least 10 minutes, even when set shorter</li>
+                    <li>Turn Off asks first. While a schedule is off no new CRL is signed, a revocation does not reach the CRL, and the current CRL runs out at its next update; the dialog names the CA and the date. A schedule is not deleted from the console: the CRLs it published are kept under it. A key that is retired gets its last CRL whether or not its schedule is on</li>
+                    <li>System Health lists a CA whose schedule is off or missing in amber, and in red once its published CRL has expired. A schedule whose run is more than 10 minutes late is amber too. A disabled CA counts, because what it issued is still relied on; one whose CRL protocol is off and one whose certificate has expired are left out</li>
+                    <li><strong>LDAP:</strong> the LDAP publishers of every CA, with a CA column and a CA filter. They publish CA certificates and CRLs to a directory. New asks for the CA and starts encrypted on port 636. Each opens on a page of its own, where the connection can be tested</li>
+                    <li><strong>Service URLs:</strong> one row per CA with its public base URL and the CRL address it gives; Edit changes it. Each CA writes its CRL, OCSP and CA certificate addresses into the certificates it issues from that URL. It must be an absolute http or https URL with a host and no query, fragment or user name. The form warns when it is empty (certificates then carry no revocation address) and when it is https</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
+                    GET /api/v1/admin/crl-schedules/current<br />
                     GET /api/v1/admin/crl-schedules<br />
                     POST /api/v1/admin/crl-schedules<br />
-                    GET /api/v1/admin/authorities/&#123;caId&#125;/ldap-publishers<br />
+                    PUT /api/v1/admin/crl-schedules/&#123;id&#125;/status<br />
+                    GET /api/v1/admin/ldap-publishers<br />
                     POST /api/v1/admin/authorities/&#123;caId&#125;/ldap-publishers/&#123;id&#125;/test<br />
-                    GET /api/v1/admin/ca-service-urls
+                    GET /api/v1/admin/ca-service-urls<br />
+                    PUT /api/v1/admin/ca-service-urls/&#123;caCertificateId&#125;
                 </div>
             </section>
 
-            {/* Trust Anchors */}
+            {/* Profiles */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Trust Anchors</h2>
-                <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /admin/trust-anchors
-                </div>
-                <p className="text-ink leading-relaxed mb-3">
-                    CA certificates from outside this instance that the instance is told to trust. An anchor
-                    joins the instance&apos;s own CA certificates in its list of trusted authorities.
-                </p>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Import</strong> takes a PEM Certificate, a Label and a Description. Only a CA certificate is accepted, and one that is already imported is refused. The form warns that the whole system will trust the certificate</li>
-                    <li>The table shows Label / Subject, Issuer, Expiry, Status and Imported By, and has Enable, Disable and Delete</li>
-                    <li>An anchor does not decide which client certificates may sign in. That is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Mtls.TrustedCaCertPaths</code> and the mTLS Signing CA of a group</li>
-                    <li>An anchor that is deleted or disabled stays in the running node&apos;s list until the node restarts</li>
-                </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/trust-anchors<br />
-                    POST /api/v1/admin/trust-anchors<br />
-                    PUT /api/v1/admin/trust-anchors/&#123;id&#125;/toggle<br />
-                    DELETE /api/v1/admin/trust-anchors/&#123;id&#125;
-                </div>
-            </section>
-
-            {/* Profile Management */}
-            <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Profile Management</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Profiles</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     Route: /admin/profiles
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Three kinds of profile decide what a certificate may be. Each has a tab, with New and
-                    Delete, and each profile opens on a page of its own. The SSH Signing, SSH Cert and SSH
-                    Request tabs hold the same for SSH.
+                    Three kinds of profile decide what a certificate may be: a request profile sets what a
+                    requester may ask for, a certificate profile what the certificate holds, and a signing profile
+                    which CA signs it and within what limits. The page has an X.509 tab and an SSH tab, and inside
+                    each a Certificate, a Signing and a Request tab, with New and Delete; each profile opens on a
+                    page of its own. While the instance is in PQC Only mode the SSH tab says so and its New is
+                    disabled, as no SSH certificate is signed then.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Certificate Profiles</strong> say what goes into a certificate: the shortest and longest validity, Key Usages, Extended Key Usages, the keys and signatures allowed, whether it is a CA Profile, whether wildcards are allowed, Certificate Transparency, and the Expiry warning (see the Dashboard section)</li>
-                    <li><strong>Signing Profiles</strong> say which CA signs, under Issuer, and set that CA&apos;s ceilings: Max Path Length, Name Constraints, Allowed EKUs, Allowed Algorithms, certificate policies and the Allowed Cert Profiles</li>
-                    <li><strong>Request Profiles</strong> say what a request may ask for: Subject DN Rules, SAN Rules, Require Approval, the Allowed Cert Profiles and a default one</li>
+                    <li><strong>Certificate</strong> profiles say what goes into a certificate. The form has five parts: Basics (name, CA Scope, CA Profile, Certificate Transparency, wildcards), Usages (Key Usages, Extended Key Usages), Keys (the keys and signatures allowed), Expiry (the shortest and longest validity and the Expiry warning, see the Dashboard section) and Inheritance. The list shows each profile&apos;s Usages, Keys and Validity, and a CT column only while a profile submits to CT logs</li>
+                    <li>A validity or warning window is a number and a unit (hours, days, weeks, months, years). A stored value that is not one whole unit, such as P1Y6M, opens as Custom (ISO 8601) and is kept as it is</li>
+                    <li><strong>Signing</strong> profiles say which CA signs, under Issuer, and set that CA&apos;s ceilings: Max Path Length, Name Constraints, Allowed EKUs, Allowed Algorithms, certificate policies and the Allowed Cert Profiles. The Max Path column shows only while a profile sets one</li>
+                    <li><strong>Request</strong> profiles say what a request may ask for: Subject DN Rules, SAN Rules, Require Approval, the Allowed Cert Profiles and a default one, shown in the Certificate Profile column</li>
                     <li>A certificate or request profile belongs to every CA (System-wide) or to one, under CA Scope. A signing profile belongs to the CA named as its Issuer</li>
-                    <li>A profile inherits when it names a parent under Inherits From and Enable Inheritance is ticked. The parent sets the baseline, the profile may only make it stricter, and a field left empty takes the parent&apos;s value. The profile&apos;s page shows the resolved values under Inheritance</li>
+                    <li>A certificate profile inherits when Inherits from names a parent. The parent sets the baseline, the profile may only make it stricter, and a field left empty takes the parent&apos;s value. A profile stored with a parent named but inheritance off shows that choice as it is, and keeps it until another is made. Signing and request profiles still have Inherits From and Enable Inheritance. The profile&apos;s page shows the resolved values under Inheritance</li>
                     <li>A signing profile&apos;s inheritance is stored but not applied when a certificate is issued. The form says so</li>
+                    <li><strong>Used By</strong>, on each profile&apos;s page and in its side panel, lists what uses it: CAs&apos; own certificates, protocols, protocol defaults, templates, request and signing profiles that name it, profiles inheriting from it, enrollment tokens, waiting requests and bulk reissue runs. Users in spaces you cannot see are counted, not named. Past requests and issued certificates are its history</li>
+                    <li>A profile anything uses, or one with history, cannot be deleted: Delete is disabled with the reason, and the server refuses it (409, <code>MCA-RES-007</code> for a certificate profile, <code>MCA-RES-020</code> for the others) naming up to five users. A CA&apos;s only signing profile is kept too. To retire a profile with history, take it out of use and rename it</li>
+                    <li>SSH lifetimes are shown in words (1 year, 30 days); the forms still take whole hours</li>
                     <li>A Composite ML-DSA algorithm (experimental) is one name with no size, in a certificate profile&apos;s Keys and signatures and in a signing profile&apos;s Allowed Algorithms. Which profiles list one, and what an install made before 0.4.7 has to add, is under Post-quantum and Composite ML-DSA keys in the CA Management section</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
@@ -805,37 +818,12 @@ export default function AdminUiGuide() {
                     POST /api/v1/admin/cert-profiles<br />
                     PUT /api/v1/admin/cert-profiles/&#123;id&#125;<br />
                     GET /api/v1/admin/cert-profiles/&#123;id&#125;/resolved<br />
+                    GET /api/v1/admin/cert-profiles/&#123;id&#125;/usage<br />
                     GET /api/v1/admin/signing-profiles<br />
-                    GET /api/v1/admin/request-profiles
-                </div>
-            </section>
-
-            {/* Certificate Templates */}
-            <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Certificate Templates</h2>
-                <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /admin/templates
-                </div>
-                <p className="text-ink leading-relaxed mb-3">
-                    A template names a CA together with a certificate profile, a signing profile and,
-                    optionally, a request profile. Templates are used by Windows autoenrollment (MSAE) and by
-                    nothing else: the CA offers its enabled templates to Windows clients, and a client names
-                    one in its request. ACME, EST, SCEP, CMP and requests made in the console or in
-                    self-service choose profiles directly and never read a template. A template holds no
-                    subject or SAN values.
-                </p>
-                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>The <strong>X.509 CA</strong> tab lists the templates with their CA, Cert Profile, Signing Profile, Template OID, whether Windows clients see them, and Enabled</li>
-                    <li><strong>New Certificate Template</strong> asks for a Name, a Description, the CA, a Request Profile (optional), a Cert Profile, a Signing Profile, Enabled, Offer to Windows clients (MSAE), Computer template (clear it for a user template) and a Template OID (optional)</li>
-                    <li>A template that is not offered to Windows clients is reached by nothing</li>
-                    <li>The console creates and deletes a template. To change one, delete it and create it again</li>
-                    <li>The <strong>SSH CA</strong> tab creates and deletes SSH templates. Nothing issues from an SSH template today</li>
-                    <li>Creating and deleting need a system operator and step-up MFA</li>
-                </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/admin/templates<br />
-                    POST /api/v1/admin/templates<br />
-                    DELETE /api/v1/admin/templates/&#123;id&#125;
+                    GET /api/v1/admin/signing-profiles/&#123;id&#125;/usage<br />
+                    GET /api/v1/admin/request-profiles<br />
+                    GET /api/v1/admin/request-profiles/&#123;id&#125;/usage<br />
+                    GET /api/v1/admin/ssh/profiles/&#123;kind&#125;/&#123;id&#125;/usage
                 </div>
             </section>
 
@@ -1506,7 +1494,7 @@ sshd -t && systemctl reload ssh`}</pre>
                     cannot or none is on. The tab is kept in the address (?tab=events, delivery or alerts).
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Events</strong> lists each event by its plain name, with the internal name beside it: Account locked, Bulk reissue finished, Certificate expiring (CertExpiring), Certificate issued (off at first), Certificate revoked, CRL generation failed, Password expiring, Password reset, Request waiting for approval, Security alerts, SSH CA key review due, Web TLS certificate renewed and Web TLS renewal failed. Status is Enabled when a channel carries the event, No delivery when its email is on and nothing can carry it, and Disabled when its email is off and no webhook takes it. The rows stay gray; the banner says in amber what to fix</li>
+                    <li><strong>Events</strong> lists each event by its plain name, with the internal name beside it: Account locked, Bulk reissue finished, Certificate expiring (CertExpiring), Certificate issued (off at first), Certificate revoked, CRL generation failed, Password expiring, Password reset, Request waiting for approval, Security alerts, SSH CA key review due, Web TLS certificate renewed and Web TLS renewal failed. A gray line under the name appears only where it adds to it, such as &ldquo;Scheduled runs only&rdquo;. Status is Enabled when a channel carries the event, No delivery when its email is on and nothing can carry it, and Disabled when its email is off and no webhook takes it. The rows stay gray; the banner says in amber what to fix</li>
                     <li>Channels says which channels carry the event: Email, and Webhook with the number of endpoints that take it. Recipients shows the addresses its email goes to; Admin default marks the administrator recipients, and No recipients means its email reaches nobody</li>
                     <li>An event&apos;s switch turns its email on or off. Webhooks receive every event an endpoint takes while they are on, whatever the switch says. Edit sets Override Recipients; left empty, the event goes to the administrator recipients. The drawer says what raises the event and links to the settings that decide when it fires</li>
                     <li>CertExpiring is sent once when a certificate&apos;s expiry warning starts and once when its alert starts; the days of the expiry notification settings (90, 60, 30, 14, 7, 3 and 1 by default) add reminders inside the warning, each sent once. The daily scan runs while email or a webhook takes the event</li>
@@ -1792,6 +1780,7 @@ sshd -t && systemctl reload ssh`}</pre>
                     <li>Cron expressions are evaluated in UTC. Schedules and run times show in your browser&apos;s time zone; hover one for UTC. Where the day changes between UTC and your zone the reading moves with it: &quot;0 2 * * 1&quot;, Monday at 02:00 UTC, reads Sunday at 21:00 in New York. A schedule reads in the offset that applies at its next run, so it moves by an hour across daylight saving while the UTC schedule does not</li>
                     <li>An enabled job whose run has not been recorded well after it fell due shows an amber <strong>Overdue</strong> badge; hover it for when the run was due. The grace is the lease TTL plus 15 minutes, plus the job&apos;s own timeout, so a job waiting for the poll or still running is not overdue. A job that is off, held by the instance mode, or has never run is never overdue</li>
                     <li>Certificate auto-renewal renews issued end-entity certificates near their expiry. Web TLS renewal renews only the certificate the console itself is served with, while the instance issued it</li>
+                    <li>Auto-renewal replaces a CA&apos;s OCSP responder, TSA or CMP signer as Reissue on the CA&apos;s Services tab does, for that one certificate: the CA points at the new one at once, and the old one is not revoked, since it is about to expire and answers it signed may still be cached. No renewal request is made for it, and the old one is not renewed on a later run. With Auto Approve off, or for one only an older key of the CA uses, nothing is issued and administrators are told once, by the Certificate approaching expiry notice, to reissue it on the CA&apos;s page or that it ends with its key. A replacement that fails raises the job&apos;s security alert and is tried again on the next run; the other certificates are still processed</li>
                     <li>Backup creation and Backup verification share one cron expression. Verification follows the backup: it waits while the backup is still due, then checks the archive the backup wrote, or reports it missing or stale when the backup failed. Disabling either turns scheduled backups off as a whole, so the other stops too</li>
                     <li>AcmeCleanup, ProtocolCleanup, SshLoginNameSweep and TlsRenewal have no switch: they always run on their schedule</li>
                     <li><strong>CRL Schedules</strong> and <strong>LDAP Publishers:</strong> the per-CA schedules, which can be run now here and are edited under CA Distribution</li>
@@ -1813,13 +1802,41 @@ sshd -t && systemctl reload ssh`}</pre>
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Windows Autoenrollment</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
-                    Route: /admin/authorities/windows
+                    Route: /admin/authorities/windows/&#123;caId&#125;&nbsp;&nbsp;(Setup)<br />
+                    Route: /admin/authorities/windows/&#123;caId&#125;/templates&nbsp;&nbsp;(Templates; the old /admin/templates opens it)<br />
+                    Route: /admin/authorities/windows/templates/&#123;id&#125;&nbsp;&nbsp;(one template)
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    For a CA that serves Windows autoenrollment (MSAE): a list of what has to be in place
-                    before a domain-joined machine can enroll, each item marked OK, missing or not yet, and
-                    a setup kit to hand to the domain administrator of the Active Directory forest.
+                    For one CA, chosen at the top or by the scope switcher, in two tabs. <strong>Setup</strong> lists
+                    what has to be in place before a domain-joined machine can enroll on its own, in the order it
+                    has to be done: Windows autoenrollment switched on for the instance (Settings, Features), the
+                    signer, Windows autoenrollment turned on for this CA, its profiles, PQC Only, the forest
+                    bindings, their keys and enrollment identities, Kerberos, an enabled template, and the CA&apos;s
+                    name. A done step takes one line; the next one stands out. The CA is ready only when no step
+                    is to do: with Kerberos off, Group Policy has no username to give, so machines do not enroll.
                 </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>Turn on for this CA</strong> and <strong>Allow Kerberos</strong> change those two settings in place, with step-up MFA, and nothing else of the CA&apos;s protocol settings. Kerberos needs an enabled forest binding first</li>
+                    <li>With PQC Only on for the CA&apos;s space or the instance, Windows clients asking with RSA or ECDSA keys are refused, and the policy service offers RSA templates only, so the PQC Only step stays to do</li>
+                    <li>A box gives what clients need (the policy server URL, the policy id, the authentication and the Group Policy path) with a setup kit per forest for its domain administrator</li>
+                    <li><strong>Recent enrollments</strong>, for a reader of the CA&apos;s audit log, shows the last requests, accepted or refused with the reason, and links to the MSAE tab of Audit Logs</li>
+                </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    <strong>Templates</strong> lists the CA&apos;s certificate templates. A template names the CA
+                    together with a certificate profile, a signing profile and, optionally, a request profile,
+                    and says whether it is for computers or users. Templates are used by Windows autoenrollment
+                    and by nothing else: every enabled template is offered to Windows clients, and a client names
+                    one in its request. ACME, EST, SCEP, CMP and requests made in the console or in self-service
+                    choose profiles directly and never read a template.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>The table shows each template&apos;s Name, For (Computer or User), Certificate Profile, Signing Profile, what Windows sees (Listed or Invisible, the version, Approval) and Enabled. A row opens the template&apos;s page</li>
+                    <li><strong>+ New</strong> opens a page asking for the CA, Name, Description, For, Certificate profile, Signing profile, Request profile (optional), Enabled and a Template OID (optional, to keep the OID of an AD CS template). Create and Cancel sit side by side</li>
+                    <li>The lists offer only the signing profiles that issue from the CA and the certificate profiles of its scope that are neither CA nor infrastructure profiles; the server refuses the others</li>
+                    <li>A template&apos;s page shows it in View and changes it in Edit. It keeps its OID; a change to what it issues raises its minor version, and <strong>Ask every holder to enroll again</strong> raises the major version</li>
+                    <li>An upgrade to 0.4.7 disabled each enabled template that was not offered to Windows, so none is offered that was not before</li>
+                    <li>Creating, changing and deleting a template need ca.manage on its CA (on both CAs to move it) and step-up MFA</li>
+                </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The kit&apos;s root file is the self-signed root at the top of the CA&apos;s chain, with every
                     signature on the way checked, and the readme gives its SHA-256 fingerprint. For an Issuing CA
@@ -1835,7 +1852,13 @@ sshd -t && systemctl reload ssh`}</pre>
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/msae/&#123;caId&#125;/readiness<br />
-                    GET /api/v1/admin/msae/&#123;caId&#125;/setup-kit
+                    GET /api/v1/admin/msae/&#123;caId&#125;/setup-kit<br />
+                    PUT /api/v1/admin/protocol-configs/&#123;caId&#125;/&#123;protocol&#125;<br />
+                    GET /api/v1/admin/audit/msae<br />
+                    GET /api/v1/admin/templates<br />
+                    POST /api/v1/admin/templates<br />
+                    PUT /api/v1/admin/templates/&#123;id&#125;<br />
+                    DELETE /api/v1/admin/templates/&#123;id&#125;
                 </div>
             </section>
 

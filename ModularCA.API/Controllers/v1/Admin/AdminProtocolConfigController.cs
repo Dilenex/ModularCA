@@ -13,7 +13,9 @@ using ModularCA.API.Startup;
 namespace ModularCA.API.Controllers.v1.Admin;
 
 /// <summary>
-/// Admin endpoints for managing per-CA protocol configurations (ACME, EST, SCEP, CMP signing/cert profiles).
+/// Admin endpoints for managing per-CA protocol configurations (ACME, EST, SCEP, CMP, MSAE and
+/// OCSP): whether each is on, the signing, certificate and request profiles it uses, and its own
+/// settings.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/protocol-configs")]
@@ -93,6 +95,11 @@ public class AdminProtocolConfigController(
     /// <c>certProfileInfrastructure</c>, true when the certificate profile it names is one the
     /// system keeps for its own certificates
     /// (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.InfrastructureIdsAsync"/>).
+    /// Each row also carries <c>requestProfileId</c> and <c>requestProfileName</c>, the request
+    /// profile that holds the protocol's requests to name rules and approval (null for none), and
+    /// <c>clientAddress</c>, the absolute address clients are pointed at
+    /// (<see cref="ModularCA.Core.Services.ProtocolClientAddress"/>), null when there is none to
+    /// give.
     /// </summary>
     /// <remarks>
     /// A protocol disabled system-wide is refused at the edge by <c>ProtocolFeatureGateMiddleware</c>,
@@ -116,6 +123,7 @@ public class AdminProtocolConfigController(
         var rows = (await _db.CaProtocolConfigs
                 .Include(c => c.SigningProfile)
                 .Include(c => c.CertProfile)
+                .Include(c => c.RequestProfile)
                 .Where(c => c.CaId == caId)
                 .AsNoTracking()
                 .ToListAsync())
@@ -133,6 +141,7 @@ public class AdminProtocolConfigController(
         var caValidity = ProtocolRunnability.ValidityOf(ca.Certificate);
         var now = DateTime.UtcNow;
         var (pqcOnlyScope, pqcOnlyCaStops) = await PqcOnlyFactsAsync(ca);
+        var addresses = await AddressBasesAsync(ca);
 
         // What each protocol can do, from the protocol itself; see CapabilitiesOf.
         return Ok(rows.Select(c => new
@@ -146,6 +155,11 @@ public class AdminProtocolConfigController(
                 c.CertProfileId,
                 CertProfileName = c.CertProfile?.Name,
                 CertProfileInfrastructure = c.CertProfileId is Guid profileId && infrastructure.Contains(profileId),
+                c.RequestProfileId,
+                RequestProfileName = c.RequestProfile?.Name,
+                ClientAddress = addresses is { } bases
+                    ? ModularCA.Core.Services.ProtocolClientAddress.For(c.Protocol, ca.Label, bases.Https, bases.EstHost, c.EstRequireClientCert, bases.CaPublic)
+                    : null,
                 // EST
                 c.EstRequireClientCert,
                 c.EstHttpAuthEnabled,
@@ -177,7 +191,10 @@ public class AdminProtocolConfigController(
     /// certificate profile (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.WhyInfrastructureAsync"/>,
     /// code <c>MCA-CFG-025</c>), unless the row already names it and the request switches the protocol off.
     /// <c>enabled</c> left out keeps the stored switch, and a protocol with no configuration yet
-    /// stays off; an explicit <c>false</c> turns it off. While the CA's scope is in PQC Only mode,
+    /// stays off; an explicit <c>false</c> turns it off. A request profile must exist and be
+    /// unbound or bound to this CA (400, <c>MCA-CFG-039</c>, worded alike for both, so a profile
+    /// of a CA the caller cannot see is not told); the all-zero id sets none, and OCSP ignores
+    /// the field. While the CA's scope is in PQC Only mode,
     /// turning SCEP on is refused (400, <c>MCA-POL-004</c>): it enrolls RSA keys only. Turning MSAE on
     /// there is allowed, and the answer's <c>advisories</c> says that Windows clients' classical keys
     /// are refused; ACME, EST and CMP are unchanged. Requires step-up MFA verification via the
@@ -271,6 +288,21 @@ public class AdminProtocolConfigController(
                 });
         }
 
+        var takesProfiles = ProtocolRunnability.TakesProfiles(normalizedProtocol);
+        if (takesProfiles && request.RequestProfileId is Guid requestProfileId && requestProfileId != Guid.Empty)
+        {
+            var bound = await _db.RequestProfiles.AsNoTracking()
+                .Where(p => p.Id == requestProfileId)
+                .Select(p => new { p.CertificateAuthorityId })
+                .FirstOrDefaultAsync();
+            if (bound == null || !ModularCA.Core.Services.RequestProfileEnforcement.BindingAdmits(bound.CertificateAuthorityId, ca.Id))
+                return BadRequest(new
+                {
+                    error = $"Request profile not found among those {normalizedProtocol} on CA '{ca.Label ?? ca.Name}' can use. Choose an unbound request profile, one bound to this CA, or none.",
+                    code = ModularCA.Shared.Errors.ErrorCodes.ProtocolRequestProfileNotUsable,
+                });
+        }
+
         var config = await _db.CaProtocolConfigs
             .FirstOrDefaultAsync(c => c.CaId == caId && c.Protocol == normalizedProtocol);
 
@@ -288,6 +320,8 @@ public class AdminProtocolConfigController(
         if (request.Enabled is { } enabled) config.IsEnabled = enabled;
         config.SigningProfileId = request.SigningProfileId ?? config.SigningProfileId;
         config.CertProfileId = request.CertProfileId ?? config.CertProfileId;
+        if (takesProfiles && request.RequestProfileId is Guid chosenRequestProfile)
+            config.RequestProfileId = chosenRequestProfile == Guid.Empty ? null : chosenRequestProfile;
 
         // Protocol-specific fields
         // Capture the prior EST auth state so we can detect when an admin is turning OFF the
@@ -343,7 +377,7 @@ public class AdminProtocolConfigController(
 
         await currentUser.EnsureLoadedAsync();
         await audit.LogAsync(AuditActionType.ProtocolConfigUpdated, currentUser.User?.Id, currentUser.User?.Username,
-            "ProtocolConfig", $"{caId}/{normalizedProtocol}", new { config.Protocol, config.IsEnabled },
+            "ProtocolConfig", $"{caId}/{normalizedProtocol}", new { config.Protocol, config.IsEnabled, config.RequestProfileId },
             HttpContext.Connection.RemoteIpAddress?.ToString());
 
         return Ok(new
@@ -354,8 +388,35 @@ public class AdminProtocolConfigController(
             Enabled = config.IsEnabled,
             config.SigningProfileId,
             config.CertProfileId,
+            config.RequestProfileId,
             Advisories = advisories,
         });
+    }
+
+    /// <summary>The bases one CA's <see cref="ModularCA.Core.Services.ProtocolClientAddress"/> values are built on.</summary>
+    private sealed record AddressBases(string Https, string? EstHost, string? CaPublic);
+
+    /// <summary>
+    /// The bases the client addresses of <paramref name="ca"/> are built on: the public HTTPS base
+    /// URL (the configured public name, or while none is set the request's own HTTPS origin, as
+    /// <c>/api/v1/public/info</c> reports it), the EST host name's, and the CA's public base URL.
+    /// Null when the configuration cannot be read here, so no address is given rather than a
+    /// wrong one.
+    /// </summary>
+    private async Task<AddressBases?> AddressBasesAsync(ModularCA.Shared.Entities.CertificateAuthorityEntity ca)
+    {
+        if (HttpContext?.RequestServices?.GetService(typeof(ModularCA.Shared.Models.Config.SystemConfig)) is not ModularCA.Shared.Models.Config.SystemConfig config)
+            return null;
+        var https = !string.IsNullOrWhiteSpace(config.Https.PublicDomain)
+            ? config.Https.GetPublicHttpsBaseUrl()
+            : Request.IsHttps
+                ? $"https://{Request.Host}"
+                : ModularCA.Core.Services.Hostnames.HttpsRedirectTarget.Build(Request.Host.Host, string.Empty, config);
+        var estHost = ModularCA.Shared.Utils.SubdomainUtil.ResolveFqdn(config.Est.AuthSubdomain, config.Https.PublicDomain);
+        var caPublic = ca.CertificateId is Guid certificateId
+            ? await _db.CaServiceUrls.AsNoTracking().Where(u => u.CaCertificateId == certificateId).Select(u => u.PublicBaseUrl).FirstOrDefaultAsync()
+            : null;
+        return new AddressBases(https.TrimEnd('/'), estHost == null ? null : config.Https.GetHttpsBaseUrlFor(estHost), caPublic);
     }
 
     /// <summary>
@@ -416,6 +477,13 @@ public class ProtocolConfigUpdateRequest
     public Guid? SigningProfileId { get; set; }
     /// <summary>Certificate profile for certificates the protocol issues; must be within the CA's scope and not an infrastructure profile. Null keeps the stored one.</summary>
     public Guid? CertProfileId { get; set; }
+
+    /// <summary>
+    /// Request profile that holds the protocol's requests to its name rules and approval: one
+    /// unbound or bound to this CA. Null keeps the stored one; the all-zero id sets none, so the
+    /// protocol takes the names its clients ask for without approval. Ignored for OCSP.
+    /// </summary>
+    public Guid? RequestProfileId { get; set; }
 
     /// <summary>
     /// No longer read. The public pages list no enrollment endpoint, so there is nothing to show

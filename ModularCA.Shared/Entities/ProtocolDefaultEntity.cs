@@ -3,8 +3,8 @@ using System.ComponentModel.DataAnnotations;
 namespace ModularCA.Shared.Entities;
 
 /// <summary>
-/// What one protocol starts with on a CA created from now on: whether it is switched on, and
-/// which certificate profile it issues under. A row with no space is the instance's default; a
+/// What one protocol starts with on a CA created from now on: whether it is switched on, which
+/// certificate profile it issues under, and which request profile holds its requests. A row with no space is the instance's default; a
 /// row with a space is that space's, and replaces the instance's for a CA created in the space.
 /// A CA that already exists is never changed by a row here: its own configuration is
 /// <see cref="CaProtocolConfigEntity"/>.
@@ -36,6 +36,18 @@ public class ProtocolDefaultEntity
 
     /// <summary>The certificate profile, when one is named.</summary>
     public virtual CertProfileEntity? CertProfile { get; set; }
+
+    /// <summary>
+    /// The request profile a new CA's protocol holds its requests to (name rules and approval);
+    /// null for none, so the new CA's protocol takes any names its clients ask for without
+    /// approval. Only an unbound request profile can be a default. Copied to the new CA's
+    /// configuration when it is created; changing it later changes no CA. The key is RESTRICT: a
+    /// request profile named here cannot be deleted while it is (<c>ProfileUsage</c> says so first).
+    /// </summary>
+    public Guid? RequestProfileId { get; set; }
+
+    /// <summary>The request profile, when one is named.</summary>
+    public virtual RequestProfileEntity? RequestProfile { get; set; }
 
     /// <summary>When the row was last written.</summary>
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

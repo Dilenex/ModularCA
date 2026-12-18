@@ -153,11 +153,14 @@ public static class ProtocolRunnability
 
     /// <summary>
     /// The advisory for MSAE on a post-quantum CA in a scope in PQC Only mode, which the protocol
-    /// configuration also returns when MSAE is turned on there.
+    /// configuration also returns when MSAE is turned on there. The policy service advertises RSA
+    /// templates only, so no template asks a client for a post-quantum key; the advisory names
+    /// what can still be issued: a request carrying one, under a template whose certificate
+    /// profile accepts it.
     /// </summary>
     /// <param name="scope">The scope as a message names it.</param>
     public static string PqcOnlyMsaeAdvisory(string scope)
-        => $"PQC Only is on for {scope}, so Windows clients that enroll with RSA or ECDSA keys are refused; only a template that asks for a post-quantum key can enroll.";
+        => $"PQC Only is on for {scope}, so Windows clients asking with RSA or ECDSA keys are refused; only a request with a post-quantum key, under a template whose certificate profile accepts one, can enroll.";
 
     /// <summary>Whether the protocol issues certificates under the configuration's profiles. OCSP issues none.</summary>
     public static bool TakesProfiles(string protocol) => !string.Equals(protocol, "OCSP", StringComparison.OrdinalIgnoreCase);

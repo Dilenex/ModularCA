@@ -21,6 +21,11 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// is issued immediately. Duplicate renewal requests are suppressed and failures are
 /// reported via the security alert service.
 ///
+/// A certificate a CA names as its OCSP responder, TSA or CMP signer is not renewed as a leaf:
+/// a renewal would be a certificate the CA never points at. It is replaced through the CA
+/// instead (<see cref="ProcessServiceCertificateAsync"/>), and one no CA names any longer
+/// (<see cref="CaServiceCertificates.IssuedAsServiceCertificatesAsync"/>) is not renewed.
+///
 /// Inherits <see cref="SingletonCronJob"/> so the base class owns past-due math against
 /// <c>AutoRenewal.Schedule</c>, missed-run policy, timeout enforcement, metrics, and
 /// <c>SchedulerJobStates</c> persistence — the body below is purely the per-tick renewal
@@ -111,8 +116,11 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
 
     /// <summary>
     /// Executes the automatic certificate renewal check. Finds all active, non-revoked,
-    /// non-CA certificates expiring within the configured window, creates renewal CSR
-    /// requests for those without existing renewals, and optionally auto-issues them.
+    /// non-CA certificates expiring within the configured window. A CA's service certificate is
+    /// replaced through its CA (<see cref="ProcessServiceCertificateAsync"/>) and one no CA names
+    /// any longer is skipped; for the others it creates renewal CSR requests for those without
+    /// existing renewals, and optionally auto-issues them. A failure for one certificate does not
+    /// stop the others.
     /// </summary>
     /// <param name="cancellationToken">Token to signal cancellation of the operation.</param>
     protected override async Task ExecuteAsync(CancellationToken cancellationToken)
@@ -139,8 +147,28 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
         if (expiringCerts.Count == 0)
             return;
 
-        // Collect certificate IDs that already have a pending or completed (non-rejected) renewal request
+        // A CA's service certificate is replaced through the CA, whatever renewal rows an earlier
+        // version of this job left for it. One the CA no longer names is not renewed at all.
         var expiringCertIds = expiringCerts.Select(c => c.CertificateId).ToList();
+        var serviceUses = await CaServiceCertificates.UsesOfAsync(_db, expiringCertIds, cancellationToken);
+        var superseded = await CaServiceCertificates.IssuedAsServiceCertificatesAsync(
+            _db, expiringCerts.Where(c => !serviceUses.ContainsKey(c.CertificateId)).ToList(), cancellationToken);
+        foreach (var cert in expiringCerts.Where(c => serviceUses.ContainsKey(c.CertificateId)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await ProcessServiceCertificateAsync(cert, serviceUses[cert.CertificateId], cancellationToken);
+        }
+        if (superseded.Count > 0)
+            _logger.LogInformation(
+                "AutoRenewalJob: {Count} service certificate(s) no CA names any longer are not renewed", superseded.Count);
+        expiringCerts = expiringCerts
+            .Where(c => !serviceUses.ContainsKey(c.CertificateId) && !superseded.Contains(c.CertificateId))
+            .ToList();
+        if (expiringCerts.Count == 0)
+            return;
+        expiringCertIds = expiringCerts.Select(c => c.CertificateId).ToList();
+
+        // Collect certificate IDs that already have a pending or completed (non-rejected) renewal request
         var existingRenewalCertIds = await _db.CertificateRequests
             .Where(r => r.RenewalOfCertificateId != null
                          && expiringCertIds.Contains(r.RenewalOfCertificateId.Value)
@@ -357,6 +385,169 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                 targetEntityId: cert.SerialNumber,
                 success: false,
                 errorMessage: ex.Message);
+        }
+    }
+
+    /// <summary>The audit action of a CA service certificate the job replaced through its CA.</summary>
+    public const string ServiceCertificateReplacedAction = "AutoRenewal.ServiceCertificateReplaced";
+
+    /// <summary>The audit action of a CA service certificate the job left for an administrator.</summary>
+    public const string ServiceCertificateNotReplacedAction = "AutoRenewal.ServiceCertificateNotReplaced";
+
+    /// <summary>
+    /// The notification log event that records the notice about a service certificate the job
+    /// does not replace, keyed by the certificate and its expiry day, so the notice is sent once.
+    /// </summary>
+    public const string ServiceCertificateNoticeEvent = "AutoRenewalServiceCertificate";
+
+    /// <summary>
+    /// Replaces a certificate a CA names as its OCSP responder, TSA or CMP signer the way the CA's
+    /// page does (<see cref="CaCreationService.ReissueInfrastructureCertsAsync"/> for that role
+    /// alone): the CA is pointed at the new certificate, and the old one is not revoked, since it
+    /// is about to expire and answers it signed may be cached. No renewal request row is made.
+    /// The certificate is not replaced, and administrators are told once (<see cref="NoticeOnceAsync"/>),
+    /// when automatic approval is off or when only an older key of the CA names it, which cannot
+    /// have it replaced on its own. A failure raises the job's alert and is audited; the next
+    /// run tries again. <see cref="CaCreationService"/> is taken from the job's scope when it is
+    /// needed, so building the job does not build the CA services.
+    /// </summary>
+    /// <param name="cert">The expiring service certificate.</param>
+    /// <param name="use">What it is to the CA (<see cref="CaServiceCertificates.UsesOfAsync"/>).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    private async Task ProcessServiceCertificateAsync(CertificateEntity cert, ModularCA.Shared.Models.CaServiceCertificateUse use, CancellationToken cancellationToken)
+    {
+        var role = CaServiceCertificates.RoleWords(use.Role);
+        if (!use.CurrentKey)
+        {
+            await NoticeOnceAsync(cert, use,
+                $"The {role} certificate of key generation {use.Generation} of the CA '{use.CaName}' (serial {cert.SerialNumber}) expires on "
+                + $"{cert.NotAfter:yyyy-MM-dd} UTC. That key no longer issues, so the certificate is not replaced on its own: it ends with that key. "
+                + $"See Keys & Renewal on the page of {use.CaName}.",
+                "An older key of the CA names it", cancellationToken);
+            return;
+        }
+        if (!_config.AutoRenewal.AutoApprove)
+        {
+            await NoticeOnceAsync(cert, use,
+                $"The {role} certificate of the CA '{use.CaName}' (serial {cert.SerialNumber}) expires on {cert.NotAfter:yyyy-MM-dd} UTC. "
+                + "Automatic renewal does not replace it while automatic approval is off. "
+                + $"Reissue it on the CA's page: Authorities, {use.CaName}, Services tab, Reissue on the {role} row.",
+                "Automatic approval is off", cancellationToken);
+            return;
+        }
+
+        try
+        {
+            var creation = _serviceProvider.GetRequiredService<CaCreationService>();
+            var result = await creation.ReissueInfrastructureCertsAsync(
+                use.CaId,
+                reissueOcsp: use.Role == InfrastructureCertProfiles.OcspResponder.Key,
+                reissueTsa: use.Role == InfrastructureCertProfiles.Tsa.Key,
+                revokeSuperseded: false,
+                reissueCmpSigner: use.Role == InfrastructureCertProfiles.CmpSigner.Key);
+            var newSerial = result.NewOcspResponderSerial ?? result.NewTsaSerial ?? result.NewCmpSignerSerial ?? string.Empty;
+
+            _logger.LogInformation(
+                "AutoRenewalJob: replaced the {Role} certificate {Serial} of CA {Ca} with {NewSerial}",
+                role, cert.SerialNumber, use.CaName, newSerial);
+            await _audit.LogAsync(
+                ServiceCertificateReplacedAction,
+                actorUserId: null,
+                actorUsername: "system/auto-renewal",
+                targetEntityType: "Certificate",
+                targetEntityId: cert.SerialNumber,
+                details: new
+                {
+                    OriginalSerial = cert.SerialNumber,
+                    NewSerial = newSerial,
+                    cert.SubjectDN,
+                    use.CaId,
+                    use.CaName,
+                    use.Role,
+                    DaysRemaining = (int)Math.Ceiling((cert.NotAfter - TimeProvider.GetUtcNow().UtcDateTime).TotalDays),
+                    SupersededRevoked = false,
+                });
+            await _notifications.NotifyCertIssuedAsync(cert.SubjectDN, newSerial, "auto-renewal");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "AutoRenewalJob: failed to replace the {Role} certificate {Serial} of CA {Ca}", role, cert.SerialNumber, use.CaName);
+            await _alerts.RaiseAlertAsync(
+                "AutoRenewalFailure",
+                AlertSeverity.Warning,
+                $"Automatic renewal could not replace the {role} certificate of CA '{use.CaName}': Serial={cert.SerialNumber}, expires {cert.NotAfter:yyyy-MM-dd} UTC. Reissue it on the CA's page.",
+                new
+                {
+                    cert.SubjectDN,
+                    cert.SerialNumber,
+                    ExpiryDate = cert.NotAfter,
+                    use.CaId,
+                    use.CaName,
+                    use.Role,
+                    Error = ex.Message
+                },
+                cert.IssuerCertificateId);
+            await _audit.LogAsync(
+                "AutoRenewal.Failed",
+                actorUserId: null,
+                actorUsername: "system/auto-renewal",
+                targetEntityType: "Certificate",
+                targetEntityId: cert.SerialNumber,
+                success: false,
+                errorMessage: ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Tells administrators once that a service certificate is not replaced by the job: a warning
+    /// in the log, an audit record (<see cref="ServiceCertificateNotReplacedAction"/>) and the
+    /// <c>CertExpiring</c> notice with <paramref name="message"/>. Once means one
+    /// <c>NotificationLog</c> row (<see cref="ServiceCertificateNoticeEvent"/>) for the certificate
+    /// and its expiry day, whose unique index also stops a second instance; a later run finds it
+    /// and says nothing. A notice that could not be sent is not retried.
+    /// </summary>
+    private async Task NoticeOnceAsync(CertificateEntity cert, ModularCA.Shared.Models.CaServiceCertificateUse use, string message, string reason, CancellationToken cancellationToken)
+    {
+        var target = cert.CertificateId.ToString();
+        var day = DateTime.SpecifyKind(cert.NotAfter.Date, DateTimeKind.Utc);
+        if (await _db.NotificationLogs.AsNoTracking().AnyAsync(
+                n => n.EventType == ServiceCertificateNoticeEvent && n.TargetEntityId == target && n.NotificationDate == day, cancellationToken))
+            return;
+        var row = new NotificationLogEntity
+        {
+            EventType = ServiceCertificateNoticeEvent,
+            TargetEntityId = target,
+            NotificationDate = day,
+            CreatedAtUtc = TimeProvider.GetUtcNow().UtcDateTime,
+        };
+        _db.NotificationLogs.Add(row);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex)
+        {
+            _db.Entry(row).State = EntityState.Detached;
+            if (!PostgresErrorUtil.IsUniqueViolation(ex))
+                _logger.LogWarning(ex, "AutoRenewalJob: the notice about service certificate {Serial} could not be recorded; it is tried again next run", cert.SerialNumber);
+            return;
+        }
+
+        _logger.LogWarning("AutoRenewalJob: {Message}", message);
+        await _audit.LogAsync(
+            ServiceCertificateNotReplacedAction,
+            actorUserId: null,
+            actorUsername: "system/auto-renewal",
+            targetEntityType: "Certificate",
+            targetEntityId: cert.SerialNumber,
+            details: new { OriginalSerial = cert.SerialNumber, cert.SubjectDN, use.CaId, use.CaName, use.Role, use.Generation, Reason = reason });
+        try
+        {
+            await _notifications.NotifyAsync("CertExpiring", message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AutoRenewalJob: the notice about service certificate {Serial} could not be sent", cert.SerialNumber);
         }
     }
 

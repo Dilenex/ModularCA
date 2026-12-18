@@ -272,13 +272,14 @@ public sealed class ProtocolDefaultsTests
         public async Task<IActionResult> GetAsync(Guid? space)
             => await (Task<IActionResult>)Controller.GetType().GetMethod("Get")!.Invoke(Controller, new object?[] { space })!;
 
-        /// <summary>Sends a PUT; <paramref name="enabled"/> null leaves the field out of the body.</summary>
-        public async Task<IActionResult> PutAsync(string protocol, Guid? space, bool? enabled, Guid? profile, string? token)
+        /// <summary>Sends a PUT; <paramref name="enabled"/> and <paramref name="requestProfile"/> null leave the field out of the body.</summary>
+        public async Task<IActionResult> PutAsync(string protocol, Guid? space, bool? enabled, Guid? profile, string? token, Guid? requestProfile = null)
         {
             var request = Activator.CreateInstance(ApiAssembly.TypeNamed(RequestName))!;
             request.GetType().GetProperty("SpaceId")!.SetValue(request, space);
             request.GetType().GetProperty("Enabled")!.SetValue(request, enabled);
             request.GetType().GetProperty("CertProfileId")!.SetValue(request, profile);
+            request.GetType().GetProperty("RequestProfileId")!.SetValue(request, requestProfile);
             return await (Task<IActionResult>)Controller.GetType().GetMethod("Put")!.Invoke(Controller, new object?[] { protocol, request, token })!;
         }
 
@@ -453,6 +454,96 @@ public sealed class ProtocolDefaultsTests
         // A space that does not exist is told only to someone who would be allowed there.
         Assert.Equal(403, StatusOf(await h.GetAsync(Guid.NewGuid())));
         Assert.Equal(404, StatusOf(await New(db, systemAdmin: true).GetAsync(Guid.NewGuid())));
+    }
+
+    /// <summary>
+    /// A default's request profile: an unbound one is saved, read back and audited; left out it is
+    /// kept, and the all-zero id sets none. One bound to a CA is refused as one that does not
+    /// exist is, with its code. OCSP takes none.
+    /// </summary>
+    [Fact]
+    public async Task A_default_names_an_unbound_request_profile_and_one_bound_to_a_CA_reads_as_missing()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        Seed(db);
+        var servers = new RequestProfileEntity { Name = "Servers" };
+        var bound = new RequestProfileEntity { Name = "Secret", CertificateAuthorityId = Guid.NewGuid() };
+        db.RequestProfiles.AddRange(servers, bound);
+        db.SaveChanges();
+        var h = New(db, systemAdmin: true);
+
+        var saved = Protocol(await h.PutAsync("EST", null, true, null, h.StepUp(null), servers.Id), "EST");
+        Assert.Equal(servers.Id, saved.GetProperty("requestProfileId").GetGuid());
+        Assert.Equal("Servers", saved.GetProperty("requestProfileName").GetString());
+        Assert.Equal(servers.Id, Assert.Single(db.ProtocolDefaults).RequestProfileId);
+        Assert.Contains("Servers", JsonSerializer.Serialize(Assert.Single(h.Audit.Entries).Details));
+
+        await h.PutAsync("EST", null, false, null, h.StepUp(null));
+        Assert.Equal(servers.Id, Assert.Single(db.ProtocolDefaults).RequestProfileId);
+
+        var foreign = Assert.IsType<BadRequestObjectResult>(await h.PutAsync("EST", null, true, null, h.StepUp(null), bound.Id));
+        var missing = Assert.IsType<BadRequestObjectResult>(await h.PutAsync("EST", null, true, null, h.StepUp(null), Guid.NewGuid()));
+        var foreignJson = JsonSerializer.Serialize(foreign.Value);
+        Assert.Equal(JsonSerializer.Serialize(missing.Value), foreignJson);
+        Assert.Contains(ModularCA.Shared.Errors.ErrorCodes.ProtocolRequestProfileNotUsable, foreignJson);
+        Assert.DoesNotContain("Secret", foreignJson);
+        Assert.Equal(servers.Id, Assert.Single(db.ProtocolDefaults).RequestProfileId);
+
+        var cleared = Protocol(await h.PutAsync("EST", null, true, null, h.StepUp(null), Guid.Empty), "EST");
+        Assert.Equal(JsonValueKind.Null, cleared.GetProperty("requestProfileId").ValueKind);
+        Assert.Null(Assert.Single(db.ProtocolDefaults).RequestProfileId);
+
+        await h.PutAsync("OCSP", null, true, null, h.StepUp(null), servers.Id);
+        Assert.Null(db.ProtocolDefaults.Single(d => d.Protocol == "OCSP").RequestProfileId);
+    }
+
+    /// <summary>
+    /// A space that gets a row of its own starts from the instance's request profile when the body
+    /// leaves it out, and the space's choice applies to its CAs alone.
+    /// </summary>
+    [Fact]
+    public async Task A_space_row_starts_from_the_instance_request_profile_and_may_name_another()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (space, _) = Seed(db);
+        var servers = new RequestProfileEntity { Name = "Servers" };
+        var devices = new RequestProfileEntity { Name = "Devices" };
+        db.RequestProfiles.AddRange(servers, devices);
+        db.SaveChanges();
+        var h = New(db, systemAdmin: true);
+        await h.PutAsync("CMP", null, true, null, h.StepUp(null), servers.Id);
+
+        var inherited = Protocol(await h.GetAsync(space), "CMP");
+        Assert.Equal("instance", inherited.GetProperty("source").GetString());
+        Assert.Equal(servers.Id, inherited.GetProperty("requestProfileId").GetGuid());
+
+        await h.PutAsync("CMP", space, false, null, h.StepUp(space));
+        Assert.Equal(servers.Id, db.ProtocolDefaults.Single(d => d.SpaceId == space).RequestProfileId);
+        await h.PutAsync("CMP", space, null, null, h.StepUp(space), devices.Id);
+        Assert.Equal(devices.Id, Of(await ProtocolDefaults.ResolveAsync(db, space), "CMP").RequestProfileId);
+        Assert.Equal(servers.Id, Of(await ProtocolDefaults.ResolveAsync(db, null), "CMP").RequestProfileId);
+        Assert.Equal(servers.Id, Of(await ProtocolDefaults.ResolveAsync(db, Guid.NewGuid()), "CMP").RequestProfileId);
+    }
+
+    /// <summary>
+    /// A stored request profile that has since been bound to a CA cannot be a default: new CAs get
+    /// none, the read says which was set aside, and the row is left as it is.
+    /// </summary>
+    [Fact]
+    public async Task A_stored_request_profile_bound_to_a_CA_since_is_set_aside_without_changing_the_row()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        Seed(db);
+        var profile = new RequestProfileEntity { Name = "Rebound", CertificateAuthorityId = Guid.NewGuid() };
+        db.RequestProfiles.Add(profile);
+        db.ProtocolDefaults.Add(new ProtocolDefaultEntity { Protocol = "ACME", RequestProfileId = profile.Id });
+        db.SaveChanges();
+
+        var acme = Of(await ProtocolDefaults.ResolveAsync(db, null), "ACME");
+        Assert.Null(acme.RequestProfileId);
+        Assert.Equal("Rebound", acme.SetAsideRequestProfileName);
+        Assert.Equal(profile.Id, db.ProtocolDefaults.Single().RequestProfileId);
+        Assert.Null(Of(await ProtocolDefaults.ResolveAsync(db, null), "EST").RequestProfileId);
     }
 
     [Fact]

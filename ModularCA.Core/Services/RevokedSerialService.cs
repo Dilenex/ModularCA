@@ -759,17 +759,28 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// <summary>
     /// Regenerates the CA's full CRL, and its delta when one is configured, as a revocation does.
     /// Best effort: the row is already committed, and the scheduled run publishes it otherwise.
+    /// Null when no full CRL was signed, which includes a full CRL schedule that is turned off.
     /// </summary>
     private async Task<long?> TryRegenerateCrlAsync(Guid caCertificateId)
     {
         try
         {
-            await crls.GenerateCrlAsync(caCertificateId);
-            if (await db.CrlConfigurations.AnyAsync(c => c.CaCertificateId == caCertificateId && c.IsDelta))
+            var off = await CrlScheduleOrder.IsOffAsync(db, caCertificateId);
+            if (off)
+            {
+                logger.LogWarning("No full CRL was signed after a change to CA certificate {CaCertificateId}: its CRL schedule is turned off.", caCertificateId);
+            }
+            else
+            {
+                await crls.GenerateCrlAsync(caCertificateId);
+            }
+            if (await db.CrlConfigurations.AnyAsync(c => c.CaCertificateId == caCertificateId && c.IsDelta && c.Enabled))
             {
                 try { await crls.GenerateDeltaCrlAsync(caCertificateId); }
                 catch (Exception dex) { logger.LogWarning(dex, "Delta CRL regeneration failed for CA certificate {CaCertificateId}", caCertificateId); }
             }
+            if (off)
+                return null;
             return await db.Crls.AsNoTracking()
                 .Where(c => !c.IsDelta && c.Task != null && c.Task.CaCertificateId == caCertificateId)
                 .OrderByDescending(c => c.CrlNumber)

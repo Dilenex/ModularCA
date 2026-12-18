@@ -236,7 +236,7 @@ public sealed class PostQuantumProtocolEnrollmentTests(ITestOutputHelper output)
             await e.World.W.Creation.ReissueInfrastructureCertsAsync(e.Ca.Id, reissueOcsp: false, reissueTsa: false, reissueCmpSigner: true);
         var tokens = new EnrollmentTokenService(e.World.W.Db, e.World.W.Signer);
         var log = new ErrorLog<CmpService>();
-        var cmp = new CmpService(e.World.W.Db, e.World.W.World.Keystore,
+        var cmp = new CmpService(e.World.W.Db,
             InstanceCeremonyEndpointTests.Fake<ICertificateRevocationService>.Create(), e.Resolver, PostQuantumWorld.NoAudit(),
             e.Pipeline, tokens, log, e.World.W.Signer);
         var (_, secret) = await tokens.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "device-ref", TimeSpan.FromHours(1), 0, e.Ca.Id, e.Ca.SpaceId);
@@ -288,7 +288,7 @@ public sealed class PostQuantumProtocolEnrollmentTests(ITestOutputHelper output)
     {
         var e = await Enabled.CreateAsync(caAlgorithm, "CMP");
         var log = new ErrorLog<CmpService>();
-        var cmp = new CmpService(e.World.W.Db, e.World.W.World.Keystore,
+        var cmp = new CmpService(e.World.W.Db,
             InstanceCeremonyEndpointTests.Fake<ICertificateRevocationService>.Create(), e.Resolver, PostQuantumWorld.NoAudit(),
             e.Pipeline, new EnrollmentTokenService(e.World.W.Db, e.World.W.Signer), log, e.World.W.Signer);
         var heldKeys = Pq.Keys(Pq.MlDsa65);
@@ -319,7 +319,7 @@ public sealed class PostQuantumProtocolEnrollmentTests(ITestOutputHelper output)
         var caRow = e.World.W.Db.Certificates.Single(c => c.CertificateId == e.Ca.CertificateId);
         Assert.Equal(caAlgorithm, ProtocolCompatibility.KeyAlgorithmOf(caRow), ignoreCase: true);
         Assert.NotNull(ProtocolCompatibility.RefusalForEnabling("SCEP", ProtocolCompatibility.KeyAlgorithmOf(caRow)));
-        var scep = new ScepService(e.World.W.Db, e.World.W.World.Keystore, e.Resolver, PostQuantumWorld.NoAudit(), e.Pipeline,
+        var scep = new ScepService(e.World.W.Db, e.Resolver, PostQuantumWorld.NoAudit(), e.Pipeline,
             NullLogger<ScepService>.Instance, e.World.W.Signer);
 
         foreach (var call in new Func<Task>[]

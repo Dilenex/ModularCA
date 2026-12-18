@@ -98,5 +98,18 @@ export const adminCertProfiles: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Deletion confirmation.',
+        notes: 'From 0.4.7 a profile anything still uses is refused with 409 and code MCA-RES-007, naming up to five of the users the caller may see, then how many more, and counting users in spaces the caller cannot see without naming them. A profile with history (past requests or issued certificates) is kept too, so those records keep naming it: take it out of use instead. The check and the delete hold a row lock on the profile, so nothing that refers to it by foreign key is added in between. GET .../usage gives the same list.',
+    },
+    {
+        method: 'GET',
+        path: '/api/v1/admin/cert-profiles/{id}/usage',
+        summary: 'What uses a certificate profile: CA certificates, protocols, protocol defaults, templates, request and signing profiles, child profiles, tokens, requests and certificates.',
+        auth: 'Authorize (CaAuditor)',
+        category: 'Admin Cert Profiles',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'ProfileUsageModel: users (each with kind, id, name and detail; kind is CaCertificate, IssuingCa, Protocol, ProtocolDefault, Template, SshTemplate, RequestProfile, SigningProfile, ChildCertProfile, ChildSigningProfile, ChildRequestProfile or SshRequestProfile), hiddenUsers (users in spaces the caller cannot see, counted and never named), openRequests, enrollmentTokens, bulkReissueRuns, pastRequests, issuedCertificates, systemPurpose, and deleteBlockedReason (why it cannot be deleted, or null).',
+        notes: 'The same answer a delete is refused with: the console shows it as the profile\'s Used by list and beside its disabled Delete.',
     },
 ];

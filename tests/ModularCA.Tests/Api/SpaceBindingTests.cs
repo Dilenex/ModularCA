@@ -24,7 +24,6 @@ public sealed class SpaceBindingTests
     private const string SigningProfiles = "Admin.AdminSigningProfileController";
     private const string CertProfiles = "Admin.AdminCertProfileController";
     private const string RequestProfiles = "Admin.AdminRequestProfileController";
-    private const string SshTemplates = "Admin.AdminSshTemplateController";
     private const string SshProfiles = "Admin.AdminSshProfileController";
     private const string Eab = "Admin.AdminAcmeEabController";
 
@@ -191,10 +190,10 @@ public sealed class SpaceBindingTests
         Assert.Null(w.Db.SigningProfiles.AsNoTracking().Single(p => p.Id == w.A.SigningProfile).IssuerId);
     }
 
-    // ── SSH templates and profiles (item 11) ────────────────────────────────
+    // ── SSH profiles (item 11) ──────────────────────────────────────────────
 
     /// <summary>
-    /// An SSH template, signing profile or request profile of the instance moves only to an SSH CA
+    /// An SSH signing profile or request profile of the instance moves only to an SSH CA
     /// inside the caller's fence for cert.revoke (404, also for an auditor of its space), that they
     /// operate (403 for an operator of another SSH CA of that space) and that is an instance CA too (400).
     /// </summary>
@@ -208,9 +207,6 @@ public sealed class SpaceBindingTests
         var viewerOfB = OperatorOfAnotherCaOfB(w, "ssh-b-other", w.Instance.SshCaGroup, ssh: true);
         var operatorOfB = w.User("ssh-b-operator", w.Instance.SshCaGroup, w.Group("b-ssh-operator", w.B.SpaceId, bSsh, Capabilities.OperatorTemplate));
 
-        Task<(int Status, string Body)> Template(Guid user, Guid key) => SendAsync(w, user, Send("PUT", SshTemplates, "Update",
-            $"/api/v1/admin/ssh/templates/{w.Instance.SshTemplate}", ("id", w.Instance.SshTemplate),
-            ("request", Body("UpdateSshTemplateRequest", ("SshCaKeyId", (Guid?)key)))));
         Task<(int Status, string Body)> Signing(Guid user, Guid key) => SendAsync(w, user, Send("PUT", SshProfiles, "UpdateSigningProfile",
             $"/api/v1/admin/ssh/profiles/signing/{w.Instance.SshSigningProfile}", ("id", w.Instance.SshSigningProfile),
             ("request", Body("UpdateSshSigningProfileRequest", ("SshCaKeyId", (Guid?)key)))));
@@ -218,14 +214,13 @@ public sealed class SpaceBindingTests
             $"/api/v1/admin/ssh/profiles/request/{w.Instance.SshRequestProfile}", ("id", w.Instance.SshRequestProfile),
             ("request", Body("UpdateSshRequestProfileRequest", ("CertificateAuthorityId", (Guid?)ca)))));
 
-        foreach (var (move, target) in new (Func<Guid, Guid, Task<(int, string)>>, Guid)[] { (Template, bKey), (Signing, bKey), (Request, bSsh) })
+        foreach (var (move, target) in new (Func<Guid, Guid, Task<(int, string)>>, Guid)[] { (Signing, bKey), (Request, bSsh) })
         {
             Assert.Equal(404, (await move(sshAdmin, target)).Item1);
             Assert.Equal(404, (await move(auditorOfB, target)).Item1);
             Assert.Equal(403, (await move(viewerOfB, target)).Item1);
             Assert.Equal(400, (await move(operatorOfB, target)).Item1);
         }
-        Assert.Equal(w.Instance.SshKey, w.Db.SshCertificateTemplates.Single(t => t.Id == w.Instance.SshTemplate).SshCaKeyId);
         Assert.Equal(w.Instance.SshKey, w.Db.SshSigningProfiles.Single(p => p.Id == w.Instance.SshSigningProfile).SshCaKeyId);
         Assert.Equal(w.Instance.SshCa, w.Db.SshRequestProfiles.Single(p => p.Id == w.Instance.SshRequestProfile).CertificateAuthorityId);
     }

@@ -17,11 +17,10 @@ import { useEkuCatalog, useKeyUsageCatalog } from '../hooks/useOidCatalog';
 import { CertProfileForm } from './profiles/CertProfileForm';
 import { KeyPolicySummary } from './profiles/KeyPolicyEditor';
 import { emptyForm, expiryAlertText, expiryWarningText, formFromProfile, formToCreateBody, formToUpdateBody, validate } from './profiles/certProfile';
-import { PROFILE_TYPES, profileDetailPath } from './profiles/profileRoutes';
+import { PROFILE_TYPES, profileBreadcrumbs, profileDetailPath } from './profiles/profileRoutes';
+import { ProfileDeleteButton, UsedByList, useProfileUsage } from './profiles/ProfileUsedBy';
 import { type CtLogChoice, ctLogChoicesFromResponse, ctLogDisplay, ctLogIdsFromStored } from './profiles/ctLogChoices';
-import { actionButtonDanger } from '@shared/components/actionButtons';
 import { periodText } from '@shared/periodText';
-import { certProfileInUse } from './infrastructureProfiles';
 import { CaScopeName } from '../components/CaScopeName';
 import { usePqcCaRows, usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { PQC_ONLY_N8, PQC_ONLY_NEW_PROFILE_NEEDS_KEYS, certProfilePqcView, pqcOnlyN9 } from './pqcOnly';
@@ -46,7 +45,7 @@ const CtLogList: React.FC<{ stored: unknown; logs: CtLogChoice[] | null }> = ({ 
 const cpId = (p: any): string => p.id || p.certProfileId;
 
 /// <summary>
-/// Detail page for a single certificate profile (a tab on Profile Management), and with
+/// Detail page for a single certificate profile (a tab on Profiles), and with
 /// <c>isNew</c> the page that creates one. View shows usages/algorithm allow-lists and inheritance;
 /// edit and create share CertProfileForm. Updates go through step-up MFA; the server does not ask
 /// for it on create.
@@ -79,6 +78,7 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [deleting, setDeleting] = useState(false);
 
+    const { usage, loading: usageLoading } = useProfileUsage('cert', isNew ? null : id, refresh);
     const [editForm, setEditForm] = useState(emptyForm);
     const { state: pqcOnly } = usePqcOnlyState();
     const pqcCas = usePqcCaRows();
@@ -193,13 +193,10 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
     // An instance-wide profile is read-only without CertRevoke at system scope, as the server requires.
     const readOnly = !isNew && !mayChangeProfile(isInstanceWideCertProfile(p), can(Capabilities.CertRevoke));
     const title = isNew ? 'New certificate profile' : p.name;
-    // The server refuses to delete a profile it finds by name or one a CA issues its own signers from.
-    const usedBy: string[] = p.infrastructureUses ?? [];
-    const undeletable = certProfileInUse(p);
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Profile Management', to: CERT_TAB }, { label: 'Certificate Profiles', to: CERT_TAB }, { label: title }]}
+            breadcrumbs={profileBreadcrumbs('cert', title)}
             title={title}
             subtitle={isNew ? undefined : <>{p.isCaProfile ? 'CA Profile' : 'Leaf Profile'}{readOnly && <span className="block text-xs">{INSTANCE_WIDE_READ_ONLY}</span>}</>}
             backTo={CERT_TAB}
@@ -210,7 +207,7 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
             onSave={handleSave}
             onCancel={handleCancel}
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
-            actions={isNew || readOnly || undeletable ? undefined : <button onClick={() => setConfirmDelete(true)} disabled={deleting} className={actionButtonDanger}>Delete</button>}
+            actions={isNew || readOnly ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
             {(viewMode) => viewMode === 'edit' ? (
                 <DetailSection title={isNew ? 'New Certificate Profile' : 'Edit Certificate Profile'}>
@@ -221,22 +218,14 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                         systemPurpose={isNew ? null : p.systemPurpose} pqc={pqcView} />
                 </DetailSection>
             ) : (<>
-                {undeletable && (
-                    <DetailSection title="In Use">
-                        {p.systemPurpose && (
-                            <p className="text-xs text-ink-muted max-w-3xl">
-                                The application finds this profile by its name: {p.systemPurpose}. It cannot be renamed,
-                                deleted, bound to one CA or changed in kind.
-                            </p>
-                        )}
-                        {usedBy.length > 0 && (
-                            <p className="text-xs text-ink-muted max-w-3xl">
-                                Named for a CA's own certificate by: {usedBy.join('; ')}. It cannot be deleted until
-                                those CAs name another profile on their own pages.
-                            </p>
-                        )}
-                    </DetailSection>
-                )}
+                <DetailSection title="Used By">
+                    {p.systemPurpose && (
+                        <p className="text-xs text-ink-muted max-w-3xl mb-1">
+                            It cannot be renamed, deleted, bound to one CA or changed in kind.
+                        </p>
+                    )}
+                    {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
+                </DetailSection>
                 <DetailSection title="Certificate Profile">
                     {pqcViewStored?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" className="mb-2" />}
                     {pqcViewStored && pqcViewStored.spacesReadingThroughMode.length > 0 && <InlineNotice notice={pqcOnlyN9(pqcViewStored.spacesReadingThroughMode)} severity="info" className="mb-2" />}
@@ -254,7 +243,7 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                     <DetailField label="Expiry Warning" value={expiryWarningText(p)} />
                     <DetailField label="Expiry Alert" value={expiryAlertText(p)} />
                     {p.inheritanceEnabled && <DetailField label="Expiry Settings" value={p.expiryWarningOverridesParent ? 'Override the parent’s' : 'Held to the parent’s (may only warn earlier)'} />}
-                    {p.inheritanceEnabled && <DetailField label="Inherits From" value={resolveParentName(p.inheritsFromId) || 'None'} />}
+                    {p.inheritsFromId && <DetailField label="Inherits From" value={`${resolveParentName(p.inheritsFromId)}${p.inheritanceEnabled ? '' : ' (inheritance off: a parent is named but not used)'}`} />}
                     <DetailField label="CA Scope" value={<CaScopeName caId={p.certificateAuthorityId} fallback="System-wide" />} />
                 </DetailSection>
 

@@ -6,7 +6,8 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import { Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
-import ConfirmModal from '../components/ConfirmModal';
+import { DrawerUsedBy, ProfileDeleteModal } from './profiles/ProfileUsedBy';
+import { requestCertProfileText } from './profiles/profileColumns';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
@@ -20,16 +21,17 @@ import { parentsOutside, rowsInScope } from './scopedRows';
 import { scopeKey } from '../scope';
 
 /* read-only drawer for a request profile row */
-const RequestProfileDrawer: React.FC<{ profile: any; parentName: (id?: string | null) => string | undefined }> = ({ profile: p, parentName }) => (
+const RequestProfileDrawer: React.FC<{ profile: any; parentName: (id?: string | null) => string | undefined; certProfiles: string }> = ({ profile: p, parentName, certProfiles }) => (
     <div className="text-sm">
         <DetailField label="Name" value={p.name} />
         <DetailField label="Description" value={p.description} />
+        <DetailField label="Certificate Profile" value={certProfiles} />
         <DetailField label="Require Approval" value={p.requireApproval ? 'Yes' : 'No'} />
-        <DetailField label="Max Validity" value={p.maxValidityPeriod} />
         <DetailField label="Subject DN Rules" value={`${p.subjectDnRules?.length || 0} rule(s)`} />
         <DetailField label="SANs" value={sanRequirementLabel(p.sanRules)} />
-        {p.inheritanceEnabled && <DetailField label="Inherits From" value={parentName(p.inheritsFromId) || 'None'} />}
+        {p.inheritsFromId && <DetailField label="Inherits From" value={`${parentName(p.inheritsFromId)}${p.inheritanceEnabled ? '' : ' (inheritance off)'}`} />}
         <DetailField label="CA Scope" value={<CaScopeName caId={p.certificateAuthorityId} fallback="System-wide" />} />
+        <DrawerUsedBy type="request" id={p.id} />
         <p className="text-[11px] text-ink-muted pt-3">Open the full page to view rules or edit.</p>
     </div>
 );
@@ -59,6 +61,18 @@ const RequestProfiles: React.FC = () => {
     const visibleProfiles = rowsInScope(profiles, (p) => p.certificateAuthorityId, cas, inScope, { keepUnbound: true });
     // Profiles outside the scope, loaded only when a listed profile inherits from one, to name it.
     const [parents, setParents] = useState<any[]>([]);
+    // Certificate profile names, for the Certificate Profile column.
+    const [certProfiles, setCertProfiles] = useState<any[]>([]);
+    useEffect(() => {
+        apiGet<any>('/api/v1/admin/cert-profiles')
+            .then((data) => setCertProfiles(Array.isArray(data) ? data : (data.items || data.profiles || [])))
+            .catch(() => {});
+    }, []);
+    const certProfileName = (id: string | null | undefined) => (id ? (certProfiles.find((c) => (c.id || c.certProfileId) === id)?.name ?? 'a profile you cannot see') : null);
+    const certProfileText = (p: any) => {
+        const allowed: string[] = Array.isArray(p.allowedCertProfileIds) ? p.allowedCertProfileIds : [];
+        return requestCertProfileText(certProfileName(p.defaultCertProfileId), allowed.length, !!p.defaultCertProfileId && allowed.includes(p.defaultCertProfileId));
+    };
 
     // Only the newest load writes, so a reload after a delete, or for a scope already left,
     // cannot be overtaken by an older one.
@@ -125,7 +139,7 @@ const RequestProfiles: React.FC = () => {
         { key: 'approval', header: 'Approval', defaultWidth: 110, truncate: false, exportValue: (p) => (p.requireApproval ? 'Required' : 'Auto'), render: (p) => <Tag label={p.requireApproval ? 'Required' : 'Auto'} /> },
         { key: 'dnRules', header: 'DN Rules', defaultWidth: 100, exportValue: (p) => (p.subjectDnRules?.length || 0), render: (p) => { const n = p.subjectDnRules?.length || 0; return <span className="text-xs text-ink">{n} {n === 1 ? 'rule' : 'rules'}</span>; } },
         { key: 'san', header: 'SAN', defaultWidth: 110, truncate: false, exportValue: (p) => sanRequirementLabel(p.sanRules), render: (p) => <Tag label={sanRequirementLabel(p.sanRules)} /> },
-        { key: 'maxValidity', header: 'Max Validity', defaultWidth: 130, exportValue: (p) => p.maxValidityPeriod || '', render: (p) => <span className="text-xs text-ink-muted">{p.maxValidityPeriod || '-'}</span> },
+        { key: 'certProfile', header: 'Certificate Profile', defaultWidth: 200, exportValue: certProfileText, render: (p) => { const t = certProfileText(p); return <span className="text-xs text-ink-muted truncate" title={t}>{t}</span>; } },
     ];
 
     const bulkActions: DataTableBulkAction<any>[] = [
@@ -134,10 +148,6 @@ const RequestProfiles: React.FC = () => {
 
     return (
         <div className="space-y-4">
-            <p className="text-sm text-ink-muted">
-                Manage enrollment request profiles that define subject DN rules, SAN constraints, and approval requirements.
-            </p>
-
             <DataTable<any>
                 toolbarAction={<NewProfileButton type="request" />}
                 tableId="request-profiles"
@@ -152,18 +162,15 @@ const RequestProfiles: React.FC = () => {
                 selectable
                 bulkActions={bulkActions}
                 exportFileName="request-profiles"
-                renderDrawer={(p) => <RequestProfileDrawer profile={p} parentName={resolveParentName} />}
+                renderDrawer={(p) => <RequestProfileDrawer profile={p} parentName={resolveParentName} certProfiles={certProfileText(p)} />}
                 drawerTitle={(p) => p.name}
                 detailPath={(p) => `/profiles/request/${p.id}`}
             />
 
-            <ConfirmModal
-                isOpen={!!confirmDelete}
-                title="Delete Request Profile"
-                message={confirmDelete ? `Delete request profile "${confirmDelete.name}"? This cannot be undone.` : ''}
-                confirmLabel="Delete"
-                tone="crit"
-                loading={deleting}
+            <ProfileDeleteModal
+                type="request"
+                profile={confirmDelete ? { id: confirmDelete.id, name: confirmDelete.name } : null}
+                deleting={deleting}
                 onConfirm={performDelete}
                 onCancel={() => setConfirmDelete(null)}
             />

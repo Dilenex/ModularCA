@@ -63,13 +63,13 @@ const EnrollmentManagement = React.lazy(() => import('./pages/EnrollmentManageme
 const AuditLogs = React.lazy(() => import('./pages/AuditLogs'));
 const AuditLogDetail = React.lazy(() => import('./pages/AuditLogDetail'));
 const NotificationManagement = React.lazy(() => import('./pages/NotificationManagement'));
-const CertificateTemplates = React.lazy(() => import('./pages/CertificateTemplates'));
+const WindowsTemplateDetail = React.lazy(() => import('./pages/WindowsTemplateDetail'));
+const TemplatesRedirect = React.lazy(() => import('./pages/WindowsTemplates').then((m) => ({ default: m.TemplatesRedirect })));
 const Settings = React.lazy(() => import('./pages/Settings'));
 const BackupRestore = React.lazy(() => import('./pages/BackupRestore'));
 const WebTlsManagement = React.lazy(() => import('./pages/WebTlsManagement'));
 const SoftwareUpdate = React.lazy(() => import('./pages/SoftwareUpdate'));
 const SystemHealth = React.lazy(() => import('./pages/SystemHealth'));
-const TrustAnchors = React.lazy(() => import('./pages/TrustAnchors'));
 // Shared with the other authenticated SPA. Named export, so the lazy import maps it onto
 // the `default` shape React.lazy expects — shared/README rule 3 forbids default exports.
 const AccountDetail = React.lazy(() =>
@@ -249,14 +249,17 @@ const App: React.FC = () => {
                                                             <Route path={SSH_CA_KEY_ROUTE} element={<SshCaKeyDetail />} />
                                                             <Route path="/authorities/protocols" element={<ProtectedRoute {...CA_MANAGE}><ProtocolConfig /></ProtectedRoute>} />
                                                             <Route path="/authorities/windows" element={<ProtectedRoute {...CA_MANAGE}><MsaeSetup /></ProtectedRoute>} />
+                                                            <Route path="/authorities/windows/templates" element={<ProtectedRoute {...CA_MANAGE}><MsaeSetup key="templates" tab="templates" /></ProtectedRoute>} />
+                                                            <Route path="/authorities/windows/templates/:templateId" element={<ProtectedRoute {...CA_MANAGE}><WindowsTemplateDetail /></ProtectedRoute>} />
                                                             <Route path="/authorities/windows/:id" element={<ProtectedRoute {...CA_MANAGE}><MsaeSetup /></ProtectedRoute>} />
+                                                            <Route path="/authorities/windows/:id/templates" element={<ProtectedRoute {...CA_MANAGE}><MsaeSetup key="templates" tab="templates" /></ProtectedRoute>} />
+                                                            <Route path="/authorities/windows/:id/templates/new" element={<ProtectedRoute {...CA_MANAGE}><WindowsTemplateDetail key="new" /></ProtectedRoute>} />
                                                             <Route path="/distribution" element={<ProtectedRoute {...CA_MANAGE}><Distribution /></ProtectedRoute>} />
                                                             <Route path="/distribution/crl/:id" element={<ProtectedRoute {...CA_MANAGE}><CrlScheduleDetail /></ProtectedRoute>} />
                                                             <Route path="/distribution/ldap/:id" element={<ProtectedRoute {...CA_MANAGE}><LdapPublisherDetail /></ProtectedRoute>} />
                                                             {/* CRL Management merged into the Distribution page; redirect old paths. */}
                                                             <Route path="/crl" element={<Navigate to="/distribution" replace />} />
                                                             <Route path="/authorities/:caId/ldap" element={<LdapCaRedirect />} />
-                                                            <Route path="/trust-anchors" element={<ProtectedRoute {...SYSTEM_ADMIN}><TrustAnchors /></ProtectedRoute>} />
 
                                                             {/* Profiles */}
                                                             <Route path="/profiles" element={<ProtectedRoute {...CA_MANAGE}><ProfileManagement /></ProtectedRoute>} />
@@ -274,7 +277,8 @@ const App: React.FC = () => {
                                                             <Route path={profileDetailRoute('ssh-cert')} element={<ProtectedRoute {...CA_MANAGE}><SshCertProfileDetail /></ProtectedRoute>} />
                                                             <Route path={profileNewRoute('ssh-request')} element={<ProtectedRoute {...CA_MANAGE}><SshRequestProfileDetail key="new" isNew /></ProtectedRoute>} />
                                                             <Route path={profileDetailRoute('ssh-request')} element={<ProtectedRoute {...CA_MANAGE}><SshRequestProfileDetail /></ProtectedRoute>} />
-                                                            <Route path="/templates" element={<ProtectedRoute {...CA_MANAGE}><CertificateTemplates /></ProtectedRoute>} />
+                                                            {/* Templates moved to a tab of Windows Autoenrollment in 0.4.7. */}
+                                                            <Route path="/templates" element={<TemplatesRedirect />} />
 
                                                             {/* Protocols */}
                                                             <Route path="/acme" element={<ProtectedRoute {...CA_MANAGE}><AcmeManagement /></ProtectedRoute>} />

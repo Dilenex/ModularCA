@@ -76,7 +76,12 @@ public class RevocationScopeTests
             Generated.Add(caCertificateId);
             return Task.FromResult("");
         }
-        public Task<string> GenerateDeltaCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult("");
+        public List<Guid> Deltas { get; } = [];
+        public Task<string> GenerateDeltaCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
+        {
+            Deltas.Add(caCertificateId);
+            return Task.FromResult("");
+        }
         public Task<string?> GetLatestCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
         public Task<string?> GetLatestDeltaCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
         public Task<ModularCA.Shared.Interfaces.CrlBlob?> GetLatestCrlRawAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
@@ -173,5 +178,44 @@ public class RevocationScopeTests
         var scope = await IssuerChainResolver.SameKeyCaCertificateIdsAsync(db, mine.CertificateId, ca.Certificate);
 
         Assert.Equal(new[] { mine.CertificateId }, scope);
+    }
+
+    /// <summary>
+    /// With the CA's full CRL schedule turned off a revocation signs no full CRL and reports no
+    /// number; it used to report the stored CRL's, as if it had been made again. A delta schedule
+    /// that is on still publishes the revocation at once.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_turned_off_schedule_signs_no_full_crl_for_a_revocation_and_reports_no_number(bool enabled)
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var material = TestCaMaterial.CreateCa("CN=Quiet CA");
+        var caRow = Row(material.Certificate);
+        db.Certificates.Add(caRow);
+        db.CertificateAuthorities.Add(Authority(caRow, Guid.NewGuid(), "quiet"));
+        var task = Guid.NewGuid();
+        db.CrlConfigurations.AddRange(
+            new CrlConfigurationEntity { TaskId = task, Name = "full", CaCertificateId = caRow.CertificateId, UpdateInterval = "0 * * * *", Enabled = enabled },
+            new CrlConfigurationEntity { Name = "delta", CaCertificateId = caRow.CertificateId, UpdateInterval = "0 * * * *", IsDelta = true });
+        db.Crls.Add(new CrlEntity { Id = Guid.NewGuid(), TaskId = task, IssuerName = caRow.SubjectDN, CrlNumber = 7, RawData = [1] });
+        var leaf = Row(material.Issue(BigInteger.ValueOf(4243), "CN=leaf.example.com"));
+        leaf.IsCA = false;
+        leaf.IssuerCertificateId = caRow.CertificateId;
+        db.Certificates.Add(leaf);
+        db.SaveChanges();
+
+        var crls = new RecordingCrls();
+        var service = new ModularCA.Core.Services.CertificateRevocationService(db,
+            System.Reflection.DispatchProxy.Create<ModularCA.Shared.Interfaces.IKeystoreCertificates, ModularCA.Tests.Api.SpaceIsolationMatrixTests.NoOpProxy>(),
+            System.Reflection.DispatchProxy.Create<ModularCA.Shared.Interfaces.ICertificateStore, ModularCA.Tests.Api.SpaceIsolationMatrixTests.NoOpProxy>(),
+            new NoopNotificationService(), crls,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ModularCA.Core.Services.CertificateRevocationService>.Instance);
+        var result = await service.HoldCertificateAsync(leaf.CertificateId, null);
+
+        Assert.Equal(enabled ? 7L : null, result.CrlNumber);
+        Assert.Equal(enabled ? [caRow.CertificateId] : [], crls.Generated);
+        Assert.Equal([caRow.CertificateId], crls.Deltas);
     }
 }

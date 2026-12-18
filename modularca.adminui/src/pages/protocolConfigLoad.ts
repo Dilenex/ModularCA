@@ -16,12 +16,11 @@
 export const ACME_CHALLENGE_OPTIONS: readonly string[] = ['http-01', 'dns-01'];
 
 /**
- * A saved "allowed challenge types" value as the form holds and sends it: the served types it
- * names, comma-separated in the order of the boxes, and '' for none. A name that has no box
- * (tls-alpn-01 from an older console, a typo typed into the API) is dropped, as the server drops
- * it when it reads the value, so the boxes show what is in force and the next save stores only
- * that. The server takes '' as "no restriction" and null as "leave the value", so the form
- * always sends the string.
+ * A saved "allowed challenge types" value as the served types it names, comma-separated in the
+ * order of the boxes, and '' for none; protocolSettingsForm.ts turns it into the ticked boxes. A
+ * name that has no box (tls-alpn-01 from an older console, a typo typed into the API) is dropped,
+ * as the server drops it when it reads the value, so the boxes show what is in force and the
+ * next save stores only that.
  */
 export function servedChallengeTypes(saved: unknown): string {
     if (typeof saved !== 'string') return '';
@@ -116,11 +115,12 @@ export type PageList =
     | { ok: true; items: any[] }
     | { ok: false; error: unknown };
 
-/** The three lists the page loads together when it opens. */
+/** The lists the page loads together when it opens. */
 export interface ProtocolConfigPageData {
     authorities: PageList;
     signingProfiles: PageList;
     certProfiles: PageList;
+    requestProfiles: PageList;
 }
 
 /** Reads a list response that is either an array or an object carrying one under a known key. */
@@ -147,13 +147,14 @@ function settledList(result: PromiseSettledResult<any>, keys: string[]): PageLis
  * the page stays usable.
  */
 export function settleProtocolConfigPage(
-    results: [PromiseSettledResult<any>, PromiseSettledResult<any>, PromiseSettledResult<any>],
+    results: [PromiseSettledResult<any>, PromiseSettledResult<any>, PromiseSettledResult<any>, PromiseSettledResult<any>?],
 ): ProtocolConfigPageData {
-    const [authorities, signingProfiles, certProfiles] = results;
+    const [authorities, signingProfiles, certProfiles, requestProfiles] = results;
     return {
         authorities: settledList(authorities, ['items', 'authorities']),
         signingProfiles: settledList(signingProfiles, ['items', 'profiles']),
         certProfiles: settledList(certProfiles, ['items', 'profiles']),
+        requestProfiles: requestProfiles ? settledList(requestProfiles, ['items', 'profiles']) : { ok: true, items: [] },
     };
 }
 
@@ -164,11 +165,12 @@ export function itemsOf(list: PageList): any[] {
 
 /**
  * The profile lists that failed to load, by the name the page shows for each, in the order the
- * pickers appear. Empty when both answered.
+ * pickers appear. Empty when every one answered. A list the data does not carry counts as answered.
  */
-export function failedProfileLists(data: Pick<ProtocolConfigPageData, 'signingProfiles' | 'certProfiles'>): string[] {
+export function failedProfileLists(data: Pick<ProtocolConfigPageData, 'signingProfiles' | 'certProfiles'> & Partial<Pick<ProtocolConfigPageData, 'requestProfiles'>>): string[] {
     const failed: string[] = [];
     if (!data.signingProfiles.ok) failed.push('signing profiles');
     if (!data.certProfiles.ok) failed.push('certificate profiles');
+    if (data.requestProfiles && !data.requestProfiles.ok) failed.push('request profiles');
     return failed;
 }

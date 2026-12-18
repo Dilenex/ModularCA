@@ -49,6 +49,7 @@ export const integration: ApiEndpoint[] = [
         auth: 'API Key',
         category: 'Integration',
         responseDescription: 'Renewed certificate details.',
+        notes: 'From 0.4.7 a certificate a CA names as its OCSP responder, TSA or CMP signer is refused with 409 and code MCA-RES-017 before anything is issued or revoked; it is reissued from the CA in the console.',
     },
     {
         method: 'GET',

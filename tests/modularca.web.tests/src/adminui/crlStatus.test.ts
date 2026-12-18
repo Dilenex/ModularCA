@@ -1,0 +1,96 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { crlFindings, crlRowName, disableMessage, intervalPreset, overlapText, toTimeSpan } from '@adminui/pages/crlStatus';
+import { publicBaseUrlProblem, publicBaseUrlWarning } from '@adminui/pages/serviceUrlRules';
+
+const now = new Date('2026-12-16T12:00:00Z');
+const row = (over: Record<string, unknown> = {}): any => ({
+    caId: 'ca-1', caName: 'Root', caEnabled: true, crlServed: true, caCertificateId: 'cert-1', keyGeneration: null,
+    scheduleId: 's-1', scheduleEnabled: true, fullScheduleCount: 1, hasDelta: false,
+    crlNumber: 7, thisUpdate: '2026-12-16T06:00:00Z', nextUpdate: '2026-12-16T18:00:00Z', ...over,
+});
+
+describe('a CA\'s CRL', () => {
+    const zone = process.env.TZ;
+    afterEach(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+
+    it('is named by its CA, and by its key when an earlier key still publishes after a re-key', () => {
+        expect(crlRowName(row())).toBe('Root');
+        expect(crlRowName(row({ keyGeneration: 1 }))).toBe('Root (key 1)');
+    });
+
+    it('needs nothing while its schedule is on and its CRL is current', () => {
+        expect(crlFindings([row()], now)).toEqual([]);
+    });
+
+    it('is amber once its run is more than 10 minutes late, while the old CRL is still valid', () => {
+        process.env.TZ = 'UTC';
+        expect(crlFindings([row({ nextRunUtc: '2026-12-16T11:55:00Z' })], now)).toEqual([]);
+        expect(crlFindings([row({ nextRunUtc: '2026-12-16T11:30:00Z' })], now).map((f) => [f.tone, f.text])).toEqual([
+            ['warn', 'The CRL of Root was due Dec 16, 2026, 11:30 AM and is not signed yet; the current one runs out Dec 16, 2026, 06:00 PM'],
+        ]);
+    });
+
+    it('is red once the published CRL has expired, whatever the schedule, and red comes first', () => {
+        process.env.TZ = 'UTC';
+        const findings = crlFindings([
+            row({ caName: 'Off', caCertificateId: 'a', scheduleEnabled: false }),
+            row({ caName: 'Failing', caCertificateId: 'b', nextUpdate: '2026-12-16T11:00:00Z' }),
+        ], now);
+        expect(findings.map((f) => [f.tone, f.text])).toEqual([
+            ['crit', 'The CRL of Failing expired Dec 16, 2026, 11:00 AM'],
+            ['warn', 'The CRL schedule of Off is off; its CRL runs out Dec 16, 2026, 06:00 PM'],
+        ]);
+    });
+
+    it('says when the dialog turns a schedule off which CA, when its CRL runs out, and that revocations stop', () => {
+        process.env.TZ = 'UTC';
+        const text = disableMessage('Issuing CA', '2026-12-16T18:00:00Z', now);
+        expect(text).toContain('No new CRL is signed for Issuing CA');
+        expect(text).toContain('revocations stop reaching its CRL');
+        expect(text).toContain('stays valid until Dec 16, 2026, 06:00 PM');
+        expect(disableMessage('Issuing CA', '2026-12-16T10:00:00Z', now)).toContain('already ran out');
+        expect(disableMessage('Issuing CA', null, now)).toContain('It has no published CRL.');
+        expect(text.split(/\s+/).length).toBeLessThanOrEqual(45);
+    });
+});
+
+describe('a schedule\'s interval and overlap', () => {
+    it('names the intervals it knows and calls the rest custom', () => {
+        expect(intervalPreset('0 */6 * * *')).toBe('0 */6 * * *');
+        expect(intervalPreset(' 0  0 * * * ')).toBe('0 0 * * *');
+        expect(intervalPreset('15 3 * * 1')).toBe('custom');
+        expect(intervalPreset('')).toBe('custom');
+    });
+
+    it('reads the overlap in words, and parses what is typed', () => {
+        expect(overlapText('01:00:00')).toBe('1 hour');
+        expect(overlapText('01:30:00')).toBe('1 hour 30 minutes');
+        expect(overlapText('1.00:00:00')).toBe('1 day');
+        expect(overlapText('00:00:00')).toBe('None');
+        expect(overlapText(null)).toBe('None');
+        expect(overlapText('soon')).toBe('soon');
+        expect(toTimeSpan('1h30m')).toBe('01:30:00');
+        expect(toTimeSpan('45')).toBe('00:45:00');
+        expect(toTimeSpan('')).toBe('00:00:00');
+        expect(toTimeSpan('a while')).toBeNull();
+    });
+});
+
+describe('a public base URL', () => {
+    it('is refused as the server refuses it', () => {
+        expect(publicBaseUrlProblem('')).toBeNull();
+        expect(publicBaseUrlProblem('http://pki.example.com/pki')).toBeNull();
+        expect(publicBaseUrlProblem('pki.example.com')).toMatch(/absolute URL/);
+        expect(publicBaseUrlProblem('ftp://pki.example.com')).toMatch(/http:\/\/ or https:\/\//);
+        expect(publicBaseUrlProblem('http://user@pki.example.com')).toMatch(/user name/);
+        expect(publicBaseUrlProblem('http://pki.example.com?x=1')).toMatch(/query/);
+        expect(publicBaseUrlProblem('http://pki.example.com#x')).toMatch(/fragment/);
+    });
+
+    it('is warned of when empty or https, and empty is fine where it inherits', () => {
+        expect(publicBaseUrlWarning('')).toMatch(/no CRL, OCSP or CA certificate address/);
+        expect(publicBaseUrlWarning('', 'inherit')).toBeNull();
+        expect(publicBaseUrlWarning('https://pki.example.com')).toMatch(/^Use http/);
+        expect(publicBaseUrlWarning('http://pki.example.com')).toBeNull();
+    });
+});

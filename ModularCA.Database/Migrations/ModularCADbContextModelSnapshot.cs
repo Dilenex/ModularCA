@@ -2881,6 +2881,9 @@ namespace ModularCA.Database.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("citext");
 
+                    b.Property<Guid?>("RequestProfileId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("SpaceId")
                         .HasColumnType("uuid");
 
@@ -2895,6 +2898,8 @@ namespace ModularCA.Database.Migrations
                         .IsUnique()
                         .HasDatabaseName("IX_ProtocolDefaults_Protocol_Instance")
                         .HasFilter("\"SpaceId\" IS NULL");
+
+                    b.HasIndex("RequestProfileId");
 
                     b.HasIndex("SpaceId", "Protocol")
                         .IsUnique()
@@ -5339,12 +5344,19 @@ namespace ModularCA.Database.Migrations
                         .HasForeignKey("CertProfileId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("ModularCA.Shared.Entities.RequestProfileEntity", "RequestProfile")
+                        .WithMany()
+                        .HasForeignKey("RequestProfileId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("ModularCA.Shared.Entities.SpaceEntity", "Space")
                         .WithMany()
                         .HasForeignKey("SpaceId")
                         .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("CertProfile");
+
+                    b.Navigation("RequestProfile");
 
                     b.Navigation("Space");
                 });

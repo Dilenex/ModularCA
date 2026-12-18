@@ -52,7 +52,7 @@ public sealed class CompositeCmpEnrollmentTests(ITestOutputHelper output)
         {
             var tokens = new EnrollmentTokenService(lane.W.Db, lane.W.Signer);
             var log = new ErrorLog<CmpService>();
-            var service = new CmpService(lane.W.Db, lane.W.World.Keystore,
+            var service = new CmpService(lane.W.Db,
                 InstanceCeremonyEndpointTests.Fake<ICertificateRevocationService>.Create(), lane.Resolver, PostQuantumWorld.NoAudit(),
                 lane.Pipeline, tokens, log, lane.W.Signer);
             // Uses without limit: a test sends more than one ir under the secret.

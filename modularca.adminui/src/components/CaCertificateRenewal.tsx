@@ -15,17 +15,14 @@ import { useAuth } from '../context/AuthContext';
 import ConfirmModal from './ConfirmModal';
 import { advisoryBox } from '../pages/caLifecycle';
 import { recertifyRefusal } from '../pages/caKeys';
+import { localDay } from '../pages/listDisplay';
 import { can as canOn, canAtSpace } from '../authz';
 import {
     HISTORY_COLUMN_LAYOUT, RENEWAL_MAX_YEARS, RENEWAL_MIN_YEARS, hasRsaBelow3072, historyBadge, historyFileName, isRootCa, originLabel, renewalCannotExtend, renewalEffects, renewalMinimumYears, renewalUnavailable,
     renewalYearsProblem, validityNotes, type CaCertificateHistoryRow,
 } from '../pages/caRenewal';
 
-function day(value: string | null | undefined): string {
-    if (!value) return '-';
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? '-' : parsed.toISOString().slice(0, 10);
-}
+const day = (value: string | null | undefined): string => localDay(value);
 
 function downloadPem(pem: string, filename: string) {
     const url = URL.createObjectURL(new Blob([pem], { type: 'application/x-pem-file' }));

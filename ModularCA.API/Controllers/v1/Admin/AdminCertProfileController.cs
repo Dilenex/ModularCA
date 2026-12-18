@@ -199,7 +199,9 @@ public class AdminCertProfileController(
     /// <summary>
     /// Deletes a certificate profile by its GUID. A profile outside the caller's cert.revoke
     /// <see cref="SpaceFence"/> is not found (404), as on update, and an instance-wide one needs
-    /// cert.revoke at system scope (403, <see cref="InstanceWideRefusalAsync"/>).
+    /// cert.revoke at system scope (403, <see cref="InstanceWideRefusalAsync"/>). A profile
+    /// anything still uses, or one with history, is refused (409, <c>MCA-RES-007</c>) naming the
+    /// users the caller may see and counting the others (<see cref="ProfileUsage"/>).
     /// Requires step-up MFA verification via the X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -222,7 +224,7 @@ public class AdminCertProfileController(
         if (await InstanceWideRefusalAsync(current.SpaceId, current.CertificateAuthorityId) is { } instanceWide)
             return instanceWide;
 
-        await certProfileService.DeleteAsync(id);
+        await certProfileService.DeleteAsync(id, ReadFence.IsSystemAdmin ? null : ReadFence.Allows);
         await audit.LogAsync(AuditActionType.CertProfileDeleted, currentUser.User?.Id, currentUser.User?.Username,
             "CertProfile", id.ToString(), sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
         _ = _alertService.RaiseAlertAsync("CertProfileChanged", AlertSeverity.Warning, $"Certificate profile {id} deleted by {currentUser.User?.Username}", new { ProfileId = id, Action = "Deleted" });
@@ -242,6 +244,22 @@ public class AdminCertProfileController(
         if (profile == null || !await InFenceAsync(id))
             return NotFound(new { message = "Profile not found" });
         return Ok(profile);
+    }
+
+    /// <summary>
+    /// What uses the certificate profile (<see cref="ProfileUsage"/>): its "Used by" list, and why
+    /// it cannot be deleted, if it cannot. Users in spaces outside the caller's
+    /// <see cref="SpaceFence"/> are counted, not named. A profile outside the fence is not found.
+    /// </summary>
+    /// <param name="id">The certificate profile.</param>
+    [HttpGet("{id}/usage")]
+    [Authorize(Policy = "CaAuditor")]
+    public async Task<IActionResult> GetUsage(Guid id)
+    {
+        if (!await InFenceAsync(id))
+            return NotFound(new { message = "Profile not found" });
+        var usage = await ProfileUsage.ForAsync(db, ProfileKind.Certificate, id, ReadFence.IsSystemAdmin ? null : ReadFence.Allows);
+        return usage == null ? NotFound(new { message = "Profile not found" }) : Ok(usage);
     }
 
     /// <summary>

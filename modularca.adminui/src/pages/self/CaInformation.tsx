@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { breakBetweenPairs } from '@shared/components/HexPairs';
 import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
@@ -226,7 +227,7 @@ const CaInformation: React.FC = () => {
                         )}
                     </div>
                     {fp ? (
-                        <code className="block data-mono text-ink break-all select-all">{colonised(fp)}</code>
+                        <code className="block data-mono text-ink break-all select-all">{breakBetweenPairs(colonised(fp))}</code>
                     ) : (
                         <span className="text-xs text-ink-muted">The server did not include a fingerprint for this certificate.</span>
                     )}

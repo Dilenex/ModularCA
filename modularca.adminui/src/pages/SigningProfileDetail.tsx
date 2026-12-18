@@ -20,8 +20,8 @@ import { SigningProfileForm } from './profiles/SigningProfileForm';
 import { CertificatePoliciesView } from './profiles/CertificatePoliciesTable';
 import { NameConstraintsView } from '@shared/components/NameConstraintsEditor';
 import { emptyForm, formFromProfile, formToCreateBody, formToUpdateBody, validate } from './profiles/signingProfile';
-import { PROFILE_TYPES, profileDetailPath } from './profiles/profileRoutes';
-import { actionButtonDanger } from '@shared/components/actionButtons';
+import { PROFILE_TYPES, profileBreadcrumbs, profileDetailPath } from './profiles/profileRoutes';
+import { ProfileDeleteButton, UsedByList, useProfileUsage } from './profiles/ProfileUsedBy';
 import { usePqcCaRows, usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { PQC_ONLY_N8, PQC_ONLY_NEW_PROFILE_NEEDS_KEYS, signingProfilePqcView } from './pqcOnly';
 
@@ -29,7 +29,7 @@ const SIGNING_TAB = PROFILE_TYPES.signing.listPath;
 const spId = (p: any): string => p.id || p.signingProfileId;
 
 /// <summary>
-/// Detail page for a single signing profile (a tab on Profile Management), and with <c>isNew</c>
+/// Detail page for a single signing profile (a tab on Profiles), and with <c>isNew</c>
 /// the page that creates one. View shows the allowed algorithms/EKUs, name constraints, policy
 /// config and allowed cert profiles; edit and create share SigningProfileForm. The allowed cert
 /// profiles travel in the same body on both POST and PUT, so either is a single call.
@@ -52,6 +52,7 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refresh, setRefresh] = useState(0);
+    const { usage, loading: usageLoading } = useProfileUsage('signing', isNew ? null : id, refresh);
 
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [deleting, setDeleting] = useState(false);
@@ -162,7 +163,7 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Profile Management', to: SIGNING_TAB }, { label: 'Signing Profiles', to: SIGNING_TAB }, { label: title }]}
+            breadcrumbs={profileBreadcrumbs('signing', title)}
             title={title}
             status={!isNew && p.isDefault ? <Tag label="Default" tone="accent" /> : undefined}
             subtitle={isNew ? undefined : <>{authorityName(p.issuerId)}{readOnly && <span className="block text-xs">{INSTANCE_WIDE_READ_ONLY}</span>}</>}
@@ -174,7 +175,7 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
             onSave={handleSave}
             onCancel={handleCancel}
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
-            actions={isNew || readOnly ? undefined : <button onClick={() => setConfirmDelete(true)} disabled={deleting} className={actionButtonDanger}>Delete</button>}
+            actions={isNew || readOnly ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
             {(viewMode) => viewMode === 'edit' ? (
                 <DetailSection title={isNew ? 'New Signing Profile' : 'Edit Signing Profile'}>
@@ -184,6 +185,9 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                         certProfiles={certProfiles} ekuCatalog={ekuCatalog} pqc={pqcView} />
                 </DetailSection>
             ) : (<>
+                <DetailSection title="Used By">
+                    {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
+                </DetailSection>
                 <DetailSection title="Signing Profile">
                     {pqcViewStored?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" className="mb-2" />}
                     <DetailField label="Name" value={p.name} />

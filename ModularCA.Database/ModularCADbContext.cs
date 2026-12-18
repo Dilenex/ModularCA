@@ -322,8 +322,8 @@ public partial class ModularCADbContext : DbContext
                   .WithMany()
                   .HasForeignKey(c => c.IssuedCertificateId)
                   .OnDelete(DeleteBehavior.SetNull);
-            // RequestProfileService refuses to delete a profile open requests were made under;
-            // a finished request merely forgets a profile that is deleted later.
+            // ProfileUsage refuses to delete a profile any request was made under, so this
+            // SET NULL is reached only by a delete that goes around it.
             entity.HasOne<RequestProfileEntity>()
                   .WithMany()
                   .HasForeignKey(c => c.RequestProfileId)
@@ -681,6 +681,11 @@ public partial class ModularCADbContext : DbContext
                   .WithMany()
                   .HasForeignKey(e => e.CertProfileId)
                   .OnDelete(DeleteBehavior.SetNull);
+            // RESTRICT, not SET NULL: deleting the profile must not quietly leave new CAs open.
+            entity.HasOne(e => e.RequestProfile)
+                  .WithMany()
+                  .HasForeignKey(e => e.RequestProfileId)
+                  .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<CsrApprovalEntity>(entity =>

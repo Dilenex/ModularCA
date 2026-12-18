@@ -287,7 +287,7 @@ public sealed class EdDsaProtocolEnrollmentTests
     {
         var world = await World.CreateAsync(caAlgorithm);
         var tokens = new EnrollmentTokenService(world.W.Db, world.W.Signer);
-        var cmp = new CmpService(world.W.Db, world.W.World.Keystore,
+        var cmp = new CmpService(world.W.Db,
             InstanceCeremonyEndpointTests.Fake<ICertificateRevocationService>.Create(), world.Resolver, world.Audit,
             world.Pipeline, tokens, NullLogger<CmpService>.Instance, world.W.Signer);
         var (_, secret) = await tokens.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "device-ref", TimeSpan.FromHours(1), 0, world.Ca.Id, world.Ca.SpaceId);

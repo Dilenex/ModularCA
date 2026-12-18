@@ -272,7 +272,7 @@ public sealed class CaRekeyRelyingPartyTests
         await world.Rekey().ActivateAsync(world.Root.Id, "tester");
 
         using var after = world.W.World.OpenDb();
-        var service = new ModularCA.Core.Services.Scep.ScepService(after, world.W.World.Keystore, new CaResolverService(after),
+        var service = new ModularCA.Core.Services.Scep.ScepService(after, new CaResolverService(after),
             ModularCA.Tests.Api.InstanceCeremonyEndpointTests.Fake<ModularCA.Shared.Interfaces.IProtocolAuditService>.Create(), null!,
             NullLogger<ModularCA.Core.Services.Scep.ScepService>.Instance, world.W.Signer);
         await Assert.ThrowsAsync<ModularCA.Shared.Enrollment.ProtocolIncompatibleException>(() => service.GetCaCertAsync(world.Ca(world.Root.Id).Label));

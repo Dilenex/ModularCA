@@ -613,19 +613,8 @@ public static class BootstrapProfileSeeder
         foreach (var protocol in protocols)
         {
             Guid? requestProfileId = null;
-            if (requestProfiles != null)
-            {
-                var key = protocol switch
-                {
-                    "ACME" => "WebServer",
-                    "EST" => "EnterpriseServer",
-                    "SCEP" => "MdmDevice",
-                    "CMP" => "EnterpriseUser",
-                    _ => null
-                };
-                if (key != null && requestProfiles.TryGetValue(key, out var rp))
-                    requestProfileId = rp.Id;
-            }
+            if (requestProfiles != null && RequestProfileKeyFor(protocol) is { } key && requestProfiles.TryGetValue(key, out var rp))
+                requestProfileId = rp.Id;
 
             var config = new CaProtocolConfigEntity
             {
@@ -659,6 +648,60 @@ public static class BootstrapProfileSeeder
                 });
             Console.WriteLine($"✓ ACME http-01 validation may reach private addresses for CA '{ca.Name}'.");
         }
+    }
+
+    /// <summary>
+    /// The key in <see cref="SeedDefaultRequestProfiles"/>'s answer of the request profile a
+    /// protocol is given at setup, or null for a protocol given none (MSAE, whose templates name
+    /// their own, and OCSP, which issues nothing).
+    /// </summary>
+    public static string? RequestProfileKeyFor(string protocol) => protocol switch
+    {
+        "ACME" => "WebServer",
+        "EST" => "EnterpriseServer",
+        "SCEP" => "MdmDevice",
+        "CMP" => "EnterpriseUser",
+        _ => null,
+    };
+
+    /// <summary>
+    /// Seeds the instance's protocol defaults for new CAs on a fresh install (the callers ask only
+    /// when this setup seeded the request profiles), so a CA created
+    /// later holds its protocols' requests to the same seeded request profiles setup gives the
+    /// first CA (<see cref="RequestProfileKeyFor"/>). One row per protocol that has such a profile,
+    /// switched on and leaving the certificate profile to the built-in rule, as no row would. The
+    /// seeded request profiles are unbound, so every CA can use them, in any space. Nothing is
+    /// written when the instance already has a protocol default of its own: an install that has
+    /// been set up keeps what it has, and a request profile is never given to a default that has
+    /// none, since that would start refusing or holding requests that are issued today.
+    /// </summary>
+    /// <param name="db">The bootstrap context.</param>
+    /// <param name="requestProfiles">The seeded request profiles.</param>
+    public static void SeedProtocolDefaults(ModularCADbContext db, Dictionary<string, RequestProfileEntity> requestProfiles)
+    {
+        if (db.ProtocolDefaults.Any(d => d.SpaceId == null))
+        {
+            Console.WriteLine("✓ Protocol defaults for new CAs already set; left as they are.");
+            return;
+        }
+        var seeded = new List<string>();
+        foreach (var protocol in new[] { "ACME", "EST", "SCEP", "CMP" })
+        {
+            if (RequestProfileKeyFor(protocol) is not { } key || !requestProfiles.TryGetValue(key, out var profile)
+                || profile.CertificateAuthorityId != null)
+                continue;
+            db.ProtocolDefaults.Add(new ProtocolDefaultEntity
+            {
+                SpaceId = null,
+                Protocol = protocol,
+                IsEnabled = true,
+                RequestProfileId = profile.Id,
+            });
+            seeded.Add($"{protocol}: {profile.Name}");
+        }
+        db.SaveChanges();
+        if (seeded.Count > 0)
+            Console.WriteLine($"✓ Protocol defaults for new CAs seeded with request profiles ({string.Join(", ", seeded)}).");
     }
 
     /// <summary>
@@ -976,17 +1019,18 @@ public static class BootstrapProfileSeeder
     /// profile whose name exists is left as it is. An install that predates these gets them from
     /// migration <c>StandardCertProfiles</c>. Each allows the keys of
     /// <see cref="KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms"/>, with SLH-DSA-SHA2-128F as
-    /// the one SLH-DSA set, and the signatures of
-    /// <see cref="KeyAlgorithmPolicy.SeededSignatureAlgorithms"/>, so a CA holding any of the six
-    /// SLH-DSA SHA2 sets can sign under them; with <paramref name="lists"/>, the end-entity keys,
-    /// sizes and signatures it gives (a PQC Only setup's, <see cref="SetupAlgorithmLists.PqcOnly"/>).
+    /// the one SLH-DSA set, and the signatures those keys sign their requests with
+    /// (<see cref="SetupAlgorithmLists.EndEntitySignatures"/>); a CA of any key issues under them,
+    /// since the list is checked against the request's own signature. With
+    /// <paramref name="lists"/>, the end-entity keys, sizes and signatures it gives (a PQC Only
+    /// setup's, <see cref="SetupAlgorithmLists.PqcOnly"/>).
     /// </summary>
     public static void SeedStandardCertProfiles(ModularCADbContext db, SigningProfileEntity signingProfile, SetupAlgorithmLists? lists = null)
     {
         lists ??= SetupAlgorithmLists.Classical;
         var keyAlgorithms = JsonSerializer.Serialize(lists.EndEntityKeys);
         var keySizes = JsonSerializer.Serialize(lists.EndEntityKeySizes);
-        var sigAlgorithms = JsonSerializer.Serialize(lists.Signatures);
+        var sigAlgorithms = JsonSerializer.Serialize(lists.EndEntitySignatures);
 
         foreach (var standard in StandardCertProfiles.All)
         {

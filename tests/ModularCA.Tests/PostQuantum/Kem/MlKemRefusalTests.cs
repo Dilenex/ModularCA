@@ -182,7 +182,7 @@ public sealed class MlKemRefusalTests
         var lane = await CompositeProtocolLane.CreateAsync(Pq.MlDsa65, [], "CMP");
         var tokens = new EnrollmentTokenService(lane.W.Db, lane.W.Signer);
         var log = new ErrorLog<CmpService>();
-        var service = new CmpService(lane.W.Db, lane.W.World.Keystore,
+        var service = new CmpService(lane.W.Db,
             InstanceCeremonyEndpointTests.Fake<ICertificateRevocationService>.Create(), lane.Resolver, PostQuantumWorld.NoAudit(),
             lane.Pipeline, tokens, log, lane.W.Signer);
         var (_, secret) = await tokens.GenerateCmpSharedSecretAsync(Guid.NewGuid(), Reference, TimeSpan.FromHours(1), 0, lane.Ca.Id, lane.Ca.SpaceId);

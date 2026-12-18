@@ -22,6 +22,8 @@ export interface NotificationEventInfo {
      * recipients as copies; never to the default admin recipients.
      */
     recipient: EventRecipient;
+    /** The gray line under the title in the list, only where it adds to the title. */
+    note?: string;
 }
 
 /** Every event the server lists (NotificationEvents.All, which the bootstrap seeds), by its internal name. */
@@ -34,15 +36,15 @@ export const NOTIFICATION_EVENTS: Readonly<Record<string, NotificationEventInfo>
     },
     CertIssued: { title: 'Certificate issued', recipient: 'admins', raisedBy: 'Auto-renewal issuing a replacement certificate. Other issuance does not raise it.' },
     CertRevoked: { title: 'Certificate revoked', recipient: 'admins', raisedBy: 'Each certificate revocation.' },
-    CrlGenerationFailed: { title: 'CRL generation failed', recipient: 'admins', raisedBy: "A scheduled CRL generation that fails, once for each failed run, naming the CA and the error." },
+    CrlGenerationFailed: { title: 'CRL generation failed', recipient: 'admins', note: 'Scheduled runs only', raisedBy: "A scheduled CRL generation that fails, once for each failed run, naming the CA and the error." },
     CsrPendingApproval: { title: 'Request waiting for approval', recipient: 'admins', raisedBy: "A certificate request, from any enrollment protocol, that waits for an administrator's approval." },
     PasswordExpiring: {
         title: 'Password expiring', recipient: 'account',
         raisedBy: "The daily expiry scan, 14, 7 and 1 days before an account's local password expires, while the password policy sets a maximum age. Not for directory or service accounts.",
     },
-    PasswordReset: { title: 'Password reset', recipient: 'account', raisedBy: "An administrator resetting an account's password. The notice carries neither the password nor a link." },
+    PasswordReset: { title: 'Password reset', recipient: 'account', note: 'By an administrator', raisedBy: "An administrator resetting an account's password. The notice carries neither the password nor a link." },
     SecurityAlert: {
-        title: 'Security alerts', recipient: 'admins',
+        title: 'Security alerts', recipient: 'admins', note: 'Every alert type, under one switch',
         raisedBy: 'Risky operations and failures, such as stale backups, failing jobs and configuration changes, at or above the minimum severity on the Security alerts tab.',
     },
     SshCaKeyReviewDue: { title: 'SSH CA key review due', recipient: 'admins', raisedBy: "The daily expiry scan, once for each SSH CA key whose review date is near or has passed." },
@@ -55,6 +57,17 @@ export const DAILY_SCAN_EVENTS: readonly string[] = ['CertExpiring', 'PasswordEx
 
 /** The plain name of an event, or the internal name for one this console does not know. */
 export const eventTitle = (eventType: string): string => NOTIFICATION_EVENTS[eventType]?.title ?? eventType;
+
+/**
+ * The gray line under an event's title: the console's note where it adds to the title, none where
+ * the stored description only says the title again (or says what an older version called it), and
+ * the stored description for an event this console does not know, whose title is its bare name.
+ */
+export function eventNote(pref: Pick<NotificationPreference, 'eventType' | 'description'>): string | null {
+    const info = NOTIFICATION_EVENTS[pref.eventType];
+    if (info) return info.note ?? null;
+    return pref.description?.trim() || null;
+}
 
 /** One notification preference as GET /api/v1/admin/notifications returns it. */
 export interface NotificationPreference {

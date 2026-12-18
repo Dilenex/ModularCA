@@ -57,6 +57,30 @@ const REQUEST_KEY_PARTS: TourPart[] = [
     { target: 'request-key-generate', ...REQUEST_FIELD_EXPLANATIONS.keyGenerate },
 ];
 
+/** The four tabs of a CA's page, which the walkthrough names one at a time: the walkthrough never opens one. */
+const CA_TAB_PARTS: TourPart[] = [
+    {
+        target: 'ca-tab-overview',
+        title: 'Overview',
+        text: 'Overview shows how long the key and certificate of this CA last, its own certificate with thumbprints, and its service addresses, with links to change them on Distribution and to its LDAP publishers.',
+    },
+    {
+        target: 'ca-tab-keys',
+        title: 'Keys & Renewal',
+        text: 'Keys & Renewal holds the certificates this CA has had and their renewal, its keys with a re-key and the retirement of a replaced key, and for a root its link and cross-certificates.',
+    },
+    {
+        target: 'ca-tab-services',
+        title: 'Services',
+        text: 'Services shows the protocols set up on this CA, whether OCSP answers for it, and its own OCSP responder, TSA and CMP signer certificates, which are reissued there and nowhere else.',
+    },
+    {
+        target: 'ca-tab-issued',
+        title: 'Issued Certificates',
+        text: 'Issued Certificates is where everything this CA has issued is reissued in bulk, and where a serial it does not hold is revoked or a certificate it issued elsewhere is adopted.',
+    },
+];
+
 /** What can be done from the Leaf Certificates table: to ticked rows, and with the table itself. */
 const CERTIFICATES_TABLE_PARTS: TourPart[] = [
     {
@@ -84,7 +108,7 @@ export const TOURS: Tour[] = [
                 path: '/dashboard',
                 target: 'dashboard-attention',
                 title: 'Dashboard: what needs attention',
-                text: 'The Needs attention card on the Dashboard lists certificates that expired recently or are in their expiry warning with no replacement, and problems with a CA. When there is nothing to do, it says so.',
+                text: 'Needs attention on the Dashboard lists certificates that expired recently or are in their expiry warning with no replacement, problems with a CA, and for a system administrator what System Health lists. Empty, it says what it checked.',
             },
             {
                 path: '/authorities/manage',
@@ -96,7 +120,7 @@ export const TOURS: Tour[] = [
                 path: '/profiles',
                 target: 'profiles-tabs',
                 title: 'Profiles: what a certificate may contain',
-                text: 'Profiles decide what a certificate may contain, one tab for each kind. A certificate profile sets usages and validity, a signing profile says what a CA may sign, and a request profile sets the rules for names.',
+                text: 'Profiles decide what a certificate may contain, under X.509 and SSH tabs. A certificate profile sets usages and validity, a signing profile says what a CA may sign, and a request profile sets the rules for names.',
             },
             {
                 path: '/certificates/request',
@@ -135,7 +159,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'dashboard-health',
                 title: 'System Health',
-                text: 'The System Health strip sums up the instance in a few items: the database connection, and whether certificates in scope are expiring or have expired without a replacement. Most items link to the certificates they count.',
+                text: 'The System Health strip sums up the instance in a few items: the database connection, and whether certificates in scope are expiring or have expired without a replacement. A system administrator also sees System Health\'s own headline, which opens it.',
             },
             {
                 target: 'dashboard-stats',
@@ -145,7 +169,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'dashboard-attention',
                 title: 'Needs attention',
-                text: 'Needs attention lists each certificate that expired recently or is in its expiry warning with no replacement, and problems with a CA. Each entry carries its own buttons, such as View, Dismiss and Reissue.',
+                text: 'Needs attention lists each certificate that expired recently or is in its expiry warning with no replacement, problems with a CA, and for a system administrator what System Health lists. Entries carry buttons such as View and Reissue.',
             },
             {
                 target: 'dashboard-cas',
@@ -220,9 +244,15 @@ export const TOURS: Tour[] = [
         label: 'CA walkthrough',
         stops: [
             {
-                target: 'ca-information',
-                title: 'CA Information',
-                text: 'CA Information identifies this certificate authority: its label, which is the short name used in its addresses, its space, and its parent CA if it has one. Notices about its key appear here too.',
+                target: 'ca-summary',
+                title: 'Summary',
+                text: 'The summary identifies this certificate authority: its label, which is the short name used in its addresses, its space, its key and parent CA, and when its certificate expires. Problems that stop it working follow.',
+            },
+            {
+                target: 'ca-tabs',
+                title: 'Tabs',
+                text: 'The rest of the page is in four tabs: Overview, Keys & Renewal, Services and Issued Certificates. The tab opened is part of the address, so a link can lead straight to one.',
+                parts: CA_TAB_PARTS,
             },
             {
                 target: 'ca-lifetime',
@@ -241,8 +271,13 @@ export const TOURS: Tour[] = [
             },
             {
                 target: 'ca-infrastructure',
-                title: 'Infrastructure Certificates',
-                text: 'Infrastructure Certificates covers the helper certificates that work for this CA: its OCSP responder, its timestamp (TSA) signer and its CMP signer. When one of them fails or is close to expiry, it is reissued from here.',
+                title: 'Service Certificates',
+                text: 'Service Certificates lists the certificates that work for this CA: its OCSP responder, timestamp (TSA) signer and CMP signer, each with its profile, expiry and state. Reissue on a row replaces one that fails or nears expiry.',
+            },
+            {
+                target: 'ca-issued',
+                title: 'Issued Certificates',
+                text: 'Issued Certificates acts on what this CA has issued: a bulk reissue, planned first and then run, and for those allowed, revoking or adopting a certificate this CA does not hold in its database.',
             },
         ],
     },

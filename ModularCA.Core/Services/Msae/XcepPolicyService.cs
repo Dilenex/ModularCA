@@ -140,12 +140,9 @@ public class XcepPolicyService(
     {
         var profile = await profileResolution.ResolveCertProfileAsync(template.CertProfileId);
 
-        var algorithms = ReadList(profile.AllowedKeyAlgorithms);
-        if (algorithms.Count > 0 && !algorithms.Any(a => a.Equals("RSA", StringComparison.OrdinalIgnoreCase)))
+        if (WhyNotOffered(profile, template.SigningProfile.AllowedEKUs, validation) is string skipped)
         {
-            logger.LogWarning(
-                "Template {Template} is offered to Windows but its certificate profile permits no RSA key; skipped. "
-                + "Elliptic-curve templates are not advertised over MSAE yet.", template.Name);
+            logger.LogWarning("Template {Template} is enabled but not offered to Windows: {Reason}", template.Name, skipped);
             return null;
         }
 
@@ -163,19 +160,7 @@ public class XcepPolicyService(
                 extensions.Add(new XcepMessages.PolicyExtension(KeyUsageOid, "Key Usage", true, new KeyUsage(bits).GetDerEncoded()));
         }
 
-        List<string> ekuOids;
-        try
-        {
-            ekuOids = validation.SetupAllowedExtendedOids(profile.ExtendedKeyUsages, template.SigningProfile.AllowedEKUs);
-        }
-        catch (Exception ex) when (ex is ModularCA.Shared.Errors.CertificatePolicyViolationException or InvalidOperationException)
-        {
-            // Issuance would refuse this template, so advertising it would only fail at enrollment.
-            logger.LogWarning(
-                "Template {Template} is offered to Windows but cannot be issued for its extended key usages; skipped. {Reason}",
-                template.Name, ex.Message);
-            return null;
-        }
+        var ekuOids = validation.SetupAllowedExtendedOids(profile.ExtendedKeyUsages, template.SigningProfile.AllowedEKUs);
         if (ekuOids.Count > 0)
         {
             var oids = ekuOids.Select(o => new DerObjectIdentifier(o)).ToArray<Asn1Encodable>();
@@ -223,6 +208,30 @@ public class XcepPolicyService(
             .Where(n => n >= 1024)
             .ToList();
         return sizes.Count == 0 ? 2048 : sizes.Min();
+    }
+
+    /// <summary>
+    /// Why a template under <paramref name="profile"/> is left out of the policy, or null when it
+    /// is offered: no RSA key is permitted (other keys are not advertised yet), or issuance would
+    /// refuse its extended key usages. The readiness check asks it too.
+    /// </summary>
+    /// <param name="profile">The template's certificate profile, inheritance resolved.</param>
+    /// <param name="allowedEkus">The extended key usages its signing profile allows, as stored.</param>
+    /// <param name="validation">Reads the usages as issuance does.</param>
+    internal static string? WhyNotOffered(ModularCA.Core.Models.EffectiveCertProfile profile, string allowedEkus, IssuanceValidationService validation)
+    {
+        var algorithms = ReadList(profile.AllowedKeyAlgorithms);
+        if (algorithms.Count > 0 && !algorithms.Any(a => a.Equals("RSA", StringComparison.OrdinalIgnoreCase)))
+            return "its certificate profile permits no RSA key, the only kind offered to Windows";
+        try
+        {
+            validation.SetupAllowedExtendedOids(profile.ExtendedKeyUsages, allowedEkus);
+            return null;
+        }
+        catch (Exception ex) when (ex is ModularCA.Shared.Errors.CertificatePolicyViolationException or InvalidOperationException)
+        {
+            return $"its extended key usages cannot be issued: {ex.Message}";
+        }
     }
 
     private static List<string> ReadList(string? json)

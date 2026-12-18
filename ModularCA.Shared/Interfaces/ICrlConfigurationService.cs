@@ -30,7 +30,8 @@ namespace ModularCA.Shared.Interfaces
         Task<CrlConfigurationDto> GetByIdAsync(Guid id);
 
         /// <summary>
-        /// Creates a new CRL configuration from the given request.
+        /// Creates a new CRL configuration from the given request; refused when the CA certificate
+        /// already has a schedule of that kind (one full, at most one delta).
         /// </summary>
         Task<CrlConfigurationDto> CreateAsync(CreateCrlConfigurationRequest request);
 
@@ -40,9 +41,16 @@ namespace ModularCA.Shared.Interfaces
         Task SetEnabledAsync(Guid id, bool enabled);
 
         /// <summary>
-        /// Deletes a CRL configuration by ID.
+        /// Deletes a CRL configuration by ID; refused while CRLs published under it exist.
         /// </summary>
         Task DeleteAsync(Guid id);
+
+        /// <summary>
+        /// The current full CRL of every X.509 CA in <paramref name="caIds"/> (every CA when null),
+        /// with the schedule that signs it: one row per CA, and one more for each earlier key of a
+        /// CA that still publishes CRLs after a re-key. Read from the stored rows; nothing is signed.
+        /// </summary>
+        Task<List<CaCrlStatusDto>> GetCurrentAsync(IReadOnlyCollection<Guid>? caIds);
     }
 
 }

@@ -51,11 +51,13 @@
     /// <summary>
     /// Immutable CRL payload returned by <see cref="ICrlService.GetLatestCrlRawAsync"/> — the raw
     /// DER bytes plus the metadata the HTTP controllers use to build cache headers. Added
-    /// to eliminate the PEM round-trip on every public CRL fetch.
+    /// to eliminate the PEM round-trip on every public CRL fetch. <c>NextRun</c> is when the
+    /// schedule signs its replacement, before <c>NextUpdate</c> by the overlap; null when none is due.
     /// </summary>
     public sealed record CrlBlob(
         byte[] Der,
         DateTime ThisUpdate,
         DateTime NextUpdate,
-        long CrlNumber);
+        long CrlNumber,
+        DateTime? NextRun = null);
 }

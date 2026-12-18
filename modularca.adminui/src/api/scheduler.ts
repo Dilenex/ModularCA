@@ -9,7 +9,6 @@ import {
     apiGet,
     apiPostWithMfa,
     apiPutWithMfa,
-    apiDeleteWithMfa,
 } from './client';
 import { StepUpOps } from '@shared/generated';
 
@@ -203,16 +202,6 @@ export function updateCrlSchedule(
         body,
         stepUp,
         StepUpOps.UpdateCrlSchedule,
-        taskId,
-    );
-}
-
-/// <summary>Deletes a CRL schedule via the existing admin endpoint.</summary>
-export function deleteCrlSchedule(taskId: string, stepUp: StepUpFn): Promise<void> {
-    return apiDeleteWithMfa(
-        `/api/v1/admin/crl-schedules/${encodeURIComponent(taskId)}`,
-        stepUp,
-        StepUpOps.DeleteCrlSchedule,
         taskId,
     );
 }

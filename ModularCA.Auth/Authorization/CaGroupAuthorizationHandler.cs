@@ -237,7 +237,7 @@ public class CaGroupAuthorizationHandler : AuthorizationHandler<CaGroupRequireme
     ///   <item><c>serial</c> (issued cert serial → signing profile → CA)</item>
     ///   <item><c>csrId</c> (CSR → signing profile → CA)</item>
     ///   <item><c>tokenId</c> (enrollment token → stored space/CA)</item>
-    ///   <item><c>id</c> + path hint (profiles, requests, enrollment tokens, whitelists, CRL schedules, SSH CA keys, SSH profiles and templates)</item>
+    ///   <item><c>id</c> + path hint (profiles, requests, enrollment tokens, whitelists, CRL schedules, SSH CA keys and SSH profiles)</item>
     /// </list>
     /// The result is cached on
     /// <c>HttpContext.Items["ResolvedCaId"]</c> so controllers can reuse the lookup
@@ -401,14 +401,6 @@ public class CaGroupAuthorizationHandler : AuthorizationHandler<CaGroupRequireme
             {
                 return await _db.SshRequestProfiles.AsNoTracking()
                     .Where(p => p.Id == idGuid).Select(p => p.CertificateAuthorityId).FirstOrDefaultAsync();
-            }
-            else if (path.Contains("/ssh/templates/", StringComparison.OrdinalIgnoreCase))
-            {
-                var keyId = await _db.SshCertificateTemplates.AsNoTracking()
-                    .Where(t => t.Id == idGuid).Select(t => (Guid?)t.SshCaKeyId).FirstOrDefaultAsync();
-                if (keyId != null)
-                    return await _db.SshCaKeys.AsNoTracking()
-                        .Where(k => k.Id == keyId).Select(k => (Guid?)k.CertificateAuthorityId).FirstOrDefaultAsync();
             }
         }
 

@@ -1431,7 +1431,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     <ConfigNumber label="Renew Days Before Expiry" value={config.autoRenewal?.renewDaysBeforeExpiry} path="autoRenewal.renewDaysBeforeExpiry" onChange={(v) => update('autoRenewal', 'renewDaysBeforeExpiry', v)} fallback={0}
                                         hint="Certificates within this many days of expiry are renewed on the job's next run. Leave enough margin for the renewal to be approved and deployed." />
                                     <ConfigToggle label="Auto Approve" checked={config.autoRenewal?.autoApprove ?? false} path="autoRenewal.autoApprove" onChange={(v) => update('autoRenewal', 'autoApprove', v)}
-                                        hint="Renewals are issued without an administrator approving each one, unless the profile itself demands approval. Off means every renewal waits in the approval queue and expires if nobody acts." />
+                                        hint="Renewals are issued without an administrator approving each one, unless the profile itself demands approval. Off means every renewal waits in the approval queue and expires if nobody acts, and a CA's OCSP responder, TSA or CMP signer is not replaced: administrators are told once to reissue it on the CA's page." />
                                 </div>
                                 {autoRenewalApprovalWarning(savedConfig()?.autoRenewal, config.autoRenewal) && (
                                     <InlineNotice severity="warning" notice={autoRenewalApprovalWarning(savedConfig()?.autoRenewal, config.autoRenewal)} />

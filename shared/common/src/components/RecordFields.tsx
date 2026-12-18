@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { DetailField } from './cards/DetailField';
 import type { RecordSection } from '../records';
+import { breakBetweenPairs } from './HexPairs';
 
 /**
  * Renders a descriptor's sections as label/value fields. The one place DetailField is called
@@ -41,7 +42,7 @@ const Copyable: React.FC<{ text: string }> = ({ text }) => {
     };
     return (
         <span className="inline-flex items-center gap-1.5 min-w-0">
-            <span className="break-all">{text}</span>
+            <span className="break-all">{breakBetweenPairs(text)}</span>
             <button type="button" onClick={copy} title="Copy" aria-label={`Copy ${text}`} className="text-[10px] px-1 rounded border border-line-strong text-ink-muted hover:text-ink flex-shrink-0">
                 {copied ? 'copied' : 'copy'}
             </button>

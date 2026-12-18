@@ -34,6 +34,8 @@ public enum CaTarget
     Whitelists,
     /// <summary>A list of CRL schedule ids, or of objects carrying one in <c>Id</c>.</summary>
     CrlConfigurations,
+    /// <summary>A certificate template id; the template's CA.</summary>
+    CertificateTemplate,
 }
 
 /// <summary>The outcome of resolving a body target to CAs.</summary>
@@ -207,6 +209,12 @@ public sealed class CaTargetResolver(ModularCADbContext db)
                     .Select(c => new { c.SigningProfileId, c.IssuerCertificateId }).FirstOrDefaultAsync();
                 if (cert == null) return null;
                 return await CaOfCertificateAsync(cert.SigningProfileId, cert.IssuerCertificateId);
+            }
+
+            case CaTarget.CertificateTemplate:
+            {
+                var template = await db.CertificateTemplates.AsNoTracking().Where(t => t.Id == id).Select(t => new { t.CaId }).FirstOrDefaultAsync();
+                return template?.CaId;
             }
 
             case CaTarget.SshCaKey:

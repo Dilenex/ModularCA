@@ -1,26 +1,29 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
-import { labelClass } from '@shared/components/forms';
+import { FieldHint, ToggleField, inputClass, labelClass } from '@shared/components/forms';
 import { useToast } from '@shared/context/ToastContext';
 import { StepUpOps } from '@shared/generated';
 import { apiDeleteWithMfa, apiGet, apiPutWithMfa } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
 import {
-    builtInChoiceLabel, defaultableProfiles, removeLabel, setAsideNotice, sourceLine,
-    type DefaultableProfile, type ProtocolDefault,
+    builtInChoiceLabel, defaultableProfiles, defaultableRequestProfiles, defaultsBody, defaultsFormChanged, defaultsFormOf,
+    removeLabel, setAsideNotice, setAsideRequestNotice, sourceLine,
+    type DefaultableProfile, type DefaultableRequestProfile, type DefaultsForm, type ProtocolDefault,
 } from './protocolDefaultsModel';
 import { classicalOnlyNotice } from './protocolAdvisories';
+import { noRequestProfileNotice } from './protocolSettingsForm';
 
 /**
- * What one protocol starts with on a CA created from now on, for the instance or for one space:
- * shown under the map on the Protocol Configuration page when a protocol is selected and no CA
- * is. A CA that exists is not changed here; its own settings open when the CA is selected.
+ * What each protocol starts with on a CA created from now on, for the instance or for one space:
+ * opened by the Defaults for New CAs button on the Protocol Configuration page. A CA that exists
+ * is not changed here; its own settings open from its cell in the table.
  */
 export interface ProtocolDefaultsProps {
-    protocol: string;
+    /** The protocols to offer, in the page's order. */
+    protocols: readonly string[];
     /** The space whose defaults these are; null for the instance's. */
     spaceId: string | null;
     /** The space's name, for the words; null for the instance. */
@@ -28,19 +31,28 @@ export interface ProtocolDefaultsProps {
     certProfiles: DefaultableProfile[];
     /** The certificate-profile list could not be loaded: the picker is locked on the current choice. */
     certProfilesFailed: boolean;
-    selectClass: string;
+    requestProfiles: DefaultableRequestProfile[];
+    /** The request-profile list could not be loaded: the picker is locked on the current choice. */
+    requestProfilesFailed: boolean;
+    onClose: () => void;
 }
 
-const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({ protocol, spaceId, spaceName, certProfiles, certProfilesFailed, selectClass }) => {
+const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({
+    protocols, spaceId, spaceName, certProfiles, certProfilesFailed, requestProfiles, requestProfilesFailed, onClose,
+}) => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
+    const [protocol, setProtocol] = useState(protocols[0] ?? 'ACME');
+    // A protocol switched off instance-wide since is not offered; the first that is takes its place.
+    useEffect(() => { if (protocols.length > 0 && !protocols.includes(protocol)) setProtocol(protocols[0]); }, [protocols, protocol]);
     const [items, setItems] = useState<ProtocolDefault[] | null>(null);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [form, setForm] = useState({ enabled: true, certProfileId: '' });
+    const [form, setForm] = useState<DefaultsForm>({ enabled: true, certProfileId: '', requestProfileId: '' });
     const [busy, setBusy] = useState(false);
 
     const query = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
     const item = items?.find((d) => d.protocol === protocol) ?? null;
+    const loaded = useMemo(() => (item ? defaultsFormOf(item) : null), [item]);
 
     // The defaults of the scope. An answer for a scope that is no longer shown is dropped.
     useEffect(() => {
@@ -54,18 +66,17 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({ protocol, spaceId, 
     }, [query]);
 
     // The form follows what is stored, for the protocol and scope shown.
-    useEffect(() => {
-        if (item) setForm({ enabled: item.enabled, certProfileId: item.storedCertProfileId ?? '' });
-    }, [item]);
+    useEffect(() => { if (loaded) setForm(loaded); }, [loaded]);
 
     // The step-up is asked for the scope, as the server checks it: the space, or the instance.
     const target = spaceId ?? 'instance';
 
     const save = async () => {
+        if (!item) return;
         setBusy(true);
         try {
             const data = await apiPutWithMfa<any>(`/api/v1/admin/protocol-defaults/${protocol}`,
-                { spaceId, enabled: form.enabled, certProfileId: form.certProfileId || null },
+                defaultsBody(spaceId, form, item.takesProfile),
                 requireStepUp, StepUpOps.UpdateProtocolConfig, target);
             if (Array.isArray(data?.protocols)) setItems(data.protocols);
             showToast('success', `${protocol} default saved. CAs that already exist are unchanged.`);
@@ -90,69 +101,92 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({ protocol, spaceId, 
     };
 
     const choices = defaultableProfiles(certProfiles, spaceId);
+    const requestChoices = defaultableRequestProfiles(requestProfiles);
     const removeText = item ? removeLabel(item.source, spaceId) : null;
+    const changed = !!loaded && defaultsFormChanged(form, loaded);
+    const open = item?.takesProfile && form.enabled && !form.requestProfileId ? noRequestProfileNotice(protocol, 'a new CA') : null;
+    const setAside = item ? setAsideNotice(item) : null;
+    const requestSetAside = item ? setAsideRequestNotice(item) : null;
 
     return (
         <section aria-labelledby="protocol-defaults-heading" className="bg-raised border border-line rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-line">
-                <h3 id="protocol-defaults-heading" className="text-sm font-semibold text-ink">
-                    {protocol} defaults for new CAs{spaceName ? ` in ${spaceName}` : ''}
-                </h3>
+            <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
+                <h2 id="protocol-defaults-heading" className="text-sm font-semibold text-ink">
+                    {spaceId ? `Defaults for new CAs in ${spaceName ?? 'this space'}` : 'Defaults for new CAs of the instance'}
+                </h2>
+                <button type="button" onClick={onClose} className={actionButton}>Close</button>
             </div>
             <div className="p-4 space-y-4">
                 <InlineNotice
                     severity="info"
                     notice={{
                         title: 'Only CAs created from now on',
-                        detail: `A new CA starts with these ${protocol} settings. CAs that already exist keep their own: select a CA to change them. A space's defaults replace the instance's for CAs created in that space.`,
+                        detail: `A new CA starts with these settings. CAs that already exist keep their own: open a cell of the table to change them. A space's defaults replace the instance's there.`,
                     }}
                 />
-                {classicalOnlyNotice(protocol) && <InlineNotice severity="info" notice={classicalOnlyNotice(protocol)} />}
-                {error && <InlineNotice notice={error} />}
-                {!error && !item && <p className="text-sm text-ink-muted">Loading the defaults...</p>}
-                {item && (
-                    <>
-                        <p className="text-xs text-ink-muted">{sourceLine(item.source, spaceName)}</p>
-                        {(() => {
-                            const setAside = setAsideNotice(item);
-                            return setAside && <InlineNotice severity="warning" notice={setAside} />;
-                        })()}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="lg:w-1/2 space-y-4">
+                    <div>
+                        <label htmlFor="protocol-default-protocol" className={labelClass}>Protocol</label>
+                        <select id="protocol-default-protocol" value={protocol} onChange={(e) => setProtocol(e.target.value)} className={inputClass}>
+                            {protocols.map((p) => <option key={p} value={p}>{p}</option>)}
+                        </select>
+                    </div>
+                    {classicalOnlyNotice(protocol) && <InlineNotice severity="info" notice={classicalOnlyNotice(protocol)} />}
+                    {error && <InlineNotice notice={error} />}
+                    {!error && !item && <p className="text-sm text-ink-muted">Loading the defaults...</p>}
+                    {item && (
+                        <>
+                            <p className="text-xs text-ink-muted">{sourceLine(item.source, spaceName)}</p>
+                            {setAside && <InlineNotice severity="warning" notice={setAside} />}
+                            {requestSetAside && <InlineNotice severity="warning" notice={requestSetAside} />}
                             <div>
-                                <label htmlFor="protocol-default-enabled" className={labelClass}>Enabled on a new CA</label>
-                                <select id="protocol-default-enabled" value={form.enabled ? 'true' : 'false'}
-                                    onChange={(e) => setForm({ ...form, enabled: e.target.value === 'true' })} className={selectClass}>
-                                    <option value="true">Yes</option>
-                                    <option value="false">No</option>
-                                </select>
+                                <ToggleField label="Enabled on a new CA" checked={form.enabled} onChange={(enabled) => setForm({ ...form, enabled })} />
                                 {protocol === 'SCEP' && (
-                                    <p className="text-[10px] text-ink-muted mt-1">A new CA whose key is not RSA starts with SCEP off, whatever is set here.</p>
+                                    <FieldHint>A new CA whose key is not RSA starts with SCEP off, whatever is set here.</FieldHint>
                                 )}
                             </div>
                             {item.takesProfile && (
-                                <div>
-                                    <label htmlFor="protocol-default-profile" className={labelClass}>Certificate Profile</label>
-                                    {/* Locked while the list is unreadable: the stored choice is kept and sent back unchanged. */}
-                                    <select id="protocol-default-profile" value={form.certProfileId} disabled={certProfilesFailed}
-                                        onChange={(e) => setForm({ ...form, certProfileId: e.target.value })} className={selectClass}>
-                                        <option value="">{builtInChoiceLabel(item)}</option>
-                                        {form.certProfileId && !choices.some((p) => p.id === form.certProfileId) && (
-                                            <option value={form.certProfileId}>
-                                                {item.certProfileName || form.certProfileId}{certProfilesFailed ? ' (profile list unavailable)' : ''}
-                                            </option>
-                                        )}
-                                        {choices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                                    </select>
-                                    <p className="text-[10px] text-ink-muted mt-1">The signing profile is always the new CA's own.</p>
-                                </div>
+                                <>
+                                    <div>
+                                        <label htmlFor="protocol-default-profile" className={labelClass}>Certificate Profile</label>
+                                        {/* Locked while the list is unreadable: the stored choice is kept and sent back unchanged. */}
+                                        <select id="protocol-default-profile" value={form.certProfileId} disabled={certProfilesFailed}
+                                            onChange={(e) => setForm({ ...form, certProfileId: e.target.value })} className={inputClass}>
+                                            <option value="">{builtInChoiceLabel(item)}</option>
+                                            {form.certProfileId && !choices.some((p) => p.id === form.certProfileId) && (
+                                                <option value={form.certProfileId}>
+                                                    {item.certProfileName || form.certProfileId}{certProfilesFailed ? ' (profile list unavailable)' : ''}
+                                                </option>
+                                            )}
+                                            {choices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                                        </select>
+                                        <FieldHint>The signing profile is always the new CA&apos;s own.</FieldHint>
+                                    </div>
+                                    <div>
+                                        <label htmlFor="protocol-default-request-profile" className={labelClass}>Request Profile</label>
+                                        {/* Locked while the list is unreadable: the stored choice is kept and sent back unchanged. */}
+                                        <select id="protocol-default-request-profile" value={form.requestProfileId} disabled={requestProfilesFailed}
+                                            onChange={(e) => setForm({ ...form, requestProfileId: e.target.value })} className={inputClass}>
+                                            <option value="">None</option>
+                                            {form.requestProfileId && !requestChoices.some((p) => p.id === form.requestProfileId) && (
+                                                <option value={form.requestProfileId}>
+                                                    {item.requestProfileName || form.requestProfileId}{requestProfilesFailed ? ' (profile list unavailable)' : ''}
+                                                </option>
+                                            )}
+                                            {requestChoices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                                        </select>
+                                        <FieldHint>Only a request profile bound to no CA can be a default.</FieldHint>
+                                    </div>
+                                    {open && <InlineNotice severity="warning" notice={open} />}
+                                </>
                             )}
-                        </div>
-                        <div className="flex flex-wrap justify-end gap-2">
-                            {removeText && <button type="button" onClick={remove} disabled={busy} className={actionButton}>{removeText}</button>}
-                            <button type="button" onClick={save} disabled={busy} className={actionButtonPrimary}>{busy ? 'Saving...' : 'Save default'}</button>
-                        </div>
-                    </>
-                )}
+                            <div className="flex flex-wrap gap-2">
+                                <button type="button" onClick={save} disabled={busy || !changed} className={actionButtonPrimary}>{busy ? 'Saving...' : 'Save Default'}</button>
+                                {removeText && <button type="button" onClick={remove} disabled={busy} className={actionButton}>{removeText}</button>}
+                            </div>
+                        </>
+                    )}
+                </div>
             </div>
         </section>
     );

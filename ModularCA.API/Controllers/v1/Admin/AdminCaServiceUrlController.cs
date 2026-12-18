@@ -99,7 +99,9 @@ public class AdminCaServiceUrlController(
     /// <summary>
     /// Creates or updates the per-CA public base URL used to derive CDP, OCSP, and AIA
     /// endpoints embedded in every issued certificate. Step-up MFA is required because
-    /// redirecting these URLs is a classic certificate-poisoning vector.
+    /// redirecting these URLs is a classic certificate-poisoning vector. A URL that is not an
+    /// absolute http or https URL with a host, or that has a query, fragment or user name, is
+    /// refused with 400 (<see cref="ModularCA.Shared.Errors.ErrorCodes.PublicBaseUrlInvalid"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{caCertificateId:guid}")]
@@ -116,6 +118,9 @@ public class AdminCaServiceUrlController(
         var owningCa = await ResolveOwningCaAsync(caCertificateId);
         if (owningCa == null)
             return NotFound();
+
+        if (ModularCA.Shared.Utils.PublicBaseUrlRules.Error(request.PublicBaseUrl) is string invalid)
+            return BadRequest(new { error = invalid, code = ModularCA.Shared.Errors.ErrorCodes.PublicBaseUrlInvalid });
 
         // Capture before/after state for the audit emission.
         var existing = await caServiceUrlService.GetByCaCertificateIdAsync(caCertificateId);

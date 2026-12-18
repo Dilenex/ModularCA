@@ -169,6 +169,13 @@ describe('the fingerprint and the downloads', () => {
 });
 
 describe('the reissue form', () => {
+    it('says once, before the form opens and again at the confirmation, that the current certificate is revoked', () => {
+        const source = page('modularca.adminui/src/pages/WebTlsManagement.tsx');
+        expect(source.match(/as Superseded/g)).toHaveLength(2);
+        expect(source).not.toContain('The previous certificate is automatically revoked as Superseded.');
+        expect(source).toContain('{breakBetweenPairs(colonised(status.sha256Fingerprint))}');
+    });
+
     it('stays closed until Reissue… is clicked, and Cancel closes it', () => {
         const source = page('modularca.adminui/src/pages/WebTlsManagement.tsx');
         expect(source).toContain('const [open, setOpen] = useState(false);');

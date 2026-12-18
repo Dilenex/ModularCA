@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    RECERTIFY_NOTICE, RETIRE_KEY_WARNING, ROOT_LINKS_NOTICE, ROOT_REKEY_WARNING, advisoriesToAcknowledge, allLinks, canRetire, finalCrlSummary, generationBadge, linkBadge,
+    RECERTIFY_NOTICE, RETIRE_KEY_WARNING, ROOT_LINKS_NOTICE, ROOT_REKEY_WARNING, advisoriesToAcknowledge, allLinks, canRetire, finalCrlSummary, generationBadge, showsFinalCrlColumn, linkBadge,
     linkFileName, linkYearsProblem, rekeyActions, rekeyAlgorithmGroups, rekeyAlgorithmUnder, rekeyYearsProblem, retirementCounts,
     SYSTEM_KEY_REKEY_WARNING, admitsSystemKey, isSystemSigningCa, systemKeyMoveNotice, systemKeyMovePending,
     CROSS_CERTIFICATES_NOTICE, CROSS_CERTIFY_WARNING, canSetCrossInChains, crossBadge, crossFileName, crossPathLengthProblem, crossRoleLabel, crossYearsProblem,
@@ -73,10 +73,28 @@ describe('the Keys panel of a CA', () => {
     it('offers retirement only for a revocation-only key, and shows the last CRL of a retired key', () => {
         expect(canRetire(gen(1, 'RevocationOnly'))).toBe(true);
         for (const state of ['Active', 'Staged', 'Pending', 'Retired', 'Abandoned']) expect(canRetire(gen(1, state))).toBe(false);
-        expect(finalCrlSummary({ ...gen(1, 'Retired'), finalCrlNumber: 42, finalCrlNextUpdate: '2031-05-06T07:08:09Z' })).toBe('No. 42, valid until 2031-05-06');
         expect(finalCrlSummary({ ...gen(1, 'Retired'), finalCrlNumber: 42, finalCrlNextUpdate: null })).toBe('No. 42');
         expect(finalCrlSummary({ ...gen(1, 'RevocationOnly'), finalCrlNumber: 42 })).toBeNull();
         expect(finalCrlSummary(gen(1, 'Retired'))).toBeNull();
+    });
+
+    it('gives the last CRL\'s end as the day where the reader is, as the rest of the page does', () => {
+        const zone = process.env.TZ;
+        try {
+            process.env.TZ = 'America/New_York';
+            expect(finalCrlSummary({ ...gen(1, 'Retired'), finalCrlNumber: 42, finalCrlNextUpdate: '2031-05-06T01:08:09Z' })).toBe('No. 42, valid until May 5, 2031');
+            process.env.TZ = 'UTC';
+            expect(finalCrlSummary({ ...gen(1, 'Retired'), finalCrlNumber: 42, finalCrlNextUpdate: '2031-05-06T01:08:09Z' })).toBe('No. 42, valid until May 6, 2031');
+        } finally {
+            if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+        }
+    });
+
+    it('shows the Last CRL column only once a retired key has a last CRL', () => {
+        expect(showsFinalCrlColumn([gen(1, 'Active')])).toBe(false);
+        expect(showsFinalCrlColumn([gen(2, 'Active'), gen(1, 'RevocationOnly')])).toBe(false);
+        expect(showsFinalCrlColumn([gen(2, 'Active'), gen(1, 'Retired')])).toBe(false);
+        expect(showsFinalCrlColumn([gen(2, 'Active'), { ...gen(1, 'Retired'), finalCrlNumber: 7 }])).toBe(true);
     });
 
     it('counts what a retirement revokes by kind', () => {

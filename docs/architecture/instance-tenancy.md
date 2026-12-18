@@ -258,8 +258,9 @@ that nothing is renamed only to be deleted.
     fence is tested; `SpaceFenceGuardTests` fails a new read (a GET, or a query POST) that names no
     CA and carries no instance-rank policy until its fence is declared.
   - A write that takes a CA from the body checks the new CA: a signing profile's issuer, a profile's
-    or SSH row's CA, an SSH template's key (`CaBindingAccess`), and a protocol configuration's
-    signing profile, which must issue from that CA. A CA that has issued keeps its label.
+    or SSH row's CA (`CaBindingAccess`), a certificate template's CA (ca.manage on both CAs to
+    move it), and a protocol configuration's or template's signing profile, which must issue from
+    that CA. A CA that has issued keeps its label.
   - A certificate profile is used only by a CA of its own scope (`CertProfileScope`), at issuance
     for every protocol, at CSR submission, on a protocol configuration, a template and an
     inheritance parent.

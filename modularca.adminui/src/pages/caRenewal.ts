@@ -3,6 +3,7 @@
  * change, how a certificate in the CA's history is labeled, and when the action is offered.
  * The renewal itself is the server's (POST /api/v1/admin/authorities/{id}/renew-certificate).
  */
+import { localDay } from './listDisplay';
 
 /** One certificate a CA has had, as `GET /api/v1/admin/authorities/{id}/certificates` lists it. */
 export interface CaCertificateHistoryRow {
@@ -52,7 +53,7 @@ export function renewalCannotExtend(ca: any, now: Date = new Date()): string | n
     furthest.setUTCFullYear(furthest.getUTCFullYear() + RENEWAL_MAX_YEARS);
     if (end.getTime() < furthest.getTime()) return null;
     const firstYear = end.getUTCFullYear() - RENEWAL_MAX_YEARS + 1;
-    return `This certificate already runs to ${end.toISOString().slice(0, 10)}. A renewal can only extend a certificate, by at most ${RENEWAL_MAX_YEARS} years from the day it is made, so there is nothing to renew before ${firstYear}. Nothing needs doing.`;
+    return `This certificate already runs to ${localDay(ca.certificate.notAfter)}. A renewal can only extend a certificate, by at most ${RENEWAL_MAX_YEARS} years from the day it is made, so there is nothing to renew before ${firstYear}. Nothing needs doing.`;
 }
 
 /** The fewest whole years a renewal has to ask for so that it ends after the current certificate. */
@@ -128,11 +129,11 @@ export function renewalEffects(ca: any): { stays: string[]; changes: string[]; a
         after: root
             ? [
                 'Give the new root certificate to everyone who trusts the old one: operating system and browser trust stores, devices, ACME, EST and SCEP clients, anything that pins the root. This product cannot do that for you. A relying party that keeps only the old certificate stops validating when the old certificate expires.',
-                'Reissue the OCSP responder, TSA and CMP signer certificates under Infrastructure Certificates: they were issued to end no later than the earlier certificate.',
+                'Reissue the OCSP responder, TSA and CMP signer certificates under Service Certificates on the Services tab: they were issued to end no later than the earlier certificate.',
             ]
             : [
                 'Nothing has to be redistributed to those who trust the root. Clients that were given this CA\'s certificate as part of a chain receive the new one with their next certificate; servers that present a stored chain keep working with the earlier one until it expires.',
-                'Reissue the OCSP responder, TSA and CMP signer certificates under Infrastructure Certificates: they were issued to end no later than the earlier certificate.',
+                'Reissue the OCSP responder, TSA and CMP signer certificates under Service Certificates on the Services tab: they were issued to end no later than the earlier certificate.',
             ],
     };
 }

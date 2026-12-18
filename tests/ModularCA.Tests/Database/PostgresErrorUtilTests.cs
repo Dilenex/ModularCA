@@ -6,7 +6,8 @@ using Xunit;
 namespace ModularCA.Tests.Database;
 
 /// <summary>
-/// Tests for <see cref="PostgresErrorUtil.IsUniqueViolation"/>. The helper backs the
+/// Tests for <see cref="PostgresErrorUtil.IsUniqueViolation"/> and
+/// <see cref="PostgresErrorUtil.IsDeadlock"/>. The first backs the
 /// <c>catch (DbUpdateException ex) when (PostgresErrorUtil.IsUniqueViolation(ex))</c> filter
 /// in <c>CertExpiryNotificationJob</c> and <c>CmpService.PersistOrCheckTransactionAsync</c>.
 /// A bug here would either swallow non-uniqueness errors as "already exists" (data loss) or
@@ -49,6 +50,16 @@ public class PostgresErrorUtilTests
         var dbEx = new DbUpdateException("deadlock", Pg("40P01"));
 
         Assert.False(PostgresErrorUtil.IsUniqueViolation(dbEx));
+    }
+
+    /// <summary>Npgsql's execution strategy wraps a transient failure in an InvalidOperationException, with EF's own exception inside.</summary>
+    [Fact]
+    public void A_deadlock_is_recognized_however_it_is_wrapped_and_nothing_else_is()
+    {
+        Assert.True(PostgresErrorUtil.IsDeadlock(Pg("40P01")));
+        Assert.True(PostgresErrorUtil.IsDeadlock(new InvalidOperationException("transient", new DbUpdateException("deadlock", Pg("40P01")))));
+        Assert.False(PostgresErrorUtil.IsDeadlock(new DbUpdateException("dup", Pg("23505"))));
+        Assert.False(PostgresErrorUtil.IsDeadlock(new InvalidOperationException("not a PostgreSQL error")));
     }
 
     [Fact]

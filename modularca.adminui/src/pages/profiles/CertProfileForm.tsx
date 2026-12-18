@@ -4,9 +4,11 @@ import { CheckboxList, GroupedCheckboxList } from '@shared/components/CheckboxLi
 import { apiGet } from '../../api/client';
 import type { EkuCatalog, UsageCatalog } from '../../hooks/useOidCatalog';
 import {
-    CT_ENABLED_HINT, CT_LOG_IDS_HINT, CatalogGapNotice, DurationHint, InheritanceHint,
+    CT_ENABLED_HINT, CT_LOG_IDS_HINT, CatalogGapNotice,
     REQUESTED_USAGE_HINT, caDisplayName, caRowId,
 } from '../profileHelpers';
+import { PeriodInput } from './PeriodInput';
+import { INHERIT_NONE, INHERIT_ON_NO_PARENT, inheritChoice, inheritChoiceValue, inheritOffValue } from './inheritChoice';
 import { type ProfileFormMode, parseListField } from './profileFormCore';
 import { type CertProfileFormState, expiryProblems } from './certProfile';
 import { periodText } from '@shared/periodText';
@@ -96,10 +98,9 @@ const ExpiryWarningFields: React.FC<{ value: CertProfileFormState; onChange: (ne
                         value={f.expiryWarningPercent} onChange={(e) => set('expiryWarningPercent', e.target.value)} className={inputClass} disabled={f.expiryNeverWarn} />
                 </div>
                 <div>
-                    <label className={labelClass} htmlFor="cp-expiry-warning-window">Longest warning window (ISO 8601)</label>
-                    <input id="cp-expiry-warning-window" type="text" placeholder={inherits && parent?.expiryWarningMaxWindow ? `parent: ${parent.expiryWarningMaxWindow}` : 'no cap, e.g. P30D'}
-                        value={f.expiryWarningMaxWindow} onChange={(e) => set('expiryWarningMaxWindow', e.target.value)} className={inputClass} disabled={f.expiryNeverWarn} />
-                    {f.expiryWarningMaxWindow.trim() && <FieldHint>= {periodText(f.expiryWarningMaxWindow)}</FieldHint>}
+                    <label className={labelClass} htmlFor="cp-expiry-warning-window">Longest warning window</label>
+                    <PeriodInput id="cp-expiry-warning-window" value={f.expiryWarningMaxWindow} onChange={(v) => set('expiryWarningMaxWindow', v)} disabled={f.expiryNeverWarn}
+                        placeholder={inherits && parent?.expiryWarningMaxWindow ? `parent: ${periodWords(parent.expiryWarningMaxWindow)}` : 'no cap'} />
                 </div>
                 <div>
                     <label className={labelClass} htmlFor="cp-expiry-alert-percent">Alert at % of lifetime left</label>
@@ -107,10 +108,9 @@ const ExpiryWarningFields: React.FC<{ value: CertProfileFormState; onChange: (ne
                         value={f.expiryAlertPercent} onChange={(e) => set('expiryAlertPercent', e.target.value)} className={inputClass} disabled={f.expiryNeverWarn} />
                 </div>
                 <div>
-                    <label className={labelClass} htmlFor="cp-expiry-alert-window">Longest alert window (ISO 8601)</label>
-                    <input id="cp-expiry-alert-window" type="text" placeholder={inherits && parent?.expiryAlertMaxWindow ? `parent: ${parent.expiryAlertMaxWindow}` : 'no cap, e.g. P7D'}
-                        value={f.expiryAlertMaxWindow} onChange={(e) => set('expiryAlertMaxWindow', e.target.value)} className={inputClass} disabled={f.expiryNeverWarn} />
-                    {f.expiryAlertMaxWindow.trim() && <FieldHint>= {periodText(f.expiryAlertMaxWindow)}</FieldHint>}
+                    <label className={labelClass} htmlFor="cp-expiry-alert-window">Longest alert window</label>
+                    <PeriodInput id="cp-expiry-alert-window" value={f.expiryAlertMaxWindow} onChange={(v) => set('expiryAlertMaxWindow', v)} disabled={f.expiryNeverWarn}
+                        placeholder={inherits && parent?.expiryAlertMaxWindow ? `parent: ${periodWords(parent.expiryAlertMaxWindow)}` : 'no cap'} />
                 </div>
             </div>
             {inherits && parent?.expiryNeverWarn && !f.expiryWarningOverridesParent && <FieldHint>The parent never warns.</FieldHint>}
@@ -144,8 +144,25 @@ const CtLogPicker: React.FC<{ value: CertProfileFormState; onChange: (next: Cert
     );
 };
 
+/** The note under a validity field while it is a number and a unit. */
+const VALIDITY_NOTE = 'The certificate\u2019s real ceiling is the strictest of this profile, the space\u2019s cap and the issuing CA\u2019s own expiry.';
+
+/** A stored period in words for a placeholder, or as it is when it is not a period. */
+const periodWords = (iso: string): string => periodText(iso);
+
+/** One part of the form, under its own heading. */
+const FormSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
+    <section className="space-y-3" aria-label={title}>
+        <h3 className="text-sm font-semibold text-ink border-b border-line pb-1">{title}</h3>
+        {children}
+    </section>
+);
+
 /// <summary>
-/// The certificate profile fields, used unchanged by the new-profile page and the edit view.
+/// The certificate profile fields, used unchanged by the new-profile page and the edit view, in
+/// five parts: Basics, Usages, Keys, Expiry and Inheritance. The parent is one control: None, a
+/// profile (inheritance on), or, for a stored profile that names a parent with inheritance off,
+/// that state shown as it is so an edit does not change it unasked.
 /// Nothing is read-only in edit mode: the server accepts every field on update.
 /// </summary>
 export const CertProfileForm: React.FC<{
@@ -167,70 +184,95 @@ export const CertProfileForm: React.FC<{
 }> = ({ value: f, onChange, profileId, parentProfiles, authorities, ekuCatalog, keyUsageCatalog, ctLogs, systemPurpose, pqc }) => {
     const set = <K extends keyof CertProfileFormState>(key: K, v: CertProfileFormState[K]) => onChange({ ...f, [key]: v });
     const { keys: parent, effective: parentEffective } = useParentResolved(f.inheritanceEnabled ? f.inheritsFromId : '', parentProfiles);
+    const parents = parentProfiles.filter((pr) => cpId(pr) !== profileId);
+    const parentName = (id: string) => parentProfiles.find((pr) => cpId(pr) === id)?.name ?? id;
     return (
-        <div className="space-y-3 max-w-3xl">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                    <label className={labelClass}>Name</label>
-                    <input type="text" value={f.name} onChange={(e) => set('name', e.target.value)} className={inputClass} disabled={!!systemPurpose} aria-describedby={systemPurpose ? 'cp-name-fixed' : undefined} />
-                    {systemPurpose && <FieldHint id="cp-name-fixed">Fixed: {systemPurpose}, and it is found by this name. Its CA scope and kind are fixed too.</FieldHint>}
+        <div className="space-y-6 max-w-3xl">
+            <FormSection title="Basics">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                        <label className={labelClass} htmlFor="cp-name">Name</label>
+                        <input id="cp-name" type="text" value={f.name} onChange={(e) => set('name', e.target.value)} className={inputClass} disabled={!!systemPurpose} aria-describedby={systemPurpose ? 'cp-name-fixed' : undefined} />
+                        {systemPurpose && <FieldHint id="cp-name-fixed">Fixed: {systemPurpose}, and it is found by this name. Its CA scope and kind are fixed too.</FieldHint>}
+                    </div>
+                    <div><label className={labelClass} htmlFor="cp-description">Description</label><input id="cp-description" type="text" value={f.description} onChange={(e) => set('description', e.target.value)} className={inputClass} /></div>
+                    <div>
+                        <label className={labelClass} htmlFor="cp-ca-scope">CA Scope</label>
+                        <select id="cp-ca-scope" value={f.certificateAuthorityId} onChange={(e) => set('certificateAuthorityId', e.target.value)} className={inputClass} disabled={!!systemPurpose}>
+                            <option value="">-- System-wide --</option>
+                            {authorities.map((a) => <option key={caRowId(a)} value={caRowId(a)}>{caDisplayName(a)}</option>)}
+                        </select>
+                    </div>
                 </div>
-                <div><label className={labelClass}>Description</label><input type="text" value={f.description} onChange={(e) => set('description', e.target.value)} className={inputClass} /></div>
+                <div className="flex flex-wrap gap-4">
+                    <label className="flex items-center gap-2 text-xs text-ink"><input type="checkbox" checked={f.isCaProfile} onChange={(e) => set('isCaProfile', e.target.checked)} className={checkboxClass} disabled={!!systemPurpose} />CA Profile</label>
+                    <label className="flex items-center gap-2 text-xs text-ink"><input type="checkbox" checked={f.ctEnabled} onChange={(e) => set('ctEnabled', e.target.checked)} className={checkboxClass} />CT Enabled</label>
+                </div>
+                {f.ctEnabled && <FieldHint>{CT_ENABLED_HINT}</FieldHint>}
+                <CtLogPicker value={f} onChange={onChange} ctLogs={ctLogs} />
                 <div>
-                    <label className={labelClass}>Validity Period Min (ISO 8601)</label>
-                    <input type="text" placeholder="e.g. P90D" value={f.validityPeriodMin} onChange={(e) => set('validityPeriodMin', e.target.value)} className={inputClass} aria-describedby="cp-validity-min-hint" />
-                    <DurationHint id="cp-validity-min-hint" value={f.validityPeriodMin} />
+                    <label className="flex items-center gap-2 text-xs text-ink"><input type="checkbox" checked={f.allowWildcard} onChange={(e) => set('allowWildcard', e.target.checked)} className={checkboxClass} />Allow wildcard SAN/CN entries</label>
+                    <FieldHint className="ml-6">
+                        When disabled, any DNS SAN or CN containing <code className="font-mono">*</code> is rejected at issuance. Structural rules
+                        still apply when enabled: at most one <code className="font-mono">*</code>, in the leftmost label, and the name must have at least two labels.
+                    </FieldHint>
+                </div>
+            </FormSection>
+
+            <FormSection title="Usages">
+                <div>
+                    <CheckboxList id="cp-key-usages" legend="Key Usages" value={f.keyUsages} onChange={(next) => set('keyUsages', next)}
+                        options={keyUsageOptions(keyUsageCatalog.options, keyUsageCatalog.label)} hint={REQUESTED_USAGE_HINT} />
+                    <CatalogGapNotice missing={keyUsageCatalog.missingFromCatalog} kind="key usage" />
                 </div>
                 <div>
-                    <label className={labelClass}>Validity Period Max (ISO 8601)</label>
-                    <input type="text" placeholder="e.g. P1Y" value={f.validityPeriodMax} onChange={(e) => set('validityPeriodMax', e.target.value)} className={inputClass} aria-describedby="cp-validity-max-hint" />
-                    <DurationHint id="cp-validity-max-hint" value={f.validityPeriodMax} />
+                    <GroupedCheckboxList id="cp-ekus" legend="Extended Key Usages" value={f.extendedKeyUsages} onChange={(next) => set('extendedKeyUsages', next)}
+                        groups={groupEkuOptions(ekuCatalog.options, ekuCatalog.label)} hint={REQUESTED_USAGE_HINT} />
+                    <CatalogGapNotice missing={ekuCatalog.missingFromCatalog} kind="extended key usage" />
                 </div>
-                <div>
-                    <label className={labelClass}>Inherits From</label>
-                    <select value={f.inheritsFromId} onChange={(e) => set('inheritsFromId', e.target.value)} className={inputClass}>
-                        <option value="">-- None (standalone) --</option>
-                        {parentProfiles.filter((pr) => cpId(pr) !== profileId).map((pr) => <option key={cpId(pr)} value={cpId(pr)}>{pr.name}</option>)}
+            </FormSection>
+
+            <FormSection title="Keys">
+                {pqc?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" />}
+                {pqc && pqc.spacesReadingThroughMode.length > 0 && <InlineNotice notice={pqcOnlyN9(pqc.spacesReadingThroughMode)} severity="info" />}
+                <KeyPolicyEditor id="cp-keys" value={f.keyPolicy} onChange={(next) => set('keyPolicy', next)} parent={parent}
+                    pqcOnly={pqc?.inScope ? { stored: pqc.stored } : null} />
+            </FormSection>
+
+            <FormSection title="Expiry">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                        <label className={labelClass} htmlFor="cp-validity-min">Shortest validity</label>
+                        <PeriodInput id="cp-validity-min" value={f.validityPeriodMin} onChange={(v) => set('validityPeriodMin', v)} note={VALIDITY_NOTE} placeholder="none" />
+                    </div>
+                    <div>
+                        <label className={labelClass} htmlFor="cp-validity-max">Longest validity</label>
+                        <PeriodInput id="cp-validity-max" value={f.validityPeriodMax} onChange={(v) => set('validityPeriodMax', v)} note={VALIDITY_NOTE} placeholder="no cap" />
+                    </div>
+                </div>
+                <ExpiryWarningFields value={f} onChange={onChange} parent={parentEffective} />
+            </FormSection>
+
+            <FormSection title="Inheritance">
+                <div className="max-w-md">
+                    <label className={labelClass} htmlFor="cp-inherits">Inherits from</label>
+                    <select id="cp-inherits" value={inheritChoiceValue(f.inheritsFromId, f.inheritanceEnabled)} className={inputClass} aria-describedby="cp-inherits-hint"
+                        onChange={(e) => { const c = inheritChoice(e.target.value); onChange({ ...f, inheritsFromId: c.inheritsFromId, inheritanceEnabled: c.inheritanceEnabled }); }}>
+                        <option value={INHERIT_NONE}>None (standalone)</option>
+                        {!f.inheritsFromId && f.inheritanceEnabled && <option value={INHERIT_ON_NO_PARENT}>Inheritance on, no parent chosen</option>}
+                        {f.inheritsFromId && !f.inheritanceEnabled && (
+                            <option value={inheritOffValue(f.inheritsFromId)}>{parentName(f.inheritsFromId)}, named but inheritance off</option>
+                        )}
+                        {parents.map((pr) => <option key={cpId(pr)} value={cpId(pr)}>{pr.name}</option>)}
                     </select>
                 </div>
-                <div>
-                    <label className={labelClass}>CA Scope</label>
-                    <select value={f.certificateAuthorityId} onChange={(e) => set('certificateAuthorityId', e.target.value)} className={inputClass} disabled={!!systemPurpose}>
-                        <option value="">-- System-wide --</option>
-                        {authorities.map((a) => <option key={caRowId(a)} value={caRowId(a)}>{caDisplayName(a)}</option>)}
-                    </select>
-                </div>
-            </div>
-            <div className="flex flex-wrap gap-4">
-                <label className="flex items-center gap-2 text-xs text-ink"><input type="checkbox" checked={f.isCaProfile} onChange={(e) => set('isCaProfile', e.target.checked)} className={checkboxClass} disabled={!!systemPurpose} />CA Profile</label>
-                <label className="flex items-center gap-2 text-xs text-ink"><input type="checkbox" checked={f.ctEnabled} onChange={(e) => set('ctEnabled', e.target.checked)} className={checkboxClass} />CT Enabled</label>
-                <label className="flex items-center gap-2 text-xs text-ink"><input type="checkbox" checked={f.inheritanceEnabled} onChange={(e) => set('inheritanceEnabled', e.target.checked)} className={checkboxClass} />Enable Inheritance</label>
-            </div>
-            {f.ctEnabled && <FieldHint>{CT_ENABLED_HINT}</FieldHint>}
-            <CtLogPicker value={f} onChange={onChange} ctLogs={ctLogs} />
-            <InheritanceHint inheritsFromId={f.inheritsFromId} inheritanceEnabled={f.inheritanceEnabled} />
-            <div>
-                <label className="flex items-center gap-2 text-xs text-ink"><input type="checkbox" checked={f.allowWildcard} onChange={(e) => set('allowWildcard', e.target.checked)} className={checkboxClass} />Allow wildcard SAN/CN entries</label>
-                <FieldHint className="ml-6">
-                    When disabled, any DNS SAN or CN containing <code className="font-mono">*</code> is rejected at issuance. Structural rules
-                    still apply when enabled: at most one <code className="font-mono">*</code>, in the leftmost label, and the name must have at least two labels.
+                <FieldHint id="cp-inherits-hint">
+                    The parent sets the baseline; this profile may only make it stricter. Blank fields here take the parent&apos;s value.
                 </FieldHint>
-            </div>
-            <div>
-                <CheckboxList id="cp-key-usages" legend="Key Usages" value={f.keyUsages} onChange={(next) => set('keyUsages', next)}
-                    options={keyUsageOptions(keyUsageCatalog.options, keyUsageCatalog.label)} hint={REQUESTED_USAGE_HINT} />
-                <CatalogGapNotice missing={keyUsageCatalog.missingFromCatalog} kind="key usage" />
-            </div>
-            <div>
-                <GroupedCheckboxList id="cp-ekus" legend="Extended Key Usages" value={f.extendedKeyUsages} onChange={(next) => set('extendedKeyUsages', next)}
-                    groups={groupEkuOptions(ekuCatalog.options, ekuCatalog.label)} hint={REQUESTED_USAGE_HINT} />
-                <CatalogGapNotice missing={ekuCatalog.missingFromCatalog} kind="extended key usage" />
-            </div>
-            {pqc?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" />}
-            {pqc && pqc.spacesReadingThroughMode.length > 0 && <InlineNotice notice={pqcOnlyN9(pqc.spacesReadingThroughMode)} severity="info" />}
-            <KeyPolicyEditor id="cp-keys" value={f.keyPolicy} onChange={(next) => set('keyPolicy', next)} parent={parent}
-                pqcOnly={pqc?.inScope ? { stored: pqc.stored } : null} />
-            <ExpiryWarningFields value={f} onChange={onChange} parent={parentEffective} />
+                {f.inheritsFromId && !f.inheritanceEnabled && (
+                    <FieldHint tone="info">A parent is named but inheritance is off, so it has no effect. Choose the parent by name to turn inheritance on, or None to clear it.</FieldHint>
+                )}
+            </FormSection>
         </div>
     );
 };

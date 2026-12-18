@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    builtInChoiceLabel, defaultableProfiles, defaultsScope, issuableCertProfiles, removeLabel, setAsideNotice, sourceLine,
+    builtInChoiceLabel, defaultableProfiles, defaultableRequestProfiles, defaultsBody, defaultsFormChanged, defaultsFormOf,
+    issuableCertProfiles, removeLabel, setAsideNotice, setAsideRequestNotice, sourceLine,
     type ProtocolDefault,
 } from '@adminui/pages/protocolDefaultsModel';
-import { NO_SPACE } from '@adminui/pages/protocolMapModel';
 import { systemProfileFindings, systemProfileNotice } from '@adminui/pages/protocolAdvisories';
 
 /**
@@ -22,11 +22,36 @@ const item = (over: Partial<ProtocolDefault> = {}): ProtocolDefault => ({
     storedCertProfileId: null, source: 'builtIn', takesProfile: true, ...over,
 });
 
-describe('the scope of the defaults', () => {
-    it('is the instance for "All spaces" and for "No space", and the space otherwise', () => {
-        expect(defaultsScope('')).toBeNull();
-        expect(defaultsScope(NO_SPACE)).toBeNull();
-        expect(defaultsScope('s1')).toBe('s1');
+describe('the request profile of a default', () => {
+    it('is chosen from the unbound request profiles, by name', () => {
+        const profiles = [{ id: '1', name: 'servers' }, { id: '2', name: 'Bound', certificateAuthorityId: 'ca' }, { id: '3', name: 'Devices', certificateAuthorityId: null }];
+        expect(defaultableRequestProfiles(profiles).map((p) => p.id)).toEqual(['3', '1']);
+    });
+
+    it('is read into the form, sent as the all-zero id for none, and left out for OCSP', () => {
+        const stored = item({ storedCertProfileId: 'cp', requestProfileId: 'rp' });
+        expect(defaultsFormOf(stored)).toEqual({ enabled: true, certProfileId: 'cp', requestProfileId: 'rp' });
+        expect(defaultsFormOf(item())).toEqual({ enabled: true, certProfileId: '', requestProfileId: '' });
+        expect(defaultsBody('s1', { enabled: true, certProfileId: '', requestProfileId: '' }, true))
+            .toEqual({ spaceId: 's1', enabled: true, certProfileId: null, requestProfileId: '00000000-0000-0000-0000-000000000000' });
+        expect(defaultsBody(null, { enabled: false, certProfileId: 'cp', requestProfileId: 'rp' }, false)).toEqual({ spaceId: null, enabled: false });
+    });
+
+    it('makes Save available only after a change', () => {
+        const loaded = { enabled: true, certProfileId: '', requestProfileId: '' };
+        expect(defaultsFormChanged({ ...loaded }, loaded)).toBe(false);
+        expect(defaultsFormChanged({ ...loaded, requestProfileId: 'rp' }, loaded)).toBe(true);
+        expect(defaultsFormChanged({ ...loaded, enabled: false }, loaded)).toBe(true);
+        expect(read('modularca.adminui/src/pages/ProtocolDefaults.tsx')).toContain('disabled={busy || !changed} className={actionButtonPrimary}');
+    });
+
+    it('gets an amber notice of 20 to 40 words when the stored one is bound to a CA now', () => {
+        const notice = setAsideRequestNotice({ protocol: 'EST', setAsideRequestProfileName: 'Rebound' });
+        expect(notice?.title).toBe('The stored EST request profile is not used');
+        expect(notice!.detail).toContain('"Rebound"');
+        expect(words(notice!.detail)).toBeGreaterThanOrEqual(20);
+        expect(words(notice!.detail)).toBeLessThanOrEqual(40);
+        expect(setAsideRequestNotice({ protocol: 'EST' })).toBeNull();
     });
 });
 
@@ -122,18 +147,17 @@ describe('a protocol that issues under a system profile', () => {
         expect(systemProfileFindings([])).toEqual([]);
         const health = read('modularca.adminui/src/pages/SystemHealth.tsx');
         expect(health).toContain('const systemProfiles = hierarchy?.ok ? systemProfileFindings(hierarchy.value) : [];');
-        // An amber badge, and the list of protocols that cannot run at all comes first.
+        // An amber badge; the protocols that cannot run at all are in Needs attention, not on this card.
         expect(health).toContain('<StatusBadge status="held" label="System profile" />');
-        expect(health.indexOf('label="Cannot run"')).toBeLessThan(health.indexOf('label="System profile"'));
+        expect(health).not.toContain('label="Cannot run"');
         const text = health.match(/<p className="text-xs text-warn max-w-3xl">\s*(These protocols issue under [^<]*)</);
         expect(text).not.toBeNull();
         expect(words(text![1] + ' Protocol Configuration.')).toBeLessThanOrEqual(40);
     });
 
-    it('is shown on the card\u2019s heading and inside it, following the profile picked', () => {
+    it('is shown in the settings, following the profile picked', () => {
         const page = read('modularca.adminui/src/pages/ProtocolConfig.tsx');
-        expect(page).toContain('<span className="text-xs font-medium text-warn whitespace-nowrap">System profile</span>');
-        expect(page).toContain('const chosen = certProfiles.find((p: any) => p.id === form.certProfileId);');
+        expect(page).toContain('const chosenCert = certProfiles.find((p: any) => p.id === form.certProfileId);');
         expect(page).toContain('title: `${protocol} issues under a system profile`');
     });
 });
@@ -164,44 +188,43 @@ describe('the defaults card', () => {
     const card = read('modularca.adminui/src/pages/ProtocolDefaults.tsx');
     const page = read('modularca.adminui/src/pages/ProtocolConfig.tsx');
 
-    it('opens for a protocol selected with no CA, for the scope the Space dropdown names', () => {
-        expect(page).toContain('{!selectedCaId && expandedProtocol && !loading && !error && (');
-        expect(page).toContain('const defaultsSpaceId = defaultsScope(spaceFilter);');
-        expect(page).toContain('spaceId={defaultsSpaceId}');
-    });
-
-    it('is followed by a small line, not a panel, that says where the CA settings are', () => {
-        expect(page).toContain('<p className="text-xs text-ink-muted">{`Select a CA to see its ${expandedProtocol} settings.`}</p>');
-        // And not at all when no CA is listed to select.
-        expect(page).toContain('listedCas.length > 0 && <p className="text-xs text-ink-muted">{`Select a CA to see its ${expandedProtocol} settings.`}</p>');
+    it('opens from its own button, for the scope the top bar names', () => {
+        expect(page).toContain('{showDefaults && (');
+        expect(page).toContain('const defaults = defaultsSpace({ caId: scopeCaId, spaceId: scopeSpaceId }, tableCas);');
+        expect(page).toContain('spaceId={defaults.spaceId}');
+        expect(card).toContain('<button type="button" onClick={onClose} className={actionButton}>Close</button>');
     });
 
     it('saves and removes with a second-factor check asked for the scope', () => {
         expect(card).toContain("const target = spaceId ?? 'instance';");
         expect(card).toContain('requireStepUp, StepUpOps.UpdateProtocolConfig, target);');
         expect(card).toContain('apiPutWithMfa<any>(`/api/v1/admin/protocol-defaults/${protocol}`,');
+        expect(card).toContain('defaultsBody(spaceId, form, item.takesProfile),');
         expect(card).toContain('apiDeleteWithMfa(`/api/v1/admin/protocol-defaults/${protocol}${query}`, requireStepUp, StepUpOps.UpdateProtocolConfig, target);');
     });
 
     it('says that existing CAs are not changed, in a notice of 20 to 40 words', () => {
         const detail = card.match(/detail: `(A new CA starts [^`]*)`/);
         expect(detail).not.toBeNull();
-        expect(words(detail![1])).toBeGreaterThanOrEqual(20);
-        expect(words(detail![1])).toBeLessThanOrEqual(40);
+        expect(words(`Only CAs created from now on ${detail![1]}`)).toBeGreaterThanOrEqual(20);
+        expect(words(`Only CAs created from now on ${detail![1]}`)).toBeLessThanOrEqual(40);
         expect(detail![1]).toContain('CAs that already exist keep their own');
         expect(card).toMatch(/<InlineNotice\s+severity="info"/);
     });
 
-    it('labels its two controls, gives every button a type, and keeps American spelling', () => {
-        for (const id of ['protocol-default-enabled', 'protocol-default-profile']) {
+    it('has the protocol, the switch and the profiles at half width, labels its fields, gives every button a type, and keeps American spelling', () => {
+        for (const id of ['protocol-default-protocol', 'protocol-default-profile', 'protocol-default-request-profile']) {
             expect(card).toContain(`<label htmlFor="${id}"`);
             expect(card).toContain(`id="${id}"`);
         }
+        expect(card).toContain('<ToggleField label="Enabled on a new CA"');
+        expect(card).toContain('<div className="lg:w-1/2 space-y-4">');
         expect(card.split('<button').length - 1).toBe(card.split('<button type="button"').length - 1);
         expect(card).not.toMatch(/Modular CA|\b(enrolment|behaviour|licence|colour|centre)/i);
     });
 
-    it('says SCEP starts off on a CA whose key is not RSA', () => {
+    it('warns when a new CA would take any names, and says SCEP starts off on a CA whose key is not RSA', () => {
+        expect(card).toContain("noRequestProfileNotice(protocol, 'a new CA')");
         expect(card).toContain("{protocol === 'SCEP' && (");
         expect(card).toContain('A new CA whose key is not RSA starts with SCEP off, whatever is set here.');
     });

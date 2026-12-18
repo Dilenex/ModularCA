@@ -34,7 +34,7 @@ export const adminIssuance: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Reissued certificate details.',
-        notes: 'newSans: absent or null keeps the current SANs; an empty array removes them all. Removing every SAN is refused with 400 (MCA-REQ-004) for a TLS server certificate (serverAuth EKU) or a certificate with an empty subject, before the predecessor is revoked.',
+        notes: 'newSans: absent or null keeps the current SANs; an empty array removes them all. Removing every SAN is refused with 400 (MCA-REQ-004) for a TLS server certificate (serverAuth EKU) or a certificate with an empty subject, before the predecessor is revoked. From 0.4.7 a certificate a CA names as its OCSP responder, TSA or CMP signer is refused with 409 (MCA-RES-017) before anything is issued or revoked: reissuing it here would leave the CA pointing at a revoked certificate. Reissue it with POST /api/v1/admin/authorities/{caId}/reissue-infrastructure instead.',
     },
     {
         method: 'POST',
@@ -46,7 +46,7 @@ export const adminIssuance: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Reissued certificate details.',
-        notes: 'newSans: absent or null keeps the current SANs; an empty array removes them all. Removing every SAN is refused with 400 (MCA-REQ-004) for a TLS server certificate (serverAuth EKU) or a certificate with an empty subject, before the predecessor is revoked.',
+        notes: 'newSans: absent or null keeps the current SANs; an empty array removes them all. Removing every SAN is refused with 400 (MCA-REQ-004) for a TLS server certificate (serverAuth EKU) or a certificate with an empty subject, before the predecessor is revoked. From 0.4.7 a certificate a CA names as its OCSP responder, TSA or CMP signer is refused with 409 (MCA-RES-017) before anything is issued or revoked: reissuing it here would leave the CA pointing at a revoked certificate. Reissue it with POST /api/v1/admin/authorities/{caId}/reissue-infrastructure instead.',
     },
     {
         method: 'POST',
@@ -58,7 +58,7 @@ export const adminIssuance: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Reissued certificate details.',
-        notes: 'newSans: absent or null keeps the current SANs; an empty array removes them all. Removing every SAN is refused with 400 (MCA-REQ-004) for a TLS server certificate (serverAuth EKU) or a certificate with an empty subject, before the predecessor is revoked.',
+        notes: 'newSans: absent or null keeps the current SANs; an empty array removes them all. Removing every SAN is refused with 400 (MCA-REQ-004) for a TLS server certificate (serverAuth EKU) or a certificate with an empty subject, before the predecessor is revoked. From 0.4.7 a certificate a CA names as its OCSP responder, TSA or CMP signer is refused with 409 (MCA-RES-017) before anything is issued or revoked: reissuing it here would leave the CA pointing at a revoked certificate. Reissue it with POST /api/v1/admin/authorities/{caId}/reissue-infrastructure instead.',
     },
     {
         method: 'GET',

@@ -81,14 +81,16 @@ namespace ModularCA.Core.Services.SchedulerJobs
         /// <summary>
         /// Loads enabled <see cref="CrlConfigurationEntity"/> rows for this tick. There is no
         /// master CRL enable flag — gating is per-row via <c>CrlConfigurationEntity.Enabled</c>.
+        /// Of two schedules of one kind for a CA certificate only the one generation signs under
+        /// (<see cref="CrlScheduleOrder.Preferred"/>) is run: the other's next run is never moved
+        /// on, so it would be due, and sign a CRL, at every poll.
         /// </summary>
         protected override async Task<IReadOnlyList<CrlConfigurationEntity>> RowsAsync(
             ModularCADbContext db, CancellationToken cancellationToken)
         {
-            return await db.CrlConfigurations
-                .AsNoTracking()
-                .Where(c => c.Enabled)
+            var enabled = await CrlScheduleOrder.Preferred(db.CrlConfigurations.AsNoTracking().Where(c => c.Enabled))
                 .ToListAsync(cancellationToken);
+            return enabled.GroupBy(c => (c.CaCertificateId, c.IsDelta)).Select(g => g.First()).ToList();
         }
 
         /// <inheritdoc />

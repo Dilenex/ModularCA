@@ -17,6 +17,7 @@ import { caKeyFindings, sessionMaximumAdvice, type PasswordPolicyGuidance } from
 import { advisoryTitle, advisoryTone } from './caLifecycle';
 import { lifecycleHealth } from './certLifecycle';
 import { INSTANCE_MODE_ANCHOR, modeName, modeTitle } from './instanceMode';
+import { crlFindings, crlWatched, type CaCrlRow, type CrlFinding } from './crlStatus';
 
 /**
  * A fetch that failed, kept apart from a fetch that returned nothing. On the page whose job is
@@ -74,8 +75,8 @@ export interface HealthInputs {
     guidance: Fetched<PasswordPolicyGuidance> | null;
     /** `/api/v1/admin/backup/dr-status`. */
     backups: Fetched<any> | null;
-    /** `/api/v1/admin/crl-schedules`. */
-    crlSchedules: Fetched<any[]> | null;
+    /** `/api/v1/admin/crl-schedules/current`: each CA's current CRL and its schedule. */
+    crlSchedules: Fetched<CaCrlRow[]> | null;
     /** `/api/v1/admin/features`. */
     features: Fetched<any[]> | null;
     /** `/api/v1/admin/certificates/lifecycle-summary`. */
@@ -107,6 +108,10 @@ export interface AttentionItem {
     /** The card the line comes from. */
     card: HealthCardId | 'activity' | 'mode';
     text: string;
+    /** How many things a counting line stands for. */
+    count?: number;
+    /** Why, in the server's words, shown after the text; the card it comes from then has nothing to add for it. */
+    detail?: string;
     /** Where it is fixed, or the card that says more, as a route inside this console. */
     to: string;
     linkText: string;
@@ -124,7 +129,7 @@ const UNKNOWN: Record<keyof HealthInputs, { card: AttentionItem['card']; text: s
     securityPolicy: { card: 'baseline', text: 'The security policy did not load, so the session lifetime is not checked', to: healthPath('security-baseline'), linkText: 'Security Baseline' },
     guidance: { card: 'baseline', text: 'The password policy guidance did not load, so the password policy is not checked', to: healthPath('security-baseline'), linkText: 'Security Baseline' },
     backups: { card: 'backups', text: 'The backup status did not load, so whether a current backup exists is not known', to: healthPath('backups'), linkText: 'Backups' },
-    crlSchedules: { card: 'schedules', text: 'The CRL schedules did not load, so whether every CRL is published is not known', to: healthPath('schedules-and-features'), linkText: 'Schedules and Features' },
+    crlSchedules: { card: 'schedules', text: 'The CRLs of the CAs did not load, so whether every CRL is current is not known', to: healthPath('schedules-and-features'), linkText: 'Schedules and Features' },
     features: { card: 'schedules', text: 'The feature flags did not load', to: healthPath('schedules-and-features'), linkText: 'Schedules and Features' },
     certificates: { card: 'certificates', text: 'The certificate counts did not load, so expiring certificates are not known', to: healthPath('certificate-statistics'), linkText: 'Certificates' },
     activity: { card: 'activity', text: 'The protocol audit counts did not load', to: healthPath(PROTOCOL_ACTIVITY_ANCHOR), linkText: 'Protocol Activity' },
@@ -169,9 +174,9 @@ function readinessItems(health: any): AttentionItem[] {
     const expired = typeof keystore?.expiredCaCerts === 'number' ? keystore.expiredCaCerts : 0;
     const expiring = (typeof keystore?.expiringCaCerts === 'number' ? keystore.expiringCaCerts : 0) - expired;
     if (expired > 0)
-        items.push({ key: 'keystore-expired', tone: 'crit', card: 'checks', text: `${plural(expired, 'CA certificate', 'CA certificates')} in the keystore ${expired === 1 ? 'has' : 'have'} expired`, to: '/authorities/manage', linkText: 'Certificate Authorities' });
+        items.push({ key: 'keystore-expired', tone: 'crit', card: 'checks', count: expired, text: `${plural(expired, 'CA certificate', 'CA certificates')} in the keystore ${expired === 1 ? 'has' : 'have'} expired`, to: '/authorities/manage', linkText: 'Certificate Authorities' });
     if (expiring > 0)
-        items.push({ key: 'keystore-expiring', tone: 'warn', card: 'checks', text: `${plural(expiring, 'CA certificate expires', 'CA certificates expire')} within 30 days`, to: '/authorities/manage', linkText: 'Certificate Authorities' });
+        items.push({ key: 'keystore-expiring', tone: 'warn', card: 'checks', count: expiring, text: `${plural(expiring, 'CA certificate expires', 'CA certificates expire')} within 30 days`, to: '/authorities/manage', linkText: 'Certificate Authorities' });
 
     const journal = journalBadge(checks.journal);
     if (journal && (journal.tone === 'crit' || journal.tone === 'warn'))
@@ -212,7 +217,7 @@ export function attentionItems(inputs: HealthInputs): AttentionItem[] {
         for (const r of ocspRows(hierarchy).filter((row) => row.problem))
             items.push({ key: `ocsp-${r.id}`, tone: 'crit', card: 'ocsp', text: `OCSP for ${r.name} refuses every request`, to: `/authorities/manage/${encodeURIComponent(r.id)}`, linkText: 'CA page' });
         for (const f of protocolFindings(hierarchy))
-            items.push({ key: `protocol-${f.caId}-${f.protocol}-${f.advisory.reason}`, tone: 'crit', card: 'protocols', text: `${f.protocol} on ${f.caName} refuses every client`, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+            items.push({ key: `protocol-${f.caId}-${f.protocol}-${f.advisory.reason}`, tone: 'crit', card: 'protocols', text: `${f.protocol} on ${f.caName} refuses every client`, detail: f.advisory.message || undefined, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
         for (const f of systemProfileFindings(hierarchy))
             items.push({ key: `system-profile-${f.caId}-${f.protocol}`, tone: 'warn', card: 'protocols', text: `${f.protocol} on ${f.caName} issues under a system profile`, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
         for (const f of caKeyFindings(hierarchy, inputs.sshKeys?.ok ? inputs.sshKeys.value : [])) {
@@ -244,9 +249,9 @@ export function attentionItems(inputs: HealthInputs): AttentionItem[] {
     }
 
     if (inputs.crlSchedules?.ok) {
-        const line = crlLine(inputs.crlSchedules.value);
-        if (line.neverRun > 0)
-            items.push({ key: 'crl-never-run', tone: 'warn', card: 'schedules', text: line.warn!, to: '/schedules', linkText: 'Schedules' });
+        const mode = inputs.mode?.ok ? modeName(inputs.mode.value.mode) : 'full';
+        for (const f of crlLine(inputs.crlSchedules.value, new Date(), mode).findings)
+            items.push({ key: f.key, tone: f.tone, card: 'schedules', text: f.text, to: '/distribution?tab=crl', linkText: 'CA Distribution' });
     }
 
     return items
@@ -280,8 +285,9 @@ export interface HealthHeadline {
 }
 
 /**
- * "Healthy", "Healthy, 1 thing needs attention", "Degraded, 2 things need attention": the
- * server's own status first, then the lines of "Needs attention" that are not notices. A notice
+ * "Healthy", "1 thing needs attention", "Degraded, 2 things need attention": the server's own
+ * status first, then the lines of "Needs attention" that are not notices. "Healthy" is left out
+ * while a line is red or amber, so the word never sits beside a dot of another color. A notice
  * alone adds "1 notice". While the readiness check has not answered: "Checking...".
  */
 export function healthHeadline(health: Fetched<any> | null, items: readonly AttentionItem[]): HealthHeadline {
@@ -290,7 +296,8 @@ export function healthHeadline(health: Fetched<any> | null, items: readonly Atte
     const word = !health.ok ? 'Not known' : status === 'healthy' ? 'Healthy' : status === 'degraded' ? 'Degraded' : status === 'unhealthy' ? 'Unhealthy' : capitalize(String(status ?? 'Not known'));
     const pressing = items.filter((i) => i.tone !== 'notice').length;
     const notices = items.length - pressing;
-    const text = pressing > 0 ? `${word}, ${pressing} ${pressing === 1 ? 'thing needs' : 'things need'} attention`
+    const needs = `${pressing} ${pressing === 1 ? 'thing needs' : 'things need'} attention`;
+    const text = pressing > 0 ? (status === 'healthy' && health.ok ? capitalize(needs) : `${word}, ${needs}`)
         : notices > 0 ? `${word}, ${plural(notices, 'notice', 'notices')}`
         : word;
     const crit = status === 'unhealthy' || items.some((i) => i.tone === 'crit');
@@ -298,6 +305,9 @@ export function healthHeadline(health: Fetched<any> | null, items: readonly Atte
     const tone = crit ? 'crit' : !health.ok ? 'unknown' : warn || (status !== 'healthy') ? 'warn' : 'ok';
     return { text, tone };
 }
+
+/** The dot beside the headline, by its tone. */
+export const HEADLINE_DOT: Record<HealthHeadline['tone'], string> = { ok: 'bg-ok', warn: 'bg-warn', crit: 'bg-crit', unknown: 'bg-ink-faint', loading: 'bg-ink-faint' };
 
 /** A time in the past as whole hours: "less than an hour ago", "1 hour ago", "5 hours ago", and in days from two days on. */
 export function hoursAgo(hours: number): string {
@@ -349,30 +359,32 @@ export function backupView(dr: any): BackupView {
 /** The CRL line of Schedules and Features. */
 export interface CrlLine {
     text: string;
-    /** Schedules that are on and have not published a CRL yet, said in amber; null when there are none. */
+    /** How many CRLs have a finding, said in amber or red; null when there is none. */
     warn: string | null;
-    neverRun: number;
+    /** Red when a published CRL has expired, amber for a schedule that is off, missing or has not run. */
+    tone: 'crit' | 'warn' | null;
+    /** One line per CA whose CRL needs attention (`crlFindings`). */
+    findings: CrlFinding[];
 }
 
 /**
- * How many CRL schedules are on and since when every one of them has published: the time of the
- * one that has waited longest, so a CRL that stopped being published is not hidden by a newer one.
+ * How many CAs publish a current CRL on a schedule that is on, and since when every one of them
+ * has: the oldest thisUpdate, so a CRL that stopped being published is not hidden by a newer one.
+ * A CA whose CRL protocol is off and a retired key are not counted.
  */
-export function crlLine(schedules: readonly any[], now: Date = new Date()): CrlLine {
-    if (schedules.length === 0) return { text: 'No CRL schedule is set.', warn: null, neverRun: 0 };
-    const on = schedules.filter((s) => s?.enabled);
-    const runs = on.map((s) => (s.lastGenerated || s.lastRun || '') as string);
-    const neverRun = runs.filter((r) => !r).length;
-    const oldest = runs.filter(Boolean).sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0];
-    let text = `${on.length} of ${schedules.length} CRL ${schedules.length === 1 ? 'schedule' : 'schedules'} on.`;
-    if (oldest) {
-        const since = listDate(oldest, now);
-        text += neverRun > 0 ? ` The others published since ${since}.`
-            : on.length === 1 ? ` CRL published ${since}.`
-            : ` Every CRL published since ${since}.`;
-    }
-    const warn = neverRun > 0 ? `${plural(neverRun, 'CRL schedule has', 'CRL schedules have')} not published a CRL yet` : null;
-    return { text, warn, neverRun };
+export function crlLine(rows: readonly CaCrlRow[], now: Date = new Date(), mode: string = 'full'): CrlLine {
+    const watched = rows.filter((r) => crlWatched(r, now));
+    if (watched.length === 0) return { text: 'No CA has a CRL to publish.', warn: null, tone: null, findings: [] };
+    const findings = crlFindings(rows, now, mode);
+    const troubled = new Set(findings.map((f) => f.key));
+    const fine = watched.filter((r) => !troubled.has(`crl-${r.caCertificateId}`));
+    let text = `${fine.length} of ${plural(watched.length, 'CA publishes', 'CAs publish')} a current CRL on schedule.`;
+    const oldest = fine.map((r) => r.thisUpdate).filter((t): t is string => !!t)
+        .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0];
+    if (oldest) text += ` ${fine.length === 1 ? 'Published' : 'Every one published since'} ${listDate(oldest, now)}.`;
+    const tone = findings.some((f) => f.tone === 'crit') ? 'crit' : findings.length > 0 ? 'warn' : null;
+    const warn = findings.length > 0 ? `${plural(findings.length, 'CRL needs', 'CRLs need')} attention` : null;
+    return { text, warn, tone, findings };
 }
 
 /** The Certificates line: the counts of end-entity certificates in one sentence. */

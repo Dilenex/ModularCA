@@ -343,26 +343,21 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// Deletes a certificate profile by ID. No-op if not found. A profile the application
-        /// finds by name, or one a CA names for a certificate of its own, is refused
-        /// (<see cref="ResourceConflictException"/>, <see cref="ErrorCodes.CertProfileInUse"/>).
+        /// finds by name, one anything still uses, or one with history (past requests, issued
+        /// certificates) is refused, naming the users (<see cref="ProfileUsage"/>,
+        /// <see cref="ResourceConflictException"/>, <see cref="ErrorCodes.CertProfileInUse"/>).
         /// </summary>
-        public async Task DeleteAsync(Guid id)
+        /// <param name="id">The profile.</param>
+        /// <param name="caVisible">Whether the caller may see a thing of the given space; null to name every user.</param>
+        public async Task DeleteAsync(Guid id, Func<Guid?, bool>? caVisible = null)
         {
-            var profile = await _db.CertProfiles.FindAsync(id);
-            if (profile == null) return;
-
-            if (SystemCertProfiles.PurposeOf(profile.Name) is string purpose)
-                throw new ResourceConflictException(
-                    $"The certificate profile '{profile.Name}' cannot be deleted: {purpose}.", ErrorCodes.CertProfileInUse);
-            var uses = await InfrastructureCertProfiles.UsesAsync(_db, id);
-            if (uses.Count > 0)
-                throw new ResourceConflictException(
-                    $"The certificate profile '{profile.Name}' cannot be deleted: "
-                    + string.Join("; ", uses.Select(u => $"{u.CaName} issues its {u.Role.CertType} certificate from it")) + ".",
-                    ErrorCodes.CertProfileInUse, "Name another profile on the CA's page first.");
-
-            _db.CertProfiles.Remove(profile);
-            await _db.SaveChangesAsync();
+            await ProfileUsage.DeleteAsync(_db, ProfileKind.Certificate, id, async () =>
+            {
+                var profile = await _db.CertProfiles.FindAsync(id);
+                if (profile == null) return;
+                _db.CertProfiles.Remove(profile);
+                await _db.SaveChangesAsync();
+            }, caVisible, ErrorCodes.CertProfileInUse);
         }
 
         /// <summary>

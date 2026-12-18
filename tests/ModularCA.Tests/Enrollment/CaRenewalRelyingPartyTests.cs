@@ -68,7 +68,7 @@ public sealed class CaRenewalRelyingPartyTests
         var after = (await world.RenewAsync(issuing, years: 5)).Certificate;
 
         using var db = w.World.OpenDb();
-        var scep = new ModularCA.Core.Services.Scep.ScepService(db, w.World.Keystore, new CaResolverService(db),
+        var scep = new ModularCA.Core.Services.Scep.ScepService(db, new CaResolverService(db),
             ModularCA.Tests.Api.InstanceCeremonyEndpointTests.Fake<ModularCA.Shared.Interfaces.IProtocolAuditService>.Create(), null!,
             NullLogger<ModularCA.Core.Services.Scep.ScepService>.Instance, w.Signer);
         var (data, isPkcs7) = await scep.GetCaCertAsync(issuing.Label);

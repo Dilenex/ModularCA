@@ -14,14 +14,15 @@ import { parseJsonArray, caRowId, SubmitBlockedHint } from './profileHelpers';
 import { StepUpOps } from '@shared/generated';
 import { SshRequestProfileForm } from './profiles/SshRequestProfileForm';
 import { emptyForm, formFromProfile, formToCreateBody, formToUpdateBody, validate } from './profiles/sshRequestProfile';
-import { PROFILE_TYPES, profileDetailPath } from './profiles/profileRoutes';
-import { actionButtonDanger } from '@shared/components/actionButtons';
+import { PROFILE_TYPES, profileBreadcrumbs, profileDetailPath } from './profiles/profileRoutes';
+import { ProfileDeleteButton, UsedByList, useProfileUsage } from './profiles/ProfileUsedBy';
+import { hoursText } from './profiles/sshLifetime';
 import { profileTypeLabel } from './sshProfileType';
 
 const SSH_REQUEST_TAB = PROFILE_TYPES['ssh-request'].listPath;
 
 /// <summary>
-/// Detail page for a single SSH request profile (a tab on Profile Management), and with
+/// Detail page for a single SSH request profile (a tab on Profiles), and with
 /// <c>isNew</c> the page that creates one. View shows the allowed signing/cert profiles, approval
 /// requirement and CA scope; edit and create share SshRequestProfileForm. Both create and update
 /// need step-up MFA.
@@ -39,6 +40,7 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refresh, setRefresh] = useState(0);
+    const { usage, loading: usageLoading } = useProfileUsage('ssh-request', isNew ? null : id, refresh);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [deleting, setDeleting] = useState(false);
 
@@ -132,10 +134,10 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Profile Management', to: SSH_REQUEST_TAB }, { label: 'SSH Request Profiles', to: SSH_REQUEST_TAB }, { label: title }]}
+            breadcrumbs={profileBreadcrumbs('ssh-request', title)}
             title={title}
             status={!isNew && p.requireApproval ? <Tag label="Approval" /> : undefined}
-            subtitle={isNew ? undefined : `${p.maxValidityHours}h max`}
+            subtitle={isNew ? undefined : `${hoursText(p.maxValidityHours)} at most`}
             backTo={SSH_REQUEST_TAB}
             editable
             initialMode={isNew ? 'edit' : 'view'}
@@ -144,7 +146,7 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
             onSave={handleSave}
             onCancel={handleCancel}
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
-            actions={isNew ? undefined : <button onClick={() => setConfirmDelete(true)} disabled={deleting} className={actionButtonDanger}>Delete</button>}
+            actions={isNew ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
             {(viewMode) => viewMode === 'edit' ? (
                 <DetailSection title={isNew ? 'New SSH Request Profile' : 'Edit SSH Request Profile'}>
@@ -153,13 +155,16 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
                         signingProfiles={signingProfiles} certProfiles={certProfiles} authorities={authorities} />
                 </DetailSection>
             ) : (<>
+                <DetailSection title="Used By">
+                    {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
+                </DetailSection>
                 <DetailSection title="SSH Request Profile">
                     <DetailField label="ID" value={p.id} mono />
                     <DetailField label="Name" value={p.name} />
                     <DetailField label="Description" value={p.description} />
                     <DetailField label="CA Scope" value={p.certificateAuthorityId ? caName(p.certificateAuthorityId) : 'Any CA'} />
                     <DetailField label="Require Approval" value={p.requireApproval ? 'Yes' : 'No'} />
-                    <DetailField label="Max Validity Hours" value={String(p.maxValidityHours)} />
+                    <DetailField label="Max Validity" value={hoursText(p.maxValidityHours)} />
                     <DetailField label="Certificate type" value={profileTypeLabel(p.certificateType)} />
                     <div className="py-1">
                         <span className="text-xs text-ink-muted">Allowed Signing Profiles</span>

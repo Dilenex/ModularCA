@@ -253,8 +253,10 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// a request on this CA (<see cref="ModularCA.Shared.Enrollment.ProtocolRunnability.Blockers"/>),
         /// empty when nothing is known to be wrong, and <c>certProfileInfrastructure</c>: whether the
         /// certificate profile it names is kept for the system's own certificates
-        /// (<see cref="InfrastructureCertProfiles.InfrastructureIdsAsync"/>). System Health lists the
-        /// enabled ones that carry any, and the protocol map draws them as unable to run.
+        /// (<see cref="InfrastructureCertProfiles.InfrastructureIdsAsync"/>), and
+        /// <c>requestProfileId</c>, the request profile that holds its requests (null for none).
+        /// System Health lists the enabled ones that carry any advisory, and the protocol table
+        /// shows them as unable to run.
         /// Each CA also carries <c>keyAdvisories</c> (<see cref="CaKeyPolicy.Advisories"/>): what an operator
         /// should know about the CA's own key, today that an RSA key under 3072 bits should be replaced
         /// before 2031, and the notices of <see cref="CaCryptoperiod.Advisories"/> about its certificate
@@ -352,6 +354,8 @@ namespace ModularCA.API.Controllers.v1.Admin
                         CertProfileId = pc.CertProfileId,
                         CertProfileName = pc.CertProfile?.Name,
                         CertProfileInfrastructure = pc.CertProfileId is Guid profileId && infrastructureProfiles.Contains(profileId),
+                        // The protocol page marks an enabled protocol that holds its requests to none.
+                        pc.RequestProfileId,
                         // The console warns on the CA page when SCEP takes requests without one.
                         pc.ScepChallengeRequired,
                         Advisories = ModularCA.Shared.Enrollment.ProtocolRunnability.Blockers(
@@ -2568,6 +2572,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// the end-entity profiles the CA may issue under, each with the roles it suits and what
         /// it gives a certificate (key usages, extended key usages, validity range), with inheritance
         /// resolved the whole chain up as issuance resolves it.
+        /// Each role also carries the certificate the CA points at for it (<c>certificate</c>: serial,
+        /// expiry, whether revoked and why), null when it has none.
         /// <c>subjectKey</c>, <c>lifetimeYears</c> and <c>caNotAfter</c> are what these
         /// certificates get whatever their profile: the key follows the CA's, and the lifetime
         /// is that many years unless the profile's longest validity or the CA's expiry is sooner.
@@ -2592,10 +2598,22 @@ namespace ModularCA.API.Controllers.v1.Admin
             }
             var profiles = allProfiles.Where(p => !p.IsCaProfile && CertProfileScope.Admits(p, ca)).ToList();
 
+            // The certificate the CA points at for each role, as the merged table on the CA page shows it.
+            Guid? CertificateOf(InfrastructureCertRole role)
+                => role == InfrastructureCertProfiles.OcspResponder ? ca.OcspResponderCertificateId
+                    : role == InfrastructureCertProfiles.Tsa ? ca.TsaCertificateId
+                    : ca.CmpSigningCertificateId;
+            var serviceIds = InfrastructureCertProfiles.All.Select(CertificateOf).OfType<Guid>().ToList();
+            var serviceCertificates = await _db.Certificates.AsNoTracking()
+                .Where(c => serviceIds.Contains(c.CertificateId))
+                .Select(c => new { c.CertificateId, c.SerialNumber, c.NotAfter, c.Revoked, c.RevocationReason })
+                .ToDictionaryAsync(c => c.CertificateId, HttpContext.RequestAborted);
+
             var roles = new List<object>();
             foreach (var role in InfrastructureCertProfiles.All)
             {
                 var chosenId = InfrastructureCertProfiles.ChosenId(ca, role);
+                var current = CertificateOf(role) is Guid currentId && serviceCertificates.TryGetValue(currentId, out var found) ? found : null;
                 var inEffect = await InfrastructureCertProfiles.ResolveAsync(_db, chosenId, role, HttpContext.RequestAborted);
                 roles.Add(new
                 {
@@ -2611,6 +2629,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                         : chosenId != null
                             ? InfrastructureCertProfiles.WhyNotChoosable(inEffect, role, ca, ParentOf(inEffect), _db)
                             : InfrastructureCertProfiles.WhyUnsuitable(inEffect, role, ParentOf(inEffect), _db),
+                    Certificate = current == null ? null : new { current.SerialNumber, current.NotAfter, current.Revoked, current.RevocationReason },
                 });
             }
 

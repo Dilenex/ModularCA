@@ -50,7 +50,7 @@ export const adminRevocation: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: HoldCert)' },
         ],
-        responseDescription: 'Hold details including certificateId, serialNumber, newStatus, crlNumber, and effectiveAt.',
+        responseDescription: 'Hold details including certificateId, serialNumber, newStatus, crlNumber (null when no CRL was signed, for one because the CRL schedule of the CA is off), and effectiveAt.',
         notes: 'Enforces space isolation via the certificate signing profile linkage. From 0.4.7 the change takes effect only once the signer journal has recorded it. When the journal cannot record it, nothing is changed and the answer is 503 (code MCA-SGN-001) with Retry-After: 30; the body adds mayReappear, true when the journal may hold the change all the same, so check the certificate before asking again. A signer that keeps no journal does not refuse.',
     },
     {
@@ -66,7 +66,7 @@ export const adminRevocation: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: HoldCert)' },
         ],
-        responseDescription: 'Hold details including certificateId, serialNumber, newStatus, crlNumber, and effectiveAt.',
+        responseDescription: 'Hold details including certificateId, serialNumber, newStatus, crlNumber (null when no CRL was signed, for one because the CRL schedule of the CA is off), and effectiveAt.',
         notes: 'Enforces space isolation via the certificate signing profile linkage. A serial that matches certificates of more than one issuer is refused with 409 (code MCA-RES-010); retry by certificate ID. From 0.4.7 the change takes effect only once the signer journal has recorded it. When the journal cannot record it, nothing is changed and the answer is 503 (code MCA-SGN-001) with Retry-After: 30; the body adds mayReappear, true when the journal may hold the change all the same, so check the certificate before asking again. A signer that keeps no journal does not refuse.',
     },
     {
@@ -82,7 +82,7 @@ export const adminRevocation: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: UnholdCert)' },
         ],
-        responseDescription: 'Reinstatement details including certificateId, serialNumber, newStatus, crlNumber, and effectiveAt.',
+        responseDescription: 'Reinstatement details including certificateId, serialNumber, newStatus, crlNumber (null when no CRL was signed, for one because the CRL schedule of the CA is off), and effectiveAt.',
         notes: 'Enforces space isolation via the certificate signing profile linkage. From 0.4.7 the release takes effect only once the signer journal has recorded it. When the journal cannot record it, nothing is changed, the certificate stays on hold, and the answer is 503 (code MCA-SGN-001) with Retry-After: 30. A signer that keeps no journal does not refuse.',
     },
     {
@@ -98,7 +98,7 @@ export const adminRevocation: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token (operation: UnholdCert)' },
         ],
-        responseDescription: 'Reinstatement details including certificateId, serialNumber, newStatus, crlNumber, and effectiveAt.',
+        responseDescription: 'Reinstatement details including certificateId, serialNumber, newStatus, crlNumber (null when no CRL was signed, for one because the CRL schedule of the CA is off), and effectiveAt.',
         notes: 'Enforces space isolation via the certificate signing profile linkage. A serial that matches certificates of more than one issuer is refused with 409 (code MCA-RES-010); retry by certificate ID. From 0.4.7 the release takes effect only once the signer journal has recorded it. When the journal cannot record it, nothing is changed, the certificate stays on hold, and the answer is 503 (code MCA-SGN-001) with Retry-After: 30. A signer that keeps no journal does not refuse.',
     },
     {

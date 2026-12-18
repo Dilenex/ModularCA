@@ -23,6 +23,43 @@ public static class PostgresErrorUtil
     /// </summary>
     public const string UniqueViolation = "23505";
 
+    /// <summary>SQLSTATE of a write a foreign key refused (<c>foreign_key_violation</c>).</summary>
+    public const string ForeignKeyViolation = "23503";
+
+    /// <summary>
+    /// Whether the inner-exception chain of <paramref name="ex"/> holds a PostgreSQL
+    /// <c>foreign_key_violation</c> (SQLSTATE 23503): a row still referenced by a NO ACTION or
+    /// RESTRICT key was deleted, or a row names one that is gone.
+    /// </summary>
+    public static bool IsForeignKeyViolation(DbUpdateException ex)
+    {
+        for (var inner = ex.InnerException; inner != null; inner = inner.InnerException)
+        {
+            if (inner is PostgresException { SqlState: ForeignKeyViolation })
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>SQLSTATE of a transaction PostgreSQL ended to break a deadlock (<c>deadlock_detected</c>).</summary>
+    public const string DeadlockDetected = "40P01";
+
+    /// <summary>
+    /// Whether <paramref name="ex"/> is, or wraps, a transaction PostgreSQL ended to break a
+    /// deadlock. Two transactions inserting into the same unique indexes can end this way instead
+    /// of with a <see cref="UniqueViolation"/>, and Npgsql then wraps the failure in an
+    /// <see cref="InvalidOperationException"/>, not a <see cref="DbUpdateException"/>.
+    /// </summary>
+    public static bool IsDeadlock(Exception ex)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is PostgresException { SqlState: DeadlockDetected })
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>
     /// Returns true when the inner-exception chain of <paramref name="ex"/> contains a
     /// PostgreSQL <c>unique_violation</c> (SQLSTATE 23505) — the canonical "row already

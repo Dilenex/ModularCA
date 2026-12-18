@@ -59,7 +59,9 @@ public class AdminCertificateController(
     /// Excludes CA certificates. System signing certificates are visible to authorized admins.
     /// Supports filtering by subject, serial number, issuer, status, key algorithm, and date ranges.
     /// Returns a paginated result with total count information. Each row names its certificate
-    /// profile (<see cref="CertProfileNamesAsync"/>).
+    /// profile (<see cref="CertProfileNamesAsync"/>), and a row a CA names as its OCSP responder,
+    /// TSA or CMP signer carries <c>caServiceUse</c>, read for the whole page in one batch
+    /// (<see cref="CaServiceCertificates.UsesOfAsync"/>) and only for the rows returned.
     /// </summary>
     /// <param name="search">Free-text filter — OR match across Subject DN, serial, SAN, and issuer.</param>
     /// <param name="subject">Partial match filter on the certificate Subject DN.</param>
@@ -257,6 +259,7 @@ public class AdminCertificateController(
             : await ResolveVisibleReplacementsAsync(
                 _dbContext.Certificates.AsNoTracking().Where(c => pageIds.Contains(c.CertificateId)), userId);
         var pageProfileNames = await CertProfileNamesAsync(entities);
+        var pageServiceUses = await CaServiceCertificates.UsesOfAsync(_dbContext, pageIds, HttpContext?.RequestAborted ?? default);
 
         foreach (var c in entities)
         {
@@ -303,6 +306,7 @@ public class AdminCertificateController(
                 ExpiryAlertAt = c.ExpiryAlertAt,
                 JournalRestoredAt = c.JournalRestoredAt,
                 JournalRestoredSeq = c.JournalRestoredSeq,
+                CaServiceUse = pageServiceUses.GetValueOrDefault(c.CertificateId),
             });
         }
 
@@ -845,7 +849,8 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Retrieves detailed certificate information by serial number.
+    /// Retrieves detailed certificate information by serial number, with <c>caServiceUse</c> set
+    /// when a CA names the certificate as its OCSP responder, TSA or CMP signer.
     /// </summary>
     /// <param name="serial">The serial number of the certificate to retrieve.</param>
     /// <returns>The certificate details if found and accessible, otherwise 404.</returns>
@@ -875,6 +880,7 @@ public class AdminCertificateController(
         var channels = await CertificateLifecycle.ResolveIssuanceChannelsAsync(
             _dbContext, HttpContext?.RequestServices?.GetService<AuditDbContext>(), [(certId, cert.SerialNumber)]);
         cert.IssuanceChannel = channels.GetValueOrDefault(certId);
+        cert.CaServiceUse = await CaServiceCertificates.UseOfAsync(_dbContext, certId, HttpContext?.RequestAborted ?? default);
 
         var raw = await _dbContext.Certificates.AsNoTracking()
             .Where(c => c.CertificateId == certId).Select(c => c.RawCertificate).FirstOrDefaultAsync();

@@ -260,4 +260,59 @@ public class PostgresRevocationConsistencyTests
 
             Assert.Equal(numbers.Count, numbers.Distinct().Count());
         });
+
+    /// <summary>With the schedule that carries the delta turned off, no delta is signed: the stored one is returned and no number is drawn.</summary>
+    [RequiresEnvironmentFact(PostgresCaFixture.ServerVariable)]
+    public Task A_turned_off_schedule_signs_no_delta()
+        => PostgresCaFixture.WithDatabaseAsync("modularca_crl_delta_off", async connection =>
+        {
+            PostgresCaFixture.SeededCa ca;
+            await using (var seed = PostgresCaFixture.Open(connection))
+                ca = await PostgresCaFixture.SeedCaAsync(seed, "delta-off");
+            await using var db = PostgresCaFixture.Open(connection);
+            await Crls(db, connection, ca.Material).GenerateCrlAsync(ca.CaCertificateId);
+            var before = await Crls(db, connection, ca.Material).GenerateDeltaCrlAsync(ca.CaCertificateId);
+            await db.CrlConfigurations.ExecuteUpdateAsync(s => s.SetProperty(c => c.Enabled, false));
+            db.ChangeTracker.Clear();
+            var numbers = await db.Crls.AsNoTracking().Select(c => c.CrlNumber).OrderBy(n => n).ToListAsync();
+
+            var after = await Crls(db, connection, ca.Material).GenerateDeltaCrlAsync(ca.CaCertificateId);
+
+            Assert.Equal(PostgresCaFixture.ParseCrl(before).GetEncoded(), PostgresCaFixture.ParseCrl(after).GetEncoded());
+            Assert.Equal(numbers, await db.Crls.AsNoTracking().Select(c => c.CrlNumber).OrderBy(n => n).ToListAsync());
+        });
+
+    /// <summary>
+    /// A CRL and a delta are valid past the run that replaces them by the schedule's overlap, and
+    /// the schedule's own next run does not move: a CRL that ended at the next run was expired
+    /// until that run had signed the new one. Without an overlap they still get the minimum.
+    /// </summary>
+    [RequiresEnvironmentTheory(PostgresCaFixture.ServerVariable)]
+    [InlineData(60, 60)]
+    [InlineData(0, 10)]
+    public Task A_crl_outlasts_the_run_that_replaces_it(int overlapMinutes, int validMinutes)
+        => PostgresCaFixture.WithDatabaseAsync("modularca_crl_overlap", async connection =>
+        {
+            PostgresCaFixture.SeededCa ca;
+            await using (var seed = PostgresCaFixture.Open(connection))
+            {
+                ca = await PostgresCaFixture.SeedCaAsync(seed, "overlap");
+                await seed.CrlConfigurations.ExecuteUpdateAsync(s => s.SetProperty(c => c.OverlapPeriod, TimeSpan.FromMinutes(overlapMinutes)));
+            }
+            await using var db = PostgresCaFixture.Open(connection);
+            var crls = Crls(db, connection, ca.Material);
+
+            var full = PostgresCaFixture.ParseCrl(await crls.GenerateCrlAsync(ca.CaCertificateId));
+            var delta = PostgresCaFixture.ParseCrl(await crls.GenerateDeltaCrlAsync(ca.CaCertificateId));
+
+            db.ChangeTracker.Clear();
+            var run = (await db.CrlConfigurations.AsNoTracking().SingleAsync()).NextUpdateUtc.ToUniversalTime();
+            Assert.Equal((0, 0), (run.Hour % 6, run.Minute));
+            var expected = run.AddMinutes(validMinutes);
+            Assert.Equal(expected, full.NextUpdate!.Value.ToUniversalTime());
+            // The schedule's hourly delta interval is not run on its own: the delta lasts until the full run too.
+            Assert.Equal(expected, delta.NextUpdate!.Value.ToUniversalTime());
+            var served = await crls.GetLatestCrlRawAsync(ca.CaCertificateId);
+            Assert.Equal((expected, run), (served!.NextUpdate.ToUniversalTime(), served.NextRun!.Value.ToUniversalTime()));
+        });
 }

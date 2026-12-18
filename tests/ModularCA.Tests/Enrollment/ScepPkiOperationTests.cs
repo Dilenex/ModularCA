@@ -241,7 +241,7 @@ public class ScepPkiOperationTests
             Ca = ca,
             Audit = audit,
             Issuance = issuance,
-            Service = new ScepService(db, keystore, resolver, audit, pipeline,
+            Service = new ScepService(db, resolver, audit, pipeline,
                 NullLogger<ScepService>.Instance, TestSigner.Over(keystore, databaseName)),
         };
     }
@@ -860,6 +860,29 @@ public class ScepPkiOperationTests
     }
 
     /// <summary>
+    /// GetCACert at a CA whose certificate is not stored is refused and audited. It used to answer
+    /// with every trusted authority, every CA of the instance and every imported anchor.
+    /// </summary>
+    [Fact]
+    public async Task Get_ca_cert_without_a_stored_ca_certificate_is_refused_not_answered_with_every_ca()
+    {
+        var h = Build(requireApproval: false);
+        // The CA and its signing profile name a certificate that has no row.
+        var unstored = Guid.NewGuid();
+        h.Db.CertificateAuthorities.Single().CertificateId = unstored;
+        h.Db.SigningProfiles.Single().IssuerId = unstored;
+        h.Db.SaveChanges();
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.GetCaCertAsync("lab", "10.0.0.5"));
+
+        Assert.Contains("no stored CA certificate", refusal.Message);
+        var entry = Assert.Single(h.Audit.Entries);
+        Assert.Equal("GetCACert", entry.Operation);
+        Assert.False(entry.Success);
+        Assert.Equal(refusal.Message, entry.Error);
+    }
+
+    /// <summary>
     /// GetCACaps used to be answered without looking at the CA, so a CA whose key is not RSA still
     /// advertised POSTPKIOperation. It is refused as GetCACert is, and audited.
     /// </summary>
@@ -1119,5 +1142,33 @@ public class ScepPkiOperationTests
         Assert.Equal("Ed25519", request.KeyAlgorithm);
         Assert.Equal("Ed25519", request.SignatureAlgorithm);
         Assert.Equal("Issued", Assert.Single(h.Db.ScepTransactions).Status);
+    }
+
+    /// <summary>
+    /// A CA whose key the signer does not hold is refused, though the signer holds another CA's
+    /// key: that key used to sign the answer.
+    /// </summary>
+    [Fact]
+    public async Task A_ca_whose_key_is_not_held_is_not_answered_for_with_another_cas_key()
+    {
+        var h = Build(requireApproval: false);
+        var other = TestCaMaterial.CreateCa("CN=Unheld SCEP CA, O=ModularCA");
+        var unheld = new CertificateEntity
+        {
+            CertificateId = Guid.NewGuid(), SerialNumber = CertificateUtil.FormatSerialNumber(other.Certificate.SerialNumber),
+            SubjectDN = other.SubjectDn, Issuer = other.SubjectDn, IsCA = true,
+            Pem = CertificateUtil.ConvertDerToPem(other.Certificate.GetEncoded(), "CERTIFICATE"), RawCertificate = other.Certificate.GetEncoded(),
+            NotBefore = other.Certificate.NotBefore, NotAfter = other.Certificate.NotAfter,
+        };
+        h.Db.Certificates.Add(unheld);
+        h.Db.CertificateAuthorities.Single().CertificateId = unheld.CertificateId;
+        h.Db.SigningProfiles.Single().IssuerId = unheld.CertificateId;
+        h.Db.SaveChanges();
+        var key = Rsa();
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.PkiOperationAsync(
+            Message(h.Ca, key, SelfSigned(key, "CN=device"), "19", "tx-unheld", [0x30, 0x00]), "lab", "10.0.0.5"));
+
+        Assert.Contains("does not hold the key of CA 'lab'", refusal.Message);
     }
 }

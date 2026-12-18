@@ -112,7 +112,7 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            var pkcs7Der = await estService.GetCaCertsAsync(caLabel);
+            var pkcs7Der = await estService.GetCaCertsAsync(caLabel, HttpContext.Connection.RemoteIpAddress?.ToString());
             stopwatch.Stop();
             MetricsService.EstRequestsTotal.WithLabels("cacerts", "ok").Inc();
             MetricsService.ProtocolRequestsTotal.WithLabels("EST", "ok").Inc();
@@ -130,7 +130,7 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
             MetricsService.EstRequestsTotal.WithLabels("cacerts", "error").Inc();
             MetricsService.ProtocolRequestsTotal.WithLabels("EST", "error").Inc();
             MetricsService.ProtocolErrorsTotal.WithLabels("EST", "invalid_operation").Inc();
-            return BadRequest(new { error = "EST enrollment failed. Contact administrator if the problem persists." });
+            return BadRequest(new { error = "EST could not return the CA certificates. Contact the administrator if the problem persists." });
         }
     }
 

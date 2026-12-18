@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { apiGet, apiPost, apiPostWithMfa } from '../api/client';
+import { useScope } from '../context/ScopeContext';
 import { useToast } from '@shared/context/ToastContext';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
@@ -10,15 +11,14 @@ import ConfirmModal from '../components/ConfirmModal';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
 import { NewButton } from '@shared/components/NewButton';
 import { StepUpOps } from '@shared/generated';
-import { FieldHint, inputClass, labelClass } from '@shared/components/forms';
-
-function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
+import { FieldHint, ToggleField, inputClass, labelClass } from '@shared/components/forms';
+import { actionButton } from '@shared/components/actionButtons';
+import { listDate } from './listDisplay';
 
 interface LdapPublisher {
     id: string;
+    caId: string;
+    caName: string;
     name: string;
     host: string;
     port: number;
@@ -32,15 +32,21 @@ interface LdapPublisher {
     publishCRL: boolean;
     publishDelta: boolean;
     publishUserCerts: boolean;
-    lastUpdated: string | null;
-    nextUpdate: string | null;
+    lastUpdatedUtc: string | null;
+    nextUpdateUtc: string | null;
 }
 
+/** LDAPS and plain LDAP's ports: the form moves between them as encryption is turned on or off. */
+const LDAPS_PORT = '636';
+const LDAP_PORT = '389';
+
+/** A new publisher's starting values: encrypted, on the LDAPS port. Stored publishers keep theirs. */
 const defaultForm = {
+    caId: '',
     name: '',
     host: '',
-    port: '389',
-    useSsl: false,
+    port: LDAPS_PORT,
+    useSsl: true,
     username: '',
     password: '',
     baseDn: '',
@@ -66,6 +72,7 @@ function publishFlags(p: LdapPublisher): string {
 const LdapPublisherDrawer: React.FC<{ publisher: LdapPublisher }> = ({ publisher: p }) => (
     <div className="text-sm">
         <DetailField label="Name" value={p.name} />
+        <DetailField label="CA" value={p.caName} />
         <DetailField label="Host" value={`${p.host}:${p.port}`} mono />
         <DetailField label="Status" value={p.enabled ? 'Enabled' : 'Disabled'} />
         <DetailField label="Use SSL" value={p.useSsl ? 'Yes' : 'No'} />
@@ -74,20 +81,23 @@ const LdapPublisherDrawer: React.FC<{ publisher: LdapPublisher }> = ({ publisher
         <DetailField label="User DN Template" value={p.userDnTemplate || '-'} mono />
         <DetailField label="Update Interval" value={p.updateInterval || '-'} mono />
         <DetailField label="Publish" value={publishFlags(p)} />
-        <DetailField label="Last Updated" value={formatDate(p.lastUpdated)} />
-        <DetailField label="Next Update" value={formatDate(p.nextUpdate)} />
+        <DetailField label="Last Published" value={listDate(p.lastUpdatedUtc)} />
+        <DetailField label="Next Run" value={listDate(p.nextUpdateUtc)} />
         <p className="text-[11px] text-ink-muted pt-3">Open the full page to edit settings.</p>
     </div>
 );
 
 /// <summary>
-/// Reusable, CA-scoped LDAP publisher manager. Takes the CA id as a prop (rather than
-/// reading the route) so it can be embedded under a CA selector on the Distribution page
-/// as well as launched per-CA. Owns full CRUD: create/edit/delete/test/enable publishers.
+/// The LDAP publishers of every CA in scope, in one table with a CA column. `initialCaId` (a
+/// deep link from a CA's page) narrows the table to that CA until the reader picks All CAs. New
+/// asks for the CA; delete, test and the detail page go to each publisher's own CA.
 /// </summary>
-export const LdapPublisherManager: React.FC<{ caId: string }> = ({ caId }) => {
+export const LdapPublisherManager: React.FC<{ initialCaId?: string }> = ({ initialCaId }) => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
+    const { inScope } = useScope();
+    const [cas, setCas] = useState<{ id: string; name: string }[]>([]);
+    const [caFilter, setCaFilter] = useState<string>(initialCaId || '');
 
     const [publishers, setPublishers] = useState<LdapPublisher[]>([]);
     const [loading, setLoading] = useState(true);
@@ -105,35 +115,46 @@ export const LdapPublisherManager: React.FC<{ caId: string }> = ({ caId }) => {
     const [confirmBulk, setConfirmBulk] = useState<LdapPublisher[] | null>(null);
     const [confirmLoading, setConfirmLoading] = useState(false);
 
-    const basePath = `/api/v1/admin/authorities/${caId}/ldap-publishers`;
+    const pathOf = (caId: string) => `/api/v1/admin/authorities/${caId}/ldap-publishers`;
 
     const load = () => {
         setLoading(true);
         setError(null);
-        apiGet<any>(basePath)
-            .then((data) => setPublishers(Array.isArray(data) ? data : (data.items || data.publishers || [])))
-            .catch((err) => setError(errorNotice(err, 'The request failed.')))
+        apiGet<LdapPublisher[]>('/api/v1/admin/ldap-publishers')
+            .then((data) => setPublishers(Array.isArray(data) ? data : []))
+            .catch((err) => setError(errorNotice(err, 'The LDAP publishers could not be loaded.')))
             .finally(() => setLoading(false));
     };
 
     useEffect(() => {
-        if (!caId) return;
         load();
-        setShowCreate(false);
+        apiGet<any>('/api/v1/admin/authorities')
+            .then((data) => {
+                const list: any[] = Array.isArray(data) ? data : (data.items || data.authorities || []);
+                setCas(list.filter((ca) => !ca.isSshCa && inScope(ca.id || ca.caId)).map((ca) => ({ id: ca.id || ca.caId, name: ca.name || ca.subjectDN })));
+            })
+            .catch(() => setCas([]));
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [caId]);
+    }, []);
+
+    const visible = publishers.filter((p) => inScope(p.caId) && (!caFilter || p.caId === caFilter));
+
+    const openCreate = () => {
+        setForm({ ...defaultForm, caId: caFilter || (cas.length === 1 ? cas[0].id : '') });
+        setShowCreate(!showCreate);
+    };
 
     const handleCreate = async () => {
-        if (!form.name.trim() || !form.host.trim() || !form.baseDn.trim()) {
-            showToast('error', 'Name, Host, and Base DN are required');
+        if (!form.caId || !form.name.trim() || !form.host.trim() || !form.baseDn.trim()) {
+            showToast('error', 'CA, Name, Host and Base DN are required');
             return;
         }
         setCreating(true);
         try {
-            await apiPost(basePath, {
+            await apiPostWithMfa(pathOf(form.caId), {
                 name: form.name,
                 host: form.host,
-                port: parseInt(form.port, 10) || 389,
+                port: parseInt(form.port, 10) || (form.useSsl ? 636 : 389),
                 useSsl: form.useSsl,
                 username: form.username || undefined,
                 password: form.password || undefined,
@@ -145,13 +166,13 @@ export const LdapPublisherManager: React.FC<{ caId: string }> = ({ caId }) => {
                 publishCRL: form.publishCRL,
                 publishDelta: form.publishDelta,
                 publishUserCerts: form.publishUserCerts,
-            });
+            }, requireStepUp, StepUpOps.CreateLdapPublisher, form.caId);
             showToast('success', 'LDAP publisher created');
             setShowCreate(false);
             setForm({ ...defaultForm });
             load();
         } catch (err: any) {
-            showToast('error', err.message || 'Failed to create publisher');
+            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to create publisher');
         } finally {
             setCreating(false);
         }
@@ -160,7 +181,7 @@ export const LdapPublisherManager: React.FC<{ caId: string }> = ({ caId }) => {
     const handleTest = async (p: LdapPublisher) => {
         setTestingId(p.id);
         try {
-            const result = await apiPost<any>(`${basePath}/${p.id}/test`, {});
+            const result = await apiPost<any>(`${pathOf(p.caId)}/${p.id}/test`, {});
             if (result?.success) {
                 showToast('success', result.message || 'Connection successful');
             } else {
@@ -176,19 +197,23 @@ export const LdapPublisherManager: React.FC<{ caId: string }> = ({ caId }) => {
     const performBulkDelete = async () => {
         if (!confirmBulk) return;
         setConfirmLoading(true);
-        // One step-up token (bound to this CA) authorizes the whole batch of deletes instead of
-        // prompting once per publisher.
-        const actions = confirmBulk.map((p) => ({ id: p.id, action: 'delete' }));
+        // A step-up token is bound to one CA, so a selection across CAs asks once per CA.
+        const byCa = new Map<string, LdapPublisher[]>();
+        for (const p of confirmBulk) byCa.set(p.caId, [...(byCa.get(p.caId) ?? []), p]);
+        let okCount = 0, skipped = 0, failed = 0;
         try {
-            const res: any = await apiPostWithMfa(`${basePath}/bulk`, { actions }, requireStepUp, StepUpOps.BulkLdapPublisher, caId);
-            const okCount = res?.ok ?? 0, skipped = res?.skipped ?? 0, failed = res?.failed ?? 0;
+            for (const [caId, group] of byCa) {
+                const res: any = await apiPostWithMfa(`${pathOf(caId)}/bulk`, { actions: group.map((p) => ({ id: p.id, action: 'delete' })) },
+                    requireStepUp, StepUpOps.BulkLdapPublisher, caId);
+                okCount += res?.ok ?? 0; skipped += res?.skipped ?? 0; failed += res?.failed ?? 0;
+            }
+        } catch (err: any) {
+            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Bulk delete failed.');
+        } finally {
             if (okCount) showToast('success', `Deleted ${okCount} publisher${okCount !== 1 ? 's' : ''}.`);
             if (skipped) showToast('warning', `${skipped} skipped (not found).`);
             if (failed) showToast('error', `${failed} failed to delete.`);
             load();
-        } catch (err: any) {
-            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Bulk delete failed.');
-        } finally {
             setConfirmLoading(false);
             setConfirmBulk(null);
         }
@@ -196,25 +221,19 @@ export const LdapPublisherManager: React.FC<{ caId: string }> = ({ caId }) => {
 
 
     /// <summary>
-    /// Renders a toggle checkbox used in both create and edit forms for LDAP publisher configuration.
-    /// </summary>
-    const ToggleField: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void }> = ({ label, checked, onChange }) => (
-        <label className="flex items-center gap-2 cursor-pointer text-sm">
-            <div
-                onClick={() => onChange(!checked)}
-                className={`relative w-8 h-4 rounded-full transition-colors cursor-pointer ${checked ? 'bg-accent' : 'bg-ink-faint'}`}
-            >
-                <div className={`absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white transition-transform ${checked ? 'translate-x-4' : ''}`} />
-            </div>
-            <span className="text-ink">{label}</span>
-        </label>
-    );
-
-    /// <summary>
     /// Renders the create/edit form fields for an LDAP publisher using the provided state and setter.
     /// </summary>
     const renderFormFields = (f: typeof defaultForm, setF: (v: typeof defaultForm) => void, isEdit: boolean) => (
         <div className="space-y-3">
+            {!isEdit && (
+                <div className="md:w-1/2">
+                    <label className={labelClass}>Certificate Authority *</label>
+                    <select value={f.caId} onChange={(e) => setF({ ...f, caId: e.target.value })} className={inputClass}>
+                        <option value="">Choose a CA...</option>
+                        {cas.map((ca) => <option key={ca.id} value={ca.id}>{ca.name}</option>)}
+                    </select>
+                </div>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 <div>
                     <label className={labelClass}>Name *</label>
@@ -265,7 +284,10 @@ export const LdapPublisherManager: React.FC<{ caId: string }> = ({ caId }) => {
                 </div>
             </div>
             <div className="flex flex-wrap gap-4 pt-2">
-                <ToggleField label="Use SSL" checked={f.useSsl} onChange={(v) => setF({ ...f, useSsl: v })} />
+                <ToggleField label="Use SSL" checked={f.useSsl} onChange={(v) => setF({
+                    ...f, useSsl: v,
+                    port: v && f.port === LDAP_PORT ? LDAPS_PORT : !v && f.port === LDAPS_PORT ? LDAP_PORT : f.port,
+                })} />
                 <ToggleField label="Enabled" checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} />
             </div>
             <div className="pt-2">
@@ -297,12 +319,13 @@ export const LdapPublisherManager: React.FC<{ caId: string }> = ({ caId }) => {
     );
 
     const columns: DataTableColumn<LdapPublisher>[] = [
-        { key: 'name', header: 'Name', defaultWidth: 170, minWidth: 130, truncate: false, exportValue: (p) => p.name, render: (p) => <span className="text-ink truncate">{p.name}</span> },
+        { key: 'name', header: 'Name', defaultWidth: 170, minWidth: 130, truncate: false, card: 'title', exportValue: (p) => p.name, render: (p) => <span className="text-ink truncate">{p.name}</span> },
+        { key: 'ca', header: 'CA', defaultWidth: 180, card: 'fact', exportValue: (p) => p.caName, sortable: true, render: (p) => <span className="text-ink truncate">{p.caName}</span> },
         { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (p) => (p.enabled ? 'enabled' : 'disabled'), render: (p) => <StatusBadge status={p.enabled ? 'enabled' : 'disabled'} /> },
         { key: 'host', header: 'Host', defaultWidth: 180, exportValue: (p) => `${p.host}:${p.port}`, render: (p) => <span className="data-mono text-ink truncate">{p.host}:{p.port}</span> },
         { key: 'publishes', header: 'Publishes', defaultWidth: 180, exportValue: (p) => publishFlags(p), render: (p) => <span className="text-xs text-ink truncate">{publishFlags(p)}</span> },
         { key: 'update', header: 'Update', defaultWidth: 110, exportValue: (p) => p.updateInterval || '', render: (p) => <span className="data-mono text-ink">{p.updateInterval || '-'}</span> },
-        { key: 'lastUpdated', header: 'Last Updated', defaultWidth: 160, exportValue: (p) => formatDate(p.lastUpdated), render: (p) => <span className="text-xs text-ink">{formatDate(p.lastUpdated)}</span> },
+        { key: 'lastUpdated', header: 'Last Published', defaultWidth: 160, exportValue: (p) => p.lastUpdatedUtc ?? '', render: (p) => <span className="text-xs text-ink">{listDate(p.lastUpdatedUtc)}</span> },
     ];
 
     const bulkActions: DataTableBulkAction<LdapPublisher>[] = [
@@ -316,29 +339,43 @@ export const LdapPublisherManager: React.FC<{ caId: string }> = ({ caId }) => {
                 <div className="bg-raised border border-line rounded-lg p-4 space-y-3">
                     <h4 className="text-sm font-semibold text-ink">New LDAP Publisher</h4>
                     {renderFormFields(form, setForm, false)}
-                    <button onClick={handleCreate} disabled={creating || !form.name.trim() || !form.host.trim() || !form.baseDn.trim()}
-                        className="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors">
-                        {creating ? 'Creating...' : 'Create'}
-                    </button>
+                    <div className="flex gap-2">
+                        <button onClick={handleCreate} disabled={creating || !form.caId || !form.name.trim() || !form.host.trim() || !form.baseDn.trim()}
+                            className="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors">
+                            {creating ? 'Creating...' : 'Create'}
+                        </button>
+                        <button onClick={() => setShowCreate(false)} className={actionButton}>Cancel</button>
+                    </div>
+                </div>
+            )}
+
+            {cas.length > 1 && (
+                <div className="flex items-center gap-3 flex-wrap">
+                    <label className="text-sm text-ink" htmlFor="ldap-ca-filter">CA</label>
+                    <select id="ldap-ca-filter" value={caFilter} onChange={(e) => setCaFilter(e.target.value)}
+                        className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent min-w-[240px]">
+                        <option value="">All CAs</option>
+                        {cas.map((ca) => <option key={ca.id} value={ca.id}>{ca.name}</option>)}
+                    </select>
                 </div>
             )}
 
             <DataTable<LdapPublisher>
                 tableId="distribution-ldap-publishers"
-                toolbarAction={<NewButton what="LDAP publisher" open={showCreate} onClick={() => setShowCreate(!showCreate)} />}
+                toolbarAction={<NewButton what="LDAP publisher" open={showCreate} onClick={openCreate} />}
                 title="Publishers"
-                rows={publishers}
+                rows={visible}
                 rowKey={(p) => p.id}
                 loading={loading}
                 error={error}
-                empty="No LDAP publishers configured for this CA"
+                empty={caFilter ? 'No LDAP publishers for this CA.' : 'No LDAP publishers.'}
                 columns={columns}
                 selectable
                 bulkActions={bulkActions}
                 exportFileName="ldap-publishers"
                 renderDrawer={(p) => <LdapPublisherDrawer publisher={p} />}
                 drawerTitle={(p) => p.name}
-                detailPath={(p) => `/distribution/ldap/${p.id}?caId=${caId}`}
+                detailPath={(p) => `/distribution/ldap/${p.id}?caId=${p.caId}`}
             />
 
             <ConfirmModal

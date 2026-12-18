@@ -297,7 +297,7 @@ public sealed class PqcOnlySetupTests : IDisposable
         var signing = BootstrapProfileSeeder.GetSigningProfileFromDb(db, "Example Root CA Signing Profile");
         BootstrapProfileSeeder.CreateCertProfile(db, "Main Certificate Profile", "Default cert profile for non-CA certificates",
             ["Digital Signature", "Key Encipherment"], ["Server Authentication", "Client Authentication", "Email Protection"], false, false,
-            Json(lists.EndEntityKeys), Json(lists.EndEntityKeySizes), Json(lists.Signatures), "P47D", "P397D");
+            Json(lists.EndEntityKeys), Json(lists.EndEntityKeySizes), Json(lists.EndEntitySignatures), "P47D", "P397D");
         var main = BootstrapProfileSeeder.GetCertProfileFromDb(db, "Main Certificate Profile");
         BootstrapProfileSeeder.SeedInfrastructureCertProfiles(db, lists);
         BootstrapProfileSeeder.SeedStandardCertProfiles(db, signing, lists);
@@ -338,7 +338,8 @@ public sealed class PqcOnlySetupTests : IDisposable
             var profile = db.CertProfiles.Single(p => p.Name == name);
             Assert.Equal(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"], List(profile.AllowedKeyAlgorithms));
             Assert.Empty(List(profile.AllowedKeySizes));
-            Assert.Equal(signatures, List(profile.AllowedSignatureAlgorithms));
+            // A new install seeds an end-entity profile with the signatures its own keys make.
+            Assert.Equal(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"], List(profile.AllowedSignatureAlgorithms));
         }
 
         // The two exceptions, both for the console certificate (D4): the Web TLS profile and the root's signing profile keep RSA and ECDSA.

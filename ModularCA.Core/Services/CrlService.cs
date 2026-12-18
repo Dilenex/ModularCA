@@ -32,6 +32,8 @@ namespace ModularCA.Core.Services;
 /// stringified SubjectDN.</item>
 /// <item>Expired certs are no longer included in the CRL — entries with
 /// <c>NotAfter &lt; now</c> are excluded per RFC 5280 §3.3.</item>
+/// <item>A CRL is valid past the run that replaces it by the schedule's overlap
+/// (<see cref="CrlValidity"/>), so there is always a current one.</item>
 /// <item>Per-CA monotonic CRL number counter stored on <see cref="CrlConfigurationEntity.LastCrlNumber"/>
 /// and incremented under <c>SELECT ... FOR UPDATE</c>.</item>
 /// <item><see cref="GenerateCrlAsync"/> and <see cref="GenerateDeltaCrlAsync"/> emit an
@@ -136,6 +138,13 @@ public class CrlService : ICrlService
     /// the caller's, and stands in the health answer. The CRL is generated once more also when
     /// the merge made nothing: a revocation that was being committed when the CRL was read, and
     /// that the signer's journal had already recorded, holds the serial by then.
+    /// </para>
+    /// <para>
+    /// A CA certificate with two full schedules (made before a second was refused) is generated
+    /// under the one <see cref="CrlScheduleOrder.Preferred"/> puts first, the same one every time;
+    /// the number is above the counter of every schedule of that CA certificate, so it never goes
+    /// back whichever schedule signed the CRL before. A disabled schedule signs nothing here: the
+    /// CRL already stored is returned. Only <see cref="GenerateFinalCrlAsync"/> signs under one.
     /// </para>
     /// </remarks>
     public Task<string> GenerateCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
@@ -245,8 +254,8 @@ public class CrlService : ICrlService
 
         // Look up the config by CaCertificateId — not SubjectDN — and
         // reject disabled configs.
-        var crlJob = await _dbContext.CrlConfigurations
-            .Where(j => j.CaCertificateId == caCertificateId && !j.IsDelta)
+        var crlJob = await CrlScheduleOrder.Preferred(_dbContext.CrlConfigurations
+            .Where(j => j.CaCertificateId == caCertificateId && !j.IsDelta))
             .FirstOrDefaultAsync(cancellationToken);
 
         if (crlJob == null)
@@ -266,7 +275,8 @@ public class CrlService : ICrlService
 
         var now = DateTime.UtcNow;
         var parsedUpdate = CrontabSchedule.Parse(crlJob.UpdateInterval);
-        var nextUpdate = parsedUpdate.GetNextOccurrence(now);
+        var nextRun = parsedUpdate.GetNextOccurrence(now);
+        var nextUpdate = CrlValidity.NextUpdate(nextRun, crlJob.OverlapPeriod);
 
         byte[] encoded;
         string pemString;
@@ -303,7 +313,8 @@ public class CrlService : ICrlService
                 .Where(c => c.IssuerName == issuerDnString || c.IssuerName == ca.SubjectDN)
                 .Select(c => (long?)c.CrlNumber)
                 .MaxAsync(cancellationToken) ?? 0L;
-            newCrlNumber = Math.Max(lockedCrlJob.LastCrlNumber, existingMax) + 1;
+            newCrlNumber = Math.Max(Math.Max(lockedCrlJob.LastCrlNumber, existingMax),
+                await CrlScheduleOrder.HighestCounterAsync(_dbContext, caCertificateId, cancellationToken)) + 1;
             lockedCrlJob.LastCrlNumber = newCrlNumber;
 
             var crlGen = new X509V2CrlGenerator();
@@ -360,7 +371,7 @@ public class CrlService : ICrlService
                     .DefaultIfEmpty(DateTime.MinValue)
                     .Max();
                 if (latest > now)
-                    nextUpdate = latest;
+                    nextRun = nextUpdate = latest;
             }
             crlGen.SetNextUpdate(nextUpdate);
 
@@ -418,7 +429,7 @@ public class CrlService : ICrlService
 
             lockedCrlJob.LastUpdatedUtc = now;
             lockedCrlJob.LastGenerated = now;
-            lockedCrlJob.NextUpdateUtc = nextUpdate;
+            lockedCrlJob.NextUpdateUtc = nextRun;
             _dbContext.CrlConfigurations.Update(lockedCrlJob);
 
             await _dbContext.SaveChangesAsync(cancellationToken);
@@ -488,7 +499,11 @@ public class CrlService : ICrlService
     /// Audit findings #26: emits an <see cref="AuditActionType.CrlGenerated"/> audit record
     /// with <c>IsDelta=true</c> in the details payload after successful persistence.
     /// </summary>
-    /// <remarks>As for a full CRL, a number the signer says is behind its journal raises the counters and the delta is generated once more.</remarks>
+    /// <remarks>
+    /// As for a full CRL, a number the signer says is behind its journal raises the counters and the
+    /// delta is generated once more. When the schedule that carries the delta (the delta schedule,
+    /// else the full one) is disabled, nothing is signed and the stored delta is returned.
+    /// </remarks>
     public async Task<string> GenerateDeltaCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
     {
         // The mode is asked before anything is read, as for a full CRL.
@@ -532,34 +547,49 @@ public class CrlService : ICrlService
             throw new InvalidOperationException("No base full CRL exists. Generate a full CRL first before creating a delta.");
 
         // By CaCertificateId, not DN.
-        var deltaCrlJob = await _dbContext.CrlConfigurations
-            .Where(j => j.CaCertificateId == caCertificateId && j.IsDelta)
+        var deltaCrlJob = await CrlScheduleOrder.Preferred(_dbContext.CrlConfigurations
+            .Where(j => j.CaCertificateId == caCertificateId && j.IsDelta))
             .FirstOrDefaultAsync(cancellationToken);
 
-        var fullCrlJob = await _dbContext.CrlConfigurations
-            .Where(j => j.CaCertificateId == caCertificateId && !j.IsDelta)
+        var fullCrlJob = await CrlScheduleOrder.Preferred(_dbContext.CrlConfigurations
+            .Where(j => j.CaCertificateId == caCertificateId && !j.IsDelta))
             .FirstOrDefaultAsync(cancellationToken);
 
         if (deltaCrlJob == null && fullCrlJob == null)
             throw new InvalidOperationException("Could not find CRL configuration for delta CRL generation.");
 
-        var now = DateTime.UtcNow;
-        DateTime nextUpdate;
-
-        if (deltaCrlJob != null && !string.IsNullOrWhiteSpace(deltaCrlJob.DeltaInterval))
+        if ((deltaCrlJob ?? fullCrlJob) is { Enabled: false } off)
         {
-            var parsedDelta = CrontabSchedule.Parse(deltaCrlJob.DeltaInterval);
-            nextUpdate = parsedDelta.GetNextOccurrence(now);
+            _logger.LogInformation("CRL config {TaskId} for CA {CaId} is disabled; skipping delta generation.", off.TaskId, caCertificateId);
+            var stored = await _dbContext.Crls
+                .AsNoTracking()
+                .Where(c => c.IsDelta && c.Task != null && c.Task.CaCertificateId == caCertificateId)
+                .OrderByDescending(c => c.CrlNumber)
+                .FirstOrDefaultAsync(cancellationToken);
+            return BuildPem(stored?.RawData) ?? string.Empty;
+        }
+
+        var now = DateTime.UtcNow;
+        DateTime nextRun;
+
+        if (deltaCrlJob != null)
+        {
+            var own = string.IsNullOrWhiteSpace(deltaCrlJob.DeltaInterval) ? deltaCrlJob.UpdateInterval : deltaCrlJob.DeltaInterval;
+            nextRun = string.IsNullOrWhiteSpace(own) ? now.AddHours(1) : CrontabSchedule.Parse(own).GetNextOccurrence(now);
         }
         else if (fullCrlJob != null && !string.IsNullOrWhiteSpace(fullCrlJob.DeltaInterval))
         {
-            var parsedDelta = CrontabSchedule.Parse(fullCrlJob.DeltaInterval);
-            nextUpdate = parsedDelta.GetNextOccurrence(now);
+            // This delta is signed with the full CRL, not on an interval of its own, so it has to
+            // last until the next full run when that is later.
+            var deltaDue = CrontabSchedule.Parse(fullCrlJob.DeltaInterval).GetNextOccurrence(now);
+            var fullDue = CrontabSchedule.Parse(fullCrlJob.UpdateInterval).GetNextOccurrence(now);
+            nextRun = deltaDue > fullDue ? deltaDue : fullDue;
         }
         else
         {
-            nextUpdate = now.AddHours(1);
+            nextRun = now.AddHours(1);
         }
+        var nextUpdate = CrlValidity.NextUpdate(nextRun, (deltaCrlJob ?? fullCrlJob!).OverlapPeriod);
 
         byte[] encoded;
         string pemString;
@@ -583,7 +613,8 @@ public class CrlService : ICrlService
                 .MaxAsync(cancellationToken) ?? 0L;
             // Per-CA monotonic counter. We use the max across the CA's
             // entire CRL history (full + delta) so full and delta CRLs share one sequence.
-            newCrlNumber = Math.Max(lockedCounter.LastCrlNumber, existingMax) + 1;
+            newCrlNumber = Math.Max(Math.Max(lockedCounter.LastCrlNumber, existingMax),
+                await CrlScheduleOrder.HighestCounterAsync(_dbContext, caCertificateId, cancellationToken)) + 1;
             lockedCounter.LastCrlNumber = newCrlNumber;
 
             var crlGen = new X509V2CrlGenerator();
@@ -733,7 +764,7 @@ public class CrlService : ICrlService
             {
                 deltaCrlJob.LastUpdatedUtc = now;
                 deltaCrlJob.LastGenerated = now;
-                deltaCrlJob.NextUpdateUtc = nextUpdate;
+                deltaCrlJob.NextUpdateUtc = nextRun;
                 _dbContext.CrlConfigurations.Update(deltaCrlJob);
             }
             _dbContext.CrlConfigurations.Update(lockedCounter);
@@ -1144,13 +1175,13 @@ public class CrlService : ICrlService
             .AsNoTracking()
             .Where(c => !c.IsDelta && c.Task != null && c.Task.CaCertificateId == caCertificateId)
             .OrderByDescending(c => c.CrlNumber)
-            .Select(c => new { c.RawData, c.ThisUpdate, c.NextUpdate, c.CrlNumber })
+            .Select(c => new { c.RawData, c.ThisUpdate, c.NextUpdate, c.CrlNumber, NextRun = c.Task!.Enabled ? (DateTime?)c.Task.NextUpdateUtc : null })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (blob?.RawData == null || blob.RawData.Length == 0)
             return null;
 
-        return new CrlBlob(blob.RawData, blob.ThisUpdate, blob.NextUpdate, blob.CrlNumber);
+        return new CrlBlob(blob.RawData, blob.ThisUpdate, blob.NextUpdate, blob.CrlNumber, blob.NextRun);
     }
 
     /// <summary>
@@ -1175,13 +1206,13 @@ public class CrlService : ICrlService
             .AsNoTracking()
             .Where(c => c.IsDelta && c.Task != null && c.Task.CaCertificateId == caCertificateId)
             .OrderByDescending(c => c.CrlNumber)
-            .Select(c => new { c.RawData, c.ThisUpdate, c.NextUpdate, c.CrlNumber })
+            .Select(c => new { c.RawData, c.ThisUpdate, c.NextUpdate, c.CrlNumber, NextRun = c.Task!.Enabled ? (DateTime?)c.Task.NextUpdateUtc : null })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (blob?.RawData == null || blob.RawData.Length == 0)
             return null;
 
-        return new CrlBlob(blob.RawData, blob.ThisUpdate, blob.NextUpdate, blob.CrlNumber);
+        return new CrlBlob(blob.RawData, blob.ThisUpdate, blob.NextUpdate, blob.CrlNumber, blob.NextRun);
     }
 
     private static string? BuildPem(byte[]? der)

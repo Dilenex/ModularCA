@@ -43,6 +43,13 @@ internal sealed class RemoteSignerIdentity
         Server = SignerIdentity.IssueServerCertificate(IdentityCa, "127.0.0.1", now);
         Client = SignerIdentity.IssueClientCertificate(IdentityCa, now);
         UnpinnedClient = SignerIdentity.IssueClientCertificate(IdentityCa, now);
+
+        // .NET decodes a certificate's extended key usages on first read, and not safely when two
+        // threads read first at once: one can see an empty list, and Kestrel then refuses the
+        // server certificate. Signers start beside each other over these, so they are read here.
+        foreach (var certificate in new[] { IdentityCa, Server, Client, UnpinnedClient })
+            foreach (var usages in certificate.Extensions.OfType<X509EnhancedKeyUsageExtension>())
+                _ = usages.EnhancedKeyUsages.Count;
     }
 }
 

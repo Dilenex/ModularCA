@@ -495,9 +495,18 @@ public sealed class RequestProfileEnforcementTests
         var service = new RequestProfileService(db);
 
         var refused = await Assert.ThrowsAsync<ResourceConflictException>(() => service.DeleteAsync(profile.Id));
-        Assert.Contains("1 request is still waiting", refused.Message);
+        Assert.Equal(ErrorCodes.ProfileInUse, refused.Code);
+        Assert.Contains("1 request waiting for approval or issuance", refused.Message);
+        Assert.Contains("1 past request names it", refused.Message);
 
+        // A finished request is history: it keeps naming the profile, so the profile is kept.
         waiting.Status = "Rejected";
+        await db.SaveChangesAsync();
+        refused = await Assert.ThrowsAsync<ResourceConflictException>(() => service.DeleteAsync(profile.Id));
+        Assert.DoesNotContain("waiting", refused.Message);
+        Assert.Contains("2 past requests name it", refused.Message);
+
+        db.CertificateRequests.RemoveRange(waiting, done);
         await db.SaveChangesAsync();
         Assert.True(await service.DeleteAsync(profile.Id));
         Assert.Empty(db.RequestProfiles);

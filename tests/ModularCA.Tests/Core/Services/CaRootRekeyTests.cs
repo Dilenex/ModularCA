@@ -211,7 +211,7 @@ public sealed class CaRootRekeyTests
         async Task<List<byte[]>> ExtraCertsAsync()
         {
             using var db = world.W.World.OpenDb();
-            var cmp = new ModularCA.Core.Services.Cmp.CmpService(db, world.W.World.Keystore,
+            var cmp = new ModularCA.Core.Services.Cmp.CmpService(db,
                 ModularCA.Tests.Api.InstanceCeremonyEndpointTests.Fake<ModularCA.Shared.Interfaces.ICertificateRevocationService>.Create(), new CaResolverService(db),
                 ModularCA.Tests.Api.InstanceCeremonyEndpointTests.Fake<ModularCA.Shared.Interfaces.IProtocolAuditService>.Create(),
                 ModularCA.Tests.Api.InstanceCeremonyEndpointTests.Fake<ModularCA.Core.Services.Enrollment.IEnrollmentPipeline>.Create(),

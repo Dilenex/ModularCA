@@ -100,21 +100,30 @@ public class EstService : IEstService, IEnrollmentProtocol
     /// certificate over each in-service key and the link certificates between them, so a client
     /// holding either root certificate can move to the other. The root's cross-certificates in
     /// service (<see cref="ModularCA.Core.Helpers.CaKeyRing.CrossCertificatesAsync"/>) are added
-    /// too, so a client that trusts the other root builds a path. With no signing profile issuer it
-    /// falls back to every trusted authority.
+    /// too, so a client that trusts the other root builds a path. With no signing profile issuer,
+    /// or an issuer with no stored certificate, it is refused with an
+    /// <see cref="InvalidOperationException"/> after an unsuccessful <c>EstCaCertsRejected</c>
+    /// audit row: it used to fall back to every trusted authority, every CA of the instance and
+    /// every imported anchor, which told a client to trust CAs that are not its issuer's.
     /// </summary>
-    public async Task<byte[]> GetCaCertsAsync(string? caLabel = null)
+    public async Task<byte[]> GetCaCertsAsync(string? caLabel = null, string? sourceIp = null)
     {
         var context = await _caResolver.ResolveAsync(caLabel, "EST");
         var signingProfile = await _db.SigningProfiles.FindAsync(context.SigningProfileId);
 
-        if (signingProfile?.IssuerId is not Guid issuerId)
+        var rows = signingProfile?.IssuerId is Guid issuerId
+            ? await ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync(_db, issuerId)
+            : [];
+        if (rows.Count == 0)
         {
-            var allCerts = _keystore.GetTrustedAuthorities();
-            return Pkcs7Util.BuildCertsOnly(allCerts);
+            var reason = signingProfile?.IssuerId == null
+                ? $"The EST signing profile of CA '{context.Ca.Name}' names no issuing CA certificate, so there is no chain to return. Choose one of the CA's signing profiles in Protocol Configuration."
+                : $"The issuing CA certificate of CA '{context.Ca.Name}' is not stored, so there is no chain to return.";
+            _logger.LogWarning("EST cacerts at CA {CaLabel} refused: {Reason}", context.Ca.Label, reason);
+            await _protocolAudit.LogEstAsync(CaCertsRejectedOperation, null, null, null, null, context.Ca.Label, sourceIp,
+                success: false, errorMessage: reason, certificateAuthorityId: context.Ca.Id, spaceId: context.Ca.SpaceId);
+            throw new InvalidOperationException(reason);
         }
-
-        var rows = await ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync(_db, issuerId);
         var root = rows.LastOrDefault(r => r.IssuerCertificateId == r.CertificateId || string.Equals(r.SubjectDN, r.Issuer, StringComparison.OrdinalIgnoreCase));
         // A root the start-time pass has not given a key generation yet is found by its CA row.
         var rootCaId = root == null
@@ -226,6 +235,9 @@ public class EstService : IEstService, IEnrollmentProtocol
         return _protocolAudit.LogEstAsync(operation, subjectDN, certSerial, keyAlgorithm, keySize, caLabel, sourceIp,
             success, errorMessage, certificateAuthorityId, spaceId, callerPrincipal);
     }
+
+    /// <summary>Audit operation recorded for a <c>/cacerts</c> refused because no issuing CA certificate resolves.</summary>
+    private const string CaCertsRejectedOperation = "EstCaCertsRejected";
 
     /// <summary>The first <paramref name="max"/> characters of <paramref name="text"/>.</summary>
     private static string Truncate(string text, int max) => text.Length <= max ? text : text[..max];

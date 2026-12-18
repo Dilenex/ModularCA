@@ -61,6 +61,33 @@ export function spaceNameMap(...sources: ReadonlyArray<ReadonlyArray<{ id?: stri
     return out;
 }
 
+/** The Dashboard's Groups tile: the groups by where they apply, the parts adding up to the total. */
+export interface GroupTileParts {
+    total: number;
+    system: number;
+    ca: number;
+    space: number;
+    /** Not system groups, and in no space and no CA. */
+    instance: number;
+}
+
+export function groupTileParts(groups: ReadonlyArray<GroupRow & { caId?: string | null }>): GroupTileParts {
+    const parts: GroupTileParts = { total: groups.length, system: 0, ca: 0, space: 0, instance: 0 };
+    for (const g of groups) {
+        if (g.isSystemGroup) parts.system++;
+        else if (g.certificateAuthorityId || g.caId) parts.ca++;
+        else if (g.spaceId != null) parts.space++;
+        else parts.instance++;
+    }
+    return parts;
+}
+
+/** The tile's line under the total: "4 system · 8 CA · 4 space", leaving out a part with none. */
+export function groupTileText(parts: GroupTileParts): string {
+    return ([[parts.system, 'system'], [parts.ca, 'CA'], [parts.space, 'space'], [parts.instance, 'instance']] as const)
+        .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`).join(' · ');
+}
+
 /** The space select's value for an instance group. */
 export const INSTANCE_GROUP_SCOPE = 'instance';
 

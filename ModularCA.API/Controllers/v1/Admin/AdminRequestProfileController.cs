@@ -208,7 +208,9 @@ public class AdminRequestProfileController(
     /// <summary>
     /// Deletes a request profile by its GUID. A profile outside the caller's cert.revoke
     /// <see cref="SpaceFence"/> is not found (404), as on update, and an unbound one needs
-    /// cert.revoke at system scope (403, <see cref="UnboundRefusalAsync"/>).
+    /// cert.revoke at system scope (403, <see cref="UnboundRefusalAsync"/>). A profile anything
+    /// still uses, or one with past requests, is refused (409, <c>MCA-RES-020</c>) naming the
+    /// users the caller may see and counting the others (<see cref="ProfileUsage"/>).
     /// Requires step-up MFA verification via the X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -228,12 +230,39 @@ public class AdminRequestProfileController(
         if (await UnboundRefusalAsync(current.CertificateAuthorityId) is { } unbound)
             return unbound;
 
-        var deleted = await requestProfileService.DeleteAsync(id);
+        var deleted = await requestProfileService.DeleteAsync(id, CallerSees());
         if (!deleted)
             return NotFound(new { message = "Request profile not found" });
         await audit.LogAsync("RequestProfileDeleted", currentUser.User?.Id, currentUser.User?.Username,
             "RequestProfile", id.ToString(), sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
         return NoContent();
+    }
+
+    /// <summary>
+    /// What uses the request profile (<see cref="ProfileUsage"/>): its "Used by" list, and why it
+    /// cannot be deleted, if it cannot. Users in spaces outside the caller's cert.view
+    /// <see cref="SpaceFence"/> are counted, not named. A profile outside the fence is not found.
+    /// </summary>
+    /// <param name="id">The request profile.</param>
+    [HttpGet("{id}/usage")]
+    [Authorize(Policy = "CaOperator")]
+    public async Task<IActionResult> GetUsage(Guid id)
+    {
+        var profile = await requestProfileService.GetByIdAsync(id);
+        if (profile == null || !await InFenceAsync(profile.CertificateAuthorityId, Capabilities.CertRevoke))
+            return NotFound(new { message = "Request profile not found" });
+        var usage = await ProfileUsage.ForAsync(db, ProfileKind.Request, id, CallerSees());
+        return usage == null ? NotFound(new { message = "Request profile not found" }) : Ok(usage);
+    }
+
+    /// <summary>
+    /// Whether the caller may see a thing of the given space (null for the instance), by their
+    /// cert.view fence; null for a system admin, who sees everything.
+    /// </summary>
+    private Func<Guid?, bool>? CallerSees()
+    {
+        var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+        return fence.IsSystemAdmin ? null : fence.Allows;
     }
 
     /// <summary>

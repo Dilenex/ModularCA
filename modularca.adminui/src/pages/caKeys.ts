@@ -7,6 +7,7 @@ import { isPqcOnlyCaKey } from '@shared/pqcOnly';
 import { POST_QUANTUM_DEFAULT_ALGORITHM } from '@shared/keyFamily';
 import { caKeyAlgorithmGroups, type CaKeyOptionGroup } from './caKeyChoice';
 import { isRootCa } from './caRenewal';
+import { localDay } from './listDisplay';
 
 /** A link certificate of a root re-key, as the keys answer carries it. */
 export interface CaLinkRow {
@@ -248,9 +249,13 @@ export function canRetire(row: Pick<CaKeyGenerationRow, 'state'>): boolean {
 /** What the Last CRL column says of a generation: the number and nextUpdate of a retired key's final CRL, else nothing. */
 export function finalCrlSummary(row: Pick<CaKeyGenerationRow, 'state' | 'finalCrlNumber' | 'finalCrlNextUpdate'>): string | null {
     if (row.state !== 'Retired' || row.finalCrlNumber == null) return null;
-    const until = row.finalCrlNextUpdate ? new Date(row.finalCrlNextUpdate) : null;
-    const day = until && !Number.isNaN(until.getTime()) ? until.toISOString().slice(0, 10) : null;
+    const day = localDay(row.finalCrlNextUpdate, '');
     return day ? `No. ${row.finalCrlNumber}, valid until ${day}` : `No. ${row.finalCrlNumber}`;
+}
+
+/** Whether the keys table needs its Last CRL column: only once a retired key has a last CRL to show. */
+export function showsFinalCrlColumn(rows: ReadonlyArray<Pick<CaKeyGenerationRow, 'state' | 'finalCrlNumber' | 'finalCrlNextUpdate'>>): boolean {
+    return rows.some((row) => finalCrlSummary(row) !== null);
 }
 
 /** How many certificates of each kind a retirement revokes, in words, for the confirm dialog. */

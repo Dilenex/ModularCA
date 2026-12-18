@@ -11,6 +11,14 @@ const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../..
 const ok = <T,>(value: T): Fetched<T> => ({ ok: true, value });
 const failed: Fetched<never> = { ok: false, error: 'HTTP 500' };
 
+/** One CA's current CRL as /crl-schedules/current sends it: on schedule and valid for days. */
+const crlRow = (over: Record<string, unknown> = {}): any => ({
+    caId: 'ca-1', caName: 'Root', caEnabled: true, crlServed: true, caCertificateId: 'cert-1', caCertificateSerial: '01',
+    caCertificateNotAfter: '2099-01-01T00:00:00Z', keyGeneration: null, scheduleId: 's-1', scheduleName: 'Root CRL', scheduleEnabled: true,
+    updateInterval: '0 */6 * * *', nextRunUtc: '2099-01-01T06:00:00Z', fullScheduleCount: 1, hasDelta: false,
+    crlNumber: 7, entryCount: 0, thisUpdate: '2026-12-16T06:00:00Z', nextUpdate: '2099-01-01T06:00:00Z', ...over,
+});
+
 const healthyReady = {
     status: 'healthy',
     checks: {
@@ -35,7 +43,7 @@ function calm(over: Partial<HealthInputs> = {}): HealthInputs {
         securityPolicy: ok({ maxSessionLifetimeHours: 12 }),
         guidance: ok({ nist80063B: { preset: 'nist-sp-800-63b', name: 'NIST', meets: true, differences: [] }, bundledBlocklist: { available: true, entries: 10, fileName: 'x.txt', inUse: true } }),
         backups: ok({ drReadiness: 'Ready', lastBackupTimestamp: '2026-12-16T02:00:00Z', lastBackupAgeHours: 10.6, backupCount: 3, latestBackupValid: true, backupDirectory: '/var/lib/modularca/backups', issues: [] }),
-        crlSchedules: ok([{ enabled: true, lastGenerated: '2026-12-16T06:00:00Z' }]),
+        crlSchedules: ok([crlRow()]),
         features: ok([{ enabled: true }]),
         certificates: ok(summary),
         activity: ok({ since: '2026-12-15T12:00:00Z', hours: 24, est: 0, scep: 0, cmp: 0, acme: 0, msae: 0 } as any),
@@ -52,13 +60,25 @@ describe('the headline of System Health', () => {
         expect(healthHeadline(inputs.health, items)).toEqual({ text: 'Healthy', tone: 'ok' });
     });
 
-    it('counts what needs attention after the status, so a healthy server with a refusing protocol says so', () => {
+    it('says what needs attention without calling a healthy server with a refusing protocol healthy, and gives the reason once', () => {
         const inputs = calm({
             hierarchy: ok([{ id: 'r', name: 'Root', protocolConfigs: [{ protocol: 'SCEP', enabled: true, advisories: [{ reason: 'ScepRequiresRsaKey', message: 'SCEP needs RSA.' }] }] }]),
         });
         const items = attentionItems(inputs);
-        expect(healthHeadline(inputs.health, items)).toEqual({ text: 'Healthy, 1 thing needs attention', tone: 'crit' });
-        expect(items[0]).toMatchObject({ tone: 'crit', card: 'protocols', text: 'SCEP on Root refuses every client', to: '/authorities/protocols' });
+        expect(healthHeadline(inputs.health, items)).toEqual({ text: '1 thing needs attention', tone: 'crit' });
+        expect(items[0]).toMatchObject({ tone: 'crit', card: 'protocols', text: 'SCEP on Root refuses every client', detail: 'SCEP needs RSA.', to: '/authorities/protocols' });
+        // The card repeats none of it: it lists only protocols under a system profile.
+        const page = source('pages/SystemHealth.tsx');
+        expect(page).not.toContain('label="Cannot run"');
+        expect(page).toContain('{item.detail && <span className="text-ink-muted">{item.detail}</span>}');
+    });
+
+    it('leaves "Healthy" out beside an amber dot too', () => {
+        const inputs = calm({ backups: ok({ drReadiness: 'Warning', lastBackupTimestamp: '2026-12-10T02:00:00Z', backupCount: 1, latestBackupValid: true }) });
+        const items = attentionItems(inputs);
+        expect(healthHeadline(inputs.health, items)).toEqual({ text: '1 thing needs attention', tone: 'warn' });
+        const two = calm({ backups: failed, securityPolicy: failed });
+        expect(healthHeadline(two.health, attentionItems(two))).toEqual({ text: '2 things need attention', tone: 'warn' });
     });
 
     it('leads with a degraded or unhealthy status, and never says healthy when the readiness check failed', () => {
@@ -154,17 +174,51 @@ describe('the Needs attention list', () => {
         expect(attentionItems(calm({ mode: ok({ mode: 'dr' } as any) }))[0]).toMatchObject({ tone: 'crit', text: 'DR mode is on' });
     });
 
-    it('lists expiring certificates without a replacement, CRL schedules that never published, and CA notices', () => {
+    it('lists expiring certificates without a replacement, CRLs that have not published, and CA notices', () => {
         const items = attentionItems(calm({
             certificates: ok({ ...summary, inExpiryWarning: 3, inExpiryWarningNotReplaced: 2 }),
-            crlSchedules: ok([{ enabled: true, lastGenerated: '2026-12-16T06:00:00Z' }, { enabled: true, lastGenerated: null }]),
+            crlSchedules: ok([crlRow(), crlRow({ caId: 'ca-2', caName: 'Issuing', caCertificateId: 'cert-2', crlNumber: null, thisUpdate: null, nextUpdate: null })]),
             hierarchy: ok([{ id: 'r', name: 'Root', protocolConfigs: [], keyAdvisories: [{ reason: 'CaCertificateExpiring', message: 'm', severity: 'warning', title: 'Expires soon' }] }]),
         }));
         expect(items.map((i) => [i.card, i.text, i.to])).toEqual([
             ['baseline', 'Root: Expires soon', '/authorities/manage/r'],
             ['certificates', '2 certificates in their expiry warning with no replacement', '/certificates?status=expiring&replaced=no'],
-            ['schedules', '1 CRL schedule has not published a CRL yet', '/schedules'],
+            ['schedules', 'Issuing has not published a CRL yet', '/distribution?tab=crl'],
         ]);
+    });
+
+    it('warns of a CRL schedule that is off or missing, and is red once the published CRL has expired', () => {
+        const items = attentionItems(calm({
+            crlSchedules: ok([
+                crlRow({ caName: 'Off CA', caCertificateId: 'c-off', scheduleEnabled: false }),
+                crlRow({ caName: 'Unscheduled CA', caCertificateId: 'c-none', scheduleId: null, scheduleEnabled: null }),
+                crlRow({ caName: 'Lapsed CA', caCertificateId: 'c-lapsed', scheduleEnabled: false, nextUpdate: '2020-01-01T00:00:00Z' }),
+            ]),
+        }));
+        expect(items.map((i) => [i.tone, i.text.replace(/ (runs out|expired) .*?(?=;| and|$)/, ' $1 DATE')])).toEqual([
+            ['crit', 'The CRL of Lapsed CA expired DATE and its CRL schedule is off'],
+            ['warn', 'The CRL schedule of Off CA is off; its CRL runs out DATE'],
+            ['warn', 'Unscheduled CA has no CRL schedule; its CRL runs out DATE'],
+        ]);
+    });
+
+    it('leaves out a CA whose CRL protocol is off and one whose certificate has expired, but not a disabled one', () => {
+        const lapsed = { scheduleEnabled: false, nextUpdate: '2020-01-01T00:00:00Z' };
+        expect(attentionItems(calm({
+            crlSchedules: ok([
+                crlRow({ ...lapsed, caCertificateId: 'b', crlServed: false }),
+                crlRow({ ...lapsed, caCertificateId: 'c', caCertificateNotAfter: '2021-01-01T00:00:00Z' }),
+            ]),
+        }))).toEqual([]);
+        expect(attentionItems(calm({ crlSchedules: ok([crlRow({ ...lapsed, caEnabled: false })]) })).map((i) => i.tone)).toEqual(['crit']);
+    });
+
+    it('says outside full mode that turning a schedule on waits for it', () => {
+        const items = attentionItems(calm({
+            mode: ok({ mode: 'restricted' } as any),
+            crlSchedules: ok([crlRow({ scheduleEnabled: false })]),
+        }));
+        expect(items.find((i) => i.card === 'schedules')?.text).toMatch(/is off; its CRL runs out .*; turning it on needs full mode$/);
     });
 });
 
@@ -197,15 +251,16 @@ describe('the lines the cards write', () => {
         expect(backupView({}).label).not.toMatch(/DR Readiness/);
     });
 
-    it('say since when every CRL has been published, from the schedule that waited longest', () => {
+    it('say how many CAs publish a current CRL and since when every one has, from the oldest of their CRLs', () => {
         process.env.TZ = 'UTC';
         const now = new Date('2026-12-16T12:00:00Z');
-        expect(crlLine([], now).text).toBe('No CRL schedule is set.');
-        expect(crlLine([{ enabled: true, lastGenerated: '2026-12-16T06:00:00Z' }, { enabled: true, lastGenerated: '2026-12-16T04:00:00Z' }, { enabled: false }], now))
-            .toEqual({ text: '2 of 3 CRL schedules on. Every CRL published since Dec 16, 2026, 04:00 AM.', warn: null, neverRun: 0 });
-        expect(crlLine([{ enabled: true, lastRun: '2026-12-16T06:00:00Z' }], now).text).toBe('1 of 1 CRL schedule on. CRL published Dec 16, 2026, 06:00 AM.');
-        expect(crlLine([{ enabled: true, lastGenerated: '2026-12-16T06:00:00Z' }, { enabled: true }, { enabled: true }], now))
-            .toEqual({ text: '3 of 3 CRL schedules on. The others published since Dec 16, 2026, 06:00 AM.', warn: '2 CRL schedules have not published a CRL yet', neverRun: 2 });
+        expect(crlLine([], now).text).toBe('No CA has a CRL to publish.');
+        expect(crlLine([crlRow(), crlRow({ caCertificateId: 'cert-2', thisUpdate: '2026-12-16T04:00:00Z' })], now))
+            .toEqual({ text: '2 of 2 CAs publish a current CRL on schedule. Every one published since Dec 16, 2026, 04:00 AM.', warn: null, tone: null, findings: [] });
+        expect(crlLine([crlRow()], now).text).toBe('1 of 1 CA publishes a current CRL on schedule. Published Dec 16, 2026, 06:00 AM.');
+        const line = crlLine([crlRow(), crlRow({ caCertificateId: 'cert-2', scheduleEnabled: false, nextUpdate: '2026-12-16T10:00:00Z' })], now);
+        expect(line).toMatchObject({ text: '1 of 2 CAs publish a current CRL on schedule. Published Dec 16, 2026, 06:00 AM.', warn: '1 CRL needs attention', tone: 'crit' });
+        expect(line.findings.map((f) => f.text)).toEqual(['The CRL of Root expired Dec 16, 2026, 10:00 AM and its CRL schedule is off']);
     });
 
     it('put the certificate counts on one line, and explain the keystore counts', () => {

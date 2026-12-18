@@ -14,13 +14,14 @@ import { BadgeList, SubmitBlockedHint } from './profileHelpers';
 import { StepUpOps } from '@shared/generated';
 import { SshSigningProfileForm } from './profiles/SshSigningProfileForm';
 import { emptyForm, formFromProfile, formToCreateBody, formToUpdateBody, validate } from './profiles/sshSigningProfile';
-import { PROFILE_TYPES, profileDetailPath } from './profiles/profileRoutes';
-import { actionButtonDanger } from '@shared/components/actionButtons';
+import { PROFILE_TYPES, profileBreadcrumbs, profileDetailPath } from './profiles/profileRoutes';
+import { ProfileDeleteButton, UsedByList, useProfileUsage } from './profiles/ProfileUsedBy';
+import { hoursText } from './profiles/sshLifetime';
 
 const SSH_SIGNING_TAB = PROFILE_TYPES['ssh-signing'].listPath;
 
 /// <summary>
-/// Detail page for a single SSH signing profile (a tab on Profile Management), and with
+/// Detail page for a single SSH signing profile (a tab on Profiles), and with
 /// <c>isNew</c> the page that creates one. View shows the bound CA key, validity, allow flags and
 /// extensions; edit and create share SshSigningProfileForm. Both create and update need step-up MFA.
 /// </summary>
@@ -35,6 +36,7 @@ const SshSigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refresh, setRefresh] = useState(0);
+    const { usage, loading: usageLoading } = useProfileUsage('ssh-signing', isNew ? null : id, refresh);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [deleting, setDeleting] = useState(false);
 
@@ -120,7 +122,7 @@ const SshSigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Profile Management', to: SSH_SIGNING_TAB }, { label: 'SSH Signing Profiles', to: SSH_SIGNING_TAB }, { label: title }]}
+            breadcrumbs={profileBreadcrumbs('ssh-signing', title)}
             title={title}
             status={isNew ? undefined : <span className="flex items-center gap-2">{p.allowUserCerts && <Tag label="User" />}{p.allowHostCerts && <Tag label="Host" />}</span>}
             subtitle={isNew ? undefined : caKeyName(p.sshCaKeyId)}
@@ -132,7 +134,7 @@ const SshSigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
             onSave={handleSave}
             onCancel={handleCancel}
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
-            actions={isNew ? undefined : <button onClick={() => setConfirmDelete(true)} disabled={deleting} className={actionButtonDanger}>Delete</button>}
+            actions={isNew ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
             {(viewMode) => viewMode === 'edit' ? (
                 <DetailSection title={isNew ? 'New SSH Signing Profile' : 'Edit SSH Signing Profile'}>
@@ -140,12 +142,15 @@ const SshSigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
                     <SshSigningProfileForm value={editForm} onChange={setEditForm} mode={mode} caKeys={caKeys} />
                 </DetailSection>
             ) : (<>
+                <DetailSection title="Used By">
+                    {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
+                </DetailSection>
                 <DetailSection title="SSH Signing Profile">
                     <DetailField label="ID" value={p.id} mono />
                     <DetailField label="Name" value={p.name} />
                     <DetailField label="Description" value={p.description} />
                     <DetailField label="SSH CA Key" value={caKeyName(p.sshCaKeyId)} />
-                    <DetailField label="Max Validity Hours" value={String(p.maxValidityHours)} />
+                    <DetailField label="Max Validity" value={hoursText(p.maxValidityHours)} />
                     <DetailField label="Allow User Certs" value={p.allowUserCerts ? 'Yes' : 'No'} />
                     <DetailField label="Allow Host Certs" value={p.allowHostCerts ? 'Yes' : 'No'} />
                     <DetailField label="Force Command" value={p.forceCommand || 'None'} />

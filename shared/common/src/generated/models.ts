@@ -366,11 +366,43 @@ export interface BulkUserGroupsRequest {
     removeGroupIds: string[];
 }
 
+/** From `ModularCA.Shared/Models/Crl/CaCrlStatusDto.cs`. */
+export interface CaCrlStatusDto {
+    caId: string;
+    caName: string;
+    caEnabled: boolean;
+    crlServed: boolean;
+    caCertificateId: string;
+    caCertificateSerial?: string | null;
+    caCertificateNotAfter?: string | null;
+    keyGeneration?: number | null;
+    scheduleId?: string | null;
+    scheduleName?: string | null;
+    scheduleEnabled?: boolean | null;
+    updateInterval?: string | null;
+    nextRunUtc?: string | null;
+    fullScheduleCount: number;
+    hasDelta: boolean;
+    crlNumber?: number | null;
+    entryCount?: number | null;
+    thisUpdate?: string | null;
+    nextUpdate?: string | null;
+}
+
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
 export interface CaLifecycleConfig {
     rootExpiryNoticeDays: number;
     intermediateExpiryNoticeDays: number;
     keyUsagePeriodDays: number;
+}
+
+/** From `ModularCA.Shared/Models/CaServiceCertificateUse.cs`. */
+export interface CaServiceCertificateUse {
+    caId: string;
+    caName: string;
+    role: string;
+    currentKey: boolean;
+    generation?: number | null;
 }
 
 /** From `ModularCA.Shared/Models/SpacePolicyChangeCeremonyParameters.cs`. */
@@ -480,6 +512,7 @@ export interface CertificateInfoModel {
     replacedBySerial?: string | null;
     selfSigned?: boolean | null;
     issuanceChannel?: string | null;
+    caServiceUse?: CaServiceCertificateUse | null;
     retiredAt?: string | null;
     retiredBy?: string | null;
     retiredReason?: string | null;
@@ -616,6 +649,7 @@ export interface CertificateTemplateDto {
     msaeMajorVersion: number;
     msaeMinorVersion: number;
     msaeMachineType: boolean;
+    createdAt: string;
 }
 
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
@@ -814,10 +848,10 @@ export interface CreateCertificateTemplateRequest {
     certProfileId: string;
     signingProfileId: string;
     isEnabled: boolean;
-    offerToWindows: boolean;
+    offerToWindows?: boolean | null;
     msaeTemplateOid?: string | null;
-    msaeMajorVersion: number;
-    msaeMinorVersion: number;
+    msaeMajorVersion?: number | null;
+    msaeMinorVersion?: number | null;
     msaeMachineType: boolean;
 }
 
@@ -1167,13 +1201,6 @@ export interface HubConfig {
     affiliationTokenSha256: string;
 }
 
-/** From `ModularCA.Shared/Models/TrustAnchors/ImportTrustAnchorRequest.cs`. */
-export interface ImportTrustAnchorRequest {
-    certificate: string;
-    label?: string | null;
-    description?: string | null;
-}
-
 /** From `ModularCA.Shared/Models/Config/IngressConfig.cs`. */
 export interface IngressConfig {
     routes: IngressRouteConfig[];
@@ -1383,6 +1410,7 @@ export interface MetricsConfig {
 export interface MsaeReadiness {
     caId: string;
     caLabel: string;
+    caName: string;
     spaceId?: string | null;
     ready: boolean;
     cepUrl: string;
@@ -1610,6 +1638,27 @@ export interface ProfilePairConstraints {
     validityPeriodMin?: string | null;
     validityPeriodMax?: string | null;
     allowWildcard: boolean;
+}
+
+/** From `ModularCA.Shared/Models/ProfileUsage/ProfileUsageModel.cs`. */
+export interface ProfileUsageModel {
+    users: ProfileUserModel[];
+    hiddenUsers: number;
+    openRequests: number;
+    enrollmentTokens: number;
+    bulkReissueRuns: number;
+    pastRequests: number;
+    issuedCertificates: number;
+    systemPurpose?: string | null;
+    deleteBlockedReason?: string | null;
+}
+
+/** From `ModularCA.Shared/Models/ProfileUsage/ProfileUsageModel.cs`. */
+export interface ProfileUserModel {
+    kind: string;
+    id?: string | null;
+    name: string;
+    detail?: string | null;
 }
 
 /** From `ModularCA.Shared/Models/ProtocolActivityModel.cs`. */
@@ -2238,22 +2287,6 @@ export interface SystemConfig {
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
 export interface TokenConfig {
     refreshTokenDays: number;
-}
-
-/** From `ModularCA.Shared/Models/TrustAnchors/TrustAnchorDto.cs`. */
-export interface TrustAnchorDto {
-    id: string;
-    subjectDN: string;
-    issuer?: string | null;
-    serialNumber?: string | null;
-    notBefore: string;
-    notAfter: string;
-    label?: string | null;
-    description?: string | null;
-    isEnabled: boolean;
-    importedByUsername?: string | null;
-    importedAt: string;
-    thumbprints?: string | null;
 }
 
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */

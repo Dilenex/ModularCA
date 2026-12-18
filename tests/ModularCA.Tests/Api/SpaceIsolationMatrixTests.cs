@@ -64,9 +64,10 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         public Guid ServiceUrl { get; init; }
         public Guid CaProfile { get; init; }
         public Guid Member { get; init; }
+        public Guid Template { get; init; }
 
         public IEnumerable<Guid> Ids() => [SpaceId, CaId, CaCertId, SpaceProfile, BoundProfile, SigningProfile, RequestProfile, Csr, Cert,
-            Token, CrlSchedule, Ldap, Group, Ceremony, Whitelist, ServiceUrl, CaProfile, Member];
+            Token, CrlSchedule, Ldap, Group, Ceremony, Whitelist, ServiceUrl, CaProfile, Member, Template];
     }
 
     /// <summary>The instance rows no space user may see.</summary>
@@ -218,6 +219,8 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
             Db.CaServiceUrls.Add(serviceUrl);
             var caProfile = new CertProfileEntity { Id = Guid.NewGuid(), Name = $"{s}-ca", SpaceId = space.Id, IsCaProfile = true, KeyUsages = "[]", ExtendedKeyUsages = "[]" };
             Db.CertProfiles.Add(caProfile);
+            var template = new CertificateTemplateEntity { Id = Guid.NewGuid(), Name = $"{s}-template", CaId = ca.Id, CertProfileId = spaceProfile.Id, SigningProfileId = signing.Id, MsaeTemplateOid = $"1.3.6.1.4.1.66874.1.1.{(s == "a" ? 1 : 2)}" };
+            Db.CertificateTemplates.Add(template);
             Db.SaveChanges();
             var member = User($"{s}-member", group);
             return new Space
@@ -225,7 +228,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
                 SpaceId = space.Id, CaId = ca.Id, CaCertId = caCert.CertificateId, SpaceProfile = spaceProfile.Id, BoundProfile = boundProfile.Id,
                 SigningProfile = signing.Id, RequestProfile = request.Id, Csr = csr.Id, Cert = leaf.CertificateId, CertSerial = leaf.SerialNumber,
                 Token = token.Id, CrlSchedule = crl.TaskId, Ldap = ldap.Id, Group = group, Ceremony = ceremony.Id, Whitelist = whitelist.Id,
-                ServiceUrl = serviceUrl.Id, CaProfile = caProfile.Id, Member = member,
+                ServiceUrl = serviceUrl.Id, CaProfile = caProfile.Id, Member = member, Template = template.Id,
             };
         }
 
@@ -283,6 +286,8 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminCertProfileController", "GetAll", "/api/v1/admin/cert-profiles"),
         Get("Admin.AdminCertSignRequestController", "RetrievePendingRequests", "/api/v1/admin/requests"),
         Get("Admin.AdminCrlScheduleController", "GetAll", "/api/v1/admin/crl-schedules"),
+        Get("Admin.AdminCrlScheduleController", "GetCurrent", "/api/v1/admin/crl-schedules/current"),
+        Get("Admin.AdminLdapPublisherListController", "List", "/api/v1/admin/ldap-publishers"),
         Get("Admin.AdminEnrollmentTokenController", "GetActiveTokens", "/api/v1/admin/enrollment-tokens"),
         Get("Admin.AdminGroupController", "GetAll", "/api/v1/admin/groups"),
         Get("Admin.AdminQuotaController", "GetAllQuotas", "/api/v1/admin/quotas"),
@@ -294,7 +299,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminPqcOnlyController", "Get", "/api/v1/admin/pqc-only"),
         Get("Admin.AdminWhitelistController", "GetAll", "/api/v1/admin/whitelists"),
         Get("Admin.AdminSshController", "GetCaKeys", "/api/v1/admin/ssh/ca-keys"),
-        Get("Admin.AdminSshTemplateController", "GetAll", "/api/v1/admin/ssh/templates"),
+        Get("Admin.AdminCertificateTemplateController", "GetAll", "/api/v1/admin/templates"),
         Get("Admin.AdminSshProfileController", "GetSigningProfiles", "/api/v1/admin/ssh/profiles/signing"),
         Get("Admin.AdminSshProfileController", "GetRequestProfiles", "/api/v1/admin/ssh/profiles/request"),
         Get("Admin.AdminSigningProfileController", "GetAll", "/api/v1/admin/signing-profiles"),
@@ -318,7 +323,11 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminLdapPublishersController", "List", $"/api/v1/admin/authorities/{s.CaId}/ldap-publishers", ("caId", s.CaId)),
         Get("Admin.AdminKeyCeremonyController", "GetById", $"/api/v1/admin/ceremonies/{s.Ceremony}", ("id", s.Ceremony)),
         Get("Admin.AdminWhitelistController", "GetById", $"/api/v1/admin/whitelists/{s.Whitelist}", ("id", s.Whitelist)),
+        Get("Admin.AdminCertificateTemplateController", "GetById", $"/api/v1/admin/templates/{s.Template}", ("id", s.Template)),
         Get("Admin.AdminSigningProfileController", "GetById", $"/api/v1/admin/signing-profiles/{s.SigningProfile}", ("id", s.SigningProfile)),
+        Get("Admin.AdminSigningProfileController", "GetUsage", $"/api/v1/admin/signing-profiles/{s.SigningProfile}/usage", ("id", s.SigningProfile)),
+        Get("Admin.AdminCertProfileController", "GetUsage", $"/api/v1/admin/cert-profiles/{s.SpaceProfile}/usage", ("id", s.SpaceProfile)),
+        Get("Admin.AdminRequestProfileController", "GetUsage", $"/api/v1/admin/request-profiles/{s.RequestProfile}/usage", ("id", s.RequestProfile)),
         Get("Admin.AdminRequestProfileController", "GetById", $"/api/v1/admin/request-profiles/{s.RequestProfile}", ("id", s.RequestProfile)),
         Get("Admin.AdminCertificateController", "GetCertificateInfo", $"/api/v1/admin/certificates/{s.CertSerial}", ("serial", s.CertSerial)),
         Get("Admin.AdminRequestProfileController", "GetResolved", $"/api/v1/admin/request-profiles/{s.RequestProfile}/resolved", ("id", s.RequestProfile)),
@@ -553,7 +562,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Assert.Contains(w.B.CaId.ToString(), cas, StringComparison.OrdinalIgnoreCase);
 
         var forbidden = w.B.Ids().Concat(w.Instance.Ids()).Select(i => i.ToString()).ToList();
-        string[] operatorLists = ["AdminEnrollmentTokenController", "AdminWhitelistController", "AdminSshController", "AdminSshTemplateController",
+        string[] operatorLists = ["AdminEnrollmentTokenController", "AdminWhitelistController", "AdminSshController", "AdminCertificateTemplateController",
             "AdminRequestProfileController", "AdminCaServiceUrlController", "AdminAcmeEabController"];
         foreach (var call in Lists(w).Where(c => operatorLists.Contains(c.Controller.Split('.').Last()) || c.Action.StartsWith("GetSigningProfiles")
                      || c.Action.StartsWith("GetRequestProfiles")))
@@ -608,7 +617,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
             Get("Admin.AdminWhitelistController", "GetAll", "/api/v1/admin/whitelists"),
             Get("Admin.AdminCrlScheduleController", "GetAll", "/api/v1/admin/crl-schedules"),
             Get("Admin.AdminCaServiceUrlController", "GetAll", "/api/v1/admin/ca-service-urls"),
-            Get("Admin.AdminSshTemplateController", "GetAll", "/api/v1/admin/ssh/templates"),
+            Get("Admin.AdminCertificateTemplateController", "GetAll", "/api/v1/admin/templates"),
             Get("Admin.AdminRequestProfileController", "GetAll", "/api/v1/admin/request-profiles"),
         ];
         foreach (var call in operatorLists)
@@ -848,5 +857,28 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
             Assert.True(unresolved.ContainsKey(key) || namesCa || key.StartsWith("AdminKeyCeremony", StringComparison.Ordinal)
                 || key.StartsWith("AdminQuota", StringComparison.Ordinal), $"{key} is neither guarded nor CA-routed");
         }
+    }
+
+    /// <summary>
+    /// The LDAP publisher list is fenced by CA, not by space: a manager of one CA of a space sees
+    /// none of its neighbor's publishers (host, bind name), which the neighbor's own list refuses them.
+    /// </summary>
+    [Fact]
+    public async Task A_manager_of_one_ca_sees_no_ldap_publisher_of_another_ca_in_its_space()
+    {
+        var w = new World();
+        var sibling = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "Sibling", Label = "sibling", SpaceId = w.A.SpaceId, IsEnabled = true };
+        var publisher = new LdapConfigurationEntity { Id = Guid.NewGuid(), Name = "sibling-ldap", Host = "sibling-ldap.example", CertificateAuthorityId = sibling.Id };
+        w.Db.AddRange(sibling, publisher);
+        w.Db.SaveChanges();
+        var call = Get("Admin.AdminLdapPublisherListController", "List", "/api/v1/admin/ldap-publishers");
+
+        var (status, body) = await SendAsync(w, w.Users["CA-X admin"], call);
+        Assert.Equal(200, status);
+        Assert.Contains(w.A.Ldap.ToString(), body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("sibling-ldap", body, StringComparison.OrdinalIgnoreCase);
+
+        var (_, all) = await SendAsync(w, w.Users["space admin"], call);
+        Assert.Contains("sibling-ldap", all, StringComparison.OrdinalIgnoreCase);
     }
 }

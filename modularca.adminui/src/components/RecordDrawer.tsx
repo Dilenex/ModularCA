@@ -22,6 +22,8 @@ export function RecordDrawer<T>({ descriptor, row }: { descriptor: RecordDescrip
     const [tab, setTab] = useState<TabKey>('overview');
     const [busy, setBusy] = useState<string | null>(null);
     const status = descriptor.status?.(row);
+    // An action that does not apply to this row is left out rather than shown grayed.
+    const actions = (descriptor.actions ?? []).filter((a) => (a.enabled ? a.enabled(row) : true));
     const auditTarget = descriptor.audit?.target(row) ?? null;
     const related = descriptor.related ?? [];
 
@@ -44,22 +46,19 @@ export function RecordDrawer<T>({ descriptor, row }: { descriptor: RecordDescrip
 
     return (
         <div className="space-y-3">
-            {(status || (descriptor.actions && descriptor.actions.length > 0)) && (
+            {(status || actions.length > 0) && (
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                     {status && (
                         <span className={`inline-flex items-center px-1.5 py-px text-xs font-medium rounded-sm border ${statusToneClass(status.tone)}`}>{badgeText(status.label)}</span>
                     )}
-                    {descriptor.actions && descriptor.actions.length > 0 && (
+                    {actions.length > 0 && (
                         <span className="flex items-center gap-1.5 flex-wrap">
-                            {descriptor.actions.map((a) => {
-                                const enabled = a.enabled ? a.enabled(row) : true;
-                                return (
-                                    <button key={a.label} disabled={!enabled || busy != null} onClick={() => run(a.label, () => a.run(row))}
-                                        className={toneBtn(a.tone)}>
-                                        {busy === a.label ? `${a.label}…` : a.label}
-                                    </button>
-                                );
-                            })}
+                            {actions.map((a) => (
+                                <button key={a.label} disabled={busy != null} onClick={() => run(a.label, () => a.run(row))}
+                                    className={toneBtn(a.tone)}>
+                                    {busy === a.label ? `${a.label}…` : a.label}
+                                </button>
+                            ))}
                         </span>
                     )}
                 </div>

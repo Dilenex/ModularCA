@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.DependencyInjection;
 using ModularCA.Auth.Interfaces;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
@@ -668,6 +669,137 @@ public sealed class ProtocolConfigEndpointTests
         Assert.IsType<OkObjectResult>(await Upsert(lists.Id, enabled: false));
         Assert.False(db.CaProtocolConfigs.Single().IsEnabled);
     }
+
+    // ---- request profiles and client addresses ----------------------------------------------
+
+    /// <summary>Sends an upsert that names only a request profile.</summary>
+    private static async Task<IActionResult> UpsertRequestProfileAsync(object controller, IDistributedCache cache, Guid caId, string protocol, Guid? requestProfile)
+    {
+        var request = Activator.CreateInstance(ApiAssembly.TypeNamed(RequestName))!;
+        request.GetType().GetProperty("RequestProfileId")!.SetValue(request, requestProfile);
+        return await (Task<IActionResult>)controller.GetType().GetMethod("Upsert")!
+            .Invoke(controller, new object?[] { caId, protocol, request, SeedStepUp(cache, caId) })!;
+    }
+
+    private static JsonElement BadRequestBody(IActionResult result)
+    {
+        var bad = Assert.IsType<BadRequestObjectResult>(result);
+        return JsonDocument.Parse(JsonSerializer.Serialize(bad.Value, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })).RootElement;
+    }
+
+    /// <summary>
+    /// A protocol's request profile is read and written through the endpoint: an unbound one or
+    /// one bound to this CA is stored, left out keeps it, and the all-zero id removes it. One
+    /// bound to another CA is refused exactly as one that does not exist, with its code, so the
+    /// answer tells nothing of a profile of a CA the caller may not see.
+    /// </summary>
+    [Fact]
+    public async Task A_request_profile_is_read_and_written_and_one_of_another_CA_reads_as_missing()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST");
+        var unbound = new RequestProfileEntity { Name = "Servers" };
+        var own = new RequestProfileEntity { Name = "Own", CertificateAuthorityId = caId };
+        var foreign = new RequestProfileEntity { Name = "Secret", CertificateAuthorityId = Guid.NewGuid() };
+        db.RequestProfiles.AddRange(unbound, own, foreign);
+        db.SaveChanges();
+        var cache = new StubCache();
+        var controller = NewController(db, new FlagStub("EST.Enabled"), cache);
+        GiveHttpContext(controller);
+        var est = db.CaProtocolConfigs.Single(c => c.Protocol == "EST");
+
+        Assert.IsType<OkObjectResult>(await UpsertRequestProfileAsync(controller, cache, caId, "EST", unbound.Id));
+        Assert.Equal(unbound.Id, est.RequestProfileId);
+        var row = Rows(await GetByCaAsync(controller, caId)).EnumerateArray().Single();
+        Assert.Equal(unbound.Id, row.GetProperty("requestProfileId").GetGuid());
+        Assert.Equal("Servers", row.GetProperty("requestProfileName").GetString());
+
+        Assert.IsType<OkObjectResult>(await UpsertAsync(controller, caId, "EST", enabled: true, SeedStepUp(cache, caId)));
+        Assert.Equal(unbound.Id, est.RequestProfileId);
+        Assert.IsType<OkObjectResult>(await UpsertRequestProfileAsync(controller, cache, caId, "EST", own.Id));
+        Assert.Equal(own.Id, est.RequestProfileId);
+
+        var refusedForeign = BadRequestBody(await UpsertRequestProfileAsync(controller, cache, caId, "EST", foreign.Id));
+        var refusedMissing = BadRequestBody(await UpsertRequestProfileAsync(controller, cache, caId, "EST", Guid.NewGuid()));
+        Assert.Equal(refusedMissing.GetProperty("error").GetString(), refusedForeign.GetProperty("error").GetString());
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.ProtocolRequestProfileNotUsable, refusedForeign.GetProperty("code").GetString());
+        Assert.DoesNotContain("Secret", refusedForeign.GetProperty("error").GetString());
+        Assert.Equal(own.Id, est.RequestProfileId);
+
+        Assert.IsType<OkObjectResult>(await UpsertRequestProfileAsync(controller, cache, caId, "EST", Guid.Empty));
+        Assert.Null(est.RequestProfileId);
+        row = Rows(await GetByCaAsync(controller, caId)).EnumerateArray().Single();
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("requestProfileId").ValueKind);
+    }
+
+    /// <summary>OCSP issues nothing, so a request profile sent for it is not stored.</summary>
+    [Fact]
+    public async Task OCSP_takes_no_request_profile()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "OCSP");
+        var profile = new RequestProfileEntity { Name = "Servers" };
+        db.RequestProfiles.Add(profile);
+        db.SaveChanges();
+        var cache = new StubCache();
+        var controller = NewController(db, new FlagStub("OCSP.Enabled"), cache);
+        GiveHttpContext(controller);
+
+        Assert.IsType<OkObjectResult>(await UpsertRequestProfileAsync(controller, cache, caId, "OCSP", profile.Id));
+        Assert.Null(db.CaProtocolConfigs.Single().RequestProfileId);
+    }
+
+    /// <summary>
+    /// Each row says the absolute address its clients are pointed at, on the public HTTPS name,
+    /// with EST on the EST host name when it requires a client certificate, and OCSP at the CA's
+    /// public base URL. Without the configuration no address is given rather than a wrong one.
+    /// </summary>
+    [Fact]
+    public async Task Each_row_carries_the_address_clients_use()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "ACME", "EST", "SCEP", "CMP", "MSAE", "OCSP");
+        var ca = db.CertificateAuthorities.Single(c => c.Id == caId);
+        db.CaServiceUrls.Add(new CaServiceUrlEntity { CaCertificateId = ca.CertificateId!.Value, PublicBaseUrl = "http://pki.example.test/" });
+        db.CaProtocolConfigs.Single(c => c.Protocol == "EST").EstRequireClientCert = true;
+        db.SaveChanges();
+        var controller = NewController(db, new FlagStub("ACME.Enabled", "EST.Enabled", "SCEP.Enabled", "CMP.Enabled", "MSAE.Enabled", "OCSP.Enabled"), new StubCache());
+        GiveHttpContext(controller);
+
+        var bare = Rows(await GetByCaAsync(controller, caId)).EnumerateArray().ToList();
+        Assert.All(bare, r => Assert.Equal(JsonValueKind.Null, r.GetProperty("clientAddress").ValueKind));
+
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        config.Https.PublicDomain = "ca.example.test";
+        config.Https.PublicPort = 443;
+        config.Est.AuthSubdomain = "est";
+        var http = ((ControllerBase)controller).HttpContext;
+        http.RequestServices = new ServiceCollection()
+            .AddSingleton(config).BuildServiceProvider();
+        var address = Rows(await GetByCaAsync(controller, caId)).EnumerateArray()
+            .ToDictionary(r => r.GetProperty("protocol").GetString()!, r => r.GetProperty("clientAddress").GetString());
+        Assert.Equal("https://ca.example.test/acme/test-ca/directory", address["ACME"]);
+        Assert.Equal("https://est.ca.example.test/.well-known/est/test-ca", address["EST"]);
+        Assert.Equal("https://ca.example.test/scep/test-ca", address["SCEP"]);
+        Assert.Equal("https://ca.example.test/cmp/test-ca", address["CMP"]);
+        Assert.Equal("https://ca.example.test/msae/test-ca/cep", address["MSAE"]);
+        Assert.Equal("http://pki.example.test/ocsp", address["OCSP"]);
+    }
+
+    [Theory]
+    [InlineData("acme", false, null, "https://ca.example.test/acme/lab%20ca/directory")]
+    [InlineData("EST", false, "https://est.example.test", "https://ca.example.test/.well-known/est/lab%20ca")]
+    [InlineData("EST", true, null, "https://ca.example.test/.well-known/est/lab%20ca")]
+    [InlineData("EST", true, "https://est.example.test/", "https://est.example.test/.well-known/est/lab%20ca")]
+    [InlineData("OCSP", false, null, null)]
+    [InlineData("TSA", false, null, null)]
+    public void The_client_address_follows_the_protocol_routes(string protocol, bool estRequireClientCert, string? estHost, string? expected)
+        => Assert.Equal(expected, ModularCA.Core.Services.ProtocolClientAddress.For(
+            protocol, "lab ca", "https://ca.example.test/", estHost, estRequireClientCert, null));
+
+    [Fact]
+    public void A_CA_with_no_label_has_no_client_address()
+        => Assert.Null(ModularCA.Core.Services.ProtocolClientAddress.For("ACME", null, "https://ca.example.test", null, false, null));
 
     // ---- stubs -----------------------------------------------------------------------------
 

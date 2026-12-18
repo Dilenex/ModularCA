@@ -101,7 +101,6 @@ public class ScepService : IScepService, IEnrollmentProtocol
     private const string FailInfoBadCertId = "4";
 
     private readonly ModularCADbContext _db;
-    private readonly IKeystoreCertificates _keystore;
     private readonly ICaResolverService _caResolver;
     private readonly IProtocolAuditService _protocolAudit;
 
@@ -125,9 +124,8 @@ public class ScepService : IScepService, IEnrollmentProtocol
     private sealed record ScepSignerKey(KeyRef Key, SigningContext Context);
 
     /// <summary>
-    /// Constructs the responder over the database, the runtime registry (for the trusted
-    /// certificates it publishes), the shared enrollment middle and the signer that holds the CA
-    /// key.
+    /// Constructs the responder over the database, the shared enrollment middle and the signer
+    /// that holds the CA key.
     /// </summary>
     /// <remarks>
     /// Takes <see cref="IEnrollmentPipeline"/> rather than issuance, enrollment authorization and
@@ -137,7 +135,6 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// the CertRep rendering.
     /// </remarks>
     /// <param name="db">Database, for the transaction rows and the certificates a response carries.</param>
-    /// <param name="keystore">The runtime registry, for the trusted authorities GetCACert publishes.</param>
     /// <param name="caResolver">Resolves the CA and profiles an exchange addresses.</param>
     /// <param name="protocolAudit">Writes the SCEP audit rows the protocol tab shows.</param>
     /// <param name="pipeline">The shared enrollment middle; see <see cref="IEnrollmentPipeline"/>.</param>
@@ -145,7 +142,6 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// <param name="signer">Holds the CA key every response is signed with and every envelope opened with.</param>
     public ScepService(
         ModularCADbContext db,
-        IKeystoreCertificates keystore,
         ICaResolverService caResolver,
         IProtocolAuditService protocolAudit,
         IEnrollmentPipeline pipeline,
@@ -153,7 +149,6 @@ public class ScepService : IScepService, IEnrollmentProtocol
         ISigningService signer)
     {
         _db = db;
-        _keystore = keystore;
         _caResolver = caResolver;
         _protocolAudit = protocolAudit;
         _pipeline = pipeline;
@@ -167,13 +162,17 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// a CA not yet re-certified after its parent's re-key answers with the parent's earlier
     /// certificate). Refused, after an
     /// unsuccessful audit row, when SCEP cannot run on that CA; see <see cref="EnsureScepCanRunAsync"/>.
+    /// Refused too, with an <see cref="InvalidOperationException"/> after an unsuccessful audit row,
+    /// when the CA has no stored certificate to answer with: it used to fall back to every trusted
+    /// authority, every CA of the instance and every imported anchor, which told a client to trust
+    /// CAs that are not the one it enrolls with.
     /// </summary>
     public async Task<(byte[] data, bool isPkcs7)> GetCaCertAsync(string? caLabel = null, string? sourceIp = null)
     {
         var context = await ResolveForScepAsync(caLabel, GetCaCertOperation, sourceIp);
 
         // If a CA entity is resolved, return its certificate chain
-        if (context.Ca?.CertificateId is Guid caCertificateId)
+        if (context.Ca.CertificateId is Guid caCertificateId)
         {
             var served = await ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync(_db, caCertificateId);
             if (served.Count > 0)
@@ -196,11 +195,13 @@ public class ScepService : IScepService, IEnrollmentProtocol
             }
         }
 
-        // Fallback: return all trusted authorities
-        var allCerts = _keystore.GetTrustedAuthorities();
-        if (allCerts.Count == 1)
-            return (allCerts[0].GetEncoded(), false);
-        return (BuildCertsOnlyPkcs7(allCerts), true);
+        var reason = $"CA '{context.Ca.Name}' has no stored CA certificate, so GetCACert has nothing to return.";
+        _logger.LogWarning("SCEP {Operation} at CA {CaLabel} refused: {Reason}", GetCaCertOperation, context.Ca.Label, reason);
+        await _protocolAudit.LogScepAsync(GetCaCertOperation, subjectDN: null, certSerial: null,
+            keyAlgorithm: null, keySize: null, caLabel: context.Ca.Label, transactionId: null, sourceIp: sourceIp,
+            success: false, errorMessage: reason,
+            certificateAuthorityId: context.Ca.Id, spaceId: context.Ca.SpaceId);
+        throw new InvalidOperationException(reason);
     }
 
     /// <summary>
@@ -238,7 +239,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
 
         // Resolve the CA signer that will sign SCEP responses
         var (caCert, caKey) = await ResolveSignerForCaAsync(context)
-            ?? throw new InvalidOperationException("No CA signer available for SCEP.");
+            ?? throw new InvalidOperationException($"The signer does not hold the key of CA '{context.Ca?.Name}', so SCEP cannot answer for it.");
 
         try
         {
@@ -1256,10 +1257,9 @@ public class ScepService : IScepService, IEnrollmentProtocol
     private const string RequestCancelledStatus = "Cancelled";
 
     /// <summary>
-    /// Chooses the CA that signs this exchange: the resolved CA when it has one and the signer
-    /// holds its key, else the first registered signer the signer holds a CA key for. Whether
-    /// the key is present is asked of the signer while choosing, so a CA without its key is
-    /// passed over exactly as when the keystore was consulted directly.
+    /// The certificate and key of the CA this exchange addresses, or null when its certificate is
+    /// not stored or the signer does not hold its key. No other CA's key stands in: a client that
+    /// trusts the addressed CA would be answered, and its request opened, by a CA it did not ask.
     /// </summary>
     private async Task<(X509Certificate cert, ScepSignerKey key)?> ResolveSignerForCaAsync(ResolvedCaContext context)
     {
@@ -1278,17 +1278,6 @@ public class ScepService : IScepService, IEnrollmentProtocol
             }
         }
 
-        // Fallback: the first registered signer that is a CA key the signer holds
-        var caKeys = await _signer.ListKeysAsync(new SigningContext(SignerCaller, SigningPurpose.Scep, null, null));
-        foreach (var signer in _keystore.GetSigners())
-        {
-            var spki = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(signer.PublicCertificate)).GetDerEncoded();
-            // A key a re-key replaced is listed too, and signs nothing new: only an active key serves.
-            var info = caKeys.FirstOrDefault(k => k.Kind == KeyKind.Ca && k.CaId != null && (k.State is null or ModularCA.Shared.Entities.CaKeyGenerationEntity.StateActive)
-                                                  && k.PublicKeyDer.AsSpan().SequenceEqual(spki));
-            if (info != null)
-                return (signer.PublicCertificate, new ScepSignerKey(info.Key, SigningContext.ForCa(SignerCaller, SigningPurpose.Scep, info.CaId!.Value, info.SpaceId)));
-        }
         return null;
     }
 

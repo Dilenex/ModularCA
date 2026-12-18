@@ -21,19 +21,16 @@ import { isHighComputeSlhDsa } from '@shared/slhDsa';
 import { isHighComputeComposite } from '@shared/compositeMlDsa';
 import { hasKeySize, keyAlgorithmHints, requestedKeySize } from '../pages/caKeyChoice';
 import { isRootCa } from '../pages/caRenewal';
+import { localDay } from '../pages/listDisplay';
 import {
     RECERTIFY_NOTICE, RETIRE_KEY_WARNING, ROOT_LINKS_NOTICE, ROOT_REKEY_WARNING, SYSTEM_KEY_REKEY_WARNING, admitsSystemKey, advisoriesToAcknowledge, allLinks,
     caKeyOutcome, canRetire, finalCrlSummary, generationBadge, isSystemSigningCa, linkBadge, linkFileName, linkKindLabel, linkYearsProblem, recertifyRefusal,
-    rekeyActions, rekeyAlgorithmGroups, rekeyAlgorithmUnder, rekeyKeySize, rekeyKeySizeDefault, rekeyKeySizes, rekeyRefusal, rekeyYearsProblem, retirementCounts,
+    rekeyActions, rekeyAlgorithmGroups, rekeyAlgorithmUnder, rekeyKeySize, rekeyKeySizeDefault, rekeyKeySizes, rekeyRefusal, rekeyYearsProblem, retirementCounts, showsFinalCrlColumn,
     systemKeyMoveNotice, systemKeyMovePending, OLD_CHAINS_ACKNOWLEDGE, oldChainsWarning, retireDisabled, retireRequestBody, retirementValidBelow,
     type CaKeyGenerationRow, type CaKeyOutcome, type CaLinkRow, type RekeyAdvisory, type RetirementPlan,
 } from '../pages/caKeys';
 
-function day(value: string | null | undefined): string {
-    if (!value) return '-';
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? '-' : parsed.toISOString().slice(0, 10);
-}
+const day = (value: string | null | undefined): string => localDay(value);
 
 function downloadPem(pem: string, filename: string) {
     const url = URL.createObjectURL(new Blob([pem], { type: 'application/x-pem-file' }));
@@ -52,7 +49,8 @@ type Pending = { kind: 'activate' | 'abort' | 'reconcile' | 'recertify' } | { ki
 /// The keys a CA has had (its key generations) and the re-key actions: stage a new key, activate
 /// it, abort it, reconcile a re-key that stopped, and retire a key a re-key replaced (dry run,
 /// then a critical confirm, opening the RetireCaKey ceremony where one is required), each behind
-/// step-up. A retired key shows its last CRL's number and nextUpdate. For a root it also lists
+/// step-up. A retired key shows its last CRL's number and nextUpdate, in a column that appears
+/// once a key has one. Dates are the reader's local days. For a root it also lists
 /// the link certificates with their downloads, withdrawal and whether chains carry NewWithOld,
 /// the rollover bundle, its cross-certificates with other roots (CaCrossCertificatesPanel), and
 /// the subordinate CAs left to re-certify; for an intermediate it offers re-certification by the
@@ -222,7 +220,7 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
         { key: 'keyId', header: 'Key id', exportValue: (r) => r.keyId, render: (r) => <span className="data-mono text-ink-muted" title={r.keyId}>{r.keyId.slice(0, 16)}…</span> },
         { key: 'serial', header: 'Certificate', exportValue: (r) => r.headSerialNumber ?? '', render: (r) => <span className="data-mono text-ink">{r.headSerialNumber ? displaySerial(r.headSerialNumber) : '-'}</span> },
         { key: 'activated', header: 'Activated', exportValue: (r) => day(r.activatedAt), render: (r) => <span className="text-ink-muted">{day(r.activatedAt)}</span> },
-        { key: 'finalCrl', header: 'Last CRL', exportValue: (r) => finalCrlSummary(r) ?? '', render: (r) => <span className="text-ink-muted">{finalCrlSummary(r) ?? '-'}</span> },
+        ...(showsFinalCrlColumn(rows ?? []) ? [{ key: 'finalCrl', header: 'Last CRL', exportValue: (r: CaKeyGenerationRow) => finalCrlSummary(r) ?? '', render: (r: CaKeyGenerationRow) => <span className="text-ink-muted">{finalCrlSummary(r) ?? '-'}</span> }] : []),
         {
             key: 'actions', header: 'Actions', truncate: false, exportValue: () => '', render: (r) => mayManage && canRetire(r) && !systemCa
                 ? <button type="button" className={actionButtonDanger} disabled={busy} onClick={() => planRetirement(r.generation)}>Retire</button>

@@ -5,6 +5,7 @@ import type { ProfileFormMode } from './profileFormCore';
 import { type SshRequestProfileFormState, unbindsCa } from './sshRequestProfile';
 import { checkboxClass } from './CertProfileForm';
 import { SSH_PROFILE_TYPE_HINT, SSH_PROFILE_TYPE_OPTIONS, type SshProfileTypeChoice } from '../sshProfileType';
+import { hoursText } from './sshLifetime';
 
 type IdListKey = 'allowedSshSigningProfileIds' | 'allowedSshCertProfileIds';
 
@@ -43,7 +44,8 @@ export const SshRequestProfileForm: React.FC<{
                 <div>
                     <label className={labelClass}>Max Validity (hours)</label>
                     <input type="text" inputMode="numeric" value={f.maxValidityHours} onChange={(e) => set('maxValidityHours', e.target.value.replace(/\D/g, ''))} className={inputClass} aria-describedby="ssh-rp-validity-hint" />
-                    <FieldHint id="ssh-rp-validity-hint">Whole hours, not an ISO 8601 duration: 720 is thirty days. Blank or 0 falls back to 720.</FieldHint>
+                    <FieldHint id="ssh-rp-validity-hint">Whole hours: 720 is 30 days, 8760 is 1 year. Blank or 0 falls back to 720.</FieldHint>
+                    {hoursText(f.maxValidityHours) && <FieldHint>= {hoursText(f.maxValidityHours)}</FieldHint>}
                 </div>
                 <div>
                     <label className={labelClass}>CA Scope</label>

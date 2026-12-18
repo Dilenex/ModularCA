@@ -247,7 +247,7 @@ public sealed class PqcOnlyConfigurationTests
 
         var msae = await Call(ProtocolController(world, cache, actor), "Upsert", world.PqIssuing.Id, "msae", ProtocolBody(true), Token(world.PqIssuing.Id));
         Assert.Equal(200, ((ObjectResult)msae).StatusCode ?? 200);
-        Assert.Contains("Windows clients that enroll with RSA or ECDSA keys are refused", Json(msae));
+        Assert.Contains("Windows clients asking with RSA or ECDSA keys are refused", Json(msae));
 
         var acme = await Call(ProtocolController(world, cache, actor), "Upsert", world.PqIssuing.Id, "acme", ProtocolBody(true), Token(world.PqIssuing.Id));
         Assert.Equal(200, ((ObjectResult)acme).StatusCode ?? 200);

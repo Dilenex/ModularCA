@@ -3,8 +3,9 @@ import { scopeKey, type Scope } from '../scope';
 /**
  * Which CA the Windows Autoenrollment page shows, and when it follows the scope switcher.
  *
- * The page names its CA in the URL (`/authorities/windows/:id`), so a link opens the CA it names
- * whatever the scope is. Once open it follows the switcher as Protocol Configuration does: picking
+ * The page names its CA in the URL (`/authorities/windows/:id`, and `/authorities/windows/:id/templates`
+ * for its Templates tab), so a link opens the CA it names
+ * whatever the scope is. Once open it follows the switcher: picking
  * a CA there moves the page to that CA; a space or "all CAs" names no single CA and leaves the page
  * where it is.
  */
@@ -18,6 +19,32 @@ export interface MsaeCaOption {
 /** The page's path for one CA. */
 export function msaeSetupPath(caId: string): string {
     return `/authorities/windows/${caId}`;
+}
+
+/** The two tabs of the page. */
+export type MsaeTab = 'setup' | 'templates';
+
+/** The path of `tab` for one CA. */
+export function msaeTabPath(caId: string, tab: MsaeTab): string {
+    return tab === 'templates' ? msaeTemplatesPath(caId) : msaeSetupPath(caId);
+}
+
+/** The Templates tab for one CA. */
+export function msaeTemplatesPath(caId: string): string {
+    return `/authorities/windows/${caId}/templates`;
+}
+
+/** The Templates tab with no CA named: the page picks one as it does for Setup. `/templates` leads here. */
+export const MSAE_TEMPLATES_PATH = '/authorities/windows/templates';
+
+/** A template's own page. */
+export function msaeTemplatePath(templateId: string): string {
+    return `/authorities/windows/templates/${templateId}`;
+}
+
+/** The page for a new template of one CA. */
+export function msaeNewTemplatePath(caId: string): string {
+    return `/authorities/windows/${caId}/templates/new`;
 }
 
 /**

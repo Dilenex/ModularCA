@@ -8,7 +8,6 @@
 const TEXT: Record<string, string> = {
     'switch-badge': 'Switch the badge this session wears',
     'restart-audit-chain': "Start a new epoch of the audit hash chain",
-    'manage-trust-anchor': "Import, enable, disable or delete a trust anchor",
     'revoke-ssh-cert': "Revoke an SSH certificate",
     'manage-ssh-login-names': "Change who may log in as which account with an SSH CA",
     'sign-ssh-cert': "Sign an SSH certificate for a user, a service identity or a host",
@@ -19,7 +18,6 @@ const TEXT: Record<string, string> = {
     'create-cert-profile': "Create a certificate profile",
     'create-request-profile': "Create a request profile",
     'create-signing-profile': "Create a signing profile",
-    'manage-ssh-template': "Create, change or delete an SSH certificate template",
     'approve-request': "Approve a certificate request",
     'reject-request': "Reject a certificate request",
     'manage-kerberos-realm': 'Change a Kerberos realm binding or its keys',

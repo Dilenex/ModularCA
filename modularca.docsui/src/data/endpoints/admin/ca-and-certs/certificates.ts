@@ -26,7 +26,7 @@ export const adminCertificates: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Paginated result with total, totalPages, page, pageSize, and items array of certificate info models. Each item carries replaced and, when the caller may view the successor, replacedBySerial; retiredAt, retiredBy, retiredReason, expiryWarningDismissedAt and expiryWarningDismissedBy; and expiryWarningAt and expiryAlertAt, when its expiry warning and alert start (set from its certificate profile at issuance; both equal notAfter when the profile never warns). From 0.4.7 each item also carries certProfileName: the certificate profile it was issued under, as its row names it or else as the request it was issued from names it; null for an adopted certificate, or when the profile no longer exists. With no status the list holds every status; the console\'s Leaf Certificates page asks for status=active itself when its address names no filter.',
+        responseDescription: 'Paginated result with total, totalPages, page, pageSize, and items array of certificate info models. Each item carries replaced and, when the caller may view the successor, replacedBySerial; retiredAt, retiredBy, retiredReason, expiryWarningDismissedAt and expiryWarningDismissedBy; and expiryWarningAt and expiryAlertAt, when its expiry warning and alert start (set from its certificate profile at issuance; both equal notAfter when the profile never warns). From 0.4.7 each item also carries certProfileName: the certificate profile it was issued under, as its row names it or else as the request it was issued from names it; null for an adopted certificate, or when the profile no longer exists. From 0.4.7 also caServiceUse, as the single-certificate read carries it (null for a certificate no CA names as its OCSP responder, TSA or CMP signer), read for the whole page at once and only for the rows returned; the console warns with it before such a certificate is revoked. With no status the list holds every status; the console\'s Leaf Certificates page asks for status=active itself when its address names no filter.',
     },
     {
         method: 'GET',
@@ -37,7 +37,7 @@ export const adminCertificates: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Full certificate info model, with replaced, replacedBySerial (when the caller may view the successor), issuanceChannel (ACME, EST, SCEP, CMP, MSAE or Manual; null when nothing on record says), the retire and dismiss fields, and expiryWarningAt and expiryAlertAt.',
+        responseDescription: 'Full certificate info model, with replaced, replacedBySerial (when the caller may view the successor), issuanceChannel (ACME, EST, SCEP, CMP, MSAE or Manual; null when nothing on record says), the retire and dismiss fields, and expiryWarningAt and expiryAlertAt. From 0.4.7 also caServiceUse: when a CA names the certificate as its OCSP responder, TSA or CMP signer, { caId, caName, role (ocspResponder, tsa or cmpSigner), currentKey, generation }, where currentKey is false when only another of the CA\'s keys (a staged key, or a replaced key that still answers for what it issued) names it; null otherwise. Such a certificate is reissued from the CA, not with the certificate reissue.',
     },
     {
         method: 'GET',

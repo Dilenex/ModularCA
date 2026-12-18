@@ -18,6 +18,10 @@ import { StepUpOps } from '@shared/generated';
 import { FieldHint } from '@shared/components/forms';
 import { type CeremonyRefusal, readCeremonyRefusal } from './ceremonyRefusal';
 import { CeremonyRefusalNotice } from '../components/CeremonyRefusalNotice';
+import { caServiceReissueLink, caServiceRoleLabel } from './caDetailTabs';
+import { localDay } from './listDisplay';
+import { ReplacementFailedError, ServiceRevocationSection, useReplaceBeforeRevoke } from '../components/ServiceCertificateRevocation';
+import { REPLACEMENT_FAILED, replacedAndRevokedText } from './serviceCertRevocation';
 import { canReissue, capitalize, channelNote, expiryHandling, expiryHandlingNote, expiryLevel, expiryPhrase, expiryState, isRestoredFromJournal, lifecycleTone, neverWarns, RESTORED_FROM_JOURNAL_NOTICE, toneBannerClass, toneTextClass } from './certLifecycle';
 
 function formatDate(d: string | null) {
@@ -113,6 +117,8 @@ const CertificateDetail: React.FC = () => {
     const [revokeError, setRevokeError] = useState<NoticeInput | null>(null);
     // Revoking a CA was refused because nobody else could approve its ceremony.
     const [revokeRefusal, setRevokeRefusal] = useState<CeremonyRefusal | null>(null);
+    // For a CA's OCSP responder, TSA or CMP signer: the warning, and a replacement issued before the revocation.
+    const serviceRevocation = useReplaceBeforeRevoke(cert?.caServiceUse, revokeReason, revokeOpen ? serial : null);
     // For a CA certificate: every certificate of that CA over the same key, which the revocation reaches.
     const [revokeScope, setRevokeScope] = useState<any[] | null>(null);
     // Releasing a hold on a CA certificate asks first, with the list of certificates it releases.
@@ -264,16 +270,24 @@ const CertificateDetail: React.FC = () => {
             // The revoke endpoints key off the BODY (serialNumber), not the route param — the page is
             // loaded by serial, so revoke by serial. CA certs use the revoke-ca step-up op.
             const op = cert.isCA ? 'revoke-ca' : 'revoke-cert';
-            await apiPostWithMfa(`/api/v1/admin/certificates/serial/${serial}/revoke`, { serialNumber: serial, reason: revokeReason }, requireStepUp, op, serial!);
+            const replaced = await serviceRevocation.run(() =>
+                apiPostWithMfa(`/api/v1/admin/certificates/serial/${serial}/revoke`, { serialNumber: serial, reason: revokeReason }, requireStepUp, op, serial!));
             setRevokeOpen(false);
+            if (replaced !== null) showToast('success', replacedAndRevokedText(displaySerial(replaced)));
             setRefresh((r) => r + 1);
         } catch (err: any) {
             const refusal = readCeremonyRefusal(err);
-            if (refusal) setRevokeRefusal(refusal);
+            if (err instanceof ReplacementFailedError) setRevokeError({ ...errorNotice(err.refusal, REPLACEMENT_FAILED), title: REPLACEMENT_FAILED });
+            else if (refusal) setRevokeRefusal(refusal);
             else if (err.message !== 'Step-up MFA cancelled') setRevokeError(errorNotice(err, 'Revocation failed'));
         } finally {
             setRevokeLoading(false);
         }
+    };
+
+    const closeRevoke = () => {
+        setRevokeOpen(false);
+        if (serviceRevocation.replacedSerial !== null) setRefresh((r) => r + 1);
     };
 
     if (loading) return <div className="p-6 text-sm text-ink-muted">Loading…</div>;
@@ -294,6 +308,7 @@ const CertificateDetail: React.FC = () => {
     // Certificate Hold (RFC 5280 reason 6) is the only reversible revocation; the server exposes
     // the reversal and this is the only place in the console that can offer it.
     const isOnHold = status === 'revoked' && /hold/i.test(String(cert?.revocationReason ?? ''));
+    const serviceLink = cert.caServiceUse ? caServiceReissueLink(cert.caServiceUse) : null;
     const liftHold = async () => {
         if (!cert?.certificateId) return;
         setHoldBusy(true);
@@ -333,7 +348,10 @@ const CertificateDetail: React.FC = () => {
                     <button onClick={handleDownloadChain} className={actionButton}>Full Chain</button>
                     <button onClick={handleCopySerial} className={actionButton}>Copy Serial</button>
                     {/* Reissue builds a fresh request from the old subject, so an expired certificate can be replaced too; a revoked one only while it is merely on hold. */}
-                    {(status === 'active' || status === 'expired' || isOnHold) && !cert.retiredAt && <button onClick={() => setReissueOpen(true)} title={status === 'expired' ? 'Request a replacement with the same subject and names' : undefined} className={actionButton}>Reissue</button>}
+                    {/* A CA's OCSP responder, TSA or CMP signer is reissued on the CA's page, which points the CA at the new one; the server refuses it here. */}
+                    {(status === 'active' || status === 'expired' || isOnHold) && !cert.retiredAt && (serviceLink
+                        ? <Link to={serviceLink.to} title={serviceLink.title} className={actionButton}>{serviceLink.label}</Link>
+                        : <button onClick={() => setReissueOpen(true)} title={status === 'expired' ? 'Request a replacement with the same subject and names' : undefined} className={actionButton}>Reissue</button>)}
                     {status !== 'revoked' && !cert.isCA && !cert.retiredAt && <button onClick={() => { setRetireReason(''); setHandlingError(null); setRetireOpen(true); }}
                         title="Stop renewals from this certificate and its expiry warning; it stays valid until it expires" className={actionButton}>Retire</button>}
                     {/* A held certificate can be revoked permanently in place (RFC 5280 5.3.1), without lifting the hold first. */}
@@ -342,6 +360,14 @@ const CertificateDetail: React.FC = () => {
             }
         >
             {() => (<>
+                {cert.caServiceUse && (
+                    <InlineNotice severity="info" notice={{
+                        title: `This is the ${caServiceRoleLabel(cert.caServiceUse.role)} certificate of ${cert.caServiceUse.caName}`,
+                        detail: cert.caServiceUse.currentKey
+                            ? "Reissue it on that CA's page, Services tab. The ordinary reissue would revoke it and leave the CA pointing at a revoked certificate, so it is not offered here."
+                            : "A key of that CA still uses it to answer for what the key issued. It is not reissued on its own; the CA page's Keys & Renewal tab shows the key.",
+                    }} />
+                )}
                 {status === 'revoked' && (
                     <div className="px-3 py-2 bg-crit-soft border border-crit/40 rounded-md flex items-center gap-2 flex-wrap">
                         <span className="inline-block px-2 py-0.5 text-xs font-semibold bg-crit text-on-accent rounded">REVOKED</span>
@@ -370,7 +396,9 @@ const CertificateDetail: React.FC = () => {
                             {!cert.replaced && handling === null && (
                                 <div className="ml-auto flex items-center gap-2">
                                     <button onClick={dismissWarning} disabled={handlingBusy} title="Silence this warning; the certificate can still be renewed" className={actionButton}>Dismiss warning</button>
-                                    {canReissue(cert) && <button onClick={() => setReissueOpen(true)} className={actionButtonPrimary}>Reissue</button>}
+                                    {canReissue(cert) && (serviceLink
+                                        ? <Link to={serviceLink.to} title={serviceLink.title} className={actionButtonPrimary}>{serviceLink.label}</Link>
+                                        : <button onClick={() => setReissueOpen(true)} className={actionButtonPrimary}>Reissue</button>)}
                                 </div>
                             )}
                         </div>
@@ -512,7 +540,7 @@ const CertificateDetail: React.FC = () => {
 
                 {/* Revoke modal */}
                 {revokeOpen && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !revokeLoading && setRevokeOpen(false)}>
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !revokeLoading && closeRevoke()}>
                         <div className="dialog-panel bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                             <div className="px-6 py-4 border-b border-line"><h2 className="text-lg font-semibold text-ink">Revoke Certificate</h2></div>
                             <div className="px-6 py-4 space-y-4">
@@ -525,6 +553,7 @@ const CertificateDetail: React.FC = () => {
                                     </select>
                                     <RevocationReasonHint reason={revokeReason} />
                                 </div>
+                                <ServiceRevocationSection state={serviceRevocation} disabled={revokeLoading} />
                                 {cert.isCA && revokeScope && revokeScope.length > 1 && (
                                     <div className="rounded border border-warn/40 bg-warn-soft p-3 space-y-1">
                                         <p className="text-xs text-warn">
@@ -540,7 +569,7 @@ const CertificateDetail: React.FC = () => {
                                             {revokeScope.map((c) => (
                                                 <li key={c.serialNumber} className="data-mono break-all">
                                                     {displaySerial(c.serialNumber)}
-                                                    <span className="font-sans text-ink-muted"> {c.isCurrent ? '(current' : '(earlier'}, valid until {String(c.notAfter).slice(0, 10)}{c.revoked ? ', already revoked' : c.onHold ? ', on hold' : ''})</span>
+                                                    <span className="font-sans text-ink-muted"> {c.isCurrent ? '(current' : '(earlier'}, valid until {localDay(c.notAfter)}{c.revoked ? ', already revoked' : c.onHold ? ', on hold' : ''})</span>
                                                 </li>
                                             ))}
                                         </ul>
@@ -550,8 +579,10 @@ const CertificateDetail: React.FC = () => {
                                 {revokeError && <InlineNotice notice={revokeError} />}
                             </div>
                             <div className="px-6 py-4 border-t border-line flex justify-end gap-3">
-                                <button onClick={() => setRevokeOpen(false)} disabled={revokeLoading} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">Cancel</button>
-                                <button onClick={handleRevokeConfirm} disabled={revokeLoading} className="px-4 py-2 text-sm bg-crit text-on-accent rounded hover:bg-crit-hover transition-colors disabled:opacity-50">{revokeLoading ? 'Revoking...' : 'Revoke'}</button>
+                                <button onClick={closeRevoke} disabled={revokeLoading} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">Cancel</button>
+                                <button onClick={handleRevokeConfirm} disabled={revokeLoading} className="px-4 py-2 text-sm bg-crit text-on-accent rounded hover:bg-crit-hover transition-colors disabled:opacity-50">
+                                    {revokeLoading ? 'Revoking...' : serviceRevocation.offered && serviceRevocation.replaceFirst && serviceRevocation.replacedSerial === null ? 'Replace and revoke' : 'Revoke'}
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -574,7 +605,7 @@ const CertificateDetail: React.FC = () => {
                                             {revokeScope.map((c) => (
                                                 <li key={c.serialNumber} className="data-mono break-all">
                                                     {displaySerial(c.serialNumber)}
-                                                    <span className="font-sans text-ink-muted"> {c.isCurrent ? '(current' : '(earlier'}, valid until {String(c.notAfter).slice(0, 10)}{c.revoked ? ', revoked: stays revoked' : c.onHold ? ', on hold: released' : ', not on hold'})</span>
+                                                    <span className="font-sans text-ink-muted"> {c.isCurrent ? '(current' : '(earlier'}, valid until {localDay(c.notAfter)}{c.revoked ? ', revoked: stays revoked' : c.onHold ? ', on hold: released' : ', not on hold'})</span>
                                                 </li>
                                             ))}
                                         </ul>

@@ -2,6 +2,7 @@ using DnsClient;
 using Microsoft.EntityFrameworkCore;
 using ModularCA.Core.Services.Hostnames;
 using ModularCA.Database;
+using ModularCA.Shared.Enrollment;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Config;
 using ModularCA.Shared.Models.Msae;
@@ -70,7 +71,10 @@ public sealed class DnsHostNameProbe : IHostNameProbe
 /// the templates. Each refuses a step out of order with its own message, so an operator learns
 /// the order by hitting every refusal. This service answers all of them at once, from the same
 /// data the runtime uses, so a checklist built on it is true rather than decorative. Nothing here
-/// changes state.
+/// changes state. <see cref="MsaeReadiness.Ready"/> means a domain member can enroll on its own:
+/// it is false while any step fails, and Kerberos switched off, which leaves Group Policy
+/// autoenrollment nothing to sign in with, fails its step. The last step, what clients are given,
+/// is <see cref="MsaeReadinessState.Info"/> rather than a check.
 /// </remarks>
 public sealed class MsaeReadinessService(
     ModularCADbContext db,
@@ -79,12 +83,18 @@ public sealed class MsaeReadinessService(
     IProfileResolutionService profiles,
     IHostNameProbe hostNames,
     IPublicNameResolver names,
-    ModularCA.Shared.Signing.ISigningService signer)
+    ModularCA.Shared.Signing.ISigningService signer,
+    IFeatureFlagService featureFlags,
+    IssuanceValidationService validation)
 {
+    /// <summary>The console path of the Windows autoenrollment page's Templates tab for <paramref name="caId"/>.</summary>
+    public static string TemplatesPath(Guid caId) => $"/authorities/windows/{caId}/templates";
+
     /// <summary>Evaluates the CA identified by <paramref name="caId"/>, or returns null when there is no such CA.</summary>
     public async Task<MsaeReadiness?> EvaluateAsync(Guid caId, CancellationToken cancellation = default)
     {
-        var ca = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Space).FirstOrDefaultAsync(c => c.Id == caId, cancellation);
+        var ca = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Space).Include(c => c.Certificate)
+            .FirstOrDefaultAsync(c => c.Id == caId, cancellation);
         if (ca == null) return null;
 
         var hasSpace = ca.SpaceId != null;
@@ -100,6 +110,7 @@ public sealed class MsaeReadinessService(
         {
             CaId = ca.Id,
             CaLabel = label,
+            CaName = ca.Name,
             SpaceId = hasSpace ? ca.SpaceId : null,
             CepUrl = $"{baseUrl}/msae/{label}/cep",
             PolicyId = $"{{{ca.Id.ToString().ToUpperInvariant()}}}",
@@ -107,7 +118,20 @@ public sealed class MsaeReadinessService(
         };
         var steps = result.Steps;
 
-        // 0. The signer. Every step below assumes a CA that can sign; a locked signer holds no
+        // 1. The instance switch. With the MSAE feature flag off, every Windows request is refused
+        //    at the edge whatever the CA says.
+        var servedInstanceWide = featureFlags.IsEnabled(ProtocolCompatibility.FeatureFlagName(MsaeEnrollmentService.Protocol));
+        steps.Add(new MsaeReadinessStep
+        {
+            Key = "instance-enabled", Title = "Windows autoenrollment switched on for the instance",
+            State = servedInstanceWide ? MsaeReadinessState.Pass : MsaeReadinessState.Fail,
+            Detail = servedInstanceWide
+                ? "The instance serves Windows autoenrollment."
+                : "Windows autoenrollment is switched off for the whole instance, so every Windows request is refused before it reaches a CA. A system administrator turns it on under Settings, Features.",
+            Fix = servedInstanceWide ? null : new MsaeReadinessFix { Label = "Open Settings, Features", Path = "/settings?tab=Features" },
+        });
+
+        // 2. The signer. Every step below assumes a CA that can sign; a locked signer holds no
         // usable key, an unreachable one cannot be asked, and the enrollment endpoints refuse
         // until it is unlocked and answering.
         var signerHealth = await signer.HealthAsync(cancellation);
@@ -123,54 +147,60 @@ public sealed class MsaeReadinessService(
                     : "The signer has not unlocked its keystore; nothing can be issued and the enrollment endpoints answer 503 until it does. Check the node's startup log for the keystore load.",
         });
 
-        // 1. The protocol card.
+        // 3. The protocol card.
         var msae = await db.CaProtocolConfigs.AsNoTracking()
             .FirstOrDefaultAsync(p => p.CaId == ca.Id && p.Protocol == MsaeEnrollmentService.Protocol, cancellation);
         var protocolFix = new MsaeReadinessFix { Label = "Open Protocol Config", Path = $"/authorities/protocols{scope}" };
-        if (msae == null || !msae.IsEnabled)
+        if (!ca.IsEnabled)
         {
             steps.Add(new MsaeReadinessStep
             {
-                Key = "msae-enabled", Title = "Windows autoenrollment enabled on the CA", State = MsaeReadinessState.Fail,
-                Detail = msae == null ? "The CA has no MSAE protocol configuration yet." : "MSAE is turned off for this CA.",
+                Key = "msae-enabled", Title = "Windows autoenrollment turned on for this CA", State = MsaeReadinessState.Fail,
+                Detail = "This CA is disabled, so every Windows request is refused. Enable it on its page.",
+                Fix = new MsaeReadinessFix { Label = "Open the CA", Path = $"/authorities/manage/{ca.Id}" },
+            });
+        }
+        else if (msae == null || !msae.IsEnabled)
+        {
+            steps.Add(new MsaeReadinessStep
+            {
+                Key = "msae-enabled", Title = "Windows autoenrollment turned on for this CA", State = MsaeReadinessState.Fail,
+                Detail = msae == null ? "This CA has no Windows autoenrollment settings yet; turning it on creates them." : "Windows autoenrollment is turned off for this CA.",
                 Fix = protocolFix,
             });
         }
         else
         {
-            steps.Add(new MsaeReadinessStep { Key = "msae-enabled", Title = "Windows autoenrollment enabled on the CA", State = MsaeReadinessState.Pass, Detail = "MSAE is enabled." });
+            steps.Add(new MsaeReadinessStep { Key = "msae-enabled", Title = "Windows autoenrollment turned on for this CA", State = MsaeReadinessState.Pass, Detail = "This CA serves Windows autoenrollment." });
         }
 
-        // 2. Profiles the CA issues with when a request names no template.
+        // 4. Profiles the CA issues with when a request names no template.
         var missing = new List<string>();
         if (msae?.SigningProfileId == null) missing.Add("signing profile");
         if (msae?.CertProfileId == null) missing.Add("certificate profile");
+        // The policy service resolves these profiles first, so a signing profile of another CA
+        // certificate refuses the whole policy request, templates or not.
+        var foreignSigning = msae?.SigningProfileId is Guid signingId
+            && !ProtocolRunnability.SigningProfileIssuesFrom(
+                await db.SigningProfiles.AsNoTracking().Where(p => p.Id == signingId).Select(p => p.IssuerId).FirstOrDefaultAsync(cancellation), ca.CertificateId);
+        var profilesPass = missing.Count == 0 && !foreignSigning;
         steps.Add(new MsaeReadinessStep
         {
             Key = "profiles", Title = "Signing and certificate profiles assigned",
-            State = missing.Count == 0 ? MsaeReadinessState.Pass : MsaeReadinessState.Fail,
-            Detail = missing.Count == 0
-                ? "Requests that name no template issue with the CA's MSAE profiles."
-                : $"The MSAE card has no {string.Join(" and no ", missing)}; enrollment fails at issuance without them.",
-            Fix = missing.Count == 0 ? null : protocolFix,
+            State = profilesPass ? MsaeReadinessState.Pass : MsaeReadinessState.Fail,
+            Detail = missing.Count > 0
+                ? $"The CA's Windows autoenrollment settings have no {string.Join(" and no ", missing)}; enrollment fails at issuance without them."
+                : foreignSigning
+                    ? "The signing profile in the CA's Windows autoenrollment settings does not issue from this CA's current certificate, so every Windows request is refused. Choose one of the CA's own signing profiles."
+                    : "Requests that name no template issue with the CA's Windows autoenrollment profiles.",
+            Fix = profilesPass ? null : protocolFix,
         });
 
-        // 3. Authentication modes.
-        var kerberos = msae?.MsaeAllowKerberos == true;
-        var username = msae?.MsaeAllowUsernameToken ?? true;
-        steps.Add(new MsaeReadinessStep
-        {
-            Key = "auth-modes", Title = "Windows integrated authentication allowed",
-            State = kerberos ? MsaeReadinessState.Pass : (username ? MsaeReadinessState.Warn : MsaeReadinessState.Fail),
-            Detail = kerberos
-                ? "Domain members authenticate with their own Kerberos tickets; no credential is configured on clients."
-                : username
-                    ? "Only username authentication is on. Group Policy autoenrollment cannot supply a username, so machines will not enroll on their own until Kerberos is allowed."
-                    : "Neither authentication mode is on; no client can enroll.",
-            Fix = kerberos ? null : protocolFix,
-        });
+        // 5. PQC Only. The policy service offers RSA templates only and the mode refuses every
+        //    classical key, so in a scope in the mode no Windows client enrolls on its own.
+        steps.Add(await PqcOnlyStepAsync(ca, hasSpace, cancellation));
 
-        // 4. Realm bindings on the space, or on the instance for an instance CA.
+        // 6. Realm bindings on the space, or on the instance for an instance CA.
         var realms = await db.KerberosRealms.AsNoTracking().Include(r => r.Keys).Include(r => r.EnrollmentUser)
             .Where(r => r.SpaceId == ca.SpaceId).OrderBy(r => r.Realm).ToListAsync(cancellation);
         var enabledRealms = realms.Where(r => r.IsEnabled).ToList();
@@ -199,7 +229,7 @@ public sealed class MsaeReadinessService(
             Fix = enabledRealms.Count > 0 ? null : realmFix,
         });
 
-        // 5. Keys per realm.
+        // 7. Keys per realm.
         var now = DateTime.UtcNow;
         var keyItems = new List<string>();
         var keyState = enabledRealms.Count == 0 ? MsaeReadinessState.Skip : MsaeReadinessState.Pass;
@@ -231,7 +261,7 @@ public sealed class MsaeReadinessService(
             Fix = keyState == MsaeReadinessState.Fail ? realmFix : null,
         });
 
-        // 6. Enrollment identity per realm: exists, active, may enroll on this CA.
+        // 8. Enrollment identity per realm: exists, active, may enroll on this CA.
         var idItems = new List<string>();
         var idState = enabledRealms.Count == 0 ? MsaeReadinessState.Skip : MsaeReadinessState.Pass;
         foreach (var realm in enabledRealms)
@@ -252,10 +282,10 @@ public sealed class MsaeReadinessService(
             if (!await principals.MayEnrollAsync(user.Username, ca.Id))
             {
                 idState = MsaeReadinessState.Fail;
-                idItems.Add($"{realm.Realm}: {user.Username} holds no enrollment right on {ca.Label}; every request is refused as unauthorized.");
+                idItems.Add($"{realm.Realm}: {user.Username} holds no enrollment right on {ca.Name}; every request is refused as unauthorized.");
                 continue;
             }
-            idItems.Add($"{realm.Realm}: acts as {user.Username}{(user.IsServiceIdentity ? " (service identity)" : "")}, may enroll on {ca.Label}.");
+            idItems.Add($"{realm.Realm}: acts as {user.Username}{(user.IsServiceIdentity ? " (service identity)" : "")}, may enroll on {ca.Name}.");
         }
         steps.Add(new MsaeReadinessStep
         {
@@ -271,45 +301,69 @@ public sealed class MsaeReadinessService(
             Fix = idState == MsaeReadinessState.Fail ? new MsaeReadinessFix { Label = "Open Users", Path = $"/users?tab=service-identities{(slug != null ? $"&space={Uri.EscapeDataString(slug)}" : "")}" } : null,
         });
 
-        // 7. Templates offered to Windows.
+        // 9. Authentication modes. Group Policy autoenrollment signs in with the machine's (or
+        //    user's) Kerberos ticket and has no username to give, so without Kerberos nothing
+        //    enrolls on its own: a failure, whatever username authentication allows.
+        var kerberos = msae?.MsaeAllowKerberos == true;
+        var username = msae?.MsaeAllowUsernameToken ?? true;
+        steps.Add(new MsaeReadinessStep
+        {
+            Key = "auth-modes", Title = "Domain members may sign in with Kerberos",
+            State = kerberos ? MsaeReadinessState.Pass : MsaeReadinessState.Fail,
+            Detail = kerberos
+                ? "Domain members authenticate with their own Kerberos tickets; no credential is configured on clients."
+                : username
+                    ? "Only username authentication is on. Group Policy autoenrollment cannot supply a username, so machines do not enroll on their own until Kerberos is allowed."
+                    : "Neither authentication mode is on; no client can enroll.",
+            Fix = kerberos ? null : (enabledRealms.Count > 0 ? protocolFix : realmFix),
+        });
+
+        // 10. Templates: every enabled template with an OID is offered to Windows, unless the policy
+        //     service has to leave it out. One that can be enrolled is enough; the others are named.
         var templates = await db.CertificateTemplates.AsNoTracking()
-            .Where(t => t.CaId == ca.Id && t.IsEnabled && t.MsaeTemplateOid != null)
+            .Include(t => t.SigningProfile).Include(t => t.CertProfile)
+            .Where(t => t.CaId == ca.Id && t.IsEnabled)
             .OrderBy(t => t.Name).ToListAsync(cancellation);
         var tplItems = new List<string>();
-        var tplState = templates.Count == 0 ? MsaeReadinessState.Fail : MsaeReadinessState.Pass;
+        var offered = 0;
+        var waits = false;
         foreach (var t in templates)
         {
             var notes = new List<string>();
-            if (!MsaeTemplateOids.IsValid(t.MsaeTemplateOid))
-            {
-                notes.Add("OID unreadable by Windows; the template is invisible to clients");
-                tplState = MsaeReadinessState.Fail;
-            }
+            if (await WhyTemplateNotOfferedAsync(t, ca, cancellation) is string why)
+                notes.Add(why);
+            else
+                offered++;
             if (t.RequestProfileId.HasValue)
             {
                 var effective = await profiles.ResolveRequestProfileAsync(t.RequestProfileId.Value);
                 if (effective.RequireApproval)
                 {
                     notes.Add("request profile requires approval, so every enrollment waits in the approval queue");
-                    if (tplState == MsaeReadinessState.Pass) tplState = MsaeReadinessState.Warn;
+                    waits = true;
                 }
             }
             tplItems.Add($"{t.Name} (v{t.MsaeMajorVersion}.{t.MsaeMinorVersion}){(notes.Count > 0 ? ": " + string.Join("; ", notes) : "")}");
         }
+        var tplState = offered == 0 ? MsaeReadinessState.Fail
+            : offered < templates.Count || waits ? MsaeReadinessState.Warn
+            : MsaeReadinessState.Pass;
         steps.Add(new MsaeReadinessStep
         {
-            Key = "templates", Title = "At least one template is offered to Windows",
+            Key = "templates", Title = "At least one template can be enrolled",
             State = tplState,
             Detail = templates.Count == 0
-                ? "No enabled template on this CA is offered to Windows; the policy service lists nothing to enroll."
-                : tplState == MsaeReadinessState.Fail
-                    ? "A template with an OID Windows cannot parse never appears in the client's list."
-                    : $"{templates.Count} template{(templates.Count == 1 ? "" : "s")} listed by the policy service.",
+                ? "No template of this CA is enabled; the policy service lists nothing to enroll."
+                : offered == 0
+                    ? "No enabled template can be enrolled by a Windows client. Each says why."
+                    : offered < templates.Count
+                        ? $"{offered} of {templates.Count} enabled templates can be enrolled. Each of the others says why not."
+                        : $"{templates.Count} template{(templates.Count == 1 ? "" : "s")} listed by the policy service.",
             Items = tplItems,
-            Fix = tplState == MsaeReadinessState.Pass ? null : new MsaeReadinessFix { Label = "Open Templates", Path = $"/templates{scope}" },
+            Fix = tplState == MsaeReadinessState.Pass ? null : new MsaeReadinessFix { Label = "Open Templates", Path = TemplatesPath(ca.Id) + scope },
         });
 
-        // 8. The name clients reach the CA by, and the name the forest issues tickets for. The
+        // 11. The name clients reach the CA by, and the name the forest issues tickets for. The
         //    service principal must name the public hostname, and it must resolve canonically.
         var publicHost = PublicNameResolver.Normalize(config.Https.PublicDomain);
         var hostItems = new List<string>();
@@ -370,11 +424,11 @@ public sealed class MsaeReadinessService(
             Fix = hostState == MsaeReadinessState.Pass ? null : (hostFix ?? realmFix),
         });
 
-        // 9. What the client needs, stated rather than checked.
+        // 12. What the client needs: information, not a check.
         steps.Add(new MsaeReadinessStep
         {
             Key = "client-policy", Title = "Clients point at this policy service",
-            State = MsaeReadinessState.Pass,
+            State = MsaeReadinessState.Info,
             Detail = "Register the policy server on each domain member, or push it by Group Policy; the space's root CA must be trusted on the client.",
             Items =
             [
@@ -386,7 +440,59 @@ public sealed class MsaeReadinessService(
             ],
         });
 
-        result.Ready = steps.All(s => s.State is MsaeReadinessState.Pass or MsaeReadinessState.Warn or MsaeReadinessState.Skip);
+        result.Ready = steps.All(s => s.State != MsaeReadinessState.Fail);
         return result;
+    }
+
+    /// <summary>
+    /// Why no Windows client can enroll under enabled template <paramref name="t"/> (its profiles
+    /// loaded), or null when one can: it has no OID yet, or one Windows cannot read; its signing
+    /// profile does not issue from the CA; its certificate profile is one the system keeps for its
+    /// own certificates; or the policy service leaves it out.
+    /// </summary>
+    private async Task<string?> WhyTemplateNotOfferedAsync(
+        ModularCA.Shared.Entities.CertificateTemplateEntity t, ModularCA.Shared.Entities.CertificateAuthorityEntity ca, CancellationToken cancellation)
+    {
+        if (t.MsaeTemplateOid == null)
+            return "not offered to Windows yet; saving it gives it the OID it is offered under";
+        if (!MsaeTemplateOids.IsValid(t.MsaeTemplateOid))
+            return "OID unreadable by Windows; the template is invisible to clients";
+        if (!ProtocolRunnability.SigningProfileIssuesFrom(t.SigningProfile?.IssuerId, ca.CertificateId))
+            return "its signing profile does not issue from this CA";
+        if (t.CertProfile != null && await InfrastructureCertProfiles.WhyInfrastructureAsync(db, t.CertProfile, cancellation) != null)
+            return "its certificate profile is kept for the system's own certificates; choose one for end-entity certificates";
+        return XcepPolicyService.WhyNotOffered(await profiles.ResolveCertProfileAsync(t.CertProfileId), t.SigningProfile!.AllowedEKUs, validation);
+    }
+
+    /// <summary>
+    /// Whether PQC Only leaves Windows clients able to enroll from <paramref name="ca"/>, whose
+    /// certificate must be loaded. Outside the mode it passes. In it, the step fails either way:
+    /// a CA whose key or chain is classical issues nothing, and a post-quantum CA refuses the RSA
+    /// keys the policy service asks Windows clients for (<see cref="XcepPolicyService"/> offers
+    /// RSA templates only), so only a request carrying a post-quantum key, under a template whose
+    /// certificate profile accepts one, is issued.
+    /// </summary>
+    private async Task<MsaeReadinessStep> PqcOnlyStepAsync(ModularCA.Shared.Entities.CertificateAuthorityEntity ca, bool hasSpace, CancellationToken cancellation)
+    {
+        const string title = "PQC Only leaves Windows keys usable";
+        var guard = new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(db);
+        if (await guard.InModeAsync([ca.SpaceId], cancellation) is not { } mode)
+        {
+            var scopeName = hasSpace ? $"space '{ca.Space?.Name}'" : "the instance";
+            return new MsaeReadinessStep
+            {
+                Key = "pqc-only", Title = title, State = MsaeReadinessState.Pass,
+                Detail = $"PQC Only is off for {scopeName}, so the RSA keys Windows clients generate are accepted.",
+            };
+        }
+        var stops = ca.Certificate == null || await guard.ChainFindingAsync(ca.Certificate, cancellation) is not null;
+        return new MsaeReadinessStep
+        {
+            Key = "pqc-only", Title = title, State = MsaeReadinessState.Fail,
+            Detail = stops
+                ? $"PQC Only is on for {mode.Describe()}, and this CA's key or a CA above it is classical, so it issues nothing and every Windows request is refused."
+                : ProtocolRunnability.PqcOnlyMsaeAdvisory(mode.Describe())
+                    + " The policy service offers Windows clients RSA templates only, so Group Policy autoenrollment cannot enroll here.",
+        };
     }
 }

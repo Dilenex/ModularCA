@@ -18,7 +18,8 @@ namespace ModularCA.Tests.Auth;
 /// there. Pins that a requester holding <c>cert.request</c> on one CA can request from that CA
 /// and no other, that a target attached to no CA is a system matter, that a target naming
 /// nothing is refused rather than widened, and that the route resolver now maps the id-only
-/// routes (whitelists, CRL schedules, SSH profiles and templates) to their CA.
+/// routes (whitelists, CRL schedules, SSH CA keys) to their CA, and a certificate template id to
+/// the template's CA.
 /// </summary>
 public class BodyTargetAuthorizationTests
 {
@@ -193,14 +194,32 @@ public class BodyTargetAuthorizationTests
         w.Db.CrlConfigurations.Add(crl);
         var key = new SshCaKeyEntity { Id = Guid.NewGuid(), Name = "k", CertificateAuthorityId = w.CaB.Id };
         w.Db.SshCaKeys.Add(key);
-        var template = new SshCertificateTemplateEntity { Id = Guid.NewGuid(), Name = "t", SshCaKeyId = key.Id, SshSigningProfileId = Guid.NewGuid(), SshCertProfileId = Guid.NewGuid() };
-        w.Db.SshCertificateTemplates.Add(template);
         w.Grant(w.CaA, Capabilities.CertRevoke);
         await w.Db.SaveChangesAsync();
 
         Assert.True(await w.RouteAllowed(Capabilities.CertRevoke, $"/api/v1/admin/whitelists/{whitelist.Id}", whitelist.Id));
         Assert.True(await w.RouteAllowed(Capabilities.CertRevoke, $"/api/v1/admin/crl-schedules/{crl.TaskId}", crl.TaskId));
-        Assert.False(await w.RouteAllowed(Capabilities.CertRevoke, $"/api/v1/admin/ssh/templates/{template.Id}", template.Id)); // CA B
+        Assert.False(await w.RouteAllowed(Capabilities.CertRevoke, $"/api/v1/admin/ssh/ca-keys/{key.Id}", key.Id)); // CA B
         Assert.False(await w.RouteAllowed(Capabilities.CertRevoke, $"/api/v1/admin/whitelists/{Guid.NewGuid()}", Guid.NewGuid()));
+    }
+
+    /// <summary>
+    /// A certificate template belongs to its CA: a manager of that CA may change it, a manager of
+    /// another CA may not, and a template id that names nothing is refused rather than widened.
+    /// </summary>
+    [Fact]
+    public async Task A_certificate_template_resolves_to_its_ca()
+    {
+        var w = new World();
+        var onA = new CertificateTemplateEntity { Id = Guid.NewGuid(), Name = "a", CaId = w.CaA.Id, CertProfileId = Guid.NewGuid(), SigningProfileId = w.ProfileA.Id };
+        var onB = new CertificateTemplateEntity { Id = Guid.NewGuid(), Name = "b", CaId = w.CaB.Id, CertProfileId = Guid.NewGuid(), SigningProfileId = w.ProfileB.Id };
+        w.Db.CertificateTemplates.AddRange(onA, onB);
+        w.Grant(w.CaA, Capabilities.CaManage);
+        await w.Db.SaveChangesAsync();
+
+        Assert.True(await w.Allowed(Capabilities.CaManage, CaTarget.CertificateTemplate, onA.Id));
+        Assert.False(await w.Allowed(Capabilities.CaManage, CaTarget.CertificateTemplate, onB.Id));
+        Assert.False(await w.Allowed(Capabilities.CaManage, CaTarget.CertificateTemplate, Guid.NewGuid()));
+        Assert.False(await w.Allowed(Capabilities.CertRevoke, CaTarget.CertificateTemplate, onA.Id));
     }
 }

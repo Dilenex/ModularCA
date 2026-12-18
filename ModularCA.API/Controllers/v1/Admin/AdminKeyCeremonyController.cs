@@ -191,6 +191,8 @@ public class AdminKeyCeremonyController : ControllerBase
     /// (<see cref="CaCreationService.EnsureCertPolicyAdmitsCaKey"/>), or, in a PQC Only scope, a key
     /// that is not post-quantum (<c>MCA-POL-002</c>) or a parent whose chain is not (<c>MCA-POL-003</c>,
     /// <see cref="CaCreationService.EnsurePqcOnlyAdmitsNewCaAsync"/>),
+    /// a public base URL that is not an absolute http or https URL with a host and nothing after its
+    /// path (<c>MCA-REQ-008</c>),
     /// 409 for a label or name another CA has, 404 for a CA certificate profile outside the new
     /// CA's scope.
     /// </summary>
@@ -198,6 +200,8 @@ public class AdminKeyCeremonyController : ControllerBase
     {
         if (parameters.ControlCharacterError() is string controlError)
             return new BadRequestObjectResult(new { error = controlError });
+        if (ModularCA.Shared.Utils.PublicBaseUrlRules.Error(parameters.PublicBaseUrl) is string urlError)
+            return new BadRequestObjectResult(new { error = urlError, code = ModularCA.Shared.Errors.ErrorCodes.PublicBaseUrlInvalid });
         if (ModularCA.Shared.Utils.CaKeyPolicy.RefusalForNewCa(parameters.KeyAlgorithm, parameters.KeySize) is { } keyRefusal)
             return new BadRequestObjectResult(new { error = keyRefusal });
         if (!ModularCA.Shared.Utils.KeyAlgorithmPolicy.IsAllowed(parameters.KeyAlgorithm, parameters.KeySize))

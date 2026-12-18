@@ -636,7 +636,7 @@ public sealed partial class CaRekeyService(
             await tx.CommitAsync(ct);
             return generation;
         }
-        catch (DbUpdateException ex)
+        catch (Exception ex) when (ex is DbUpdateException || PostgresErrorUtil.IsDeadlock(ex))
         {
             db.ChangeTracker.Clear();
             throw new ResourceConflictException(
@@ -1237,7 +1237,8 @@ public sealed partial class CaRekeyService(
     /// <summary>
     /// R3 step 2 and step 3, after the signer made the change: in one transaction the earlier
     /// generation becomes revocation-only (keeping its helper certificates), the staged one active,
-    /// and the CA row, its signing profiles, a copy of its CRL schedules (the counter carried) and
+    /// and the CA row, its signing profiles, a copy of its CRL schedules (the counter carried; one
+    /// of each kind, chosen by <see cref="CrlScheduleOrder.Preferred"/>) and
     /// of its service URLs move to the new key's certificate; the node's CA certificates and its
     /// mTLS trust anchors (<see cref="ICaCertificateChangeListener"/>) learn the new one; then each
     /// after-step is tried and what does not finish is reported (<see cref="AfterActivationAsync"/>).
@@ -1280,9 +1281,13 @@ public sealed partial class CaRekeyService(
             tracked.HsmKeyLabel = active.HsmKeyLabel;
             foreach (var profile in await db.SigningProfiles.Where(p => p.IssuerId == oldHead).ToListAsync(ct))
                 profile.IssuerId = active.HeadCertificateId;
-            foreach (var schedule in await db.CrlConfigurations.AsNoTracking().Where(c => c.CaCertificateId == oldHead).ToListAsync(ct))
+            // One schedule of each kind: an old head holding two full ones (made before a second
+            // was refused) passes on the one its CRLs were generated under.
+            var copiedKinds = new HashSet<bool>();
+            foreach (var schedule in await CrlScheduleOrder.Preferred(db.CrlConfigurations.AsNoTracking().Where(c => c.CaCertificateId == oldHead)).ToListAsync(ct))
             {
-                if (await db.CrlConfigurations.AnyAsync(c => c.CaCertificateId == active.HeadCertificateId && c.IsDelta == schedule.IsDelta, ct))
+                if (!copiedKinds.Add(schedule.IsDelta)
+                    || await db.CrlConfigurations.AnyAsync(c => c.CaCertificateId == active.HeadCertificateId && c.IsDelta == schedule.IsDelta, ct))
                     continue;
                 db.CrlConfigurations.Add(new CrlConfigurationEntity
                 {

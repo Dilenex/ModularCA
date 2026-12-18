@@ -20,7 +20,7 @@ export interface DetailPageProps {
     actions?: React.ReactNode;
     /** Explicit Back target; falls back to browser history. */
     backTo?: string;
-    /** When false (default), the View/Edit toggle is shown but Edit is disabled (read-only entry). */
+    /** When false (default), the entry is read-only: no View/Edit toggle is shown and Edit cannot be entered. */
     editable?: boolean;
     /** Starting mode when editable. Default 'view'. */
     initialMode?: DetailMode;
@@ -34,7 +34,7 @@ export interface DetailPageProps {
     saveDisabled?: boolean;
     /** Label for the Save button, e.g. 'Create' on a page for a new entry. */
     saveLabel?: string;
-    /** When false, the View/Edit toggle is hidden; a new entry has nothing to view yet. */
+    /** When false, the View/Edit toggle is hidden even on an editable entry; a new entry has nothing to view yet. */
     modeToggle?: boolean;
     /** Body renderer — receives the active mode and a `setMode` helper (e.g. to return to view after save). */
     children: (mode: DetailMode, api: { setMode: (m: DetailMode) => void }) => React.ReactNode;
@@ -42,8 +42,9 @@ export interface DetailPageProps {
 
 /**
  * Consistent shell for a single-entity detail route: breadcrumb + Back, an identity header with
- * status, a View/Edit toggle, and an action bar, then the sectioned body. The Edit toggle is
- * blocked for read-only entries (`editable` false) so the same shell serves both kinds of page.
+ * status, a View/Edit toggle, and an action bar, then the sectioned body. A read-only entry
+ * (`editable` false) shows no toggle, since there is nothing to switch to, so the same shell
+ * serves both kinds of page.
  */
 export const DetailPage: React.FC<DetailPageProps> = ({
     breadcrumbs, title, status, subtitle, actions, backTo, editable = false, initialMode = 'view',
@@ -66,15 +67,12 @@ export const DetailPage: React.FC<DetailPageProps> = ({
         finally { setSaving(false); }
     };
 
-    const segBtn = (m: DetailMode, label: string, disabled?: boolean) => (
+    const segBtn = (m: DetailMode, label: string) => (
         <button
-            onClick={() => { if (disabled) return; if (m === 'view') leaveEdit(); else setMode('edit'); }}
-            disabled={disabled}
-            title={disabled ? 'This entry is read-only' : undefined}
+            onClick={() => { if (m === 'view') leaveEdit(); else setMode('edit'); }}
             className={`px-3 py-1 text-xs font-medium transition-colors ${activeMode === m
                 ? 'bg-accent text-on-accent'
-                : 'bg-raised text-ink hover:bg-hover'}
-                ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}>
+                : 'bg-raised text-ink hover:bg-hover'}`}>
             {label}
         </button>
     );
@@ -104,11 +102,11 @@ export const DetailPage: React.FC<DetailPageProps> = ({
                     {subtitle && <div className="text-sm text-ink-muted mt-1">{subtitle}</div>}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                    {/* View/Edit toggle — Edit is blocked for read-only entries. */}
-                    {modeToggle && (
+                    {/* View/Edit toggle, only where there is something to edit. */}
+                    {modeToggle && editable && (
                         <div className="inline-flex rounded border border-line-strong overflow-hidden">
                             {segBtn('view', 'View')}
-                            {segBtn('edit', 'Edit', !editable)}
+                            {segBtn('edit', 'Edit')}
                         </div>
                     )}
                     {actions}

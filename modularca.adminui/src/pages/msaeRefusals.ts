@@ -70,7 +70,7 @@ function caScoped(path: string, row: MsaeAuditRow): string {
 }
 
 function templatesLink(row: MsaeAuditRow): MsaeFailureExplanation['link'] {
-    return { label: 'Open templates', path: caScoped('/templates', row) };
+    return { label: 'Open templates', path: caScoped('/authorities/windows/templates', row) };
 }
 
 function protocolsLink(row: MsaeAuditRow): MsaeFailureExplanation['link'] {
@@ -218,8 +218,8 @@ export function explainMsaeFailure(row: MsaeAuditRow | null | undefined, access:
         const named = /OID/i.test(message) ? `OID ${oid[1]}` : `'${oid[1]}'`;
         return {
             title: 'Template not offered',
-            explanation: `The client asked for template ${named}, and no enabled template offered to Windows on CA ${row.caLabel || 'this CA'} carries it. Either the client’s cached policy is stale (Windows caches the policy list for eight hours) or the template was unoffered, disabled or deleted after the client fetched its policy.`,
-            fix: 'If the template should be offered, offer it (or re-enable it) on the CA. If the client should stop asking for it, clear the client’s policy cache or re-register the policy server so it fetches a fresh list.',
+            explanation: `The client asked for template ${named}, and no enabled template on CA ${row.caLabel || 'this CA'} carries it. Either the client’s cached policy is stale (Windows caches the policy list for eight hours) or the template was disabled or deleted after the client fetched its policy.`,
+            fix: 'If the template should be offered, enable it on the CA. If the client should stop asking for it, clear the client’s policy cache or re-register the policy server so it fetches a fresh list.',
             link: templatesLink(row),
         };
     }

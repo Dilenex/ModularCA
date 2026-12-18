@@ -5,7 +5,7 @@ import { errorNotice } from '@shared-auth/api/notices';
 import { Link, useNavigate } from 'react-router-dom';
 import { journalAttention, type JournalAttentionItem } from '../components/journalAttention';
 import { caLifecycleAttention, type CaAttentionItem } from './caLifecycle';
-import { apiGet, apiPost, apiPostWithMfa, getToken } from '../api/client';
+import { apiGet, apiPost, apiPostWithMfa } from '../api/client';
 import { useScope } from '../context/ScopeContext';
 import { scopeKey } from '../scope';
 import { rowsInScope } from './scopedRows';
@@ -20,6 +20,8 @@ import { StructuredValue } from '@shared/components/StructuredValue';
 import CertificateReissueModal from '../components/CertificateReissueModal';
 import ConfirmModal from '../components/ConfirmModal';
 import { REVOCATION_REASONS, RevocationReasonHint } from './CertificateDetail';
+import { ServiceRevocationSection, useReplaceBeforeRevoke } from '../components/ServiceCertificateRevocation';
+import { replacedAndRevokedText } from './serviceCertRevocation';
 import { useToast } from '@shared/context/ToastContext';
 import type { NoticeInput, NoticeSeverity } from '@shared/notifications/notice';
 import { StepUpOps } from '@shared/generated';
@@ -39,6 +41,14 @@ import { TourHeading } from '../components/tour/WalkthroughButton';
 import { CrashCourseButton, CrashCourseOffer } from '../components/tour/TourOffer';
 import { ADMIN_CRASH_COURSE } from '../tours/tourDefinitions';
 import { INSTANCE_CEREMONY_SETTINGS_PATH } from './ceremonyRefusal';
+import { useAuth } from '../context/AuthContext';
+import { SYSTEM_ADMIN } from '../gates';
+import { fetchHealthReady, useHealthInputs } from '../hooks/useHealthInputs';
+import { HEADLINE_DOT, attentionItems, healthHeadline } from './systemHealthModel';
+import { ATTENTION_DOT, ATTENTION_TEXT, dashboardHealthItems, emptyAttention } from './dashboardAttention';
+import { groupTileParts, groupTileText } from './groupScope';
+import { actionPlainName } from './auditActionNames';
+import { dnDisplayName } from './listDisplay';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -53,12 +63,6 @@ function certStatus(cert: any): 'active' | 'revoked' | 'expired' {
 
 /** CAs listed on the dashboard card; the rest are one link away. */
 const CAS_SHOWN = 8;
-
-interface GroupStats {
-    total: number;
-    system: number;
-    caScoped: number;
-}
 
 /// Parses a SAN list from either an array, JSON string, or null.
 function parseSansForReissue(raw: any): string[] | undefined {
@@ -84,7 +88,10 @@ const Dashboard: React.FC = () => {
 
     // Every scoped load and card below is keyed on `currentScope`, which changes on every switch
     // (two spaces, a space and "all"); the CA id alone is null for all of those.
-    const { scope, caId: scopeCaId, spaceId: scopeSpaceId, inScope, caQuery } = useScope();
+    const { scope, caId: scopeCaId, spaceId: scopeSpaceId, inScope, caQuery, allows } = useScope();
+    const { loading: authLoading } = useAuth();
+    // System Health is for system administrators; whoever may open it sees its lines here too.
+    const canSeeHealth = !authLoading && allows(SYSTEM_ADMIN);
     const currentScope = scopeKey(scope);
 
     // Reissue modal state
@@ -107,15 +114,16 @@ const Dashboard: React.FC = () => {
     const [quickRevokeReason, setQuickRevokeReason] = useState('Unspecified');
     const [quickRevokeBusy, setQuickRevokeBusy] = useState(false);
     const [recentCertsKey, setRecentCertsKey] = useState(0);
+    const quickRevokeService = useReplaceBeforeRevoke(quickRevoke?.caServiceUse, quickRevokeReason, quickRevoke?.certificateId ?? null);
 
     const runQuickRevoke = async () => {
         if (!quickRevoke) return;
         setQuickRevokeBusy(true);
         try {
-            await apiPostWithMfa(`/api/v1/admin/certificates/${quickRevoke.certificateId}/revoke`,
+            const replaced = await quickRevokeService.run(() => apiPostWithMfa(`/api/v1/admin/certificates/${quickRevoke.certificateId}/revoke`,
                 { certificateId: quickRevoke.certificateId, reason: quickRevokeReason },
-                requireStepUp, StepUpOps.RevokeCert, quickRevoke.certificateId);
-            showToast('success', quickRevokeReason === 'CertificateHold'
+                requireStepUp, StepUpOps.RevokeCert, quickRevoke.certificateId));
+            showToast('success', replaced !== null ? replacedAndRevokedText(displaySerial(replaced)) : quickRevokeReason === 'CertificateHold'
                 ? 'Certificate placed on hold. Lift it from the certificate page if it turns out to be fine.'
                 : 'Certificate revoked.');
             setQuickRevoke(null);
@@ -219,7 +227,7 @@ const Dashboard: React.FC = () => {
     const [caLoading, setCaLoading] = useState(true);
     const [caError, setCaError] = useState<NoticeInput | null>(null);
 
-    const [groupStats, setGroupStats] = useState<GroupStats | null>(null);
+    const [groupStats, setGroupStats] = useState<ReturnType<typeof groupTileParts> | null>(null);
     const [groupsLoading, setGroupsLoading] = useState(true);
     const [groupsError, setGroupsError] = useState<NoticeInput | null>(null);
 
@@ -260,23 +268,36 @@ const Dashboard: React.FC = () => {
         : [];
     const attention = summary ? sortAttention(summary.attention, now) : [];
 
-    // The signer's issuance journal, from the readiness answer: an entry when its volume is
-    // running out or it cannot be written (issuance stops), when the signer refuses a CRL that
-    // leaves out revoked serials (with the CAs and when their published CRLs run out), and
-    // while it waits for a restore marker. A viewer who may not read the readiness answer sees
-    // no entry.
-    const [journalItem, setJournalItem] = useState<JournalAttentionItem | null>(null);
-    // From the same answer: each CA whose certificate is in its expiry warning or has expired.
-    const [caItems, setCaItems] = useState<CaAttentionItem[]>([]);
+    // System Health's reads start once the Dashboard's own certificate counts have answered, so
+    // they never hold back its first paint.
+    const [painted, setPainted] = useState(false);
+    useEffect(() => { if (!certStatsLoading) setPainted(true); }, [certStatsLoading]);
+    const { inputs: healthInputs, ready: healthReady } = useHealthInputs({ enabled: canSeeHealth && painted, toast: false });
+
+    // The readiness answer: System Health's read for who may open it, else one read of its own
+    // (it answers a system auditor too). From it, the signer's issuance journal: an entry when its
+    // volume is running out or it cannot be written (issuance stops), when the signer refuses a
+    // CRL that leaves out revoked serials, and while it waits for a restore marker; and each CA
+    // whose certificate is in its expiry warning or has expired. A viewer who may not read the
+    // answer sees neither.
+    const [ownReady, setOwnReady] = useState<unknown>(null);
     useEffect(() => {
+        if (authLoading || canSeeHealth) return;
         let cancelled = false;
-        const token = getToken();
-        fetch('/health/ready', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
-            .then((res) => res.json())
-            .then((body) => { if (!cancelled) { setJournalItem(journalAttention(body)); setCaItems(caLifecycleAttention(body)); } })
-            .catch(() => { if (!cancelled) { setJournalItem(null); setCaItems([]); } });
+        fetchHealthReady()
+            .then((body) => { if (!cancelled) setOwnReady(body); })
+            .catch(() => { if (!cancelled) setOwnReady(null); });
         return () => { cancelled = true; };
-    }, []);
+    }, [authLoading, canSeeHealth]);
+    const readyBody = canSeeHealth ? (healthInputs.health?.ok ? healthInputs.health.value : null) : ownReady;
+    const journalItem: JournalAttentionItem | null = journalAttention(readyBody);
+    const caItems: CaAttentionItem[] = caLifecycleAttention(readyBody);
+
+    // What System Health lists, less what the Dashboard lists itself, and its headline.
+    const systemItems = canSeeHealth ? attentionItems(healthInputs) : [];
+    const healthLines = dashboardHealthItems(systemItems, { journal: !!journalItem, cas: caItems });
+    const systemHeadline = healthHeadline(healthInputs.health, systemItems);
+    const empty = emptyAttention(!canSeeHealth || !healthReady ? 'unchecked' : systemItems.some((i) => i.tone !== 'notice') ? 'elsewhere' : 'clear');
 
     // Fetch CA list. Each scoped load clears what it showed, and drops its answer if the scope
     // has moved on by the time it arrives.
@@ -325,13 +346,7 @@ const Dashboard: React.FC = () => {
                     : scopeSpaceId
                         ? all.filter((g) => g.spaceId === scopeSpaceId || inScope(g.certificateAuthorityId || g.caId))
                         : all;
-                const system = groups.filter((g) => g.isSystemGroup).length;
-                const caScoped = groups.filter((g) => g.caId || g.certificateAuthorityId || g.type === 'CA').length;
-                setGroupStats({
-                    total: groups.length,
-                    system,
-                    caScoped,
-                });
+                setGroupStats(groupTileParts(groups));
                 setGroupsLoading(false);
             })
             .catch((err) => {
@@ -410,6 +425,13 @@ const Dashboard: React.FC = () => {
                     <h3 className="text-sm font-semibold text-ink">System Health</h3>
                 </div>
                 <div className="p-4 flex flex-wrap gap-4">
+                    {canSeeHealth && (
+                        <Link to="/health" className="flex items-center gap-2 rounded px-1 -mx-1 hover:bg-hover transition-colors" title="Open System Health">
+                            <span className={`inline-block w-2.5 h-2.5 rounded-full ${HEADLINE_DOT[systemHeadline.tone]}`} aria-hidden="true" />
+                            <span className="text-sm text-ink font-medium">Overall</span>
+                            <span className={`text-xs ${systemHeadline.tone === 'crit' || systemHeadline.tone === 'warn' ? toneTextClass(systemHeadline.tone) : 'text-ink-muted'}`}>{systemHeadline.text}</span>
+                        </Link>
+                    )}
                     {health.length === 0 && !certStatsError && (
                         <span className="text-sm text-ink-muted">Checking...</span>
                     )}
@@ -476,8 +498,8 @@ const Dashboard: React.FC = () => {
                 <Link to="/groups" className={statLinkClass}>
                     <div className={statLabelClass}>Groups</div>
                     <div className={statValueClass}>{groupsLoading ? '...' : groupsError || !groupStats ? '-' : groupStats.total}</div>
-                    {groupStats && !groupsError && (
-                        <div className="text-xs text-ink-muted mt-0.5">{groupStats.system} system · {groupStats.caScoped} CA-scoped</div>
+                    {groupStats && !groupsError && groupStats.total > 0 && (
+                        <div className="text-xs text-ink-muted mt-0.5">{groupTileText(groupStats)}</div>
                     )}
                 </Link>
             </div>
@@ -490,6 +512,19 @@ const Dashboard: React.FC = () => {
                         <span className="text-xs text-ink-muted">Showing {attention.length} of {summary.attentionTotal}</span>
                     )}
                 </div>
+                {healthLines.map((item) => (
+                    <div key={item.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 border-b border-line">
+                        <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${ATTENTION_DOT[item.tone]}`} aria-hidden="true" />
+                        <div className="min-w-0 flex-1">
+                            <div className={`text-sm font-medium ${ATTENTION_TEXT[item.tone]}`}>{item.text}</div>
+                            {item.detail && <div className="text-xs text-ink-muted">{item.detail}</div>}
+                        </div>
+                        <Link to={item.to} className={actionButton}>{item.linkText}</Link>
+                    </div>
+                ))}
+                {canSeeHealth && !healthReady && (
+                    <div className="px-4 py-2.5 border-b border-line text-xs text-ink-muted" role="status">Checking System Health...</div>
+                )}
                 {journalItem && (
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 border-b border-line">
                         <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${toneDotClass(journalItem.tone)}`} aria-hidden="true" />
@@ -521,10 +556,10 @@ const Dashboard: React.FC = () => {
                     </div>
                 ))}
                 {certStatsLoading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
-                {!certStatsLoading && summary && attention.length === 0 && !journalItem && caItems.length === 0 && (
+                {!certStatsLoading && summary && attention.length === 0 && !journalItem && caItems.length === 0 && healthLines.length === 0 && (
                     <div className="px-4 py-6 text-center">
-                        <div className="text-sm text-ink font-medium">Nothing needs attention</div>
-                        <div className="text-xs text-ink-muted mt-1">No certificate expired in the last 30 days or is in its expiry warning without a replacement.</div>
+                        <div className="text-sm text-ink font-medium">{empty.title}</div>
+                        <div className="text-xs text-ink-muted mt-1">{empty.detail}</div>
                     </div>
                 )}
                 {!certStatsLoading && attention.length > 0 && (
@@ -633,7 +668,7 @@ const Dashboard: React.FC = () => {
                         maxItems={5}
                         emptyMessage="No certificates issued yet"
                         detailMode="modal"
-                        modalTitle={(cert: any) => cert.subjectDN || 'Certificate Details'}
+                        modalTitle={(cert: any) => dnDisplayName(cert.subjectDN) || 'Certificate Details'}
                         modalFullViewUrl={() => '/certificates?status=all'}
                         renderSummary={(cert: any) => (
                             <div className="flex items-center gap-2">
@@ -641,7 +676,7 @@ const Dashboard: React.FC = () => {
                                     ? <StatusBadge status="disabled" label="expired" />
                                     : <StatusBadge status={certStatus(cert)} />}
                                 <span className="data-mono text-ink-muted">{cert.serialNumber?.substring(0, 12)}...</span>
-                                <span className="truncate">{cert.subjectDN}</span>
+                                <span className="truncate" title={cert.subjectDN || undefined}>{dnDisplayName(cert.subjectDN)}</span>
                             </div>
                         )}
                         renderDetail={(cert: any) => {
@@ -731,7 +766,8 @@ const Dashboard: React.FC = () => {
                         key={`activity-${currentScope}`}
                         title="Recent Activity"
                         fetchData={async () => {
-                            const data = await apiGet<any>(`/api/v1/admin/audit?pageSize=10${caQuery(true)}`);
+                            // Routine rows (successful scheduler, hub, backup-list and session-refresh rows) are left out, as Audit Logs does by default.
+                            const data = await apiGet<any>(`/api/v1/admin/audit?pageSize=10&excludeRoutine=true${caQuery(true)}`);
                             return data.items || [];
                         }}
                         keyExtractor={(log: any) => log.id}
@@ -739,19 +775,19 @@ const Dashboard: React.FC = () => {
                         maxItems={8}
                         emptyMessage="No audit entries"
                         detailMode="modal"
-                        modalTitle={(log: any) => `${log.actionType || 'Audit Entry'}`}
+                        modalTitle={(log: any) => (log.actionType ? actionPlainName(log.actionType) : 'Audit Entry')}
                         modalFullViewUrl={() => '/audit'}
                         renderSummary={(log: any) => (
                             <div className="flex items-center gap-2 text-xs">
                                 <span className="text-ink-muted min-w-[140px]">{formatDate(log.timestamp)}</span>
                                 <StatusBadge status={log.success ? 'active' : 'revoked'} label={log.success ? 'OK' : 'Failed'} />
                                 <span className="text-accent-ink">{log.actorUsername || 'system'}</span>
-                                <span className="text-ink-muted">{log.actionType}</span>
+                                <span className="text-ink-muted" title={log.actionType || undefined}>{log.actionType ? actionPlainName(log.actionType) : ''}</span>
                             </div>
                         )}
                         renderDetail={(log: any) => (
                             <div className="space-y-1">
-                                <DetailField label="Action" value={log.actionType} />
+                                <DetailField label="Action" value={log.actionType ? `${actionPlainName(log.actionType)} (${log.actionType})` : null} />
                                 <DetailField label="Actor" value={`${log.actorUsername || 'N/A'} (${log.actorUserId || 'N/A'})`} />
                                 <DetailField label="Timestamp" value={formatDate(log.timestamp)} />
                                 <DetailField label="Target" value={`${log.targetEntityType || ''} ${log.targetEntityId || ''}`} />
@@ -858,7 +894,7 @@ const Dashboard: React.FC = () => {
                 confirmLabel={quickRevokeReason === 'CertificateHold' ? 'Place on hold' : 'Revoke'}
                 loading={quickRevokeBusy}
                 onConfirm={runQuickRevoke}
-                onCancel={() => setQuickRevoke(null)}
+                onCancel={() => { if (quickRevokeService.replacedSerial !== null) setRecentCertsKey((k) => k + 1); setQuickRevoke(null); }}
                 message={quickRevoke ? (
                     <div className="space-y-3 text-left">
                         <div className="text-xs text-ink-muted">
@@ -873,6 +909,7 @@ const Dashboard: React.FC = () => {
                             </select>
                             <RevocationReasonHint reason={quickRevokeReason} />
                         </div>
+                        <ServiceRevocationSection state={quickRevokeService} disabled={quickRevokeBusy} />
                     </div>
                 ) : ''}
             />

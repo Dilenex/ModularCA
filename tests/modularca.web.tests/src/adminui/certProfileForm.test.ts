@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { CreateCertProfileRequest, UpdateCertProfileRequest } from '@shared/generated';
 import {
     CT_LOGS_EMPTY_REASON, CT_LOGS_UNKNOWN_REASON, EXPIRY_ORDER_REASON, EXPIRY_PERCENT_REASON, EXPIRY_WINDOW_ORDER_REASON, EXPIRY_WINDOW_REASON,
-    emptyForm, expiryAlertText, expiryProblems, expiryWarningText, formFromProfile, formToCreateBody, formToUpdateBody, isoWindowMs, validate,
+    INHERIT_NO_PARENT_REASON, emptyForm, expiryAlertText, expiryProblems, expiryWarningText, formFromProfile, formToCreateBody, formToUpdateBody, isoWindowMs, validate,
 } from '@adminui/pages/profiles/certProfile';
-import { INHERITANCE_REASON, NAME_REQUIRED_REASON } from '@adminui/pages/profiles/profileFormCore';
+import { NAME_REQUIRED_REASON } from '@adminui/pages/profiles/profileFormCore';
 import { bodyKeys, csv, dtoKeys, jsonList } from './profileFormKit';
 
 /**
@@ -200,10 +200,11 @@ describe('certificate profile form: validation', () => {
         expect(validate(emptyForm(), 'edit')).toEqual([NAME_REQUIRED_REASON]);
     });
 
-    it('blocks a parent without inheritance, and inheritance without a parent', () => {
+    it('keeps a parent named with inheritance off as a choice, and blocks inheritance without a parent', () => {
         const named = { ...emptyForm(), name: 'P' };
-        expect(validate({ ...named, inheritsFromId: 'parent' }, 'create')).toEqual([INHERITANCE_REASON]);
-        expect(validate({ ...named, inheritanceEnabled: true }, 'edit')).toEqual([INHERITANCE_REASON]);
+        // The one parent control shows "named, inheritance off" as it is, so saving keeps it unasked.
+        expect(validate({ ...named, inheritsFromId: 'parent' }, 'edit')).toEqual([]);
+        expect(validate({ ...named, inheritanceEnabled: true }, 'edit')).toEqual([INHERIT_NO_PARENT_REASON]);
         expect(validate({ ...named, inheritsFromId: 'parent', inheritanceEnabled: true }, 'edit')).toEqual([]);
     });
 

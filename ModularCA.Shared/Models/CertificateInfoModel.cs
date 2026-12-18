@@ -98,6 +98,13 @@ namespace ModularCA.Shared.Models
         /// <summary>How the certificate was issued (ACME, EST, SCEP, CMP, MSAE, Manual), when recorded. Detail reads only.</summary>
         public string? IssuanceChannel { get; set; }
 
+        /// <summary>
+        /// The CA that names this certificate as its OCSP responder, TSA or CMP signer, or null.
+        /// Such a certificate is reissued from that CA's page; the ordinary reissue refuses it, and
+        /// the console warns before it is revoked. Filled by the certificate list and detail reads.
+        /// </summary>
+        public CaServiceCertificateUse? CaServiceUse { get; set; }
+
         /// <summary>When the certificate was retired, or null. Filled by the certificate list and detail reads only.</summary>
         public DateTime? RetiredAt { get; set; }
 

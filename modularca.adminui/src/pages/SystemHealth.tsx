@@ -1,14 +1,13 @@
 import { TourHeading } from '../components/tour/WalkthroughButton';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Chevron } from '@shared/components/Chevron';
-import { apiGet, getToken } from '../api/client';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { APP_VERSION } from '../version';
-import type { CertificateLifecycleSummaryModel, InstanceModeStatus, ProtocolActivityModel } from '@shared/generated';
+import type { CertificateLifecycleSummaryModel, ProtocolActivityModel } from '@shared/generated';
 import { Link, useLocation } from 'react-router-dom';
 import { OCSP_REFUSED_CONSEQUENCE, ocspRows, ocspStatus, type CaOcspRow } from './ocspReadiness';
-import { protocolFindings, systemProfileFindings, type ProtocolFinding } from './protocolAdvisories';
+import { protocolFindings, systemProfileFindings } from './protocolAdvisories';
 import { sshKeyReadiness } from './sshKeyCustody';
 import { sshCaKeyPath } from './sshPlaces';
 import { caKeyFindings, sessionMaximumAdvice, type CaKeyFinding, type PasswordPolicyGuidance } from './tighterDefaults';
@@ -17,13 +16,15 @@ import { journalBadge, journalRefusedLinks, journalRestored, journalSummary, typ
 import { InstanceModeCard } from '../components/InstanceModeCard';
 import { useScrollToHash } from '../hooks/useScrollToHash';
 import { useTour } from '../components/tour/TourProvider';
-import { PROTOCOL_ACTIVITY_HOURS, PROTOCOL_LABELS, protocolActivityPath, protocolActivityTiles, readProtocolActivity } from './protocolActivity';
+import { PROTOCOL_ACTIVITY_HOURS, PROTOCOL_LABELS, protocolActivityTiles } from './protocolActivity';
 import { listDate } from './listDisplay';
-import { INSTANCE_MODE_CHANGED_EVENT, modeName } from './instanceMode';
+import { modeName } from './instanceMode';
+import { useHealthInputs } from '../hooks/useHealthInputs';
+import type { CaCrlRow } from './crlStatus';
 import {
     NEEDS_ATTENTION_ANCHOR, PROTOCOL_ACTIVITY_ANCHOR, SYSTEM_STATUS_ANCHOR, attentionItems, backupView, cardOfHash, cardStates, certificateLine,
-    crlLine, fetched, healthHeadline, healthyCards, keystoreFacts,
-    type AttentionTone, type Fetched, type HealthCardId, type HealthHeadline, type HealthInputs, type AttentionItem,
+    HEADLINE_DOT, crlLine, healthHeadline, healthyCards, keystoreFacts,
+    type AttentionTone, type Fetched, type HealthCardId, type HealthHeadline, type AttentionItem,
 } from './systemHealthModel';
 
 function formatUptime(ms: number): string {
@@ -47,19 +48,6 @@ const healthBadgeStatus = (status: string): 'active' | 'expired' | 'revoked' => 
     if (status === 'degraded') return 'expired';
     return 'revoked';
 };
-
-// /health/ready is the full, authorized readiness payload — the bare /health is a
-// minimal anonymous shim with no checks. It needs the bearer token and returns 503
-// when degraded/unhealthy, so we read the JSON body of a 503 too (a degraded node still
-// has a payload worth showing). Any other refusal is a failed read, never a status.
-async function fetchHealthReady(): Promise<any> {
-    const token = getToken();
-    const res = await fetch('/health/ready', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!res.ok && res.status !== 503) throw new Error(`HTTP ${res.status}`);
-    return res.json();
-}
 
 const Unavailable: React.FC<{ what: string; error: string }> = ({ what, error }) => (
     <div className="text-xs text-crit" role="status">Unavailable: could not load {what} ({error}).</div>
@@ -264,23 +252,23 @@ const CertificatesLine: React.FC<{ certificates: Fetched<CertificateLifecycleSum
 );
 
 /* ─── Scheduler Status Card ─── */
-const SchedulerStatusCard: React.FC<{ schedules: Fetched<any[]> | null; features: Fetched<any[]> | null }> = ({ schedules, features }) => {
+const SchedulerStatusCard: React.FC<{ schedules: Fetched<CaCrlRow[]> | null; features: Fetched<any[]> | null; mode: string }> = ({ schedules, features, mode }) => {
     const featureList = features?.ok ? features.value : [];
     const enabledCount = featureList.filter((f) => f.enabled).length;
     const disabledCount = featureList.filter((f) => !f.enabled).length;
-    const crl = schedules?.ok ? crlLine(schedules.value) : null;
+    const crl = schedules?.ok ? crlLine(schedules.value, new Date(), mode) : null;
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
             <h2 className="text-sm font-semibold text-ink mb-3">Schedules and Features</h2>
             {(!schedules || !features) && <Loading />}
             <div className="space-y-2 text-xs">
-                {schedules && !schedules.ok && <Unavailable what="CRL schedules" error={schedules.error} />}
+                {schedules && !schedules.ok && <Unavailable what="the CRLs of the CAs" error={schedules.error} />}
                 {crl && (
                     <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-ink">{crl.text}</span>
-                        {crl.warn && <span className="text-warn">{crl.warn}.</span>}
-                        <Link to="/schedules" className="text-accent-ink hover:underline">Schedules</Link>
+                        {crl.warn && <span className={crl.tone === 'crit' ? 'text-crit' : 'text-warn'}>{crl.warn}.</span>}
+                        <Link to="/distribution?tab=crl" className="text-accent-ink hover:underline">CA Distribution</Link>
                     </div>
                 )}
                 {features && !features.ok && <Unavailable what="feature flags" error={features.error} />}
@@ -324,34 +312,22 @@ const OcspRespondersCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ hi
 };
 
 /* ─── Enrollment Protocols Card ─── */
+/* A protocol that refuses every client is listed under Needs attention with its reason, so this
+   card adds only what the list does not say: the protocols that issue under a system profile. */
 const ProtocolFindingsCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ hierarchy }) => {
-    const findings: Fetched<ProtocolFinding[]> | null = hierarchy && (hierarchy.ok ? { ok: true, value: protocolFindings(hierarchy.value) } : hierarchy);
     // Protocols that run, but issue under a profile the system keeps for its own certificates.
     const systemProfiles = hierarchy?.ok ? systemProfileFindings(hierarchy.value) : [];
+    const refusing = hierarchy?.ok ? protocolFindings(hierarchy.value).length : 0;
 
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
             <h2 className="text-sm font-semibold text-ink mb-3">Enrollment Protocols</h2>
-            {!findings && <Loading />}
-            {findings && !findings.ok && <Unavailable what="protocol configurations" error={findings.error} />}
-            {findings?.ok && findings.value.length === 0 && <div className={`text-sm text-ink-muted ${systemProfiles.length > 0 ? 'mb-3' : ''}`}>Every enabled protocol can run on its CA.</div>}
-            {findings?.ok && findings.value.length > 0 && (
-                <div className="space-y-2">
-                    <p className="text-xs text-crit bg-crit-soft border border-crit/40 rounded px-3 py-2 max-w-3xl">
-                        These protocols are switched on for a CA but cannot serve a request there, so every client is refused. Each line says why; fix it under <Link to="/authorities/protocols" className="underline hover:no-underline">Protocol Configuration</Link>, or turn the protocol off.
-                    </p>
-                    {findings.value.map((f) => (
-                        <div key={`${f.caId}-${f.protocol}-${f.advisory.reason}`} className="flex items-baseline gap-2 text-xs flex-wrap">
-                            <StatusBadge status="revoked" label="Cannot run" />
-                            <span className="text-ink font-semibold">{f.protocol}</span>
-                            <Link to={`/authorities/manage/${encodeURIComponent(f.caId)}`} className="text-ink hover:underline">{f.caName}</Link>
-                            <span className="text-ink-muted">{f.advisory.message}</span>
-                        </div>
-                    ))}
-                </div>
-            )}
+            {!hierarchy && <Loading />}
+            {hierarchy && !hierarchy.ok && <Unavailable what="protocol configurations" error={hierarchy.error} />}
+            {hierarchy?.ok && refusing === 0 && systemProfiles.length === 0 && <div className="text-sm text-ink-muted">Every enabled protocol can run on its CA.</div>}
+            {refusing > 0 && systemProfiles.length === 0 && <div className="text-sm text-ink-muted">Each protocol that refuses every client is listed under Needs attention, with its reason.</div>}
             {systemProfiles.length > 0 && (
-                <div className={`space-y-2 ${findings?.ok && findings.value.length > 0 ? 'mt-4' : ''}`}>
+                <div className="space-y-2">
                     <p className="text-xs text-warn max-w-3xl">
                         These protocols issue under a profile the system keeps for its own certificates, chosen before such a choice was refused. Choose a profile for end-entity certificates for each under <Link to="/authorities/protocols" className="underline hover:no-underline">Protocol Configuration</Link>.
                     </p>
@@ -368,6 +344,10 @@ const ProtocolFindingsCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ 
         </div>
     );
 };
+
+/** Whether the Enrollment Protocols card says anything Needs attention does not: not while its only findings are protocols that refuse every client. */
+const protocolCardAddsSomething = (hierarchy: Fetched<any[]> | null): boolean =>
+    !hierarchy?.ok || systemProfileFindings(hierarchy.value).length > 0 || protocolFindings(hierarchy.value).length === 0;
 
 /* ─── Protocol Activity Card ─── */
 const ProtocolActivityCard: React.FC<{ activity: Fetched<ProtocolActivityModel> | null }> = ({ activity }) => (
@@ -513,8 +493,6 @@ const TONE_BADGE: Record<AttentionTone, { status: 'revoked' | 'held' | 'disabled
     notice: { status: 'pending', label: 'Notice' },
 };
 
-const HEADLINE_DOT: Record<HealthHeadline['tone'], string> = { ok: 'bg-ok', warn: 'bg-warn', crit: 'bg-crit', unknown: 'bg-ink-faint', loading: 'bg-ink-faint' };
-
 const NeedsAttention: React.FC<{ headline: HealthHeadline; items: AttentionItem[]; ready: boolean }> = ({ headline, items, ready }) => (
     <div className="bg-raised border border-line rounded-lg overflow-hidden">
         <div className="px-4 py-3 border-b border-line flex items-center gap-2">
@@ -530,6 +508,7 @@ const NeedsAttention: React.FC<{ headline: HealthHeadline; items: AttentionItem[
                     <li key={item.key} className="flex items-baseline gap-2 px-4 py-2 border-b border-line last:border-b-0 text-xs flex-wrap">
                         <StatusBadge {...TONE_BADGE[item.tone]} />
                         <span className="text-ink">{item.text}.</span>
+                        {item.detail && <span className="text-ink-muted">{item.detail}</span>}
                         <Link to={item.to} className="text-accent-ink hover:underline">{item.linkText}</Link>
                     </li>
                 ))}
@@ -540,60 +519,11 @@ const NeedsAttention: React.FC<{ headline: HealthHeadline; items: AttentionItem[
 
 /* ─── System Health Page ─── */
 const SystemHealth: React.FC = () => {
-    const [health, setHealth] = useState<Fetched<any> | null>(null);
-    const [healthAt, setHealthAt] = useState(Date.now());
-    const [backups, setBackups] = useState<Fetched<any> | null>(null);
-    const [hierarchy, setHierarchy] = useState<Fetched<any[]> | null>(null);
-    const [sshKeys, setSshKeys] = useState<Fetched<any[]> | null>(null);
-    const [securityPolicy, setSecurityPolicy] = useState<Fetched<any> | null>(null);
-    const [guidance, setGuidance] = useState<Fetched<PasswordPolicyGuidance> | null>(null);
-    const [crlSchedules, setCrlSchedules] = useState<Fetched<any[]> | null>(null);
-    const [features, setFeatures] = useState<Fetched<any[]> | null>(null);
-    const [certificates, setCertificates] = useState<Fetched<CertificateLifecycleSummaryModel> | null>(null);
-    const [activity, setActivity] = useState<Fetched<ProtocolActivityModel> | null>(null);
-    const [mode, setMode] = useState<Fetched<InstanceModeStatus> | null>(null);
-
-    const loadHealth = useCallback(() => {
-        fetched(fetchHealthReady()).then((h) => { setHealth(h); setHealthAt(Date.now()); });
-    }, []);
-    const loadMode = useCallback(() => {
-        fetched(apiGet<InstanceModeStatus>('/api/v1/admin/instance-mode', { toast: false })).then(setMode);
-    }, []);
-
-    useEffect(() => {
-        loadHealth();
-        const loadBackups = () => fetched(apiGet<any>('/api/v1/admin/backup/dr-status')).then(setBackups);
-        loadBackups();
-        const interval = setInterval(() => { loadHealth(); loadBackups(); }, 30000);
-        return () => clearInterval(interval);
-    }, [loadHealth]);
-
-    useEffect(() => {
-        loadMode();
-        window.addEventListener(INSTANCE_MODE_CHANGED_EVENT, loadMode);
-        return () => window.removeEventListener(INSTANCE_MODE_CHANGED_EVENT, loadMode);
-    }, [loadMode]);
-
-    useEffect(() => {
-        const list = (d: any, ...keys: string[]): any[] => (Array.isArray(d) ? d : keys.map((k) => d?.[k]).find(Array.isArray) ?? []);
-        // One read of the CA hierarchy feeds the OCSP, enrollment-protocol and CA key findings.
-        fetched(apiGet<any[]>('/api/v1/admin/authorities/hierarchy').then((d) => list(d))).then(setHierarchy);
-        fetched(apiGet<any[]>('/api/v1/admin/ssh/ca-keys', { toast: false }).then((d) => list(d))).then(setSshKeys);
-        fetched(apiGet<any>('/api/v1/admin/security-policy', { toast: false })).then(setSecurityPolicy);
-        fetched(apiGet<PasswordPolicyGuidance>('/api/v1/admin/password-policy/guidance', { toast: false })).then(setGuidance);
-        fetched(apiGet<any>('/api/v1/admin/crl-schedules').then((d) => list(d, 'items', 'schedules'))).then(setCrlSchedules);
-        fetched(apiGet<any>('/api/v1/admin/features').then((d) => list(d, 'items', 'features'))).then(setFeatures);
-        // The server's counts over every certificate, not the first page of the list endpoint.
-        fetched(apiGet<CertificateLifecycleSummaryModel>('/api/v1/admin/certificates/lifecycle-summary')).then(setCertificates);
-        // A failed load is reported as such, never as a count of zero.
-        fetched(apiGet<unknown>(protocolActivityPath()).then(readProtocolActivity)).then(setActivity);
-    }, []);
-
-    const inputs: HealthInputs = { health, hierarchy, sshKeys, securityPolicy, guidance, backups, crlSchedules, features, certificates, activity, mode };
+    const { inputs, healthAt, ready, reloadHealth: loadHealth } = useHealthInputs({ enabled: true, refreshMs: 30000 });
+    const { health, hierarchy, sshKeys, securityPolicy, guidance, backups, crlSchedules, features, certificates, activity, mode } = inputs;
     const items = attentionItems(inputs);
     const states = cardStates(inputs, items);
     const headline = healthHeadline(health, items);
-    const ready = Object.values(inputs).every((read) => read !== null);
 
     // Cards with nothing to say fold into one line. It opens for a link that points into it and
     // while a walkthrough runs, so neither looks for a card that is not on the page.
@@ -618,7 +548,7 @@ const SystemHealth: React.FC = () => {
             case 'baseline': return <div key={id} id="security-baseline" className="scroll-mt-4" data-tour="health-baseline"><SecurityBaselineCard hierarchy={hierarchy} securityPolicy={securityPolicy} guidance={guidance} sshKeys={sshKeys} /></div>;
             case 'backups': return <div key={id} id="backups" className="scroll-mt-4" data-tour="health-dr"><BackupsCard backups={backups} /></div>;
             case 'certificates': return <div key={id} id="certificate-statistics" className="scroll-mt-4"><CertificatesLine certificates={certificates} /></div>;
-            case 'schedules': return <div key={id} id="schedules-and-features" className="scroll-mt-4"><SchedulerStatusCard schedules={crlSchedules} features={features} /></div>;
+            case 'schedules': return <div key={id} id="schedules-and-features" className="scroll-mt-4"><SchedulerStatusCard schedules={crlSchedules} features={features} mode={mode?.ok ? modeName(mode.value.mode) : 'full'} /></div>;
         }
     };
     const backupLine = backups?.ok ? backupView(backups.value).badge.label.toLowerCase() : null;
@@ -631,7 +561,7 @@ const SystemHealth: React.FC = () => {
             </div>
             {modeTop && modeCard}
 
-            {(Object.keys(states) as HealthCardId[]).filter((id) => states[id] !== 'healthy').map(card)}
+            {(Object.keys(states) as HealthCardId[]).filter((id) => states[id] !== 'healthy' && (id !== 'protocols' || hashCard === 'protocols' || protocolCardAddsSomething(hierarchy))).map(card)}
 
             {healthy.length > 0 && (
                 <div className="bg-raised border border-line rounded-lg overflow-hidden">

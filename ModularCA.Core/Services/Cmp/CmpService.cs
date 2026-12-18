@@ -125,7 +125,6 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     private const int FailSystemFailure = 25;
 
     private readonly ModularCADbContext _db;
-    private readonly IKeystoreCertificates _keystore;
     private readonly ICertificateRevocationService _revocationService;
     private readonly ICaResolverService _caResolver;
     private readonly IProtocolAuditService _protocolAudit;
@@ -159,7 +158,6 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     /// </summary>
     public CmpService(
         ModularCADbContext db,
-        IKeystoreCertificates keystore,
         ICertificateRevocationService revocationService,
         ICaResolverService caResolver,
         IProtocolAuditService protocolAudit,
@@ -169,7 +167,6 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         ISigningService signer)
     {
         _db = db;
-        _keystore = keystore;
         _revocationService = revocationService;
         _caResolver = caResolver;
         _protocolAudit = protocolAudit;
@@ -295,7 +292,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         var context = await _caResolver.ResolveAsync(caLabel, "CMP");
         var reqCtx = new CmpRequestContext { SourceIp = sourceIp, CaLabel = caLabel, Ca = context.Ca };
         var (caCert, caKey, signerIssuer) = await ResolveSignerForCaAsync(context)
-            ?? throw new InvalidOperationException("No CA signer available for CMP.");
+            ?? throw new InvalidOperationException($"The signer does not hold the key of CA '{context.Ca?.Name}', so CMP cannot answer for it.");
         reqCtx.SignerIssuerCert = signerIssuer;
         reqCtx.ChainCerts = await ChainAboveCaAsync(context.Ca);
 
@@ -1911,6 +1908,11 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         return BuildPkiMessage(requestHeader, responseBody, caCert, caKey, reqCtx);
     }
 
+    /// <summary>
+    /// Answers a general message with id-it-caCerts: the addressed CA's certificate and the chain
+    /// served above it, as EST <c>cacerts</c> and SCEP GetCACert answer. It used to list every CA
+    /// of the instance, which told a client about, and to trust, CAs it did not ask for.
+    /// </summary>
     private byte[] HandleGeneralMessage(
         PkiHeader requestHeader,
         X509Certificate caCert,
@@ -1919,15 +1921,9 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     {
         // General Message — respond with the CA certificates (GenRepContent).
         // The most common genm request is for CA certs (id-it-caCerts).
-        var caCerts = _keystore.GetSigners();
         var certVector = new Asn1EncodableVector();
-
-        foreach (var signer in caCerts)
-        {
-            var certStructure = Org.BouncyCastle.Asn1.X509.X509CertificateStructure.GetInstance(
-                Asn1Object.FromByteArray(signer.PublicCertificate.GetEncoded()));
-            certVector.Add(new CmpCertificate(certStructure));
-        }
+        foreach (var certificate in reqCtx.ChainCerts.Prepend(reqCtx.SignerIssuerCert ?? caCert))
+            certVector.Add(new CmpCertificate(certificate.CertificateStructure));
 
         // Build InfoTypeAndValue with id-it-caCerts (1.3.6.1.5.5.7.4.17)
         var caCertsOid = new DerObjectIdentifier("1.3.6.1.5.5.7.4.17");
@@ -2255,8 +2251,8 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     /// Resolves the certificate and the signer key reference that sign CMP responses for the
     /// addressed CA: the dedicated CMP signer when one is configured and usable, otherwise the
     /// CA itself. Whether a key is present is asked of the signer while choosing, so an
-    /// unregistered signer key falls back to the CA and a CA without its key is passed over,
-    /// exactly as when the keystore was consulted directly.
+    /// unregistered signer key falls back to the CA. Null when the CA's own key is not held
+    /// either: no other CA's key stands in for it.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -2329,17 +2325,6 @@ public class CmpService : ICmpService, IEnrollmentProtocol
             }
         }
 
-        // Fallback: the first registered signer that is a CA key the signer holds
-        var caKeys = await _signer.ListKeysAsync(new SigningContext(SignerCaller, SigningPurpose.Cmp, null, null));
-        foreach (var signer in _keystore.GetSigners())
-        {
-            var spki = KeyCodec.SubjectPublicKeyInfoOf(KeyCodec.PublicKeyOf(signer.PublicCertificate)).GetDerEncoded();
-            // A key a re-key replaced is listed too, and signs nothing new: only an active key serves.
-            var info = caKeys.FirstOrDefault(k => k.Kind == KeyKind.Ca && k.CaId != null && (k.State is null or ModularCA.Shared.Entities.CaKeyGenerationEntity.StateActive)
-                                                  && k.PublicKeyDer.AsSpan().SequenceEqual(spki));
-            if (info != null)
-                return (signer.PublicCertificate, new CmpSignerKey(info.Key, SigningContext.ForCa(SignerCaller, SigningPurpose.Cmp, info.CaId!.Value, info.SpaceId)), null);
-        }
         return null;
     }
 

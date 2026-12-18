@@ -4,7 +4,7 @@ import { FieldHint } from '@shared/components/forms';
 import { formatIso8601Duration } from './validityCeiling';
 import { DEFAULT_EKU_LABELS, KEY_USAGE_LABELS } from './profiles/usageLabels';
 
-/* Shared constants + helper components for the Profile Management tabs and their detail pages. */
+/* Shared constants + helper components for the Profiles tabs and their detail pages. */
 
 export {
     KEY_USAGE_OPTIONS, DEFAULT_EKU_OPTIONS, DEFAULT_EKU_ALIASES, normalizeUsageKey, canonicalizeUsages,

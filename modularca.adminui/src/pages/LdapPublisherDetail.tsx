@@ -14,11 +14,7 @@ import { StepUpOps } from '@shared/generated';
 import { inputClass as inputCls, labelClass as labelCls } from '@shared/components/forms';
 import { ToggleField } from '@shared/components/forms';
 import { actionButton, actionButtonDanger } from '@shared/components/actionButtons';
-
-function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
+import { listDate } from './listDisplay';
 
 function publishFlags(p: any): string {
     const flags: string[] = [];
@@ -29,8 +25,9 @@ function publishFlags(p: any): string {
     return flags.length > 0 ? flags.join(', ') : 'None';
 }
 
+/** The form before the publisher loads: encrypted, on the LDAPS port. A loaded publisher's own values replace it. */
 const emptyForm = {
-    name: '', host: '', port: '389', useSsl: false, username: '', password: '',
+    name: '', host: '', port: '636', useSsl: true, username: '', password: '',
     baseDn: '', userDnTemplate: '', updateInterval: '', enabled: true,
     publishCACert: true, publishCRL: true, publishDelta: false, publishUserCerts: false,
 };
@@ -191,8 +188,8 @@ const LdapPublisherDetail: React.FC = () => {
                             <DetailField label="User DN Template" value={pub.userDnTemplate || '-'} mono />
                             <DetailField label="Update Interval" value={pub.updateInterval || '-'} mono />
                             <DetailField label="Publish" value={publishFlags(pub)} />
-                            <DetailField label="Last Updated" value={formatDate(pub.lastUpdated)} />
-                            <DetailField label="Next Update" value={formatDate(pub.nextUpdate)} />
+                            <DetailField label="Last Published" value={listDate(pub.lastUpdatedUtc)} />
+                            <DetailField label="Next Run" value={listDate(pub.nextUpdateUtc)} />
                         </div>
                     </DetailSection>
                 ) : (

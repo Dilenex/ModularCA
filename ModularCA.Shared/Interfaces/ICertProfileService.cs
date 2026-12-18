@@ -32,9 +32,11 @@ namespace ModularCA.Shared.Interfaces
         Task<int> UpdateAsync(Guid id, UpdateCertProfileRequest request, Func<Guid?, Guid?, bool>? parentAllowed = null);
 
         /// <summary>
-        /// Deletes a certificate profile by ID.
+        /// Deletes a certificate profile by ID, refused while anything uses it or it has history
+        /// (409, <c>MCA-RES-007</c>). With <paramref name="caVisible"/>, users the caller may not
+        /// see are counted in the refusal rather than named.
         /// </summary>
-        Task DeleteAsync(Guid id);
+        Task DeleteAsync(Guid id, Func<Guid?, bool>? caVisible = null);
 
         /// <summary>
         /// Retrieves a certificate profile by its GUID. With <paramref name="caVisible"/>, uses by

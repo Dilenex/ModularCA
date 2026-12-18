@@ -37,7 +37,7 @@ describe('one step-up prompt for a bulk action', () => {
         const sizes: number[] = [];
         const result = await runWithOneStepUp(items(STEP_UP_BATCH + 5), (i) => i.id,
             async (_op, target) => { sizes.push((target as string[]).length); return `tok-${sizes.length}`; },
-            'manage-trust-anchor', async () => {});
+            'bulk-crl-schedule', async () => {});
 
         expect(sizes).toEqual([STEP_UP_BATCH, 5]);
         expect(result.ok).toBe(STEP_UP_BATCH + 5);
@@ -47,7 +47,7 @@ describe('one step-up prompt for a bulk action', () => {
         let prompts = 0;
         const result = await runWithOneStepUp(items(STEP_UP_BATCH + 5), (i) => i.id,
             async () => { if (++prompts === 2) throw new Error(STEP_UP_CANCELLED); return 'tok'; },
-            'manage-trust-anchor', async () => {});
+            'bulk-crl-schedule', async () => {});
 
         expect(result).toEqual({ ok: STEP_UP_BATCH, failures: [], cancelled: true });
     });

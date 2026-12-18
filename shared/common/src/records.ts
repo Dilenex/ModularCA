@@ -57,7 +57,7 @@ export interface RecordRelated<T> {
 export interface RecordAction<T> {
     label: string;
     run: (row: T) => Promise<void> | void;
-    /** Grey the action out for rows it does not apply to. */
+    /** Whether the action applies to the row; the drawer leaves it out for a row it does not apply to. */
     enabled?: (row: T) => boolean;
     tone?: 'default' | 'primary' | 'danger';
 }

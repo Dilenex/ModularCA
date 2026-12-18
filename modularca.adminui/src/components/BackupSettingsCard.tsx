@@ -10,6 +10,7 @@ import {
     ConfigInput, ConfigNumber, ConfigToggle, SaveButton, ScheduleMovedNote, SectionHeader, SettingsMetaContext, cardClass, useSettingsMeta,
 } from './SettingsFields';
 import { PAGE_CARD_FIELDS } from '../pages/settingsMeta';
+import { backupSettingsSummary } from '../pages/backupPage';
 
 /**
  * Backup & Restore: where backups are written, how many are kept and how they are verified.
@@ -53,7 +54,7 @@ export const BackupSettingsCard: React.FC = () => {
         <SettingsMetaContext.Provider value={meta}>
             <div className={cardClass}>
                 <SectionHeader fields={PAGE_CARD_FIELDS.backup} title="Backup Settings" expanded={expanded} onToggle={() => setExpanded(!expanded)}
-                    description={backup ? `Retain ${backup.retentionCount ?? 0} · ${backup.outputPath || 'default path'}` : 'Loading...'} tag="live" />
+                    description={backup ? backupSettingsSummary(backup) : 'Loading...'} tag="live" />
                 {expanded && (
                     <div className="p-4 border-t border-line space-y-4">
                         {error && <InlineNotice notice={error} />}

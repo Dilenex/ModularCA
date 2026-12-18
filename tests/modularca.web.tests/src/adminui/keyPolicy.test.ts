@@ -103,6 +103,7 @@ describe('key policy: round trips', () => {
         expect(dropped?.message).toContain('P-256');
         expect(dropped?.message).toContain('SHA256withECDSA');
         expect(dropped?.blocking).toBe(false);
+        expect(dropped?.tone).toBe('info');
     });
 
     it('drops signatures when no ticked family can carry them', () => {
@@ -458,6 +459,12 @@ describe('key policy: Composite ML-DSA', () => {
         const s = toEditorState(lists(OLD_SEED_ALGORITHMS, SEED_SIZES, SEED_SIGNATURES));
         expect(s.dropped.signatures).toEqual([...SLH.filter((g) => g !== 'SLH-DSA-SHA2-128F'), ...SHAKE, ...COMPOSITE]);
         expect(fromEditorState(s).signatures).toEqual(OLD_SEED_SIGNATURES);
+        // One gray line that says why they do nothing, naming three and counting the rest.
+        const line = problems(s).find((p) => p.code === 'dropped');
+        expect(line?.tone).toBe('info');
+        expect(line?.message).toContain('for keys not ticked here');
+        expect(line?.message).toMatch(/and \d+ more\.$/);
+        expect(line?.message).not.toContain('family is not ticked');
         // Ticking a composite afterwards puts its signature back.
         expect(fromEditorState(setAlgorithms(s, ['MLDSA65-ECDSA-P384-SHA512'], true)).signatures).toEqual([...OLD_SEED_SIGNATURES, 'MLDSA65-ECDSA-P384-SHA512']);
     });

@@ -106,10 +106,10 @@ public class StepUpBatchTokenTests
     {
         string[] added =
         [
-            StepUpOps.RestartAuditChain, StepUpOps.ManageTrustAnchor, StepUpOps.RevokeSshCert,
+            StepUpOps.RestartAuditChain, StepUpOps.RevokeSshCert,
             StepUpOps.CreateEnrollmentSecret, StepUpOps.CreateEabKey, StepUpOps.ManageUserBadge,
             StepUpOps.CreateSpace, StepUpOps.CreateCertProfile, StepUpOps.CreateRequestProfile,
-            StepUpOps.CreateSigningProfile, StepUpOps.ManageSshTemplate, StepUpOps.ApproveRequest, StepUpOps.RejectRequest,
+            StepUpOps.CreateSigningProfile, StepUpOps.ApproveRequest, StepUpOps.RejectRequest,
         ];
 
         Assert.All(added, op => Assert.Contains(op, StepUpOps.All));

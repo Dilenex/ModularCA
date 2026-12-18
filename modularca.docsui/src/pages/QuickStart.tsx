@@ -191,13 +191,13 @@ export default function QuickStart() {
                 <Step number={4} title="Know the three kinds of profile" id="profiles">
                     <p>
                         Every certificate is issued under three profiles. Open{' '}
-                        <ConsoleLink to="/admin/profiles">Profiles</ConsoleLink> (titled <Ui>Profile Management</Ui>)
-                        and look at the first three tabs. A new instance has enough of each to issue with; you do not
-                        need to create any yet.
+                        <ConsoleLink to="/admin/profiles">Profiles</ConsoleLink>
+                        and look at the Certificate, Signing and Request tabs under X.509. A new instance has enough
+                        of each to issue with; you do not need to create any yet.
                     </p>
                     <dl className="space-y-3">
                         <div>
-                            <dt><Ui>Request Profiles</Ui></dt>
+                            <dt><Ui>Request</Ui></dt>
                             <dd>
                                 The rules for the names in a request, and whether it needs approval. Out of the box:
                                 &ldquo;Web Server (ACME)&rdquo;, &ldquo;Enterprise Server (EST)&rdquo;, &ldquo;MDM Device
@@ -206,14 +206,14 @@ export default function QuickStart() {
                             </dd>
                         </div>
                         <div>
-                            <dt><Ui>Signing Profiles</Ui></dt>
+                            <dt><Ui>Signing</Ui></dt>
                             <dd>
                                 The CA that signs, and the key algorithms and extended key usages it allows. Each CA
                                 gets one when it is created, the root included.
                             </dd>
                         </div>
                         <div>
-                            <dt><Ui>Certificate Profiles</Ui></dt>
+                            <dt><Ui>Certificate</Ui></dt>
                             <dd>
                                 What the certificate is for and how long it may last. Out of the box: &ldquo;TLS
                                 Server&rdquo; (up to 397 days), &ldquo;Device Client&rdquo; (2 years), &ldquo;User
@@ -282,10 +282,10 @@ export default function QuickStart() {
                     <ol className="list-decimal pl-5 space-y-1">
                         <li>
                             <Ui>The protocol is on for the CA.</Ui> Open{' '}
-                            <ConsoleLink to="/admin/authorities/protocols">Protocol Config</ConsoleLink>, choose the CA
-                            under <Ui>Select Certificate Authority</Ui> (the Issuing CA on a new install; the root&rsquo;s
-                            ACME starts off), and expand <Ui>ACME</Ui>. It should read{' '}
-                            &ldquo;Enabled&rdquo;. If it does not, turn on <Ui>Enabled</Ui> and select <Ui>Update</Ui>.
+                            <ConsoleLink to="/admin/authorities/protocols">Protocol Config</ConsoleLink> and find the CA
+                            in the table (the Issuing CA on a new install; the root&rsquo;s ACME starts off). Its{' '}
+                            <Ui>ACME</Ui> cell should read &ldquo;On&rdquo;. If it does not, select the cell, turn on{' '}
+                            <Ui>Enabled</Ui> and select <Ui>Update</Ui>.
                             The instance-wide switch is the <Code>ACME.Enabled</Code> flag on the <Ui>Features</Ui> tab
                             of <ConsoleLink to="/admin/settings?tab=Features">Settings</ConsoleLink>.
                         </li>
@@ -307,10 +307,10 @@ export default function QuickStart() {
                     <Notice tone="warn">
                         The CA checks each name by fetching a file from that host on port 80, and by default refuses
                         private and loopback addresses. For internal hosts, turn on{' '}
-                        <Ui>Allow Private Address Validation (HTTP-01)</Ui> in the ACME card of Protocol Config.
+                        <Ui>Allow Private Address Validation (HTTP-01)</Ui> in the ACME settings of Protocol Config.
                     </Notice>
                     <p>
-                        With <Ui>Require External Account Binding</Ui> on in the ACME card of Protocol Config, a
+                        With <Ui>Require External Account Binding</Ui> on in the ACME settings of Protocol Config, a
                         client must register with an EAB key or it is refused. Create one under <Ui>EAB Keys</Ui> on
                         the <ConsoleLink to="/admin/acme">ACME</ConsoleLink> page and hand its key ID and HMAC key
                         to whoever runs the client; the self-service ACME page tells them the CA requires it.
@@ -522,9 +522,8 @@ export default function QuickStart() {
                             the other protocols.
                         </li>
                         <li>
-                            <ConsoleLink to="/admin/authorities/windows">Windows Autoenrollment</ConsoleLink> and{' '}
-                            <ConsoleLink to="/admin/templates">Templates</ConsoleLink>: certificates for
-                            domain-joined Windows machines.
+                            <ConsoleLink to="/admin/authorities/windows">Windows Autoenrollment</ConsoleLink>, with its
+                            Templates tab: certificates for domain-joined Windows machines.
                         </li>
                         <li>
                             <DocLink to="/api/protocols">API reference: Protocols</DocLink>.

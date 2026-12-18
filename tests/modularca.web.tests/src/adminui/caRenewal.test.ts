@@ -51,8 +51,17 @@ describe('a certificate that a renewal could not extend', () => {
     const withEnd = (notAfter: string) => ({ ...root, label: 'system-signing-ca', certificate: { revoked: false, notAfter } });
 
     it('is explained with its end date instead of being offered an action that would fail', () => {
-        const message = renewalCannotExtend(withEnd('2126-11-01T00:00:00Z'), now);
-        expect(message).toContain('already runs to 2126-11-01');
+        const zone = process.env.TZ;
+        let message: string | null;
+        try {
+            process.env.TZ = 'America/New_York';
+            expect(renewalCannotExtend(withEnd('2126-11-01T03:00:00Z'), now)).toContain('already runs to Oct 31, 2126');
+            process.env.TZ = 'UTC';
+            message = renewalCannotExtend(withEnd('2126-11-01T03:00:00Z'), now);
+        } finally {
+            if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+        }
+        expect(message).toContain('already runs to Nov 1, 2126');
         expect(message).toContain('can only extend');
         expect(message).toContain('before 2077');
     });

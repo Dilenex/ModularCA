@@ -2307,7 +2307,6 @@ builder.Services.AddSingleton<ModularCA.Core.Services.Msae.IHostNameProbe, Modul
 builder.Services.AddScoped<ModularCA.Core.Services.Hostnames.IPublicNameResolver, ModularCA.Core.Services.Hostnames.PublicNameResolver>();
 builder.Services.Configure<ModularCA.Core.Services.Msae.MsaeOptions>(builder.Configuration.GetSection(ModularCA.Core.Services.Msae.MsaeOptions.Section));
 
-builder.Services.AddScoped<TrustAnchorService>();
 
 // Validate CORS origins at
 // startup. Reject wildcard, reject non-HTTPS origins that aren't explicit
@@ -3568,21 +3567,18 @@ if (!needsSetup)
     }
 }
 
-// Load imported trust anchors from DB into the runtime registry (skip if needs setup)
+// Imported trust anchors are no longer loaded into the runtime registry: nothing accepted a
+// certificate because of one, and the list is sent out. The rows are kept; one warning says so.
 if (!needsSetup)
 {
     using var scope = app.Services.CreateScope();
     try
     {
         var trustDb = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
-        var trustAnchors = trustDb.TrustAnchors.Where(t => t.IsEnabled).ToList();
-        foreach (var ta in trustAnchors)
-        {
-            var cert = new Org.BouncyCastle.X509.X509Certificate(ta.RawCertificate);
-            signerBootstrap.Certificates.RegisterTrustedCert(cert);
-        }
-        if (trustAnchors.Count > 0)
-            Console.WriteLine($"[TrustAnchors] Loaded {trustAnchors.Count} trust anchor(s) into runtime registry.");
+        var unloadedAnchors = trustDb.TrustAnchors.Count(t => t.IsEnabled);
+        if (unloadedAnchors > 0)
+            Log.Warning("{Count} imported trust anchor(s) are enabled but no longer loaded: the Trust Anchors page was taken out in 0.4.7 and nothing used them. "
+                + "The rows are kept in the TrustAnchors table.", unloadedAnchors);
 
         // A CA whose certificate was renewed has a current certificate the keystore files do
         // not carry: they hold the certificate each key was committed with. The registry is
@@ -3596,7 +3592,7 @@ if (!needsSetup)
     }
     catch (Exception ex)
     {
-        Console.WriteLine($"[TrustAnchors] Failed to load trust anchors: {ex.Message}");
+        Console.WriteLine($"[TrustAnchors] Failed to read the CA certificates for the runtime registry: {ex.Message}");
     }
 }
 

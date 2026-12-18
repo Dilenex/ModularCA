@@ -18,10 +18,10 @@ namespace ModularCA.Core.Services;
 /// <see cref="CaKeyGenerationEntity.StateRevocationOnly"/> or <see cref="CaKeyGenerationEntity.StateRetired"/>
 /// of those CAs (<see cref="ModularCA.Core.Helpers.CaKeyRing.RetainedHeads"/>), so OCSP finds a key a
 /// CA no longer issues with, and the responder of a retired key keeps answering until it expires;
-/// <see cref="GetTrustedAuthorities"/> is every CA certificate row plus
-/// every enabled trust anchor, which is what the trust keystore held. Both are refreshed at
-/// most once a minute; a trust anchor registered at runtime joins the list at once, as it
-/// did in the keystore registry.
+/// <see cref="GetTrustedAuthorities"/> is every CA certificate row. Imported trust anchors are not
+/// in it: nothing accepted a certificate because of one, and the list is sent out (it was EST's and
+/// SCEP's fallback answer). Both are refreshed at most once a minute; a certificate registered at
+/// runtime (a renewed CA certificate) joins the list at once, as it did in the keystore registry.
 /// </summary>
 public sealed class DatabaseKeystoreCertificates : IKeystoreCertificates
 {
@@ -118,9 +118,6 @@ public sealed class DatabaseKeystoreCertificates : IKeystoreCertificates
             var caRows = db.Certificates.AsNoTracking()
                 .Where(c => c.IsCA)
                 .ToList();
-            var anchors = db.TrustAnchors.AsNoTracking()
-                .Where(a => a.IsEnabled)
-                .ToList();
 
             var byId = new Dictionary<Guid, X509Certificate>();
             var trusted = new List<X509Certificate>();
@@ -130,12 +127,6 @@ public sealed class DatabaseKeystoreCertificates : IKeystoreCertificates
                 if (cert == null) continue;
                 byId[row.CertificateId] = cert;
                 trusted.Add(cert);
-            }
-            foreach (var anchor in anchors)
-            {
-                var cert = TryParse(anchor.RawCertificate, anchor.Pem);
-                if (cert != null && !trusted.Any(t => t.SerialNumber.Equals(cert.SerialNumber)))
-                    trusted.Add(cert);
             }
 
             _signers = caCertificateIds.Where(byId.ContainsKey).Select(id => byId[id]).ToList();

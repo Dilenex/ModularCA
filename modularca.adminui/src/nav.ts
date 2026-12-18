@@ -50,15 +50,12 @@ export const adminNavSections: NavSection[] = [
     {
         title: 'CA Management',
         items: [
-            { name: 'Authorities', path: '/authorities/manage', icon: '⚿', gate: AUTHORITIES, keywords: ['ca', 'certificate authority', 'root', 'intermediate', 'ssh ca', 'ssh keys'] },
-            { name: 'Profiles', path: '/profiles', icon: '☰', gate: CA_MANAGE, keywords: ['signing profile', 'cert profile', 'request profile'] },
-            // Templates are consumed by Windows autoenrollment (MSAE): the policy service offers
-            // them to clients and the enrollment service issues from the one a CSR names.
-            { name: 'Templates', path: '/templates', icon: '✂', gate: CA_MANAGE, keywords: ['msae', 'autoenrollment', 'windows'] },
+            { name: 'Authorities', path: '/authorities/manage', icon: '⚿', gate: AUTHORITIES, keywords: ['ca', 'certificate authority', 'root', 'intermediate', 'ssh ca', 'ssh keys', 'ocsp responder', 'tsa', 'cmp signer', 'service certificates', 're-key'] },
+            { name: 'Profiles', path: '/profiles', icon: '☰', gate: CA_MANAGE, keywords: ['signing profile', 'cert profile', 'request profile', 'ssh profile', 'used by'] },
             { name: 'CA Distribution', path: '/distribution', icon: '✖', gate: CA_MANAGE, keywords: ['crl', 'ldap', 'service urls', 'aia', 'ocsp'] },
-            { name: 'Trust Anchors', path: '/trust-anchors', icon: '⚓', gate: SYSTEM_ADMIN, keywords: ['trust store', 'external ca'] },
             { name: 'Protocol Config', path: '/authorities/protocols', icon: '⇄', gate: CA_MANAGE, keywords: ['acme', 'est', 'scep', 'cmp', 'msae', 'protocols'] },
-            { name: 'Windows Autoenrollment', path: '/authorities/windows', icon: '⊞', gate: CA_MANAGE, keywords: ['msae', 'autoenrollment', 'kerberos', 'group policy', 'readiness', 'active directory'] },
+            // Its Templates tab holds the certificate templates, which only Windows autoenrollment reads.
+            { name: 'Windows Autoenrollment', path: '/authorities/windows', icon: '⊞', gate: CA_MANAGE, keywords: ['msae', 'autoenrollment', 'kerberos', 'group policy', 'readiness', 'active directory', 'templates', 'certificate templates'] },
         ]
     },
     {

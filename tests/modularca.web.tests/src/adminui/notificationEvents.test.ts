@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     type DeliveryState, type NotificationPreference, NOTIFICATION_EVENTS, WEBHOOK_EVENT_SUGGESTIONS, channelsText, deliveryBanner, draftsFromStored,
-    endpointTakes, endpointUrlProblem, endpointsBlockedReason, endpointsBody, endpointsOriginText, eventDelivery, eventTitle, newDraft, resolveRecipients,
+    endpointTakes, endpointUrlProblem, endpointsBlockedReason, endpointsBody, endpointsOriginText, eventDelivery, eventNote, eventTitle, newDraft, resolveRecipients,
     testEmailBlockedReason,
 } from '@adminui/pages/notificationEvents';
 import { fieldBadgesUnderCard } from '@adminui/pages/settingsMeta';
@@ -227,5 +227,19 @@ describe('where the webhook endpoints are read from', () => {
         expect(endpointsOriginText('stored', 0)).toContain('database');
         expect(endpointsOriginText(null, 3)).toBeNull();
         expect(endpointsOriginText('environment', 1)).toBeNull();
+    });
+});
+
+describe('the gray line under an event', () => {
+    it('is shown only where it adds to the title, never the stored description that repeats it or an older name', () => {
+        expect(eventNote({ eventType: 'CertRevoked', description: 'Certificate revoked' })).toBeNull();
+        expect(eventNote({ eventType: 'TlsCertRenewed', description: 'API TLS certificate auto-renewed' })).toBeNull();
+        expect(eventNote({ eventType: 'CrlGenerationFailed', description: 'Scheduled CRL generation failed' })).toBe('Scheduled runs only');
+        expect(eventNote({ eventType: 'SecurityAlert', description: null })).toBe('Every alert type, under one switch');
+        // An event this console does not know is titled by its bare name, so its description says what it is.
+        expect(eventNote({ eventType: 'SomethingNew', description: 'Something new happened' })).toBe('Something new happened');
+        expect(eventNote({ eventType: 'SomethingNew', description: '  ' })).toBeNull();
+        for (const [type, info] of Object.entries(NOTIFICATION_EVENTS))
+            if (info.note) expect(info.title.toLowerCase(), type).not.toContain(info.note.toLowerCase());
     });
 });

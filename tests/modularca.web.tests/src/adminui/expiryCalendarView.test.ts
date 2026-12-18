@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    CALENDAR_TO_BARS, MIN_BAR_ROW_PX, addMonths, barLabel, certificateListForDays, dayLabel, defaultRange, emptyCounts, monthCells, monthName,
+    BAR_LABEL_LINE_PX, CALENDAR_TO_BARS, MIN_BAR_ROW_PX, addMonths, barLabel, certificateListForDays, dayLabel, defaultRange, emptyCounts, monthCells, monthName,
     moveDayFocus, nextExpiryParams, niceScale, parsePeriod, periodOf, readCalendarAddress, scalePercent, shortMonthName, sumCounts, visibleCounts,
     windowMonths, writeCalendarAddress,
 } from '@adminui/pages/expiryCalendarView';
@@ -50,6 +50,19 @@ describe('the Expiry Calendar layout', () => {
         expect(defaultRange(18 * MIN_BAR_ROW_PX - 1, true)).toBe(12);
         expect(defaultRange(900, false)).toBe(12);
         expect(defaultRange(null, true)).toBe(12);
+    });
+
+    it('keeps a bar row at its least height, so the 18 rows it counted on fit', () => {
+        // A row is as tall as its labels' line: the page's 20 px line made 18 rows 360 px where 270 were counted.
+        expect(BAR_LABEL_LINE_PX).toBeLessThanOrEqual(MIN_BAR_ROW_PX);
+        expect(BAR_LABEL_LINE_PX).toBeGreaterThanOrEqual(12);
+        const page = source('pages/ExpiryCalendar.tsx');
+        const start = page.indexOf('style={{ flex: \'1 0 auto\', minHeight: MIN_BAR_ROW_PX }}');
+        expect(start).toBeGreaterThan(0);
+        const row = page.slice(start, page.indexOf('</li>', start));
+        expect(row).toContain('style={{ lineHeight: `${BAR_LABEL_LINE_PX}px` }}');
+        // Nothing in the row adds height of its own: no vertical padding, no other line height, no larger text.
+        expect(row).not.toMatch(/\b(py|pt|pb|my|mt|mb)-|\bleading-|\btext-(xs|sm|base)\b/);
     });
 
     it('lays a month out in six weeks, Sunday first', () => {

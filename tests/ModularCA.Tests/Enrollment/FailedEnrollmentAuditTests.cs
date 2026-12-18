@@ -169,7 +169,7 @@ public class FailedEnrollmentAuditTests
         using var db = InMemoryDbContextFactory.Create();
         var audit = new RecordingAudit();
         var pipeline = new FailingPipeline();
-        var service = new CmpService(db, null!, null!, null!, audit, pipeline, new EnrollmentTokenServiceStub(),
+        var service = new CmpService(db, null!, null!, audit, pipeline, new EnrollmentTokenServiceStub(),
             NullLogger<CmpService>.Instance, InstanceCeremonyEndpointTests.Fake<ISigningService>.Create());
 
         using var key = RSA.Create(2048);

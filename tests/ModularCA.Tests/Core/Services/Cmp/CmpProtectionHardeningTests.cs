@@ -153,7 +153,7 @@ public class CmpProtectionHardeningTests
         }
         var audit = new RecordingAudit();
         var signer = TestSigner.Over(keystore, databaseName);
-        var service = new CmpService(db, keystore,
+        var service = new CmpService(db,
             InstanceCeremonyEndpointTests.Fake<ICertificateRevocationService>.Create(),
             new CaResolverService(db), audit,
             InstanceCeremonyEndpointTests.Fake<IEnrollmentPipeline>.Create(),
@@ -558,5 +558,60 @@ public class CmpProtectionHardeningTests
         Assert.NotNull(CmpService.PbmParametersProblem(Sha1, HmacSha1, 1000));
         Assert.NotNull(CmpService.PbmParametersProblem(Sha256, HmacMd5, 1000));
         Assert.NotNull(CmpService.PbmParametersProblem(DerNull.Instance));
+    }
+
+    /// <summary>
+    /// A CA whose key the signer does not hold is refused, though the signer holds another CA's
+    /// key: that key used to sign the answer.
+    /// </summary>
+    [Fact]
+    public async Task A_ca_whose_key_is_not_held_is_not_answered_for_with_another_cas_key()
+    {
+        var h = Build();
+        var other = TestCaMaterial.CreateCa("CN=Unheld CMP CA, O=ModularCA");
+        var unheld = new CertificateEntity
+        {
+            CertificateId = Guid.NewGuid(), SerialNumber = CertificateUtil.FormatSerialNumber(other.Certificate.SerialNumber),
+            SubjectDN = other.SubjectDn, Issuer = other.SubjectDn, IsCA = true,
+            Pem = CertificateUtil.ConvertDerToPem(other.Certificate.GetEncoded(), "CERTIFICATE"), RawCertificate = other.Certificate.GetEncoded(),
+            NotBefore = other.Certificate.NotBefore, NotAfter = other.Certificate.NotAfter,
+        };
+        h.Db.Certificates.Add(unheld);
+        var lax = h.Db.CertificateAuthorities.Single(c => c.Label == "lax");
+        foreach (var profile in h.Db.SigningProfiles.Where(p => p.IssuerId == lax.CertificateId).ToList())
+            profile.IssuerId = unheld.CertificateId;
+        lax.CertificateId = unheld.CertificateId;
+        h.Db.SaveChanges();
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.ProcessRequestAsync(PbmacMessage(Sha256, HmacSha256, 1000), "lax", "10.0.0.5"));
+
+        Assert.Contains($"does not hold the key of CA '{lax.Name}'", refusal.Message);
+    }
+
+    /// <summary>
+    /// A general message for the CA certificates is answered with the addressed CA's own chain,
+    /// never another CA of the instance, and with the CA's certificate where a dedicated CMP
+    /// signer signs the answer.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_general_message_names_only_the_addressed_ca(bool dedicatedSigner)
+    {
+        var h = Build(laxCmpSigner: dedicatedSigner);
+        var lax = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.LaxCaId);
+        var laxCertificate = await h.Db.Certificates.SingleAsync(c => c.CertificateId == lax.CertificateId);
+        var keys = EcKeys();
+        var (device, row) = Device(h.Lax, lax.CertificateId, "0A1B2C3D", "CN=device-genm", keys.Public);
+        h.Db.Certificates.Add(row);
+        await h.Db.SaveChangesAsync();
+
+        var answer = PkiMessage.GetInstance(Asn1Object.FromByteArray(
+            await h.Service.ProcessRequestAsync(SignedGeneralMessage(device, keys.Private, h.LaxSubjectDn), "lax", "10.0.0.5")));
+
+        Assert.Equal(PkiBody.TYPE_GEN_REP, answer.Body.Type);
+        var infos = GenRepContent.GetInstance(answer.Body.Content).ToInfoTypeAndValueArray();
+        var listed = Asn1Sequence.GetInstance(Assert.Single(infos).InfoValue).Select(e => CmpCertificate.GetInstance(e).X509v3PKCert.GetEncoded()).ToList();
+        Assert.Equal(laxCertificate.RawCertificate, Assert.Single(listed));
     }
 }

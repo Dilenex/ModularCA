@@ -2,8 +2,10 @@ using Microsoft.EntityFrameworkCore;
 using ModularCA.Core.Helpers;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
+using ModularCA.Shared.Errors;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models;
+using ModularCA.Shared.Utils;
 
 namespace ModularCA.Core.Services;
 
@@ -35,10 +37,20 @@ public class CaServiceUrlService(ModularCADbContext db) : ICaServiceUrlService
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A value <see cref="PublicBaseUrlRules"/> refuses is refused here with
+    /// <see cref="ErrorCodes.PublicBaseUrlInvalid"/> (400), before anything is stored. A value
+    /// stored before the rule existed is left as it is until it is next saved.
+    /// </remarks>
+    /// <exception cref="InvalidRequestException">The URL is not an absolute http or https URL with a host and nothing after its path.</exception>
     public async Task<CaServiceUrlEntity> CreateOrUpdateAsync(
         Guid caCertificateId,
         string? publicBaseUrl)
     {
+        if (PublicBaseUrlRules.Error(publicBaseUrl) is string invalid)
+            throw new InvalidRequestException(invalid, ErrorCodes.PublicBaseUrlInvalid);
+        publicBaseUrl = publicBaseUrl?.Trim();
+
         var existing = await _db.CaServiceUrls
             .FirstOrDefaultAsync(s => s.CaCertificateId == caCertificateId);
 

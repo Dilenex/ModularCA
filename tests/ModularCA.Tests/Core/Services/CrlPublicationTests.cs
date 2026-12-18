@@ -1,3 +1,4 @@
+using ModularCA.Database;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModularCA.Core.Services;
@@ -240,5 +241,38 @@ public class CrlRegenerationCadenceTests
             CancellationToken.None);
 
         Assert.Equal(1, crlService.FullGenerations);
+    }
+
+    private sealed class ExposedJob(IServiceProvider sp, ModularCADbContext db, SystemConfig config)
+        : CrlExportJob(sp, NullLogger<CrlExportJob>.Instance, new RecordingCrlService(), db, new NoopAudit(), config,
+            new SchedulerJobRunner(sp, NullLogger<SchedulerJobRunner>.Instance, config, "test"))
+    {
+        public Task<IReadOnlyList<CrlConfigurationEntity>> RowsOf(ModularCADbContext db) => RowsAsync(db, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Of two full schedules of one CA certificate (an install may hold a pair made before a
+    /// second was refused) only the one CRLs are signed under is run. The other's next run never
+    /// moves, so it would sign a CRL at every poll.
+    /// </summary>
+    [Fact]
+    public async Task Only_the_schedule_that_signs_is_run_when_a_ca_certificate_has_two()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        Guid ca = Guid.NewGuid(), other = Guid.NewGuid();
+        CrlConfigurationEntity Row(string name, Guid certificate, long number, bool delta = false, bool enabled = true) => new()
+        {
+            TaskId = Guid.NewGuid(), Name = name, CaCertificateId = certificate, UpdateInterval = "0 * * * *",
+            LastCrlNumber = number, IsDelta = delta, Enabled = enabled, NextUpdateUtc = DateTime.UtcNow.AddHours(-1),
+        };
+        db.CrlConfigurations.AddRange(
+            Row("behind", ca, 10), Row("signs", ca, 40), Row("off but ahead", ca, 90, enabled: false),
+            Row("delta behind", ca, 1, delta: true), Row("delta signs", ca, 2, delta: true), Row("elsewhere", other, 0));
+        await db.SaveChangesAsync();
+        var sp = new ServiceCollection().BuildServiceProvider();
+
+        var rows = await new ExposedJob(sp, db, new SystemConfig()).RowsOf(db);
+
+        Assert.Equal(["delta signs", "elsewhere", "signs"], rows.Select(r => r.Name).Order());
     }
 }

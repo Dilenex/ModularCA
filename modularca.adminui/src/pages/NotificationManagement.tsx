@@ -17,7 +17,7 @@ import { SettingsMetaContext } from '../components/SettingsFields';
 import { type SettingsIndex, indexSettings } from './settingsMeta';
 import { warningDaysFromConfig } from './settingsLists';
 import {
-    type DeliveryState, type EventDelivery, type NotificationPreference, DAILY_SCAN_EVENTS, NOTIFICATION_EVENTS, channelsText, deliveryBanner,
+    type DeliveryState, type EventDelivery, type NotificationPreference, DAILY_SCAN_EVENTS, NOTIFICATION_EVENTS, channelsText, deliveryBanner, eventNote,
     eventDelivery, eventTitle, resolveRecipients,
 } from './notificationEvents';
 import { DeliveryTab, SecurityAlertsTab } from './NotificationDelivery';
@@ -193,7 +193,7 @@ const NotificationManagement: React.FC = () => {
             render: (p) => (
                 <div className="min-w-0">
                     <div className="truncate"><span className="text-ink font-medium">{eventTitle(p.eventType)}</span> <span className="data-mono text-[11px] text-ink-muted">{p.eventType}</span></div>
-                    {p.description && <div className="text-xs text-ink-muted truncate">{p.description}</div>}
+                    {eventNote(p) && <div className="text-xs text-ink-muted truncate">{eventNote(p)}</div>}
                 </div>
             ) },
         { key: 'channels', header: 'Channels', defaultWidth: 200, exportValue: (p) => channelsText(eventDelivery(p, delivery).channels),

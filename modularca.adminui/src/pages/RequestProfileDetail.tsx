@@ -16,8 +16,8 @@ import { isUnboundRequestProfile, mayChangeProfile, INSTANCE_WIDE_READ_ONLY } fr
 import { SourceBorderedField as ReqSourceBorderedField, SubmitBlockedHint } from './profileHelpers';
 import { RequestProfileForm } from './profiles/RequestProfileForm';
 import { emptyForm, formFromProfile, formToCreateBody, formToUpdateBody, validate } from './profiles/requestProfile';
-import { PROFILE_TYPES, profileDetailPath } from './profiles/profileRoutes';
-import { actionButtonDanger } from '@shared/components/actionButtons';
+import { PROFILE_TYPES, profileBreadcrumbs, profileDetailPath } from './profiles/profileRoutes';
+import { ProfileDeleteButton, UsedByList, useProfileUsage } from './profiles/ProfileUsedBy';
 import { CaScopeName } from '../components/CaScopeName';
 import { usePqcCaRows, usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { PQC_ONLY_R1, requestProfileInPqcOnly } from './pqcOnly';
@@ -25,7 +25,7 @@ import { PQC_ONLY_R1, requestProfileInPqcOnly } from './pqcOnly';
 const REQUEST_TAB = PROFILE_TYPES.request.listPath;
 
 /// <summary>
-/// Detail page for a single enrollment request profile (a tab on Profile Management), and with
+/// Detail page for a single enrollment request profile (a tab on Profiles), and with
 /// <c>isNew</c> the page that creates one. View shows DN/SAN rules and inheritance; edit and
 /// create share RequestProfileForm. Updates go through step-up MFA; the server does not ask for
 /// it on create. Delete and the resolve/validate inheritance actions are in-page.
@@ -44,6 +44,7 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refresh, setRefresh] = useState(0);
+    const { usage, loading: usageLoading } = useProfileUsage('request', isNew ? null : id, refresh);
 
     const [resolvedProfile, setResolvedProfile] = useState<any | null>(null);
     const [resolvedLoading, setResolvedLoading] = useState(false);
@@ -173,7 +174,7 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Profile Management', to: REQUEST_TAB }, { label: 'Request Profiles', to: REQUEST_TAB }, { label: title }]}
+            breadcrumbs={profileBreadcrumbs('request', title)}
             title={title}
             subtitle={isNew ? undefined : <>{p.description}{readOnly && <span className="block text-xs">{INSTANCE_WIDE_READ_ONLY}</span>}</>}
             backTo={REQUEST_TAB}
@@ -184,7 +185,7 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
             onSave={handleSave}
             onCancel={handleCancel}
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
-            actions={isNew || readOnly ? undefined : <button onClick={() => setConfirmDelete(true)} disabled={deleting} className={actionButtonDanger}>Delete</button>}
+            actions={isNew || readOnly ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
             {(viewMode) => viewMode === 'edit' ? (
                 <DetailSection title={isNew ? 'New Request Profile' : 'Edit Request Profile'}>
@@ -195,6 +196,9 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                         authorities={authorities} />
                 </DetailSection>
             ) : (<>
+                <DetailSection title="Used By">
+                    {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
+                </DetailSection>
                 <DetailSection title="Request Profile">
                     {requestProfileInPqcOnly(pqcOnly, pqcCas, p.certificateAuthorityId) && <InlineNotice notice={PQC_ONLY_R1} severity="info" className="mb-2" />}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
@@ -208,7 +212,7 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                         <DetailField label="Created" value={p.createdAt ? new Date(p.createdAt).toLocaleString() : undefined} />
                         <DetailField label="Updated" value={p.updatedAt ? new Date(p.updatedAt).toLocaleString() : undefined} />
                         <DetailField label="CA Scope" value={<CaScopeName caId={p.certificateAuthorityId} fallback="System-wide" />} />
-                        {p.inheritanceEnabled && <DetailField label="Inherits From" value={resolveParentName(p.inheritsFromId) || 'None'} />}
+                        {p.inheritsFromId && <DetailField label="Inherits From" value={`${resolveParentName(p.inheritsFromId)}${p.inheritanceEnabled ? '' : ' (inheritance off)'}`} />}
                     </div>
                     {p.allowedCertProfileIds && p.allowedCertProfileIds.length > 0 && (
                         <div className="py-2">

@@ -35,8 +35,8 @@ public sealed class SpaceFenceGuardTests
     /// <summary>Route values the policy handler always resolves to the CA it then checks.</summary>
     private static readonly string[] CaRouteValues = ["caId", "caKeyId", "label", "caCertificateId"];
 
-    /// <summary><c>{id}</c> under these paths always resolves to a CA (an SSH CA key, or a template's key).</summary>
-    private static readonly string[] CaBoundIdPaths = ["ssh/ca-keys/", "ssh/templates/"];
+    /// <summary><c>{id}</c> under these paths always resolves to a CA (an SSH CA key).</summary>
+    private static readonly string[] CaBoundIdPaths = ["ssh/ca-keys/"];
 
     /// <summary>Controller.Action → the fence the action applies.</summary>
     internal static readonly IReadOnlyDictionary<string, string> Allowlist = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -100,6 +100,7 @@ public sealed class SpaceFenceGuardTests
         ["AdminCertPermissionManagerController.GetBySerial"] = "SpaceFence.Allows on the certificate's CA; no CA needs instance-wide",
         ["AdminCertProfileController.GetAll"] = "SpaceFence.ProfilePredicate, then profile.* grants",
         ["AdminCertProfileController.GetById"] = "SpaceFence.AllowsProfile (N1)",
+        ["AdminCertProfileController.GetUsage"] = "SpaceFence.AllowsProfile, else 404; users outside the fence are counted, not named",
         ["AdminCertProfileController.GetResolved"] = "SpaceFence.AllowsProfile (N1)",
         ["AdminCtLogOptionsController.GetOptions"] = "instance-wide CT log catalog with no space binding; id, name, URL and enabled only; writes are SystemOperator",
         ["AdminCertSignRequestController.GetApprovals"] = "EnforceSpaceFenceAsync: SpaceFence.Allows on the CSR's CA",
@@ -122,6 +123,8 @@ public sealed class SpaceFenceGuardTests
         ["AdminCrlController.GetCrlByCaSerial"] = "public: the CA's published CRL, served anonymously at its CDP",
         ["AdminCrlScheduleController.GetAll"] = "SpaceFence.Predicate over the owning CA",
         ["AdminCrlScheduleController.GetById"] = "ResolveAndFenceScheduleAsync: SpaceFence.Allows",
+        ["AdminCrlScheduleController.GetCurrent"] = "SpaceFence.Predicate over the CAs (cert.view)",
+        ["AdminLdapPublisherListController.List"] = "capability: the CAs of GetAccessibleCaIdsAsync (ca.manage); every CA at system scope",
         ["AdminEnrollmentTokenController.GetActiveTokens"] = "MayManageToken: SpaceFence.Allows; unbound tokens need instance-wide",
         ["AdminGroupController.GetAll"] = "SpaceFence.Predicate",
         ["AdminGroupController.GetById"] = "SpaceFence.Allows",
@@ -130,9 +133,11 @@ public sealed class SpaceFenceGuardTests
         ["AdminIssuanceController.GetValidityCeiling"] = "EnforceSpaceFence on the signing profile's CA, then profile.use",
         ["AdminRequestProfileController.GetAll"] = "SpaceFence.Allows on the bound CA; unbound are instance-wide",
         ["AdminRequestProfileController.GetById"] = "SpaceFence.Allows on the bound CA; unbound are instance-wide",
+        ["AdminRequestProfileController.GetUsage"] = "SpaceFence.Allows on the bound CA, else 404; users outside the fence are counted, not named",
         ["AdminRequestProfileController.GetResolved"] = "SpaceFence.Allows on the bound CA; unbound are instance-wide",
         ["AdminSigningProfileController.GetAll"] = "SpaceFence.Allows on the issuing CA, then profile.* grants",
         ["AdminSigningProfileController.GetAllowedCertProfiles"] = "SpaceFence.Allows on the issuing CA",
+        ["AdminSigningProfileController.GetUsage"] = "SpaceFence.Allows on the issuing CA, else 404; users outside the fence are counted, not named",
         ["AdminSigningProfileController.GetById"] = "SpaceFence.Allows on the issuing CA",
         ["AdminSshController.DownloadCertificate"] = "SpaceFence.Allows on the SSH CA",
         ["AdminSshController.GetCaKeys"] = "SpaceFence.Allows on the SSH CA",
@@ -147,9 +152,12 @@ public sealed class SpaceFenceGuardTests
         ["AdminSshProfileController.GetCertProfiles"] = "instance-wide SSH cert-profile catalog with no space binding; writes are system-admin only",
         ["AdminSshProfileController.GetRequestProfile"] = "IsRequestProfileAccessibleAsync: SpaceFence.Allows",
         ["AdminSshProfileController.GetRequestProfiles"] = "SpaceFence.Predicate over the bound CA",
+        ["AdminSshProfileController.GetUsage"] = "the fence of each kind's own read, else 404; users outside the fence are counted, not named",
         ["AdminSshProfileController.GetSigningProfile"] = "ResolveAndFenceBySshCaKeyAsync: SpaceFence.Allows",
         ["AdminSshProfileController.GetSigningProfiles"] = "SpaceFence.Predicate over the key's CA",
-        ["AdminSshTemplateController.GetAll"] = "SpaceFence.Predicate over the key's CA",
+        ["AdminCertificateTemplateController.GetAll"] = "capability: the CAs of GetAccessibleCaIdsAsync (ca.manage); every CA at system scope",
+        ["AdminCertificateTemplateController.GetById"] = "HasCaCapabilityAsync (ca.manage) on the template's CA, else 404",
+        ["AdminCertificateTemplateController.GetByName"] = "HasCaCapabilityAsync (ca.manage) on the template's CA, else 404",
         ["AdminUserManagerController.GetUserByEmail"] = "ScopeToCallerAsync: SpaceFence.Predicate over the user's groups",
         ["AdminUserManagerController.GetUserById"] = "ScopeToCallerAsync: SpaceFence.Predicate over the user's groups",
         ["AdminUserManagerController.GetUserByUsername"] = "ScopeToCallerAsync: SpaceFence.Predicate over the user's groups",

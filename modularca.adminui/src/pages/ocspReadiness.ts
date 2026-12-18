@@ -73,4 +73,4 @@ export function ocspBadgeTitle(ca: { label?: string | null; ocspResponder?: { mo
 
 /** The sentence under a refusing CA: what it means for clients, and what to do. */
 export const OCSP_REFUSED_CONSEQUENCE =
-    'Every OCSP request for a certificate this CA issued is answered "unauthorized". Reissue the OCSP responder under Infrastructure Certificates on the CA\'s page.';
+    'Every OCSP request for a certificate this CA issued is answered "unauthorized". Reissue the OCSP responder on the Services tab of the CA\'s page.';

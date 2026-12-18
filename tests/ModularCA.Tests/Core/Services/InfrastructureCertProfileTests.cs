@@ -361,7 +361,7 @@ public sealed class InfrastructureCertProfileTests
 
         var deleteRefused = await Assert.ThrowsAsync<ResourceConflictException>(() => service.DeleteAsync(profile.Id));
         Assert.Equal(ErrorCodes.CertProfileInUse, deleteRefused.Code);
-        Assert.Contains("Issuing CA issues its OCSP Responder certificate from it", deleteRefused.Message);
+        Assert.Contains("Issuing CA, for its OCSP Responder certificate", deleteRefused.Message);
 
         var stripped = RequestFor(profile);
         stripped.ExtendedKeyUsages = "[]";

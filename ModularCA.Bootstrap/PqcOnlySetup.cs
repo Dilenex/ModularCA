@@ -37,6 +37,17 @@ public sealed record SetupAlgorithmLists(
     IReadOnlyList<string> WebTlsKeySizes,
     IReadOnlyList<string> WebTlsSignatures)
 {
+    /// <summary>
+    /// Signature algorithms of the main end-entity profile and the standard profiles:
+    /// <see cref="Signatures"/> without the ones only a key those profiles do not allow makes.
+    /// A profile's signature list is checked against the signature a request carries from its
+    /// own key, so a signature named after a key algorithm (an SLH-DSA set, a composite) that is
+    /// not in <see cref="EndEntityKeys"/> can never match, and the console would list it as a
+    /// stored value with no effect. Only new installs are seeded from this.
+    /// </summary>
+    public IReadOnlyList<string> EndEntitySignatures =>
+        Signatures.Where(s => EndEntityKeys.Contains(s, StringComparer.OrdinalIgnoreCase) || !CaKeys.Contains(s, StringComparer.OrdinalIgnoreCase)).ToList();
+
     /// <summary>The keys of the console certificate's exemption, which the mode keeps where that certificate is issued.</summary>
     public static readonly IReadOnlyList<string> ConsoleExemptionKeys = ["RSA", "ECDSA"];
 

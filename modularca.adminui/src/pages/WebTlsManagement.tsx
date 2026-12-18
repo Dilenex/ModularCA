@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { breakBetweenPairs } from '@shared/components/HexPairs';
 import { Link } from 'react-router-dom';
 import { displaySerial } from '@shared/serial';
 import { InlineNotice } from '@shared/components/InlineNotice';
@@ -197,7 +198,7 @@ const CurrentCertCard: React.FC<{
                             {status.sha256Fingerprint && (
                                 <Field label="SHA-256 Fingerprint" wide>
                                     <span className="flex items-center gap-2">
-                                        <code className="data-mono break-all select-all">{colonised(status.sha256Fingerprint)}</code>
+                                        <code className="data-mono break-all select-all">{breakBetweenPairs(colonised(status.sha256Fingerprint))}</code>
                                         <button type="button" onClick={copyFingerprint} aria-label="Copy SHA-256 fingerprint"
                                             className="px-2 py-0.5 text-[11px] bg-sunken text-ink rounded hover:bg-hover transition-colors flex-shrink-0">Copy</button>
                                     </span>
@@ -545,8 +546,6 @@ const ReissueCard: React.FC<{
                             Change the issuing CA by selecting a different signing profile.
                         </p>
                     </div>
-
-                    <InlineNotice severity="info" notice="A fresh key pair is generated on every reissue. The previous certificate is automatically revoked as Superseded." />
 
                     <div className="flex flex-wrap items-center gap-2">
                         <button

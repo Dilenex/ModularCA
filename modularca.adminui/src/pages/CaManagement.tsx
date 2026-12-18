@@ -38,6 +38,7 @@ import { nameConstraintRowsInvalid, nameConstraintRowsToList } from '@shared/gen
 import { ocspBadgeTitle, ocspStatus } from './ocspReadiness';
 import { listDate } from './listDisplay';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { publicBaseUrlProblem, publicBaseUrlWarning } from './serviceUrlRules';
 import { isInPqcOnly, pqcChainClassical, pqcOnlyN5, pqcOnlyW6 } from './pqcOnly';
 import { isPqcOnlyCaKey } from '@shared/pqcOnly';
 
@@ -392,6 +393,8 @@ const X509Authorities: React.FC = () => {
             render: (ca) => (ca.spaceId
                 ? <span className="text-xs text-ink-muted truncate">{ca.spaceName || '-'}</span>
                 : <span className="text-xs text-ink-faint truncate" title={INSTANCE_CA_TITLE}>{INSTANCE_CA_LABEL}</span>) },
+        { key: 'key', header: 'Key', defaultWidth: 170, exportValue: (ca) => algorithmDisplay(ca.keyAlgorithm) || '',
+            render: (ca) => <span className="text-xs text-ink-muted truncate" title={algorithmDisplay(ca.keyAlgorithm) || undefined}>{algorithmDisplay(ca.keyAlgorithm) || '-'}</span> },
         // Wire name is `isEnabled` (AdminCaController projects ca.IsEnabled). Reading `ca.enabled`
         // meant `undefined !== false` — every CA, including disabled ones, rendered as Enabled.
         { key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false, exportValue: (ca) => (ca.isEnabled ? 'Enabled' : 'Disabled'), render: (ca) => <StatusBadge status={ca.isEnabled ? 'enabled' : 'disabled'} label={ca.isEnabled ? 'Enabled' : 'Disabled'} /> },
@@ -566,12 +569,15 @@ const X509Authorities: React.FC = () => {
                                 standard short-URL paths at cert-build time to produce the CDP
                                 (<code className="mono">/crl/{'{label}'}</code>), OCSP (<code className="mono">/ocsp</code>),
                                 and AIA (<code className="mono">/ca/{'{label}'}</code>) extensions. Must be plain HTTP so
-                                clients can fetch without a chicken-and-egg TLS validation problem. Leave empty to issue
-                                certs without CDP/AIA extensions until a base URL is set later.
+                                clients can fetch without a chicken-and-egg TLS validation problem. Leave empty to use
+                                the parent CA's base URL or, without one, the one made from this instance's public domain.
                             </p>
                             <div className="mt-2">
                                 <label className={labelClass}>Public Base URL</label>
                                 <input type="text" value={formPublicBaseUrl} onChange={(e) => setFormPublicBaseUrl(e.target.value)} placeholder="http://path2.ca.example.com" className={inputClass} />
+                                {(publicBaseUrlProblem(formPublicBaseUrl) ?? publicBaseUrlWarning(formPublicBaseUrl, 'inherit')) && (
+                                    <FieldHint tone="warn">{publicBaseUrlProblem(formPublicBaseUrl) ?? publicBaseUrlWarning(formPublicBaseUrl, 'inherit')}</FieldHint>
+                                )}
                             </div>
                         </div>
 

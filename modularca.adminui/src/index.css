@@ -39,19 +39,3 @@
 }
 @media (prefers-reduced-motion: reduce) { .tour-highlight { transition: none; } }
 
-/* The protocol map (pages/ProtocolMap.tsx). A curve changes strength when the selection changes,
-   the CA column glides when its previous and next buttons move it by a group, and the copy of
-   the selected CA above the column fades in. For a reader who asked for less motion each
-   happens at once. */
-.protocol-map-curve { transition: opacity 0.25s ease-out, stroke-width 0.25s ease-out; }
-.protocol-map-scroll { scroll-behavior: smooth; }
-.protocol-map-pin { animation: protocol-map-pin-in 0.2s ease-out; }
-@keyframes protocol-map-pin-in {
-    from { opacity: 0; transform: translateY(0.5rem); }
-    to { opacity: 1; transform: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-    .protocol-map-curve { transition: none; }
-    .protocol-map-scroll { scroll-behavior: auto; }
-    .protocol-map-pin { animation: none; }
-}

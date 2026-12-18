@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     CLI_RESTORE_NOTE, ENCRYPTION_MODE_NAMES, MAX_UPLOAD_BYTES, RESTORE_NEEDS_NOTICE, RESTORE_WARNING, UPLOADS_NOT_PRUNED, archivesOnHostNotice,
-    backupStatusLine, deleteUploadMessage, encryptionModeName, latestBackup, shortArchiveName, storedUploadName, uploadProblem, verificationLabel,
+    backupSettingsSummary, backupStatusLine, deleteUploadMessage, encryptionModeName, latestBackup, shortArchiveName, storedUploadName, uploadProblem, verificationLabel,
     type BackupEntry,
 } from '@adminui/pages/backupPage';
 
@@ -180,5 +180,13 @@ describe('the page notices', () => {
     it('say the service is stopped for a command-line restore only', () => {
         expect(CLI_RESTORE_NOTE).toMatch(/command-line restore/);
         expect(CLI_RESTORE_NOTE).toMatch(/from this page/);
+    });
+});
+
+describe('the Backup Settings card when closed', () => {
+    it('says how many archives are kept and where', () => {
+        expect(backupSettingsSummary({ retentionCount: 10, outputPath: 'backups' })).toBe('Keeps 10 archives · in backups');
+        expect(backupSettingsSummary({ retentionCount: 1, outputPath: '/var/lib/modularca/backups' })).toBe('Keeps 1 archive · in /var/lib/modularca/backups');
+        expect(backupSettingsSummary({ retentionCount: null, outputPath: ' ' })).toBe('Keeps 0 archives · in the default directory');
     });
 });

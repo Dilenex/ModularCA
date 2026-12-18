@@ -157,22 +157,28 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
-        /// Deletes a signing profile and its associated cert profile links.
+        /// Deletes a signing profile and its associated cert profile links. One anything still
+        /// uses, or one with history (past requests, issued certificates), is refused, naming the
+        /// users (<see cref="ProfileUsage"/>, <see cref="Shared.Errors.ResourceConflictException"/>,
+        /// <see cref="Shared.Errors.ErrorCodes.ProfileInUse"/>).
         /// </summary>
-        public async Task DeleteAsync(Guid id)
+        /// <param name="id">The profile.</param>
+        /// <param name="caVisible">Whether the caller may see a thing of the given space; null to name every user.</param>
+        public async Task DeleteAsync(Guid id, Func<Guid?, bool>? caVisible = null)
         {
-            var links = await _db.AllowedCertProfileSigningProfiles
-                .Where(l => l.SigningProfileId == id)
-                .ToListAsync();
-            _db.AllowedCertProfileSigningProfiles.RemoveRange(links);
-
-            var entity = await _db.SigningProfiles.FindAsync(id);
-            if (entity != null)
+            await ProfileUsage.DeleteAsync(_db, ProfileKind.Signing, id, async () =>
             {
-                _db.SigningProfiles.Remove(entity);
-            }
+                var links = await _db.AllowedCertProfileSigningProfiles
+                    .Where(l => l.SigningProfileId == id)
+                    .ToListAsync();
+                _db.AllowedCertProfileSigningProfiles.RemoveRange(links);
 
-            await _db.SaveChangesAsync();
+                var entity = await _db.SigningProfiles.FindAsync(id);
+                if (entity != null)
+                    _db.SigningProfiles.Remove(entity);
+
+                await _db.SaveChangesAsync();
+            }, caVisible, Shared.Errors.ErrorCodes.ProfileInUse);
         }
 
         /// <summary>

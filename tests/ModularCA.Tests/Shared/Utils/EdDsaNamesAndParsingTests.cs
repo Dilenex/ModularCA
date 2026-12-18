@@ -24,8 +24,8 @@ namespace ModularCA.Tests.Shared.Utils;
 /// Ed25519 and Ed448 are named, sized and recognized the same way wherever the product judges
 /// a key by name or reads one from a certificate or a request: the key policy, key generation,
 /// the signature algorithm a key signs with, the request and issuance checks, what a certificate
-/// and a PKCS#10 are displayed as, the protocol compatibility rule, the journal's signatures
-/// and trust-anchor import. Everything here is BouncyCastle, so it holds on every platform.
+/// and a PKCS#10 are displayed as, the protocol compatibility rule and the journal's
+/// signatures. Everything here is BouncyCastle, so it holds on every platform.
 /// </summary>
 public sealed class EdDsaNamesAndParsingTests
 {
@@ -222,21 +222,5 @@ public sealed class EdDsaNamesAndParsingTests
         Assert.False(JournalSignatures.Verify(systemKey.PublicKey, curve == "Ed25519" ? "Ed448" : "Ed25519", message, block.SystemSignature));
         var stranger = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(KeyAlgorithmPolicy.GenerateKeyPair(curve, "").Public).GetDerEncoded();
         Assert.False(JournalSignatures.Verify(stranger, curve, message, block.SystemSignature));
-    }
-
-    /// <summary>A root with an EdDSA key is imported as a trust anchor: the import reads it and judges nothing by key type.</summary>
-    [Theory]
-    [MemberData(nameof(Curves))]
-    public async Task An_eddsa_root_is_imported_as_a_trust_anchor(string curve)
-    {
-        using var db = InMemoryDbContextFactory.Create();
-        var root = TestCaMaterial.CreateCa($"CN={curve} External Root, O=Elsewhere", KeyAlgorithmPolicy.GenerateKeyPair(curve, ""));
-        var service = new TrustAnchorService(db, new TestKeystore(), NullLogger<TrustAnchorService>.Instance);
-
-        var imported = await service.ImportAsync(CertificateUtil.ConvertDerToPem(root.Certificate.GetEncoded(), "CERTIFICATE"), "external", null, null, "tester");
-
-        Assert.Equal(root.SubjectDn, new X509Name(imported.SubjectDN).ToString());
-        var stored = Assert.Single(db.TrustAnchors);
-        Assert.True(PublicKeyEquality.Same(root.Certificate.GetPublicKey(), CertificateUtil.ParseFromPem(stored.Pem).GetPublicKey()));
     }
 }

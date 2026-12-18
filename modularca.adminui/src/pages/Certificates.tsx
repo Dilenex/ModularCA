@@ -28,6 +28,8 @@ import { canUseSshTab } from '../authz';
 import { CERT_VIEW } from '../gates';
 import { SshCertificatesTab } from './SshCertificates';
 import { bulkRevokeToasts, revocableSerials, selectionScopeKey } from './certSelection';
+import { serviceRowsAmong } from './serviceCertRevocation';
+import { BulkServiceRevocationWarning } from '../components/ServiceCertificateRevocation';
 import { commonNameOf, dnDisplayName, listDate, sha256Fingerprint } from './listDisplay';
 import { colonised } from './webTlsStatus';
 import { dayBoundParam, localDayFromNow } from './localDays';
@@ -286,6 +288,7 @@ const X509Certificates: React.FC = () => {
     // Only serials listed under the current scope and filters are sent: the row cache is cleared
     // with the selection, so a key it does not hold was never shown in this scope.
     const revokeSerials = revocableSerials(selectedKeys, rowCache.current);
+    const revokeServiceRows = revokeOpen ? serviceRowsAmong(revokeSerials.map((k) => rowCache.current.get(k))) : [];
     const runBulkRevoke = async () => {
         const serials = revocableSerials(selectedKeys, rowCache.current);
         if (serials.length === 0) return;
@@ -561,6 +564,7 @@ const X509Certificates: React.FC = () => {
                                 </select>
                                 <RevocationReasonHint reason={revokeReason} />
                             </div>
+                            <BulkServiceRevocationWarning rows={revokeServiceRows} hold={revokeReason === 'CertificateHold'} />
                         </div>
                         <div className="px-6 py-4 border-t border-line flex justify-end gap-3">
                             <button onClick={() => setRevokeOpen(false)} disabled={revokeBusy} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">Cancel</button>

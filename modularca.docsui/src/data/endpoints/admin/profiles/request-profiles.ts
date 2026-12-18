@@ -87,5 +87,18 @@ export const adminRequestProfiles: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: true, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup' },
         ],
         responseDescription: 'No content (204) on success. Returns 404 if profile not found.',
+        notes: 'From 0.4.7 a profile anything still uses is refused with 409 and code MCA-RES-020, naming up to five of the users the caller may see, then how many more, and counting users in spaces the caller cannot see without naming them. A profile with past requests is kept too, so those requests keep naming it; before 0.4.7 only requests still waiting refused the delete. The check and the delete hold a row lock on the profile, so nothing that refers to it by foreign key is added in between. GET .../usage gives the same list.',
+    },
+    {
+        method: 'GET',
+        path: '/api/v1/admin/request-profiles/{id}/usage',
+        summary: 'What uses a request profile: protocols, protocol defaults for new CAs, templates, child profiles, tokens and requests.',
+        auth: 'Authorize (CaOperator)',
+        category: 'Admin Request Profiles',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'ProfileUsageModel: users (each with kind, id, name and detail; kind is CaCertificate, IssuingCa, Protocol, ProtocolDefault, Template, SshTemplate, RequestProfile, SigningProfile, ChildCertProfile, ChildSigningProfile, ChildRequestProfile or SshRequestProfile), hiddenUsers (users in spaces the caller cannot see, counted and never named), openRequests, enrollmentTokens, bulkReissueRuns, pastRequests, issuedCertificates, systemPurpose, and deleteBlockedReason (why it cannot be deleted, or null).',
+        notes: 'The same answer a delete is refused with: the console shows it as the profile\'s Used by list and beside its disabled Delete. From 0.4.7 a protocol default for new CAs that names the profile is a user too (kind ProtocolDefault), named for the instance and for a space the caller can see.',
     },
 ];

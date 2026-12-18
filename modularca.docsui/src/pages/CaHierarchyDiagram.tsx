@@ -162,9 +162,8 @@ export default function CaHierarchyDiagram() {
             <section className="mb-10">
                 <h2 className={h2}>CAs from outside</h2>
                 <p className={para}>
-                    <ConsoleLink to="/admin/trust-anchors">Trust Anchors</ConsoleLink> imports the
-                    certificates of CAs that this instance does not run, for validating chains that lead
-                    to them. ModularCA does not cross-certify: no CA here signs a certificate for another
+                    This instance keeps no list of CAs it does not run: a chain that leads to one is
+                    validated by the relying party&rsquo;s own trust store. ModularCA does not cross-certify: no CA here signs a certificate for another
                     organization&rsquo;s CA key, and no CA made elsewhere is brought in to issue here.
                 </p>
             </section>

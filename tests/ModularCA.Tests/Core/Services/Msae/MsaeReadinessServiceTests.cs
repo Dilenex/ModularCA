@@ -32,7 +32,9 @@ public class MsaeReadinessServiceTests
         public HashSet<Guid> Gated { get; } = [];
         public Task<EffectiveRequestProfile> ResolveRequestProfileAsync(Guid requestProfileId)
             => Task.FromResult(new EffectiveRequestProfile { SourceProfileId = requestProfileId, RequireApproval = Gated.Contains(requestProfileId) });
-        public Task<EffectiveCertProfile> ResolveCertProfileAsync(Guid certProfileId) => throw new NotSupportedException();
+        public string KeyAlgorithms { get; set; } = "[]";
+        public Task<EffectiveCertProfile> ResolveCertProfileAsync(Guid certProfileId)
+            => Task.FromResult(new EffectiveCertProfile { SourceProfileId = certProfileId, AllowedKeyAlgorithms = KeyAlgorithms, KeyUsages = "[]", ExtendedKeyUsages = "[]" });
         public Task<List<string>> ValidateCertProfileInheritanceAsync(Guid childProfileId) => throw new NotSupportedException();
         public Task<List<string>> ValidateRequestProfileInheritanceAsync(Guid childProfileId) => throw new NotSupportedException();
     }
@@ -42,6 +44,16 @@ public class MsaeReadinessServiceTests
         public Dictionary<string, string?> Canonical { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Task<string?> CanonicalNameAsync(string host, CancellationToken cancellation = default)
             => Task.FromResult(Canonical.TryGetValue(host, out var c) ? c : null);
+    }
+
+    /// <summary>Feature flags: every flag on unless a test switches one off.</summary>
+    private sealed class Flags : IFeatureFlagService
+    {
+        public HashSet<string> Off { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool IsEnabled(string flagName) => !Off.Contains(flagName);
+        public string? GetValue(string flagName) => null;
+        public (bool Enabled, string? Value)? Get(string flagName) => (IsEnabled(flagName), null);
+        public void InvalidateCache() { }
     }
 
     /// <summary>A signer that answers only for its health: unlocked with two keys unless a test locks it.</summary>
@@ -74,26 +86,33 @@ public class MsaeReadinessServiceTests
         public SystemConfig Config { get; } = new SystemConfig { Https = { PublicDomain = "ca4.example.test", PublicPort = 443 } };
         public Guid SpaceId { get; } = Guid.NewGuid();
         public CertificateAuthorityEntity Ca { get; }
+        public SigningProfileEntity Signing { get; }
+        public CertProfileEntity Device { get; } = new() { Id = Guid.NewGuid(), Name = "device", KeyUsages = "[]", ExtendedKeyUsages = "[]" };
 
         public Harness()
         {
             Db.Spaces.Add(new SpaceEntity { Id = SpaceId, Name = "Customer A", Slug = "customer-a" });
-            Ca = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "Staging", Label = "staging", SpaceId = SpaceId, IsEnabled = true };
+            Ca = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "Staging", Label = "staging", SpaceId = SpaceId, IsEnabled = true, CertificateId = Guid.NewGuid() };
             Db.CertificateAuthorities.Add(Ca);
+            Signing = new SigningProfileEntity { Id = Guid.NewGuid(), Name = "staging-signing", IssuerId = Ca.CertificateId };
+            Db.SigningProfiles.Add(Signing);
+            Db.CertProfiles.Add(Device);
             Db.SaveChanges();
             Names.Canonical["ca4.example.test"] = "ca4.example.test";
         }
 
         public StubSigner Signer { get; } = new();
+        public Flags Flags { get; } = new();
 
-        public MsaeReadinessService Service => new(Db, Config, Principals, Profiles, Names, new PublicNameResolver(Config), Signer);
+        public MsaeReadinessService Service => new(Db, Config, Principals, Profiles, Names, new PublicNameResolver(Config), Signer, Flags,
+            new IssuanceValidationService(Db, Microsoft.Extensions.Logging.Abstractions.NullLogger<IssuanceValidationService>.Instance));
 
         public CaProtocolConfigEntity EnableMsae(bool kerberos = true, bool profiles = true)
         {
             var row = new CaProtocolConfigEntity
             {
                 CaId = Ca.Id, Protocol = "MSAE", IsEnabled = true,
-                SigningProfileId = profiles ? Guid.NewGuid() : null, CertProfileId = profiles ? Guid.NewGuid() : null,
+                SigningProfileId = profiles ? Signing.Id : null, CertProfileId = profiles ? Device.Id : null,
                 MsaeAllowUsernameToken = true, MsaeAllowKerberos = kerberos,
             };
             Db.CaProtocolConfigs.Add(row); Db.SaveChanges();
@@ -113,7 +132,7 @@ public class MsaeReadinessServiceTests
 
         public CertificateTemplateEntity OfferTemplate(string name, string oid, Guid? requestProfileId = null)
         {
-            var t = new CertificateTemplateEntity { Id = Guid.NewGuid(), Name = name, CaId = Ca.Id, IsEnabled = true, MsaeTemplateOid = oid, RequestProfileId = requestProfileId, CertProfileId = Guid.NewGuid(), SigningProfileId = Guid.NewGuid() };
+            var t = new CertificateTemplateEntity { Id = Guid.NewGuid(), Name = name, CaId = Ca.Id, IsEnabled = true, MsaeTemplateOid = oid, RequestProfileId = requestProfileId, CertProfileId = Device.Id, SigningProfileId = Signing.Id };
             Db.CertificateTemplates.Add(t); Db.SaveChanges();
             return t;
         }
@@ -154,8 +173,8 @@ public class MsaeReadinessServiceTests
         // Dependent checks are skipped rather than failed when there is nothing to check.
         Assert.Equal(MsaeReadinessState.Skip, Step(r, "realm-keys").State);
         Assert.Equal(MsaeReadinessState.Skip, Step(r, "enrollment-identity").State);
-        // Username-only is the default: a warning, since Group Policy cannot supply a username.
-        Assert.Equal(MsaeReadinessState.Warn, Step(r, "auth-modes").State);
+        // Username-only is the default: a failure, since Group Policy cannot supply a username.
+        Assert.Equal(MsaeReadinessState.Fail, Step(r, "auth-modes").State);
         Assert.Null(await h.Service.EvaluateAsync(Guid.NewGuid()));
     }
 
@@ -168,7 +187,9 @@ public class MsaeReadinessServiceTests
 
         Assert.True(r.Ready, string.Join(" | ", r.Steps.Where(s => s.State == MsaeReadinessState.Fail).Select(s => $"{s.Key}: {s.Detail} {string.Join("; ", s.Items)}")));
         Assert.All(r.Steps.Where(s => s.Key != "client-policy"), s => Assert.Equal(MsaeReadinessState.Pass, s.State));
+        Assert.Equal("Staging", r.CaName);
         var client = Step(r, "client-policy");
+        Assert.Equal(MsaeReadinessState.Info, client.State);
         Assert.Contains(client.Items, i => i.Contains(r.CepUrl));
         Assert.Contains(client.Items, i => i.Contains(r.PolicyId));
         Assert.Contains("acts as svc-lab.msae.test (service identity)", Step(r, "enrollment-identity").Items[0]);
@@ -258,21 +279,27 @@ public class MsaeReadinessServiceTests
     }
 
     [Fact]
-    public async Task Templates_windows_cannot_read_fail_and_approval_gated_ones_warn()
+    public async Task A_template_windows_cannot_read_warns_beside_a_good_one_and_fails_alone_and_approval_gated_ones_warn()
     {
         var h = new Harness();
         h.EnableMsae(); h.BindRealm();
         var gated = Guid.NewGuid(); h.Profiles.Gated.Add(gated);
-        h.OfferTemplate("LabReq", "2.25.1.2.3.4", gated);
+        var good = h.OfferTemplate("LabReq", "2.25.1.2.3.4", gated);
         var warned = Step((await h.Service.EvaluateAsync(h.Ca.Id))!, "templates");
         Assert.Equal(MsaeReadinessState.Warn, warned.State);
         Assert.Contains(warned.Items, i => i.StartsWith("LabReq") && i.Contains("approval"));
 
         h.OfferTemplate("LabDevice2", "2.25.245003695776623753622119796933289142842");   // an arc above 2^63-1
+        var beside = Step((await h.Service.EvaluateAsync(h.Ca.Id))!, "templates");
+        Assert.Equal(MsaeReadinessState.Warn, beside.State);
+        Assert.Contains("1 of 2", beside.Detail);
+
+        good.IsEnabled = false;
+        h.Db.SaveChanges();
         var failed = Step((await h.Service.EvaluateAsync(h.Ca.Id))!, "templates");
         Assert.Equal(MsaeReadinessState.Fail, failed.State);
         Assert.Contains(failed.Items, i => i.StartsWith("LabDevice2") && i.Contains("unreadable"));
-        Assert.Equal("/templates?space=customer-a&ca=staging", failed.Fix!.Path);
+        Assert.Equal($"/authorities/windows/{h.Ca.Id}/templates?space=customer-a&ca=staging", failed.Fix!.Path);
     }
 
     [Fact]
@@ -286,7 +313,8 @@ public class MsaeReadinessServiceTests
         var profiles = Step(r, "profiles");
         Assert.Equal(MsaeReadinessState.Fail, profiles.State);
         Assert.Contains("no signing profile and no certificate profile", profiles.Detail);
-        Assert.Equal(MsaeReadinessState.Warn, Step(r, "auth-modes").State);
+        Assert.Equal(MsaeReadinessState.Fail, Step(r, "auth-modes").State);
+        Assert.False(r.Ready);
         Assert.Equal("/authorities/protocols?space=customer-a&ca=staging", profiles.Fix!.Path);
 
         row.IsEnabled = false; row.MsaeAllowUsernameToken = false;
@@ -294,5 +322,96 @@ public class MsaeReadinessServiceTests
         var off = (await h.Service.EvaluateAsync(h.Ca.Id))!;
         Assert.Equal(MsaeReadinessState.Fail, Step(off, "msae-enabled").State);
         Assert.Equal(MsaeReadinessState.Fail, Step(off, "auth-modes").State);
+    }
+
+    [Fact]
+    public async Task The_instance_switch_is_the_first_step_and_points_at_settings()
+    {
+        var h = new Harness();
+        h.EnableMsae(); h.BindRealm(); h.OfferTemplate("LabDevice", "2.25.1.2.3.4");
+        var on = (await h.Service.EvaluateAsync(h.Ca.Id))!;
+        Assert.Equal("instance-enabled", on.Steps[0].Key);
+        Assert.Equal(MsaeReadinessState.Pass, on.Steps[0].State);
+        Assert.True(on.Ready);
+
+        h.Flags.Off.Add("MSAE.Enabled");
+        var off = (await h.Service.EvaluateAsync(h.Ca.Id))!;
+        var step = Step(off, "instance-enabled");
+        Assert.Equal(MsaeReadinessState.Fail, step.State);
+        Assert.Equal("/settings?tab=Features", step.Fix!.Path);
+        Assert.False(off.Ready);
+    }
+
+    [Fact]
+    public async Task Kerberos_off_is_not_ready_even_with_username_authentication_on()
+    {
+        var h = new Harness();
+        h.EnableMsae(kerberos: false); h.BindRealm(); h.OfferTemplate("LabDevice", "2.25.1.2.3.4");
+        var r = (await h.Service.EvaluateAsync(h.Ca.Id))!;
+
+        var auth = Step(r, "auth-modes");
+        Assert.Equal(MsaeReadinessState.Fail, auth.State);
+        Assert.Contains("cannot supply a username", auth.Detail);
+        Assert.Equal("/authorities/protocols?space=customer-a&ca=staging", auth.Fix!.Path);
+        Assert.False(r.Ready);
+        // The steps Kerberos depends on come first.
+        var keys = r.Steps.Select(s => s.Key).ToList();
+        Assert.True(keys.IndexOf("realms") < keys.IndexOf("auth-modes"));
+        Assert.Equal("client-policy", keys[^1]);
+    }
+
+    [Fact]
+    public async Task Pqc_only_on_the_space_is_a_failing_step_of_its_own()
+    {
+        var h = new Harness();
+        h.EnableMsae(); h.BindRealm(); h.OfferTemplate("LabDevice", "2.25.1.2.3.4");
+        Assert.Equal(MsaeReadinessState.Pass, Step((await h.Service.EvaluateAsync(h.Ca.Id))!, "pqc-only").State);
+
+        var space = await h.Db.Spaces.SingleAsync();
+        space.PqcOnlySince = DateTime.UtcNow.AddDays(-1);
+        await h.Db.SaveChangesAsync();
+        var r = (await h.Service.EvaluateAsync(h.Ca.Id))!;
+        var pqc = Step(r, "pqc-only");
+        Assert.Equal(MsaeReadinessState.Fail, pqc.State);
+        Assert.False(r.Ready);
+        // The CA here has no certificate to show a post-quantum chain, so it is said to issue nothing.
+        Assert.Contains("issues nothing", pqc.Detail);
+    }
+
+    /// <summary>
+    /// What used to read as ready though every Windows request is refused, or no template is
+    /// offered: a disabled CA, a signing profile of another CA certificate, and templates the
+    /// policy service leaves out.
+    /// </summary>
+    [Theory]
+    [InlineData("ca", "msae-enabled")]
+    [InlineData("signing", "profiles")]
+    [InlineData("template-signing", "templates")]
+    [InlineData("no-rsa", "templates")]
+    [InlineData("no-oid", "templates")]
+    [InlineData("infrastructure", "templates")]
+    public async Task Nothing_that_refuses_windows_clients_passes(string fault, string step)
+    {
+        var h = new Harness();
+        h.EnableMsae(); h.BindRealm();
+        var template = h.OfferTemplate("LabDevice", "2.25.1.2.3.4");
+        Assert.Equal(MsaeReadinessState.Pass, Step((await h.Service.EvaluateAsync(h.Ca.Id))!, step).State);
+
+        var foreign = new SigningProfileEntity { Id = Guid.NewGuid(), Name = "foreign", IssuerId = Guid.NewGuid() };
+        h.Db.SigningProfiles.Add(foreign);
+        switch (fault)
+        {
+            case "ca": h.Ca.IsEnabled = false; break;
+            case "signing": h.Db.CaProtocolConfigs.Single().SigningProfileId = foreign.Id; break;
+            case "template-signing": template.SigningProfileId = foreign.Id; break;
+            case "no-rsa": h.Profiles.KeyAlgorithms = "[\"ML-DSA\"]"; break;
+            case "no-oid": template.MsaeTemplateOid = null; break;
+            case "infrastructure": h.Ca.OcspResponderCertProfileId = h.Device.Id; break;
+        }
+        h.Db.SaveChanges();
+
+        var r = (await h.Service.EvaluateAsync(h.Ca.Id))!;
+        Assert.Equal(MsaeReadinessState.Fail, Step(r, step).State);
+        Assert.False(r.Ready);
     }
 }

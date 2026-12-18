@@ -637,7 +637,9 @@ namespace ModularCA.Core.Services
         /// <summary>
         /// Reissues a certificate identified by certificate ID, serial number, or CSR ID.
         /// Refuses first when the issuing CA is revoked, outside its validity, disabled, deleted or
-        /// unregistered (see <see cref="IssuingCaGuard"/>), or when the CSR's certificate profile is
+        /// unregistered (see <see cref="IssuingCaGuard"/>), when a CA names the certificate as its OCSP
+        /// responder, TSA or CMP signer (409 <see cref="ErrorCodes.CaServiceCertificateReissue"/>, see
+        /// <see cref="CaServiceCertificates"/>; it is reissued from the CA's page), or when the CSR's certificate profile is
         /// no longer in that CA's scope (<see cref="ModularCA.Core.Authorization.CertProfileScope"/>),
         /// so the predecessor is not auto-revoked
         /// for a reissue that cannot happen. Every other check that can refuse the reissue (revocation
@@ -757,6 +759,10 @@ namespace ModularCA.Core.Services
             // they were asked to reissue. ACL inheritance keys off this rather than searching
             // for a certificate with a matching subject DN.
             var predecessorCertId = csrEntity.IssuedCertificateId;
+
+            if (predecessorCertId is Guid serviceCandidate
+                && await CaServiceCertificates.UseOfAsync(_db, serviceCandidate) is { } serviceUse)
+                throw CaServiceCertificates.ReissueRefusal(serviceUse);
 
             // Reserve the request as a fresh issuance does (see ReserveRequestAsync): a second
             // reissue of the same certificate waits here, then finds the predecessor already marked

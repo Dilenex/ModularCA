@@ -1,7 +1,7 @@
 import type { CreateCertProfileRequest, UpdateCertProfileRequest } from '@shared/generated';
 import {
     type EkuVocabulary, type ProfileFormMode, DEFAULT_EKU_VOCABULARY, KEY_USAGE_OPTIONS,
-    INHERITANCE_REASON, NAME_REQUIRED_REASON, canonicalizeUsages, inheritancePairInconsistent,
+    NAME_REQUIRED_REASON, canonicalizeUsages,
     parseListField, textOrNull,
 } from './profileFormCore';
 import { type KeyPolicyState, blockingProblems, fromEditorState, toEditorState } from './keyPolicy';
@@ -212,14 +212,19 @@ export const CT_LOGS_UNKNOWN_REASON = 'Remove the unknown CT logs marked below; 
 
 export const KEY_POLICY_REASON = 'Fix the keys and signatures marked in red below; as they stand they would save as no restriction.';
 
+/** Why Save is blocked for a profile stored with inheritance on and no parent, which has no effect. */
+export const INHERIT_NO_PARENT_REASON = 'Inheritance is on with no parent chosen. Choose a parent under Inherits from, or None.';
+
 /**
  * Why Save is blocked; empty when the form may be saved. With the CT log catalog (null when it
- * could not be loaded), stored ids naming no log block Save, since the server refuses them.
+ * could not be loaded), stored ids naming no log block Save, since the server refuses them. A
+ * parent named with inheritance off is a choice the form's one parent control shows as it is, so
+ * it does not block Save; inheritance on with no parent does.
  */
 export const validate = (f: CertProfileFormState, _mode: ProfileFormMode, ctLogs: readonly CtLogChoice[] | null = null): string[] => {
     const reasons: string[] = [];
     if (!f.name) reasons.push(NAME_REQUIRED_REASON);
-    if (inheritancePairInconsistent(f.inheritsFromId, f.inheritanceEnabled)) reasons.push(INHERITANCE_REASON);
+    if (!f.inheritsFromId && f.inheritanceEnabled) reasons.push(INHERIT_NO_PARENT_REASON);
     if (blockingProblems(f.keyPolicy).length > 0) reasons.push(KEY_POLICY_REASON);
     if (f.ctEnabled && ceilingEmptyOnly(f.ctLogsMode, f.ctLogIds)) reasons.push(CT_LOGS_EMPTY_REASON);
     if (unknownCtLogIds(ceilingListOut(f.ctLogsMode, f.ctLogIds), ctLogs).length > 0) reasons.push(CT_LOGS_UNKNOWN_REASON);

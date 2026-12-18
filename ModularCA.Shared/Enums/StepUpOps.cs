@@ -208,9 +208,8 @@ public static class StepUpOps
     public const string UpdateCtLog = "update-ct-log";
     public const string DeleteCtLog = "delete-ct-log";
 
-    // Certificate template catalog (bundles CA + signing profile + cert profile).
-    // Global artifacts that affect every space's enrollment flow; mutations require
-    // step-up MFA on top of the SystemOperator policy.
+    // Certificate templates (a CA + signing profile + cert profile), offered to Windows
+    // autoenrollment; mutations require step-up MFA on top of ca.manage on the template's CA.
     public const string CreateCertificateTemplate = "create-certificate-template";
     public const string UpdateCertificateTemplate = "update-certificate-template";
     public const string DeleteCertificateTemplate = "delete-certificate-template";
@@ -269,8 +268,6 @@ public static class StepUpOps
     // Gated in 0.4.0: mutations that had no step-up while their siblings did.
     /// <summary>Starting a new epoch of the audit hash chain.</summary>
     public const string RestartAuditChain = "restart-audit-chain";
-    /// <summary>Importing, enabling, disabling or deleting a trust anchor.</summary>
-    public const string ManageTrustAnchor = "manage-trust-anchor";
     /// <summary>Revoking an SSH certificate.</summary>
     public const string RevokeSshCert = "revoke-ssh-cert";
     /// <summary>Creating an enrollment token or a CMP shared secret.</summary>
@@ -287,8 +284,6 @@ public static class StepUpOps
     public const string CreateRequestProfile = "create-request-profile";
     /// <summary>Creating a signing profile.</summary>
     public const string CreateSigningProfile = "create-signing-profile";
-    /// <summary>Creating, changing or deleting an SSH certificate template.</summary>
-    public const string ManageSshTemplate = "manage-ssh-template";
     /// <summary>Approving a certificate request.</summary>
     public const string ApproveRequest = "approve-request";
     /// <summary>Rejecting a certificate request.</summary>
@@ -368,8 +363,8 @@ public static class StepUpOps
         WebAuthnRegister, WebAuthnDelete,
         MtlsEnroll, MtlsDelete,
         EnableSpace, DisableSpace, UpdateSpaceSettings, ChangePqcOnly,
-        RestartAuditChain, ManageTrustAnchor, RevokeSshCert, CreateEnrollmentSecret, CreateEabKey, ManageUserBadge,
-        CreateSpace, CreateCertProfile, CreateRequestProfile, CreateSigningProfile, ManageSshTemplate, ApproveRequest, RejectRequest,
+        RestartAuditChain, RevokeSshCert, CreateEnrollmentSecret, CreateEabKey, ManageUserBadge,
+        CreateSpace, CreateCertProfile, CreateRequestProfile, CreateSigningProfile, ApproveRequest, RejectRequest,
         ManageSshLoginNames, SignSshCert,
         RetireCert, UndoRetireCert,
         StageUpdate, ApplyUpdate,

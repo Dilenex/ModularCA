@@ -10,6 +10,8 @@ using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Utils;
+using ModularCA.Shared.Errors;
+using ModularCA.Core.Services;
 using ModularCA.API.Startup;
 
 namespace ModularCA.API.Controllers.v1.Admin;
@@ -358,7 +360,9 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// Deletes an SSH signing profile by its identifier. Fences the profile's
     /// bound SSH CA key so a space-A operator cannot delete space-B's profile.
     /// Failure paths emit a failure audit row. Step-up MFA is required because deletion
-    /// permanently removes issuance constraints tied to a live SSH CA key.
+    /// permanently removes issuance constraints tied to a live SSH CA key. A profile an SSH
+    /// request profile still names is refused (409, <c>MCA-RES-020</c>,
+    /// <see cref="ProfileUsage"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("signing/{id:guid}")]
@@ -380,8 +384,11 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
         }
 
         var deletedName = entity.Name;
-        _db.SshSigningProfiles.Remove(entity);
-        await _db.SaveChangesAsync();
+        await ProfileUsage.DeleteAsync(_db, ProfileKind.SshSigning, id, async () =>
+        {
+            _db.SshSigningProfiles.Remove(entity);
+            await _db.SaveChangesAsync();
+        }, CallerSees, ErrorCodes.ProfileInUse);
 
         await _audit.LogAsync(AuditActionType.SshSigningProfileDeleted, _currentUser.User?.Id, _currentUser.User?.Username,
             "SshSigningProfile", id.ToString(),
@@ -562,7 +569,9 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// Deletes an SSH certificate profile by its identifier. SSH cert profiles
     /// are system-wide (no space FK), so deletion is restricted to system admins.
     /// Non-admin callers receive 404 and a failure audit row is emitted. Step-up MFA is
-    /// required because deletion strips SSH issuance constraints spaces may depend on.
+    /// required because deletion strips SSH issuance constraints spaces may depend on. A profile
+    /// an SSH request profile still names is refused (409, <c>MCA-RES-020</c>,
+    /// <see cref="ProfileUsage"/>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("cert/{id:guid}")]
@@ -582,8 +591,11 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
         var entity = await _db.SshCertProfiles.FindAsync(id);
         if (entity == null) return NotFound();
         var deletedName = entity.Name;
-        _db.SshCertProfiles.Remove(entity);
-        await _db.SaveChangesAsync();
+        await ProfileUsage.DeleteAsync(_db, ProfileKind.SshCertificate, id, async () =>
+        {
+            _db.SshCertProfiles.Remove(entity);
+            await _db.SaveChangesAsync();
+        }, CallerSees, ErrorCodes.ProfileInUse);
 
         await _audit.LogAsync(AuditActionType.SshCertProfileDeleted, _currentUser.User?.Id, _currentUser.User?.Username,
             "SshCertProfile", id.ToString(),
@@ -819,7 +831,8 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// Deletes an SSH request profile by its identifier. Fences the profile's
     /// CA scope; null-scope profiles may only be deleted by system admins. Failure paths
     /// emit a failure audit row. Step-up MFA is required because deletion withdraws the
-    /// allow-list of SSH signing/cert bundles available to a space.
+    /// allow-list of SSH signing/cert bundles available to a space. Goes through
+    /// <see cref="ProfileUsage"/> like the other kinds; nothing names an SSH request profile today.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("request/{id:guid}")]
@@ -842,8 +855,11 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
             : null;
 
         var deletedName = entity.Name;
-        _db.SshRequestProfiles.Remove(entity);
-        await _db.SaveChangesAsync();
+        await ProfileUsage.DeleteAsync(_db, ProfileKind.SshRequest, id, async () =>
+        {
+            _db.SshRequestProfiles.Remove(entity);
+            await _db.SaveChangesAsync();
+        }, CallerSees, ErrorCodes.ProfileInUse);
 
         await _audit.LogAsync(AuditActionType.SshRequestProfileDeleted, _currentUser.User?.Id, _currentUser.User?.Username,
             "SshRequestProfile", id.ToString(),
@@ -854,6 +870,54 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
 
         return Ok(new { message = "SSH request profile deleted" });
     }
+
+    // ── What uses a profile ────────────────────────────────────────────
+
+    /// <summary>
+    /// What uses an SSH signing, certificate or request profile (<see cref="ProfileUsage"/>):
+    /// its "Used by" list, and why it cannot be deleted, if it cannot. A profile the caller could
+    /// not read is not found, as on its own read endpoint; users outside the caller's fence are
+    /// counted, not named.
+    /// </summary>
+    /// <param name="kind"><c>signing</c>, <c>cert</c> or <c>request</c>.</param>
+    /// <param name="id">The profile.</param>
+    [HttpGet("{kind}/{id:guid}/usage")]
+    [Authorize(Policy = "CaOperator")]
+    public async Task<IActionResult> GetUsage(string kind, Guid id)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        ProfileKind profileKind;
+        switch (kind)
+        {
+            case "signing":
+                var signing = await _db.SshSigningProfiles.AsNoTracking().Where(p => p.Id == id).Select(p => new { p.SshCaKeyId }).FirstOrDefaultAsync();
+                if (signing == null || signing.SshCaKeyId is not Guid keyId || await ResolveAndFenceBySshCaKeyAsync(keyId) == null)
+                    return NotFound();
+                profileKind = ProfileKind.SshSigning;
+                break;
+            case "cert":
+                if (!await _db.SshCertProfiles.AnyAsync(p => p.Id == id))
+                    return NotFound();
+                profileKind = ProfileKind.SshCertificate;
+                break;
+            case "request":
+                var request = await _db.SshRequestProfiles.AsNoTracking().Where(p => p.Id == id).Select(p => new { p.CertificateAuthorityId }).FirstOrDefaultAsync();
+                if (request == null || !await IsRequestProfileAccessibleAsync(request.CertificateAuthorityId))
+                    return NotFound();
+                profileKind = ProfileKind.SshRequest;
+                break;
+            default:
+                return NotFound();
+        }
+        var usage = await ProfileUsage.ForAsync(_db, profileKind, id, CallerSees);
+        return usage == null ? NotFound() : Ok(usage);
+    }
+
+    /// <summary>
+    /// Whether the caller may see a thing of the given space (null for the instance), by the
+    /// fence of this controller; null for an instance-wide caller, who sees everything.
+    /// </summary>
+    private Func<Guid?, bool>? CallerSees => Fence.InstanceWide ? null : Fence.Allows;
 
     // ── Internal helpers ───────────────────────────────────────────────
 

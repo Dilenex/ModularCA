@@ -8,7 +8,8 @@ namespace ModularCA.Tests.Core.Services;
 /// <summary>
 /// The protocol configurations a CA is given when the real creation service makes it: from the
 /// defaults for its scope (<see cref="ProtocolDefaults"/>), never under a profile the application
-/// keeps for its own certificates, and with a protocol that cannot run on its key switched off.
+/// keeps for its own certificates, with a protocol that cannot run on its key switched off, and
+/// with the request profile the default names.
 /// </summary>
 public class NewCaProtocolSeedingTests
 {
@@ -57,5 +58,40 @@ public class NewCaProtocolSeedingTests
         Assert.True(configs["SCEP"].IsEnabled);
 
         Assert.True(ConfigsOf(w, before)["ACME"].IsEnabled);
+    }
+
+    /// <summary>
+    /// A default's request profile is copied to the new CA's protocol, in any space and for any CA
+    /// after the first; a default that names none leaves none, and one bound to a CA is not copied.
+    /// A CA that exists keeps the configuration it had.
+    /// </summary>
+    [Fact]
+    public async Task A_new_CA_gets_the_request_profile_its_default_names_and_an_existing_CA_keeps_its_own()
+    {
+        var w = EdDsa.SeededWorld();
+        var before = await EdDsa.RootAsync(w, "ECDSA", "Request Before Root");
+        Assert.All(ConfigsOf(w, before).Values, c => Assert.Null(c.RequestProfileId));
+
+        var servers = new RequestProfileEntity { Name = "Servers" };
+        var spaceDevices = new RequestProfileEntity { Name = "Space Devices" };
+        var bound = new RequestProfileEntity { Name = "Bound", CertificateAuthorityId = before.Id };
+        w.Db.RequestProfiles.AddRange(servers, spaceDevices, bound);
+        w.Db.ProtocolDefaults.AddRange(
+            new ProtocolDefaultEntity { Protocol = "ACME", IsEnabled = true, RequestProfileId = servers.Id },
+            new ProtocolDefaultEntity { Protocol = "EST", IsEnabled = true, RequestProfileId = servers.Id },
+            new ProtocolDefaultEntity { Protocol = "EST", SpaceId = w.SpaceId, IsEnabled = true, RequestProfileId = spaceDevices.Id },
+            new ProtocolDefaultEntity { Protocol = "CMP", IsEnabled = true, RequestProfileId = bound.Id },
+            new ProtocolDefaultEntity { Protocol = "OCSP", IsEnabled = true, RequestProfileId = servers.Id });
+        w.Db.SaveChanges();
+
+        var after = await EdDsa.RootAsync(w, "RSA", "Request After Root");
+        var configs = ConfigsOf(w, after);
+        Assert.Equal(servers.Id, configs["ACME"].RequestProfileId);
+        Assert.Equal(spaceDevices.Id, configs["EST"].RequestProfileId);
+        Assert.Null(configs["CMP"].RequestProfileId);
+        Assert.Null(configs["SCEP"].RequestProfileId);
+        Assert.Null(configs["OCSP"].RequestProfileId);
+
+        Assert.All(ConfigsOf(w, before).Values, c => Assert.Null(c.RequestProfileId));
     }
 }

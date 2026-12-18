@@ -13,14 +13,15 @@ import { BadgeList, CeilingList, SubmitBlockedHint } from './profileHelpers';
 import { StepUpOps } from '@shared/generated';
 import { SshCertProfileForm } from './profiles/SshCertProfileForm';
 import { emptyForm, formFromProfile, formToCreateBody, formToUpdateBody, validate } from './profiles/sshCertProfile';
-import { PROFILE_TYPES, profileDetailPath } from './profiles/profileRoutes';
-import { actionButtonDanger } from '@shared/components/actionButtons';
+import { PROFILE_TYPES, profileBreadcrumbs, profileDetailPath } from './profiles/profileRoutes';
+import { ProfileDeleteButton, UsedByList, useProfileUsage } from './profiles/ProfileUsedBy';
+import { hoursText } from './profiles/sshLifetime';
 import { profileTypeLabel } from './sshProfileType';
 
 const SSH_CERT_TAB = PROFILE_TYPES['ssh-cert'].listPath;
 
 /// <summary>
-/// Detail page for a single SSH cert profile (a tab on Profile Management), and with <c>isNew</c>
+/// Detail page for a single SSH cert profile (a tab on Profiles), and with <c>isNew</c>
 /// the page that creates one. View shows the login name patterns, limits and allowed/required
 /// extensions; edit and create share SshCertProfileForm. Both create and update need step-up MFA.
 /// </summary>
@@ -34,6 +35,7 @@ const SshCertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
     const [loading, setLoading] = useState(!isNew);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refresh, setRefresh] = useState(0);
+    const { usage, loading: usageLoading } = useProfileUsage('ssh-cert', isNew ? null : id, refresh);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [deleting, setDeleting] = useState(false);
 
@@ -116,9 +118,9 @@ const SshCertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Profile Management', to: SSH_CERT_TAB }, { label: 'SSH Cert Profiles', to: SSH_CERT_TAB }, { label: title }]}
+            breadcrumbs={profileBreadcrumbs('ssh-cert', title)}
             title={title}
-            subtitle={isNew ? undefined : `Up to ${p.maxPrincipals} login names · ${p.maxValidityHours}h`}
+            subtitle={isNew ? undefined : `Up to ${p.maxPrincipals} login names · ${hoursText(p.maxValidityHours)}`}
             backTo={SSH_CERT_TAB}
             editable
             initialMode={isNew ? 'edit' : 'view'}
@@ -127,7 +129,7 @@ const SshCertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
             onSave={handleSave}
             onCancel={handleCancel}
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
-            actions={isNew ? undefined : <button onClick={() => setConfirmDelete(true)} disabled={deleting} className={actionButtonDanger}>Delete</button>}
+            actions={isNew ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
             {(viewMode) => viewMode === 'edit' ? (
                 <DetailSection title={isNew ? 'New SSH Cert Profile' : 'Edit SSH Cert Profile'}>
@@ -135,12 +137,15 @@ const SshCertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                     <SshCertProfileForm value={editForm} onChange={setEditForm} mode={mode} />
                 </DetailSection>
             ) : (<>
+                <DetailSection title="Used By">
+                    {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
+                </DetailSection>
                 <DetailSection title="SSH Cert Profile">
                     <DetailField label="ID" value={p.id} mono />
                     <DetailField label="Name" value={p.name} />
                     <DetailField label="Description" value={p.description} />
                     <DetailField label="Most login names" value={String(p.maxPrincipals)} />
-                    <DetailField label="Max Validity Hours" value={String(p.maxValidityHours)} />
+                    <DetailField label="Max Validity" value={hoursText(p.maxValidityHours)} />
                     <DetailField label="Certificate type" value={profileTypeLabel(p.certificateType)} />
                     <div className="py-1"><span className="text-xs text-ink-muted">Login name patterns (the outer limit; who may use which name is set on the SSH CA key)</span><CeilingList items={p.allowedPrincipalPatterns} noun="login name" /></div>
                     <div className="py-1"><span className="text-xs text-ink-muted">Allowed Extensions</span><CeilingList items={p.allowedExtensions} noun="extension" /></div>

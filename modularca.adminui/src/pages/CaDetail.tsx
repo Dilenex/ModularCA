@@ -4,13 +4,12 @@ import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import { apiGet, apiPostWithMfa } from '../api/client';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { apiGet } from '../api/client';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { isInPqcOnly, pqcChainVerdict, pqcOnlyW7 } from './pqcOnly';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
-import { useStepUp } from '../components/StepUpMfaContext';
-import { Capabilities, StepUpOps } from '@shared/generated';
+import { Capabilities } from '@shared/generated';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { ThumbprintFields } from '../components/ThumbprintFields';
@@ -21,7 +20,7 @@ import { advisoriesOf, openEnrollmentNotice } from './protocolAdvisories';
 import { keyAdvisoriesOf } from './tighterDefaults';
 import { advisoryNoticeSeverity, advisoryTitle, cryptoperiodRows } from './caLifecycle';
 import { parentCaDisplay } from './caParentDisplay';
-import InfrastructureProfiles from '../components/InfrastructureProfiles';
+import CaServiceCertificatesPanel from '../components/CaServiceCertificatesPanel';
 import RevokedSerialsPanel from '../components/RevokedSerialsPanel';
 import MissingFromCrlPanel from '../components/MissingFromCrlPanel';
 import CaCertificateRenewal from '../components/CaCertificateRenewal';
@@ -29,6 +28,8 @@ import CaKeysPanel from '../components/CaKeysPanel';
 import BulkReissuePanel from '../components/BulkReissuePanel';
 import { TEXT as BULK_REISSUE_TEXT } from './bulkReissue';
 import { useAuth } from '../context/AuthContext';
+import { CA_DETAIL_TABS, caDetailTab, type CaDetailTab } from './caDetailTabs';
+import { localDay } from './listDisplay';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -54,20 +55,29 @@ function flattenCas(cas: any[]): any[] {
 }
 
 /// <summary>
-/// Read-only detail page for a single certificate authority: CA info, certificate details, protocol
-/// configurations, service URLs and OCSP responder. CAs aren't edited in place (creation lives on the
-/// CA Management page), so this page is View-only. Its actions are the reissue of the CA's
-/// infrastructure certificates, the bulk reissue of the certificates it issued (for a caller with
-/// ca.manage on the CA) and, for a caller with cert.revoke on the CA, revoking a serial or
-/// adopting a certificate the CA does not hold. After a panel's action the CA is read again in
-/// place: only the first read of a CA replaces the page with "Loading…", so a panel keeps what
-/// it is showing (a ceremony opened, a report) through the reload.
+/// Read-only detail page for a single certificate authority. A summary on top (label, space,
+/// default, key, parent, expiry), then what keeps the CA from working (key advisories, PQC Only
+/// stops, OCSP refusing, protocols that cannot run), then four tabs kept in the address as
+/// `?tab=`: Overview (lifetime, certificate, service URLs), Keys & Renewal (certificate history
+/// and renewal, keys, cross-certificates), Services (protocols, OCSP status, and the CA's own
+/// OCSP responder, TSA and CMP signer certificates with their profiles and Reissue) and Issued
+/// Certificates (bulk reissue, adopting or revoking a serial the CA does not hold). The tabs stay
+/// mounted, so a panel keeps what it shows when another tab is opened. CAs are not edited in
+/// place (creation lives on the CA Management page). After a panel's action the CA is read again
+/// in place: only the first read of a CA replaces the page with "Loading…".
 /// </summary>
 const CaDetail: React.FC = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const tab = caDetailTab(searchParams.get('tab'));
+    const selectTab = (next: CaDetailTab) => {
+        const params = new URLSearchParams(searchParams);
+        if (next === 'overview') params.delete('tab');
+        else params.set('tab', next);
+        setSearchParams(params, { replace: true });
+    };
 
-    const { requireStepUp } = useStepUp();
     const { can } = useAuth();
 
     const [ca, setCa] = useState<any | null>(null);
@@ -81,43 +91,6 @@ const CaDetail: React.FC = () => {
     const [reload, setReload] = useState(0);
     // The CA id the page last read; another id is a first read, which shows "Loading…".
     const loadedFor = useRef<string | undefined>(undefined);
-
-    // Infrastructure certificate reissue. OCSP defaults on because a broken responder is the
-    // reason to be here; TSA defaults off because reissuing it is rarer and not free.
-    const [reissueOcsp, setReissueOcsp] = useState(true);
-    const [reissueTsa, setReissueTsa] = useState(false);
-    // Off by default like the TSA: most CAs never serve signature-protected CMP, and a signer that
-    // exists is a signer that has to be rotated.
-    const [reissueCmp, setReissueCmp] = useState(false);
-    const [revokeSuperseded, setRevokeSuperseded] = useState(true);
-    const [reissuing, setReissuing] = useState(false);
-    const [reissueResult, setReissueResult] = useState<any | null>(null);
-    const [reissueError, setReissueError] = useState<NoticeInput | null>(null);
-
-    const handleReissueInfrastructure = async () => {
-        if (!ca) return;
-        setReissuing(true);
-        setReissueResult(null);
-        setReissueError(null);
-        try {
-            const res = await apiPostWithMfa<any>(
-                `/api/v1/admin/authorities/${caKey(ca)}/reissue-infrastructure`,
-                { reissueOcspResponder: reissueOcsp, reissueTsa, reissueCmpSigner: reissueCmp, revokeSuperseded },
-                requireStepUp,
-                StepUpOps.ReissueInfrastructureCerts,
-                caKey(ca),
-                { toast: false },
-            );
-            setReissueResult(res);
-        } catch (err: any) {
-            // Cancelling the step-up prompt is a deliberate choice, not a failure to report.
-            if (err?.message !== 'Step-up MFA cancelled') {
-                setReissueError(errorNotice(err, 'Reissue failed'));
-            }
-        } finally {
-            setReissuing(false);
-        }
-    };
 
     useEffect(() => {
         let cancelled = false;
@@ -164,11 +137,25 @@ const CaDetail: React.FC = () => {
     const cert = ca.certificate;
     const pqcVerdict = !ca.isSshCa && isInPqcOnly(pqcOnly, ca.spaceId ?? null) ? pqcChainVerdict(visibleCas, ca.id) : null;
     const pqcStops = pqcVerdict?.kind === 'ownKey' || pqcVerdict?.kind === 'chain';
+    const protocols: any[] = ca.protocolConfigs ?? [];
+    const reloadCa = () => setReload((n) => n + 1);
 
     let keyUsages = '';
     try { keyUsages = JSON.parse(cert?.keyUsagesJson || '[]').join(', '); } catch { }
     let ekuUsages = '';
     try { ekuUsages = JSON.parse(cert?.extendedKeyUsagesJson || '[]').join(', '); } catch { }
+
+    const tabButton = (key: CaDetailTab) => {
+        const label = CA_DETAIL_TABS.find((t) => t.key === key)!.label;
+        return (
+            <button type="button" role="tab" aria-selected={tab === key} onClick={() => selectTab(key)}
+                className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 whitespace-nowrap ${tab === key
+                    ? 'text-accent-ink border-accent'
+                    : 'text-ink-muted border-transparent hover:text-ink'}`}>
+                {label}
+            </button>
+        );
+    };
 
     return (
         <DetailPage
@@ -185,9 +172,10 @@ const CaDetail: React.FC = () => {
         >
             {() => (<>
                 {error && <InlineNotice notice={error} className="mb-3" />}
-                <div data-tour="ca-information">
-                <DetailSection title="CA Information">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+
+                <div data-tour="ca-summary">
+                <DetailSection>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-x-8">
                         <DetailField label="Label" value={ca.label} mono />
                         {ca.spaceName && <DetailField label="Space" value={ca.spaceName} />}
                         <DetailField label="Default" value={ca.isDefault ? 'Yes' : 'No'} />
@@ -209,72 +197,126 @@ const CaDetail: React.FC = () => {
                                 ) : <span className="text-ink-muted">{parent.text}</span>
                             } />
                         )}
+                        {cert?.notAfter && <DetailField label="Expires" value={localDay(cert.notAfter)} />}
                     </div>
-                    {keyAdvisoriesOf(ca).map((a) => (
-                        <InlineNotice
-                            key={a.reason}
-                            severity={advisoryNoticeSeverity(a)}
-                            className="mt-2"
-                            notice={{ title: a.reason === 'CaRsaKeyBelow3072' ? "This CA's key should be replaced" : advisoryTitle(a), detail: a.message, code: a.reason }}
-                        />
-                    ))}
-                    {pqcStops && <InlineNotice severity="warning" className="mt-2" notice={pqcOnlyW7(pqcVerdict?.kind === 'chain')} />}
                 </DetailSection>
                 </div>
 
-                {cryptoperiodRows(ca.cryptoperiod).length > 0 && (
-                    <div data-tour="ca-lifetime">
-                    <DetailSection title="Key and Certificate Lifetime">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                            {cryptoperiodRows(ca.cryptoperiod).map((row) => (
-                                <div key={row.label} title={row.hint}>
-                                    <DetailField label={row.label} value={row.value} />
-                                </div>
-                            ))}
-                        </div>
-                        <p className="mt-2 text-xs text-ink-muted max-w-3xl">
-                            When these raise a notice is set under <Link to="/settings?tab=Certificates" className="text-accent-ink underline">CA Lifecycle Notices in Settings</Link>. A notice is information: it stops nothing.
-                        </p>
-                    </DetailSection>
-                    </div>
+                {/* What keeps this CA from working, whichever tab is open. */}
+                {keyAdvisoriesOf(ca).map((a) => (
+                    <InlineNotice
+                        key={a.reason}
+                        severity={advisoryNoticeSeverity(a)}
+                        notice={{ title: a.reason === 'CaRsaKeyBelow3072' ? "This CA's key should be replaced" : advisoryTitle(a), detail: a.message, code: a.reason }}
+                    />
+                ))}
+                {pqcStops && <InlineNotice severity="warning" notice={pqcOnlyW7(pqcVerdict?.kind === 'chain')} />}
+                {ca.ocspResponder?.problem && (
+                    <InlineNotice severity="error" notice={{
+                        title: 'OCSP is refusing requests for this CA',
+                        detail: `${ca.ocspResponder.problem} Every OCSP request for a certificate it issued is answered unauthorized. Reissue the OCSP responder on the Services tab.`,
+                    }} />
                 )}
+                {protocols.flatMap((pc: any) => advisoriesOf(pc).map((a) => (
+                    <InlineNotice
+                        key={`${pc.protocol}-${a.reason}`}
+                        severity="warning"
+                        notice={{ title: `${pc.protocol} cannot run on this CA`, detail: a.message, code: a.reason }}
+                    />
+                )))}
+                {protocols.map((pc: any) => {
+                    const open = openEnrollmentNotice(pc, true);
+                    return open && (
+                        <InlineNotice
+                            key={`${pc.protocol}-${open.reason}`}
+                            severity="warning"
+                            notice={{ title: 'SCEP is open to anyone who can reach it', detail: open.message, code: open.reason }}
+                        />
+                    );
+                })}
 
-                <div data-tour="ca-certificate">
-                <DetailSection title="Certificate Details">
-                    {!cert ? (
-                        <div className="text-xs text-ink-muted">No certificate data available</div>
-                    ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                            <DetailField label="Subject" value={cert.subjectDN} />
-                            <DetailField label="Serial Number" value={displaySerial(cert.serialNumber)} mono />
-                            <DetailField label="Issuer" value={cert.issuer} />
-                            <DetailField label="Not Before" value={formatDate(cert.notBefore)} />
-                            <DetailField label="Not After" value={formatDate(cert.notAfter)} />
-                            <DetailField label="Is CA" value={cert.isCA ? 'Yes' : 'No'} />
-                            <DetailField label="Revoked" value={cert.revoked ? `Yes (${cert.revocationReason})` : 'No'} />
-                            {keyUsages && <DetailField label="Key Usages" value={keyUsages} />}
-                            {ekuUsages && <DetailField label="Extended Key Usages" value={ekuUsages} />}
-                            <ThumbprintFields thumbprints={cert.thumbprints} />
+                <div data-tour="ca-tabs" className="tab-strip" role="tablist">
+                    <span data-tour="ca-tab-overview">{tabButton('overview')}</span>
+                    <span data-tour="ca-tab-keys">{tabButton('keys')}</span>
+                    <span data-tour="ca-tab-services">{tabButton('services')}</span>
+                    <span data-tour="ca-tab-issued">{tabButton('issued')}</span>
+                </div>
+
+                {/* Every tab stays mounted, so a panel keeps a ceremony opened or a report through a change of tab. */}
+                <div hidden={tab !== 'overview'} className="space-y-4 sm:space-y-6">
+                    {cryptoperiodRows(ca.cryptoperiod).length > 0 && (
+                        <div data-tour="ca-lifetime">
+                        <DetailSection title="Key and Certificate Lifetime">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                                {cryptoperiodRows(ca.cryptoperiod).map((row) => (
+                                    <div key={row.label} title={row.hint}>
+                                        <DetailField label={row.label} value={row.value} />
+                                    </div>
+                                ))}
+                            </div>
+                            <p className="mt-2 text-xs text-ink-muted max-w-3xl">
+                                When these raise a notice is set under <Link to="/settings?tab=Certificates" className="text-accent-ink underline">CA Lifecycle Notices in Settings</Link>. A notice is information: it stops nothing.
+                            </p>
+                        </DetailSection>
                         </div>
                     )}
-                </DetailSection>
-                </div>
 
-                {cert && (
-                    <div data-tour="ca-renewal">
-                    <DetailSection title="Certificate History and Renewal">
-                        <CaCertificateRenewal ca={ca} onRenewed={() => setReload((n) => n + 1)} />
+                    <div data-tour="ca-certificate">
+                    <DetailSection title="Certificate Details">
+                        {!cert ? (
+                            <div className="text-xs text-ink-muted">No certificate data available</div>
+                        ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                                <DetailField label="Subject" value={cert.subjectDN} />
+                                <DetailField label="Serial Number" value={displaySerial(cert.serialNumber)} mono />
+                                <DetailField label="Issuer" value={cert.issuer} />
+                                <DetailField label="Not Before" value={formatDate(cert.notBefore)} />
+                                <DetailField label="Not After" value={formatDate(cert.notAfter)} />
+                                <DetailField label="Is CA" value={cert.isCA ? 'Yes' : 'No'} />
+                                <DetailField label="Revoked" value={cert.revoked ? `Yes (${cert.revocationReason})` : 'No'} />
+                                {keyUsages && <DetailField label="Key Usages" value={keyUsages} />}
+                                {ekuUsages && <DetailField label="Extended Key Usages" value={ekuUsages} />}
+                                <ThumbprintFields thumbprints={cert.thumbprints} />
+                            </div>
+                        )}
                     </DetailSection>
                     </div>
-                )}
 
-                {cert && !ca.isSshCa && (
-                    <DetailSection title="Keys">
-                        <CaKeysPanel ca={ca} pqcOnly={isInPqcOnly(pqcOnly, ca.spaceId ?? null)} onChanged={() => setReload((n) => n + 1)} />
+                    <DetailSection title="Service URLs">
+                        <div className="flex flex-wrap items-center gap-3 -mt-1 mb-2">
+                            <Link to="/distribution?tab=serviceurls" className="text-xs text-accent-ink underline">Edit on Distribution</Link>
+                            <Link to={`/distribution?tab=ldap&caId=${caKey(ca)}`} className="text-xs text-accent-ink underline">LDAP Publishers</Link>
+                        </div>
+                        <DetailField label="Public Base URL" value={ca.serviceUrls?.publicBaseUrl || '(not set)'} mono />
+                        {ca.serviceUrls?.publicBaseUrl && (
+                            <>
+                                <DetailField label="CDP" value={`${ca.serviceUrls.publicBaseUrl}/crl/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
+                                <DetailField label="OCSP" value={`${ca.serviceUrls.publicBaseUrl}/ocsp`} mono />
+                                <DetailField label="CA Issuer" value={`${ca.serviceUrls.publicBaseUrl}/ca/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
+                            </>
+                        )}
                     </DetailSection>
-                )}
+                </div>
 
-                {ca.protocolConfigs && ca.protocolConfigs.length > 0 && (
+                <div hidden={tab !== 'keys'} className="space-y-4 sm:space-y-6">
+                    {cert ? (
+                        <div data-tour="ca-renewal">
+                        <DetailSection title="Certificate History and Renewal">
+                            <CaCertificateRenewal ca={ca} onRenewed={reloadCa} />
+                        </DetailSection>
+                        </div>
+                    ) : (
+                        <p className="text-sm text-ink-muted">This CA has no certificate, so it has no history, renewal or keys to show.</p>
+                    )}
+
+                    {cert && !ca.isSshCa && (
+                        <DetailSection title="Keys">
+                            <CaKeysPanel ca={ca} pqcOnly={isInPqcOnly(pqcOnly, ca.spaceId ?? null)} onChanged={reloadCa} />
+                        </DetailSection>
+                    )}
+                </div>
+
+                <div hidden={tab !== 'services'} className="space-y-4 sm:space-y-6">
                     <DetailSection title="Protocol Configurations">
                         <p className="mb-2 text-xs text-ink-muted">
                             Setting this CA up for Windows clients? <Link to={`/authorities/windows/${ca.id}`} className="text-accent-ink hover:underline">Windows Autoenrollment</Link> checks every prerequisite in order and links to each.
@@ -282,7 +324,7 @@ const CaDetail: React.FC = () => {
                         <div className="overflow-x-auto">
                             <DataTable<any>
                                 tableId="ca-protocols"
-                                rows={ca.protocolConfigs}
+                                rows={protocols}
                                 rowKey={(pc: any) => pc.protocol || pc.name || pc.id}
                                 empty="No protocol configuration"
                                 disableExport
@@ -299,210 +341,54 @@ const CaDetail: React.FC = () => {
                                 ] as DataTableColumn<any>[]}
                             />
                         </div>
-                        {ca.protocolConfigs.flatMap((pc: any) => advisoriesOf(pc).map((a) => (
-                            <InlineNotice
-                                key={`${pc.protocol}-${a.reason}`}
-                                severity="warning"
-                                className="mt-2"
-                                notice={{ title: `${pc.protocol} cannot run on this CA`, detail: a.message, code: a.reason }}
-                            />
-                        )))}
-                        {ca.protocolConfigs.map((pc: any) => {
-                            const open = openEnrollmentNotice(pc, true);
-                            return open && (
-                                <InlineNotice
-                                    key={`${pc.protocol}-${open.reason}`}
-                                    severity="warning"
-                                    className="mt-2"
-                                    notice={{ title: 'SCEP is open to anyone who can reach it', detail: open.message, code: open.reason }}
-                                />
-                            );
-                        })}
                     </DetailSection>
-                )}
 
-                {ca.serviceUrls && (
-                    <DetailSection title="Service URLs">
-                        <div className="flex items-center justify-end -mt-1 mb-2">
-                            <Link to="/distribution?tab=serviceurls" className="text-xs text-accent-ink hover:underline underline">Edit on Distribution</Link>
+                    {ocsp && (
+                        <DetailSection title="OCSP Responder">
+                            <DetailField label="Status" value={<StatusBadge status={ocsp.status} label={ocsp.label} />} />
+                            {ca.ocspResponder.problem && <DetailField label="Reason" value={ca.ocspResponder.problem} />}
+                            {ca.ocspResponder.mode === 'off' && (
+                                <DetailField label="Reason" value={OCSP_NOT_SERVED_REASON} />
+                            )}
+                            {ca.ocspResponder.mode === 'direct' && (
+                                <DetailField label="Signed by" value={OCSP_DIRECT_SIGNING} />
+                            )}
+                            {ca.ocspResponder.responderSubject && <DetailField label="Signed by" value={ca.ocspResponder.responderSubject} />}
+                        </DetailSection>
+                    )}
+
+                    {cert && !ca.isSshCa && (
+                        <div data-tour="ca-infrastructure">
+                        <DetailSection title="Service Certificates">
+                            <CaServiceCertificatesPanel ca={ca} caKey={caKey(ca)} onChanged={reloadCa} />
+                        </DetailSection>
                         </div>
-                        <DetailField label="Public Base URL" value={ca.serviceUrls.publicBaseUrl || '(not set)'} mono />
-                        {ca.serviceUrls.publicBaseUrl && (
-                            <>
-                                <DetailField label="CDP" value={`${ca.serviceUrls.publicBaseUrl}/crl/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
-                                <DetailField label="OCSP" value={`${ca.serviceUrls.publicBaseUrl}/ocsp`} mono />
-                                <DetailField label="CA Issuer" value={`${ca.serviceUrls.publicBaseUrl}/ca/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
-                            </>
-                        )}
-                    </DetailSection>
-                )}
-
-                {ocsp && (
-                    <DetailSection title="OCSP Responder">
-                        <DetailField label="Status" value={<StatusBadge status={ocsp.status} label={ocsp.label} />} />
-                        {ca.ocspResponder.problem && <DetailField label="Reason" value={ca.ocspResponder.problem} />}
-                        {ca.ocspResponder.mode === 'off' && (
-                            <DetailField label="Reason" value={OCSP_NOT_SERVED_REASON} />
-                        )}
-                        {ca.ocspResponder.mode === 'direct' && (
-                            <DetailField label="Signed by" value={OCSP_DIRECT_SIGNING} />
-                        )}
-                        <DetailField label="Signed by" value={ca.ocspResponder.responderSubject} />
-                        {ca.ocspResponder.responderSerial && (
-                            <DetailField label="Responder serial" mono value={
-                                <Link to={`/certificates/${ca.ocspResponder.responderSerial}`} className="text-accent-ink hover:underline">{displaySerial(ca.ocspResponder.responderSerial)}</Link>
-                            } />
-                        )}
-                        {ca.ocspResponder.responderNotAfter && <DetailField label="Responder expires" value={formatDate(ca.ocspResponder.responderNotAfter)} />}
-                    </DetailSection>
-                )}
-
-                {/* Infrastructure certificates.
-                    Placed next to the OCSP Responder section because that is where an operator
-                    looks when OCSP is answering "unauthorized" — which is the state this repairs. */}
-                <DetailSection title="Infrastructure Certificate Profiles">
-                    <InfrastructureProfiles caId={ca.id} />
-                </DetailSection>
-
-                <div data-tour="ca-infrastructure">
-                <DetailSection title="Infrastructure Certificates">
-                    <div className="space-y-3">
-                        <p className="text-xs text-ink-muted max-w-3xl">
-                            Issues or reissues this CA's delegated OCSP responder, TSA certificate and CMP
-                            signing certificate, repoints the CA at the new certificate, and registers it
-                            with the running service. The new certificate is live immediately — no restart.
-                        </p>
-
-                        {ca.ocspResponder?.problem && (
-                            <div className="rounded border border-crit/40 bg-crit-soft p-3 max-w-3xl">
-                                <p className="text-xs text-crit">
-                                    <strong>OCSP is refusing requests for this CA.</strong> {ca.ocspResponder.problem} Every
-                                    OCSP request for a certificate this CA issued is answered <code>unauthorized</code>.
-                                    Tick <em>OCSP responder</em> below and reissue.
-                                </p>
-                            </div>
-                        )}
-
-                        {/* The CMP signer is the one of the three that is not issued at CA creation, so
-                            its absence is a state the operator has to be told about here. */}
-                        {!ca.cmpSigningCertificateId && cert?.carriesDigitalSignature !== true && (
-                            <div className="rounded border border-warn/40 bg-warn-soft p-3 max-w-3xl">
-                                <p className="text-xs text-warn">
-                                    <strong>No CMP signing certificate.</strong> CMP responses are signed with the CA
-                                    certificate, which OpenSSL-based clients reject. Shared-secret clients are
-                                    unaffected. Tick <em>CMP signer</em> below and reissue.
-                                </p>
-                            </div>
-                        )}
-                        {!ca.cmpSigningCertificateId && cert?.carriesDigitalSignature === true && (
-                            <p className="text-xs text-ink-muted max-w-3xl">
-                                <strong className="text-ink">No CMP signing certificate.</strong> If CMP is enabled on
-                                this CA, its signature-protected responses are signed with the CA's own key. Tick
-                                <em> CMP signer</em> below and reissue to give CMP a certificate of its own, which can
-                                be replaced without touching the CA.
-                            </p>
-                        )}
-                        {/* Guidance, not a fault: a notice, in the informational tone. */}
-                        <div className="rounded border border-info/40 bg-info-soft p-3 max-w-3xl">
-                            <p className="text-xs text-info">
-                                <strong>Reissue from here, not from a certificate's own Reissue action.</strong> That
-                                action leaves this CA pointing at the revoked certificate, and OCSP then
-                                answers <code>unauthorized</code> until it is reissued here.
-                            </p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-4">
-                            <label className="flex items-center gap-2 text-sm text-ink cursor-pointer">
-                                <input type="checkbox" checked={reissueOcsp} onChange={(e) => setReissueOcsp(e.target.checked)} />
-                                OCSP responder
-                            </label>
-                            <label className="flex items-center gap-2 text-sm text-ink cursor-pointer">
-                                <input type="checkbox" checked={reissueTsa} onChange={(e) => setReissueTsa(e.target.checked)} />
-                                TSA signer
-                            </label>
-                            <label className="flex items-center gap-2 text-sm text-ink cursor-pointer">
-                                <input type="checkbox" checked={reissueCmp} onChange={(e) => setReissueCmp(e.target.checked)} />
-                                <span title="Dedicated certificate that signs CMP responses (RFC 4210). Needed for signature-protected CMP; PBMAC clients do not use it.">
-                                    CMP signer{ca.cmpSigningCertificateId ? '' : ' (not yet issued)'}
-                                </span>
-                            </label>
-                            <label className="flex items-center gap-2 text-sm text-ink cursor-pointer">
-                                <input type="checkbox" checked={revokeSuperseded} onChange={(e) => setRevokeSuperseded(e.target.checked)} />
-                                <span title="Leave on unless you have a reason to keep two valid responders for this CA. A predecessor that is already revoked is untouched either way.">
-                                    Revoke the replaced certificate
-                                </span>
-                            </label>
-                        </div>
-
-                        <button
-                            onClick={handleReissueInfrastructure}
-                            disabled={reissuing || (!reissueOcsp && !reissueTsa && !reissueCmp)}
-                            className="px-3 py-1.5 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
-                            {reissuing ? 'Reissuing…' : 'Reissue Infrastructure Certificates'}
-                        </button>
-
-                        {reissueResult && (
-                            <div className="rounded border border-ok/40 bg-ok-soft p-3 max-w-3xl space-y-1">
-                                <p className="text-xs text-ok">{reissueResult.message}</p>
-                                {reissueResult.newOcspResponderSerial && (
-                                    <p className="text-ok data-mono">
-                                        New OCSP responder: {displaySerial(reissueResult.newOcspResponderSerial)}
-                                    </p>
-                                )}
-                                {reissueResult.newTsaSerial && (
-                                    <p className="text-ok data-mono">
-                                        New TSA: {displaySerial(reissueResult.newTsaSerial)}
-                                    </p>
-                                )}
-                                {reissueResult.newCmpSignerSerial && (
-                                    <p className="text-ok data-mono">
-                                        New CMP signer: {displaySerial(reissueResult.newCmpSignerSerial)}
-                                    </p>
-                                )}
-                                {reissueResult.supersededRevoked?.length > 0 && (
-                                    <p className="text-ok data-mono">
-                                        Revoked as superseded: {reissueResult.supersededRevoked.join(', ')}
-                                    </p>
-                                )}
-                            </div>
-                        )}
-
-                        {reissueError && (
-                            <div className="rounded border border-crit/40 bg-crit-soft p-3 max-w-3xl">
-                                <InlineNotice notice={reissueError} variant="line" />
-                            </div>
-                        )}
-                    </div>
-                </DetailSection>
+                    )}
                 </div>
 
+                <div hidden={tab !== 'issued'} className="space-y-4 sm:space-y-6">
+                    <div data-tour="ca-issued" className="space-y-4 sm:space-y-6">
+                    {/* The bulk reissue of what this CA issued: a plan first, then its run. The panel
+                        says so itself where the CA has nothing to reissue or the reader may not. */}
+                    {ca.id && (
+                        <DetailSection title={BULK_REISSUE_TEXT.section}>
+                            <BulkReissuePanel ca={ca} allCas={visibleCas} />
+                        </DetailSection>
+                    )}
 
-                {/* The bulk reissue of what this CA issued: a plan first, then its run. The panel
-                    says so itself where the CA has nothing to reissue or the reader may not. */}
-                {ca.id && (
-                    <DetailSection title={BULK_REISSUE_TEXT.section}>
-                        <BulkReissuePanel ca={ca} allCas={visibleCas} />
-                    </DetailSection>
-                )}
-
-                {/* Revocation of what this CA does not hold. Only an X.509 CA with a certificate has
-                    a CRL to put a serial on, and only cert.revoke on this CA may do it. */}
-                {cert && ca.id && can(Capabilities.CertRevoke, ca.id) && (
-                    <DetailSection title="Certificates This CA Does Not Hold">
-                        <div className="space-y-4">
-                            {/* Only while the signer refuses this CA's CRL: the serials it left out, to revoke again. */}
-                            <MissingFromCrlPanel caId={ca.id} caName={ca.name || ca.subjectDN} />
-                            <RevokedSerialsPanel caId={ca.id} caName={ca.name || ca.subjectDN} />
-                        </div>
-                    </DetailSection>
-                )}
-
-                <DetailSection title="Quick Links">
-                    <Link to={`/distribution?tab=ldap&caId=${caKey(ca)}`}
-                        className="px-3 py-1 text-xs bg-accent-soft text-accent-ink border border-accent/40 rounded hover:bg-accent/15 transition-colors inline-block">
-                        LDAP Publishers
-                    </Link>
-                </DetailSection>
+                    {/* Revocation of what this CA does not hold. Only an X.509 CA with a certificate has
+                        a CRL to put a serial on, and only cert.revoke on this CA may do it. */}
+                    {cert && ca.id && can(Capabilities.CertRevoke, ca.id) && (
+                        <DetailSection title="Certificates This CA Does Not Hold">
+                            <div className="space-y-4">
+                                {/* Only while the signer refuses this CA's CRL: the serials it left out, to revoke again. */}
+                                <MissingFromCrlPanel caId={ca.id} caName={ca.name || ca.subjectDN} />
+                                <RevokedSerialsPanel caId={ca.id} caName={ca.name || ca.subjectDN} />
+                            </div>
+                        </DetailSection>
+                    )}
+                    </div>
+                </div>
             </>)}
         </DetailPage>
     );

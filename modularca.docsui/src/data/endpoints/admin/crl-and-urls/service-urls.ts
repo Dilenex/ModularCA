@@ -33,6 +33,7 @@ export const adminServiceUrls: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Updated service URL configuration.',
+        notes: 'publicBaseUrl must be an absolute http or https URL with a host. A path is allowed; a query, fragment or user name is refused with 400 and code MCA-REQ-008. Empty clears it. A value stored before this check is left as it is until it is saved again.',
     },
     {
         method: 'DELETE',

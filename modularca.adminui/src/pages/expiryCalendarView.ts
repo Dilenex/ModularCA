@@ -11,6 +11,12 @@ export const CALENDAR_TO_BARS: readonly [number, number] = [4, 1];
 /** The least height of one bar row, in px. */
 export const MIN_BAR_ROW_PX = 15;
 
+/**
+ * The line height of a bar row's labels, in px. Without it a row takes the page's 20 px line
+ * height and 18 rows no longer fit where {@link defaultRange} counted on {@link MIN_BAR_ROW_PX}.
+ */
+export const BAR_LABEL_LINE_PX = 13;
+
 /** The ranges offered: a number of months from the current one, or every month with a certificate. */
 export type CalendarRange = number | 'all';
 

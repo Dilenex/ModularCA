@@ -25,14 +25,26 @@ namespace ModularCA.Core.Services;
 /// CA profile, bound to a CA, or kept for the system's own certificates), so the built-in
 /// profile is used instead; null otherwise. The row itself is left as it is.
 /// </param>
+/// <param name="RequestProfileId">
+/// The request profile a new CA's protocol holds its requests to; null for none. The built-in
+/// rule names none, and neither does a protocol that issues nothing (OCSP).
+/// </param>
+/// <param name="RequestProfileName">That request profile's name.</param>
+/// <param name="SetAsideRequestProfileName">
+/// The request profile the deciding row names when it can no longer be a default (it is bound
+/// to a CA now, and a new CA is not that CA), so a new CA gets none; null otherwise. The row
+/// itself is left as it is.
+/// </param>
 public sealed record ProtocolDefault(
     string Protocol, bool Enabled, Guid? CertProfileId, string? CertProfileName, string Source, Guid? StoredCertProfileId,
-    string? SetAsideCertProfileName = null);
+    string? SetAsideCertProfileName = null, Guid? RequestProfileId = null, string? RequestProfileName = null,
+    string? SetAsideRequestProfileName = null);
 
 /// <summary>
 /// What each protocol starts with on a CA created at run time
-/// (<see cref="ProtocolDefaultEntity"/>): a space's row, else the instance's row, else the
-/// built-in rule. Read once, when the CA is created; a CA that exists is never changed by it.
+/// (<see cref="ProtocolDefaultEntity"/>): its switch, its certificate profile and its request
+/// profile, from a space's row, else the instance's row, else the built-in rule. Read once, when
+/// the CA is created; a CA that exists is never changed by it.
 /// </summary>
 public static class ProtocolDefaults
 {
@@ -96,6 +108,14 @@ public static class ProtocolDefaults
     }
 
     /// <summary>
+    /// Whether a request profile bound to <paramref name="certificateAuthorityId"/> may be a
+    /// default for new CAs: only an unbound one, since a CA that does not exist yet is bound to
+    /// nothing. A bound one is refused when set and set aside when read.
+    /// </summary>
+    /// <param name="certificateAuthorityId">The CA the request profile is bound to, or null.</param>
+    public static bool MayBeRequestProfileDefault(Guid? certificateAuthorityId) => certificateAuthorityId == null;
+
+    /// <summary>
     /// The leaf profile the built-in rule gives a new CA <paramref name="caId"/> of
     /// <paramref name="spaceId"/>: of the leaf profiles <c>CertProfileScope</c> admits for it,
     /// leaving out the infrastructure profiles (<see cref="InfrastructureCertProfiles.InfrastructureIdsAsync"/>:
@@ -121,10 +141,11 @@ public static class ProtocolDefaults
     /// <summary>
     /// What each protocol starts with on a CA created in <paramref name="spaceId"/> (null: an
     /// instance CA): for each of <see cref="Protocols"/>, the space's row when it has one, else
-    /// the instance's, else on under the built-in profile. A row whose profile is gone, or can no
-    /// longer be a default for the scope (<see cref="WhyNotDefaultAsync"/>), keeps its switch and
-    /// takes the built-in profile; the profile it names is reported as set aside, and the row is
-    /// not changed.
+    /// the instance's, else on under the built-in profile with no request profile. A row whose
+    /// profile is gone, or can no longer be a default for the scope (<see cref="WhyNotDefaultAsync"/>),
+    /// keeps its switch and takes the built-in profile; the profile it names is reported as set
+    /// aside, and the row is not changed. A row's request profile that is bound to a CA now
+    /// (<see cref="MayBeRequestProfileDefault"/>) is set aside the same way, leaving none.
     /// </summary>
     /// <param name="db">The database.</param>
     /// <param name="spaceId">The space the CA belongs to, or null.</param>
@@ -135,6 +156,7 @@ public static class ProtocolDefaults
     {
         var rows = await db.ProtocolDefaults.AsNoTracking()
             .Include(d => d.CertProfile)
+            .Include(d => d.RequestProfile)
             .Where(d => d.SpaceId == null || d.SpaceId == spaceId)
             .ToListAsync(cancellationToken);
         var builtIn = await BuiltInLeafProfileAsync(db, caId, spaceId, cancellationToken);
@@ -150,8 +172,11 @@ public static class ProtocolDefaults
             var named = row?.CertProfile != null && TakesProfile(protocol) ? row.CertProfile : null;
             var stored = named != null && MayBeDefault(named, spaceId) && !infrastructure.Contains(named.Id) ? named : null;
             var profile = stored ?? builtIn;
+            var namedRequest = row?.RequestProfile != null && TakesProfile(protocol) ? row.RequestProfile : null;
+            var request = namedRequest != null && MayBeRequestProfileDefault(namedRequest.CertificateAuthorityId) ? namedRequest : null;
             resolved.Add(new ProtocolDefault(protocol, row?.IsEnabled ?? true, profile?.Id, profile?.Name, source, stored?.Id,
-                named != null && stored == null ? named.Name : null));
+                named != null && stored == null ? named.Name : null,
+                request?.Id, request?.Name, namedRequest != null && request == null ? namedRequest.Name : null));
         }
         return resolved;
     }

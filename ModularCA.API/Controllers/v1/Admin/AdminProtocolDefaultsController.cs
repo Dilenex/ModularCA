@@ -17,8 +17,9 @@ using ModularCA.Shared.Interfaces;
 namespace ModularCA.API.Controllers.v1.Admin;
 
 /// <summary>
-/// What each protocol starts with on a CA created from now on: whether it is switched on, and
-/// the certificate profile it issues under. One set for the instance, and a space may keep its
+/// What each protocol starts with on a CA created from now on: whether it is switched on, the
+/// certificate profile it issues under, and the request profile that holds its requests to name
+/// rules and approval. One set for the instance, and a space may keep its
 /// own, which replaces the instance's for a CA created in that space. A CA that exists is not
 /// changed here; its own configuration is under <c>/api/v1/admin/protocol-configs</c>.
 /// <para>
@@ -48,9 +49,12 @@ public class AdminProtocolDefaultsController(
     /// row itself names (<c>storedCertProfileId</c>, null when it leaves the choice to the
     /// built-in rule), the profile the row names when it can no longer be a default and the
     /// built-in one is used instead (<c>setAsideCertProfileName</c>; the row is not changed),
-    /// and whether the protocol issues under a profile at all
-    /// (<c>takesProfile</c>). 403 for a caller who may not manage CAs in the scope; 404 for a
-    /// space that does not exist.
+    /// whether the protocol issues under a profile at all
+    /// (<c>takesProfile</c>), and the request profile a new CA's protocol holds its requests to
+    /// (<c>requestProfileId</c>, <c>requestProfileName</c>; null for none, which takes any names
+    /// without approval), with <c>setAsideRequestProfileName</c> when the row names one that is
+    /// bound to a CA now and so cannot be a default. 403 for a caller who may not manage CAs in
+    /// the scope; 404 for a space that does not exist.
     /// </summary>
     [HttpGet]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -68,7 +72,10 @@ public class AdminProtocolDefaultsController(
     /// with code <c>MCA-CFG-025</c>); null leaves the profile to the built-in rule. <c>enabled</c>
     /// left out keeps the switch as it stands: the scope's own row's value, or, for a scope with no
     /// row yet, the value it inherits (<see cref="Get"/>'s <c>enabled</c>); an explicit
-    /// <c>false</c> turns it off. Requires a step-up token for <c>update-protocol-config</c> whose
+    /// <c>false</c> turns it off. <c>requestProfileId</c> must name an unbound request profile
+    /// (400, <c>MCA-CFG-039</c>, worded alike for one that does not exist and one bound to a CA);
+    /// left out or null keeps it as <c>enabled</c> is kept, and the all-zero id sets none. It is
+    /// ignored for OCSP. Requires a step-up token for <c>update-protocol-config</c> whose
     /// target is the space id, or <c>instance</c>. Answers with the scope's defaults as
     /// <see cref="Get"/> does.
     /// </summary>
@@ -97,23 +104,46 @@ public class AdminProtocolDefaultsController(
                     : BadRequest(new { error = refusal });
         }
 
+        RequestProfileEntity? requestProfile = null;
+        if (request.RequestProfileId is Guid requestProfileId && requestProfileId != Guid.Empty && ProtocolDefaults.TakesProfile(name))
+        {
+            requestProfile = await db.RequestProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.Id == requestProfileId);
+            // A bound profile reads as missing, so a profile of a CA the caller cannot see is not told.
+            if (requestProfile == null || !ProtocolDefaults.MayBeRequestProfileDefault(requestProfile.CertificateAuthorityId))
+                return BadRequest(new
+                {
+                    error = "Request profile not found among those a default can name. Choose an unbound request profile, or none.",
+                    code = ModularCA.Shared.Errors.ErrorCodes.ProtocolRequestProfileNotUsable,
+                });
+        }
+
         var row = await db.ProtocolDefaults.FirstOrDefaultAsync(d => d.SpaceId == spaceId && d.Protocol == name);
         if (row == null)
         {
-            var inForce = request.Enabled
-                ?? (await ProtocolDefaults.ResolveAsync(db, spaceId, cancellationToken: HttpContext.RequestAborted)).Single(d => d.Protocol == name).Enabled;
-            row = new ProtocolDefaultEntity { SpaceId = spaceId, Protocol = name, IsEnabled = inForce };
+            // A new row starts from what the scope inherits for what the request leaves out.
+            var inherited = (await ProtocolDefaults.ResolveAsync(db, spaceId, cancellationToken: HttpContext.RequestAborted)).Single(d => d.Protocol == name);
+            row = new ProtocolDefaultEntity
+            {
+                SpaceId = spaceId, Protocol = name, IsEnabled = request.Enabled ?? inherited.Enabled,
+                RequestProfileId = inherited.RequestProfileId,
+            };
             db.ProtocolDefaults.Add(row);
         }
         else if (request.Enabled is { } enabled)
             row.IsEnabled = enabled;
         row.CertProfileId = profile?.Id;
+        if (!ProtocolDefaults.TakesProfile(name))
+            row.RequestProfileId = null;
+        else if (request.RequestProfileId is Guid chosen)
+            row.RequestProfileId = chosen == Guid.Empty ? null : requestProfile!.Id;
         row.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
 
+        var requestProfileName = row.RequestProfileId == null ? null
+            : requestProfile?.Name ?? await db.RequestProfiles.AsNoTracking().Where(p => p.Id == row.RequestProfileId).Select(p => p.Name).FirstOrDefaultAsync();
         await audit.LogAsync(AuditActionType.ProtocolConfigUpdated, currentUser.User?.Id, currentUser.User?.Username,
             "ProtocolDefault", $"{TargetOf(spaceId)}/{name}",
-            new { Protocol = name, Scope = TargetOf(spaceId), DefaultForNewCas = true, row.IsEnabled, CertProfile = profile?.Name },
+            new { Protocol = name, Scope = TargetOf(spaceId), DefaultForNewCas = true, row.IsEnabled, CertProfile = profile?.Name, RequestProfile = requestProfileName },
             HttpContext.Connection.RemoteIpAddress?.ToString());
 
         return Ok(await DescribeAsync(spaceId));
@@ -190,6 +220,9 @@ public class AdminProtocolDefaultsController(
                 setAsideCertProfileName = d.SetAsideCertProfileName,
                 source = d.Source,
                 takesProfile = ProtocolDefaults.TakesProfile(d.Protocol),
+                requestProfileId = d.RequestProfileId,
+                requestProfileName = d.RequestProfileName,
+                setAsideRequestProfileName = d.SetAsideRequestProfileName,
             }),
         };
     }
@@ -215,4 +248,11 @@ public class ProtocolDefaultUpdateRequest
 
     /// <summary>The certificate profile a new CA's protocol issues under; null leaves it to the built-in rule. Ignored for OCSP.</summary>
     public Guid? CertProfileId { get; set; }
+
+    /// <summary>
+    /// The request profile a new CA's protocol holds its requests to: an unbound one. Null or left
+    /// out keeps the value in force for the scope; the all-zero id sets none, so the protocol
+    /// takes any names its clients ask for without approval. Ignored for OCSP.
+    /// </summary>
+    public Guid? RequestProfileId { get; set; }
 }

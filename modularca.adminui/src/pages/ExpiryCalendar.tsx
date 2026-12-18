@@ -12,7 +12,7 @@ import { expiryWindowCaption } from './certReports';
 import { browserTimeZone, dayBoundParam, localDayOf, monthDays, retryWithoutTimeZone, timeZoneFallbackNotice } from './localDays';
 import { localDay } from './listDisplay';
 import {
-    CALENDAR_TO_BARS, MIN_BAR_ROW_PX, RANGE_OPTIONS, addMonths, barLabel, certificateListForDays, dayLabel, daysIn, defaultRange,
+    BAR_LABEL_LINE_PX, CALENDAR_TO_BARS, MIN_BAR_ROW_PX, RANGE_OPTIONS, addMonths, barLabel, certificateListForDays, dayLabel, daysIn, defaultRange,
     monthCells, monthName, monthOf, moveDayFocus, nextExpiryParams, niceScale, periodOf, readCalendarAddress, scalePercent,
     shortMonthName, sumCounts, visibleCounts, windowMonths, writeCalendarAddress,
     type CalendarAddress, type ExpiryCounts, type YearMonth,
@@ -273,7 +273,7 @@ const ExpiryCalendar: React.FC = () => {
                                             return (
                                                 <li key={periodOf(m)} className="flex" style={{ flex: '1 0 auto', minHeight: MIN_BAR_ROW_PX }}>
                                                     <button type="button" onClick={() => setAddress({ month: m })} aria-label={barLabel(m, c, showRevoked)} aria-pressed={isSelected}
-                                                        title={barLabel(m, c, showRevoked)}
+                                                        title={barLabel(m, c, showRevoked)} style={{ lineHeight: `${BAR_LABEL_LINE_PX}px` }}
                                                         className={`w-full flex items-stretch gap-1 rounded px-0.5 transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isSelected ? 'bg-sunken' : ''}`}>
                                                         <span className={`w-11 shrink-0 self-center text-[11px] text-right whitespace-nowrap ${isCurrent ? 'text-accent-ink font-semibold' : 'text-ink-muted'}`}>{shortMonthName(m)}</span>
                                                         <span className="relative flex-1 border-l border-line-strong" aria-hidden="true">

@@ -4,7 +4,6 @@ import { adminCertProfiles } from './cert-profiles';
 import { adminRequestProfiles } from './request-profiles';
 import { adminTemplates } from './templates';
 import { adminSshProfiles } from './ssh-profiles';
-import { adminSshTemplates } from './ssh-templates';
 
 export const adminProfiles: ApiEndpoint[] = [
     ...adminSigningProfiles,
@@ -12,5 +11,4 @@ export const adminProfiles: ApiEndpoint[] = [
     ...adminRequestProfiles,
     ...adminTemplates,
     ...adminSshProfiles,
-    ...adminSshTemplates,
 ];

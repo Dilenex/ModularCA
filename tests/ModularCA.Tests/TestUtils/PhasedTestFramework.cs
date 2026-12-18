@@ -26,6 +26,13 @@ namespace ModularCA.Tests.TestUtils;
 /// server, get the phase after that for the same reason.
 /// </para>
 /// <para>
+/// With <see cref="OverlapVariable"/> set to 1 the phases overlap: the lanes and the drills start
+/// with the rest, still six lanes and three installs at once. It suits a machine with many cores,
+/// and is off by default because some tests of different phases share process-wide state. The
+/// collections that take longest start first either way, so that none of them is left running
+/// alone at the end.
+/// </para>
+/// <para>
 /// Nothing else is changed: discovery, the parallel thread limit, fixtures, ordering inside a
 /// collection and reporting are all xUnit's. A phase the filter left empty takes no time.
 /// </para>
@@ -34,6 +41,17 @@ public sealed class PhasedTestFramework(IMessageSink messageSink) : XunitTestFra
 {
     /// <summary>How many phases the parallel collections run in.</summary>
     private const int Phases = 3;
+
+    /// <summary>The environment variable that lets the phases overlap.</summary>
+    private const string OverlapVariable = "MODULARCA_TEST_OVERLAP";
+
+    /// <summary>The classes and collections, other than the lanes and drills, that take longest, by what their collection's name ends with.</summary>
+    private static readonly string[] Longest =
+    [
+        "SystemKeyRekeyTests", "SlhDsaIntermediateCaTests", "ScopedUserAdministrationTests", Signer.RemoteSignerCollection.Name,
+        "CompositeMlDsaSerializationTests", "KeystorePinMacV2Tests", "InProcessSigningServiceTests", "KeystoreRollbackTests",
+        "PqcOnlyCaEnforcementMatrixTests", "PqcOnlyGuaranteeTests", "CompositeProtocolEnrollmentTests", "KeystoreAuthenticatedPinTests",
+    ];
 
     /// <summary>The phase a parallel collection runs in, from 0.</summary>
     private static int PhaseOf(ITestCollection collection)
@@ -57,6 +75,19 @@ public sealed class PhasedTestFramework(IMessageSink messageSink) : XunitTestFra
             using var runner = new PhasedAssemblyRunner(TestAssembly, testCases, DiagnosticMessageSink, executionMessageSink, executionOptions);
             await runner.RunAsync();
         }
+    }
+
+    /// <summary>The order of <paramref name="inner"/>, with the drills, the lanes and the longest collections moved to the front.</summary>
+    private sealed class LongestFirst(Xunit.ITestCollectionOrderer inner) : Xunit.ITestCollectionOrderer
+    {
+        /// <inheritdoc />
+        public IEnumerable<ITestCollection> OrderTestCollections(IEnumerable<ITestCollection> testCollections)
+            => inner.OrderTestCollections(testCollections).OrderBy(c => PhaseOf(c) switch
+            {
+                2 => 0,
+                1 => 1,
+                _ => Longest.Any(name => c.DisplayName.EndsWith(name, StringComparison.Ordinal)) ? 2 : 3,
+            }).ToList();
     }
 
     /// <summary>
@@ -83,12 +114,13 @@ public sealed class PhasedTestFramework(IMessageSink messageSink) : XunitTestFra
             }
             // With parallelization off xUnit runs the collections in turn, in its own order, and
             // a collection that waited for an earlier phase would wait for ever.
-            var unphased = ExecutionOptions.DisableParallelizationOrDefault();
+            var unphased = ExecutionOptions.DisableParallelizationOrDefault() || Environment.GetEnvironmentVariable(OverlapVariable) == "1";
             for (var phase = 0; phase < Phases; phase++)
             {
                 if (unphased || _left[phase] == 0)
                     _done[phase].TrySetResult();
             }
+            TestCollectionOrderer = new LongestFirst(TestCollectionOrderer);
             return base.RunTestCollectionsAsync(messageBus, cancellationTokenSource);
         }
 

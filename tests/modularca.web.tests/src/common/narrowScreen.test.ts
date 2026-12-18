@@ -158,7 +158,6 @@ describe('a table on a narrow screen', () => {
         'pages/CaManagement.tsx': 1,
         'pages/AuditLogs.tsx': 3,
         'pages/Users.tsx': 1,
-        'pages/TrustAnchors.tsx': 1,
         'pages/self/MyCertificates.tsx': 1,
         'pages/self/CertificateRequests.tsx': 1,
         'pages/self/CaInformation.tsx': 1,

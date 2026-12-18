@@ -107,7 +107,7 @@ public sealed class BootstrapIssuingCaRowTests : IDisposable
 
         BootstrapProfileSeeder.CreateCertProfile(db, "Main Certificate Profile", "leaf", ["Digital Signature", "Key Encipherment"],
             ["Server Authentication", "Client Authentication", "Email Protection"], false, false,
-            JsonSerializer.Serialize(lists.EndEntityKeys), JsonSerializer.Serialize(lists.EndEntityKeySizes), JsonSerializer.Serialize(lists.Signatures), "P47D", "P397D");
+            JsonSerializer.Serialize(lists.EndEntityKeys), JsonSerializer.Serialize(lists.EndEntityKeySizes), JsonSerializer.Serialize(lists.EndEntitySignatures), "P47D", "P397D");
         var leaf = BootstrapProfileSeeder.GetCertProfileFromDb(db, "Main Certificate Profile");
         BootstrapProfileSeeder.LinkCertProfileToSigningProfile(db, leaf, leafSigning);
         BootstrapProfileSeeder.SeedInfrastructureCertProfiles(db, lists);

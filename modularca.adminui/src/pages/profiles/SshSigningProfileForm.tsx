@@ -7,6 +7,7 @@ import type { ProfileFormMode } from './profileFormCore';
 import { ChipListInput } from '@shared/components/ChipListInput';
 import { type SshSigningProfileFormState, validateSourceAddress } from './sshSigningProfile';
 import { checkboxClass } from './CertProfileForm';
+import { hoursText } from './sshLifetime';
 
 /// <summary>
 /// The SSH signing profile fields, used unchanged by the new-profile page and the edit view.
@@ -36,7 +37,8 @@ export const SshSigningProfileForm: React.FC<{
                 <div>
                     <label className={labelClass}>Max Validity (hours)</label>
                     <input type="text" inputMode="numeric" value={f.maxValidityHours} onChange={(e) => set('maxValidityHours', e.target.value.replace(/\D/g, ''))} className={inputClass} aria-describedby="ssh-sp-validity-hint" />
-                    <FieldHint id="ssh-sp-validity-hint">Whole hours, not an ISO 8601 duration: 720 is thirty days. Blank or 0 falls back to 720.</FieldHint>
+                    <FieldHint id="ssh-sp-validity-hint">Whole hours: 720 is 30 days, 8760 is 1 year. Blank or 0 falls back to 720.</FieldHint>
+                    {hoursText(f.maxValidityHours) && <FieldHint>= {hoursText(f.maxValidityHours)}</FieldHint>}
                 </div>
                 <div>
                     <label className={labelClass}>Force Command (optional)</label>

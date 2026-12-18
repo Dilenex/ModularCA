@@ -1,0 +1,65 @@
+/**
+ * The table of a CA's own service certificates on its Services tab: the OCSP responder, the TSA
+ * signer and the CMP signer, each with its certificate, profile, expiry, state and Reissue. The
+ * data is `GET /api/v1/admin/authorities/{caId}/infrastructure-profiles`; the reissue is
+ * `POST /api/v1/admin/authorities/{caId}/reissue-infrastructure`, one row at a time. No JSX, so
+ * the web tests cover it.
+ */
+import type { InfrastructureRole } from './infrastructureProfiles';
+
+/** The certificate a CA points at for a role, as the profiles answer carries it. */
+export interface ServiceCertificate {
+    serialNumber: string;
+    notAfter: string;
+    revoked: boolean;
+    revocationReason?: string | null;
+}
+
+/** A role row of the profiles answer, with the certificate the CA points at for it (null when none). */
+export type ServiceRole = InfrastructureRole & { certificate?: ServiceCertificate | null };
+
+/** What the State column shows for a row, and whether the row needs its Reissue. */
+export interface ServiceState {
+    status: 'active' | 'revoked' | 'expired' | 'disabled';
+    label: string;
+    /** The CA cannot use the certificate as it stands: reissuing it is the repair. */
+    broken: boolean;
+}
+
+/**
+ * A row's state. `ocspProblem` is the server's reason OCSP refuses this CA, which only the
+ * OCSP responder row carries. A CA without a CMP signer signs CMP responses itself, so its
+ * absence is not a fault; nor is a CA without a TSA.
+ */
+export function serviceState(role: ServiceRole, ocspProblem: string | null | undefined, now: Date = new Date()): ServiceState {
+    const cert = role.certificate;
+    if (!cert) {
+        const broken = role.key === 'ocspResponder' && !!ocspProblem;
+        return { status: broken ? 'revoked' : 'disabled', label: 'Not issued', broken };
+    }
+    if (cert.revoked) return { status: 'revoked', label: 'Revoked', broken: true };
+    if (new Date(cert.notAfter).getTime() < now.getTime()) return { status: 'expired', label: 'Expired', broken: true };
+    if (role.key === 'ocspResponder' && ocspProblem) return { status: 'revoked', label: 'Refused', broken: true };
+    return { status: 'active', label: 'Valid', broken: false };
+}
+
+/** The body of a reissue of one row. */
+export function reissueBody(roleKey: string, revokeReplaced: boolean): Record<string, boolean> {
+    return {
+        reissueOcspResponder: roleKey === 'ocspResponder',
+        reissueTsa: roleKey === 'tsa',
+        reissueCmpSigner: roleKey === 'cmpSigner',
+        revokeSuperseded: revokeReplaced,
+    };
+}
+
+/** Whether the confirm step offers to revoke the certificate a reissue replaces: only one that is still valid. */
+export function offersRevokeReplaced(role: ServiceRole, now: Date = new Date()): boolean {
+    const cert = role.certificate;
+    return !!cert && !cert.revoked && new Date(cert.notAfter).getTime() >= now.getTime();
+}
+
+/** The label of a row's action: Issue for a certificate the CA has never had, Reissue otherwise. */
+export function reissueLabel(role: ServiceRole): string {
+    return role.certificate ? 'Reissue' : 'Issue';
+}

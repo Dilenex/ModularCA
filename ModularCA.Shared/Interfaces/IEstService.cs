@@ -4,8 +4,10 @@ public interface IEstService
 {
     /// <summary>
     /// Returns the CA certificate chain as a DER-encoded PKCS#7/CMS certs-only message (RFC 7030 §4.1).
+    /// Throws <see cref="InvalidOperationException"/> when no issuing CA certificate can be
+    /// resolved, after an unsuccessful audit row naming <paramref name="sourceIp"/>.
     /// </summary>
-    Task<byte[]> GetCaCertsAsync(string? caLabel = null);
+    Task<byte[]> GetCaCertsAsync(string? caLabel = null, string? sourceIp = null);
 
     /// <summary>
     /// Processes a base64-encoded PKCS#10 CSR for simple enrollment (RFC 7030 §4.2).

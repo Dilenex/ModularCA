@@ -39,7 +39,7 @@ export const SCHEDULER_JOB_CATALOG: Readonly<Record<string, SchedulerJobInfo>> =
     },
     AutoRenewal: {
         friendlyName: 'Certificate auto-renewal',
-        description: 'Creates renewal requests for issued end-entity certificates (not CA certificates) that are within the renewal window of their expiry, and issues them at once when auto-approve is on and the profile needs no approval. The console\'s own TLS certificate is renewed by Web TLS renewal.',
+        description: 'Creates renewal requests for issued end-entity certificates (not CA certificates) that are within the renewal window of their expiry, and issues them at once when auto-approve is on and the profile needs no approval. A CA\'s OCSP responder, TSA or CMP signer is replaced through its CA instead, as its Services tab does. The console\'s own TLS certificate is renewed by Web TLS renewal.',
         link: { to: '/certificates/requests', label: 'Certificate requests' },
     },
     Compliance: {

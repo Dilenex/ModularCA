@@ -116,20 +116,32 @@ internal static class PublicCrlHttpHelper
         var ifNoneMatch = context.Request.Headers[HeaderNames.IfNoneMatch].ToString();
         if (!string.IsNullOrEmpty(ifNoneMatch) && ifNoneMatch.Contains(etag, StringComparison.Ordinal))
         {
-            SetCrlCacheHeaders(context, etag, lastModified, blob.NextUpdate);
+            SetCrlCacheHeaders(context, etag, lastModified, blob);
             context.Response.StatusCode = StatusCodes.Status304NotModified;
             return new EmptyResult();
         }
 
-        SetCrlCacheHeaders(context, etag, lastModified, blob.NextUpdate);
+        SetCrlCacheHeaders(context, etag, lastModified, blob);
         return new FileContentResult(blob.Der, contentType) { FileDownloadName = fileName };
     }
 
-    private static void SetCrlCacheHeaders(HttpContext context, string etag, DateTime lastModified, DateTime nextUpdate)
+    /// <summary>
+    /// Caches a CRL for half the time until its replacement is due, at least a minute: to the
+    /// schedule's next run, not <c>nextUpdate</c>, which is later by the overlap, so a cache does not
+    /// hold an old CRL through it. With no run to come (schedule off, key retired) to nextUpdate.
+    /// </summary>
+    private static void SetCrlCacheHeaders(HttpContext context, string etag, DateTime lastModified, CrlBlob blob)
     {
-        var maxAgeSeconds = (long)Math.Max(60, (nextUpdate.ToUniversalTime() - DateTime.UtcNow).TotalSeconds / 2);
+        var maxAgeSeconds = MaxAgeSeconds(blob, DateTime.UtcNow);
         context.Response.Headers[HeaderNames.CacheControl] = $"public, max-age={maxAgeSeconds}";
         context.Response.Headers[HeaderNames.ETag] = etag;
         context.Response.Headers[HeaderNames.LastModified] = lastModified.ToString("R");
+    }
+
+    /// <summary>The <c>max-age</c> of <paramref name="blob"/> at <paramref name="nowUtc"/>.</summary>
+    internal static long MaxAgeSeconds(CrlBlob blob, DateTime nowUtc)
+    {
+        var until = blob.NextRun is DateTime run && run < blob.NextUpdate ? run : blob.NextUpdate;
+        return (long)Math.Max(60, (DateTime.SpecifyKind(until, DateTimeKind.Utc) - nowUtc).TotalSeconds / 2);
     }
 }

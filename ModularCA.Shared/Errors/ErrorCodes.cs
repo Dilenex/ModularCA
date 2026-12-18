@@ -74,6 +74,13 @@ public static class ErrorCodes
     /// </summary>
     public const string KemChallengeFailed = "MCA-REQ-007";
 
+    /// <summary>
+    /// A CA's public base URL is not an absolute http or https URL with a host and nothing after
+    /// its path: no query, fragment or user name. Every certificate the CA issues carries it in its
+    /// CRL distribution point and authority information access.
+    /// </summary>
+    public const string PublicBaseUrlInvalid = "MCA-REQ-008";
+
     // ---- CFG: configuration forbids an otherwise well-formed request -----------------------
 
     /// <summary>Configuration forbids the operation; no narrower classification yet.</summary>
@@ -274,6 +281,27 @@ public static class ErrorCodes
     /// </summary>
     public const string CaCrossCertificationIneligible = "MCA-CFG-036";
 
+    /// <summary>
+    /// A certificate template names something that does not fit its CA: a signing profile that
+    /// does not issue from the CA's current certificate, a CA certificate profile, a request
+    /// profile bound to another CA, or an SSH CA.
+    /// </summary>
+    public const string TemplateProfileNotForCa = "MCA-CFG-037";
+
+    /// <summary>
+    /// A certificate template request sent <c>offerToWindows: false</c> for an enabled template.
+    /// Since 0.4.7 every enabled template is offered to Windows; disabling it keeps it from them.
+    /// </summary>
+    public const string TemplateOfferRetired = "MCA-CFG-038";
+
+    /// <summary>
+    /// A protocol configuration or a protocol default for new CAs names a request profile it
+    /// cannot use: one that does not exist or is bound to another CA (a default takes unbound
+    /// request profiles only). The two cases read alike, so the answer tells nothing of a profile
+    /// the caller may not see.
+    /// </summary>
+    public const string ProtocolRequestProfileNotUsable = "MCA-CFG-039";
+
     // ---- RES: missing resource, or collision with existing state ---------------------------
 
     /// <summary>A resource the request named does not exist or is not of the required kind.</summary>
@@ -302,7 +330,8 @@ public static class ErrorCodes
 
     /// <summary>
     /// The certificate profile is one the application finds by name, or one a CA issues its own
-    /// signers from, so the change asked for would leave something unable to be issued.
+    /// signers from, so the change asked for would leave something unable to be issued; or, on a
+    /// delete, anything else still uses it or it has history (see <see cref="ProfileInUse"/>).
     /// </summary>
     public const string CertProfileInUse = "MCA-RES-007";
 
@@ -363,6 +392,34 @@ public static class ErrorCodes
     /// already in service, or it is already withdrawn.
     /// </summary>
     public const string CaCrossCertificateState = "MCA-RES-016";
+
+    /// <summary>
+    /// The certificate is a CA's OCSP responder, timestamp (TSA) signer or CMP signer, which the
+    /// ordinary reissue would revoke while the CA still points at it. It is reissued from the
+    /// CA's page, which points the CA at the replacement.
+    /// </summary>
+    public const string CaServiceCertificateReissue = "MCA-RES-017";
+
+    /// <summary>
+    /// The CA certificate already has a full CRL schedule. Each has one full schedule and at most
+    /// one delta schedule: two full ones would sign two CRLs under one issuer name and one number
+    /// sequence. Change the existing schedule instead.
+    /// </summary>
+    public const string CrlScheduleDuplicate = "MCA-RES-018";
+
+    /// <summary>
+    /// The CRL schedule has published CRLs and cannot be deleted: they are kept under it, and the
+    /// CRL a relying party fetches is one of them. Disable the schedule instead.
+    /// </summary>
+    public const string CrlScheduleHasCrls = "MCA-RES-019";
+
+    /// <summary>
+    /// The signing, request or SSH profile is still used (by a protocol, a template, another
+    /// profile, an open request or token) or has history (past requests, certificates), so it is
+    /// not deleted. The refusal names the users the caller may see. A certificate profile answers
+    /// <see cref="CertProfileInUse"/> for the same refusal.
+    /// </summary>
+    public const string ProfileInUse = "MCA-RES-020";
 
     // ---- POL: deliberate certificate-policy limits ------------------------------------------
 

@@ -737,8 +737,8 @@ export function DataTable<Row>({
                 </div>
             )}
 
-            {/* pager (server mode) */}
-            {paged && (
+            {/* pager (server mode); none under an empty first page, which has nothing to page through */}
+            {paged && !(page === 1 && loadedRows.length === 0 && !totalCount) && (
                 <div className="px-3 py-2 border-t border-line flex items-center justify-between gap-3 flex-wrap text-xs text-ink-muted">
                     <span>
                         {totalCount != null ? `${totalCount} row${totalCount === 1 ? '' : 's'} · ` : ''}

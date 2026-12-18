@@ -107,7 +107,7 @@ public sealed class PostgresCompositeSetupTests(ITestOutputHelper output)
             {
                 var profile = Assert.Single(profiles, p => p.Name == standard.Name);
                 Assert.Equal(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms, profile.Keys);
-                Assert.Equal(KeyAlgorithmPolicy.SeededSignatureAlgorithms, profile.Signatures);
+                Assert.Equal(ModularCA.Bootstrap.SetupAlgorithmLists.Classical.EndEntitySignatures, profile.Signatures);
             }
             var signing = await QueryAsync(db,
                 $"SELECT sp.\"AllowedAlgorithms\" FROM \"SigningProfiles\" sp JOIN \"CertificateAuthorities\" ca ON ca.\"CertificateId\" = sp.\"IssuerId\" WHERE ca.\"Label\" = '{RootLabel}'",

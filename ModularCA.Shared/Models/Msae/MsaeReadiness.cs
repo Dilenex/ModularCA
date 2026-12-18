@@ -11,6 +11,8 @@ public enum MsaeReadinessState
     Fail,
     /// <summary>Not applicable given earlier answers, for example Kerberos checks when only username authentication is on.</summary>
     Skip,
+    /// <summary>Information for the operator, not a check: what the clients are given. Never counts towards or against readiness.</summary>
+    Info,
 }
 
 /// <summary>Where the operator goes to fix a step: a console path, with the scope preset when the page is scope-filtered.</summary>
@@ -58,9 +60,16 @@ public sealed class MsaeReadiness
 {
     public Guid CaId { get; set; }
     public string CaLabel { get; set; } = string.Empty;
+
+    /// <summary>The CA's name, as the console shows it.</summary>
+    public string CaName { get; set; } = string.Empty;
+
     public Guid? SpaceId { get; set; }
 
-    /// <summary>True when every step passes or warns.</summary>
+    /// <summary>
+    /// True when no step fails: every check passes, warns or is skipped. A step in
+    /// <see cref="MsaeReadinessState.Info"/> is not a check and does not count.
+    /// </summary>
     public bool Ready { get; set; }
 
     /// <summary>The policy service URL a client or Group Policy points at.</summary>

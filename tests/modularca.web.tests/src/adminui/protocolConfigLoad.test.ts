@@ -189,6 +189,15 @@ describe('Protocol Configuration opening loads', () => {
         expect(failedProfileLists(page)).toEqual(['signing profiles', 'certificate profiles']);
     });
 
+    it('keeps the request profiles as a fourth list, named last when it fails, and none asked for reads as empty', () => {
+        const rps = [{ id: 'rp1', name: 'Servers' }];
+        const page = settleProtocolConfigPage([ok(cas), ok(sps), ok(cps), ok(rps)]);
+        expect(itemsOf(page.requestProfiles)).toEqual(rps);
+        const failed = settleProtocolConfigPage([ok(cas), no('x'), ok(cps), no('z')]);
+        expect(failedProfileLists(failed)).toEqual(['signing profiles', 'request profiles']);
+        expect(settleProtocolConfigPage([ok(cas), ok(sps), ok(cps)]).requestProfiles).toEqual({ ok: true, items: [] });
+    });
+
     it('reports the authority list failing on its own, with the profiles that did load', () => {
         const boom = new Error('down');
         const page = settleProtocolConfigPage([no(boom), ok(sps), ok(cps)]);
@@ -241,10 +250,10 @@ describe('ACME allowed challenge types', () => {
     });
 
     it('is what the form loads and what it sends', () => {
-        const page = read('modularca.adminui/src/pages/ProtocolConfig.tsx');
-        expect(page).toContain('acmeAllowedChallengeTypes: servedChallengeTypes(config.acmeAllowedChallengeTypes),');
-        expect(page).toContain('base.acmeAllowedChallengeTypes = servedChallengeTypes(form.acmeAllowedChallengeTypes);');
-        expect(page).not.toContain('form.acmeAllowedChallengeTypes || null');
+        const form = read('modularca.adminui/src/pages/protocolSettingsForm.ts');
+        expect(form).toContain('const named = servedChallengeTypes(saved);');
+        expect(form).toContain("body.acmeAllowedChallengeTypes = challengeValue(form.acmeChallengeTypes) ?? '';");
+        expect(form).not.toContain('acmeAllowedChallengeTypes || null');
     });
 
     it('is described in the admin guide as it is', () => {

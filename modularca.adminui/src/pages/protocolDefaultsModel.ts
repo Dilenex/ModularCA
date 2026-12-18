@@ -1,9 +1,9 @@
 /**
  * The defaults a protocol starts with on a new CA (ProtocolDefaults.tsx draws from this): the
- * scope the Space dropdown names, the profiles that may be a default for it, and the words.
+ * profiles that may be a default for the scope, the form and what a save sends, and the words.
  * No React and no DOM, so it can be tested.
  */
-import { NO_SPACE } from './protocolMapModel';
+import { NO_REQUEST_PROFILE } from './protocolSettingsForm';
 
 /** One protocol's default, as GET /api/v1/admin/protocol-defaults reports it. */
 export interface ProtocolDefault {
@@ -21,6 +21,14 @@ export interface ProtocolDefault {
      * the built-in choice instead; the row itself is unchanged. Null or absent otherwise.
      */
     setAsideCertProfileName?: string | null;
+    /** The request profile a new CA's protocol holds its requests to; null for none. */
+    requestProfileId?: string | null;
+    requestProfileName?: string | null;
+    /**
+     * The request profile the deciding row names when it is bound to a CA now and so cannot be a
+     * default, so a new CA gets none; the row itself is unchanged. Null or absent otherwise.
+     */
+    setAsideRequestProfileName?: string | null;
 }
 
 /** A certificate profile as the profile list reports it. */
@@ -37,13 +45,6 @@ export interface DefaultableProfile {
     isInfrastructure?: boolean;
 }
 
-/**
- * The space whose defaults are shown, from the Space dropdown: null, the instance, for "All
- * spaces" and for "No space" (a CA with no space is an instance CA).
- */
-export function defaultsScope(spaceFilter: string): string | null {
-    return !spaceFilter || spaceFilter === NO_SPACE ? null : spaceFilter;
-}
 
 /**
  * The profiles that may be a default for the scope: for end-entity certificates, bound to no
@@ -104,4 +105,61 @@ export function removeLabel(source: ProtocolDefault['source'], spaceId: string |
     if (spaceId && source === 'space') return "Use the instance's default";
     if (!spaceId && source === 'instance') return 'Use the built-in rule';
     return null;
+}
+
+/** A request profile as the request profile list reports it. */
+export interface DefaultableRequestProfile {
+    id: string;
+    name: string;
+    certificateAuthorityId?: string | null;
+}
+
+/**
+ * The request profiles that may be a default: the unbound ones, since a CA that does not exist
+ * yet is bound to nothing, as the server checks it. Sorted by name, ignoring case, in a new array.
+ */
+export function defaultableRequestProfiles<T extends DefaultableRequestProfile>(profiles: readonly T[]): T[] {
+    return profiles
+        .filter((p) => !p.certificateAuthorityId)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+/**
+ * The amber notice for a stored default whose request profile is bound to a CA now, so new CAs
+ * get none; null when nothing is set aside. Between 20 and 40 words.
+ */
+export function setAsideRequestNotice(item: Pick<ProtocolDefault, 'protocol' | 'setAsideRequestProfileName'>): { title: string; detail: string } | null {
+    const name = item.setAsideRequestProfileName;
+    if (!name) return null;
+    return {
+        title: `The stored ${item.protocol} request profile is not used`,
+        detail: `"${name}" is bound to a CA now, and a default can name only an unbound request profile, so new CAs get none. Choose another request profile, or none, then save.`,
+    };
+}
+
+/** What the defaults form holds; '' for no profile. */
+export interface DefaultsForm {
+    enabled: boolean;
+    certProfileId: string;
+    requestProfileId: string;
+}
+
+/** The form for a default as the server reports it: the profiles the deciding row itself names. */
+export function defaultsFormOf(item: ProtocolDefault): DefaultsForm {
+    return { enabled: item.enabled, certProfileId: item.storedCertProfileId ?? '', requestProfileId: item.requestProfileId ?? '' };
+}
+
+/** Whether the form differs from what was loaded. */
+export function defaultsFormChanged(form: DefaultsForm, loaded: DefaultsForm): boolean {
+    return form.enabled !== loaded.enabled || form.certProfileId !== loaded.certProfileId || form.requestProfileId !== loaded.requestProfileId;
+}
+
+/**
+ * The body of a save for the scope: the switch, and for a protocol that issues, the certificate
+ * profile (null for the built-in choice) and the request profile (the all-zero id for none).
+ */
+export function defaultsBody(spaceId: string | null, form: DefaultsForm, takesProfile: boolean): Record<string, unknown> {
+    return takesProfile
+        ? { spaceId, enabled: form.enabled, certProfileId: form.certProfileId || null, requestProfileId: form.requestProfileId || NO_REQUEST_PROFILE }
+        : { spaceId, enabled: form.enabled };
 }

@@ -3,6 +3,17 @@ import type { ApiEndpoint } from '../../types';
 export const adminLdapPublishers: ApiEndpoint[] = [
     {
         method: 'GET',
+        path: '/api/v1/admin/ldap-publishers',
+        summary: 'List the LDAP publishers of every CA the caller may manage, each with its CA.',
+        auth: 'Authorize (CaAdmin)',
+        category: 'Admin LDAP Publishers',
+        headers: [
+            { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
+        ],
+        responseDescription: 'Array of LDAP publisher configs with id, caId, caName, name, enabled, host, port, useSsl, username, baseDn, publish flags, userDnTemplate, updateInterval, lastUpdatedUtc and nextUpdateUtc. The password is not sent.',
+    },
+    {
+        method: 'GET',
         path: '/api/v1/admin/authorities/{caId}/ldap-publishers',
         summary: 'List all LDAP publisher configurations for the specified CA.',
         auth: 'Authorize (CaAdmin)',
